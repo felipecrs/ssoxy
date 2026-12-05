@@ -27,9 +27,11 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(300);
-/// How long a context menu gets to show after `AXShowMenu`. On the runner, all 225 menus that
-/// opened in probes showed by the second look (within about 0.35 s); the one that never did was on
-/// a row that had scrolled away, which the next attempt walks back to.
+/// How long a context menu gets to show after `AXShowMenu`, counted after one [`POLL`]. On the
+/// runner, all 225 menus that opened in probes showed by the second look (within about 0.35 s); the
+/// one that never did was on a row that had scrolled away, which the next attempt walks back to.
+/// The menu gets one more look after the wait, so even a look slower than the wait (a large tree in
+/// attach mode) leaves two.
 const MENU_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
@@ -137,9 +139,8 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     // worker, so the request is recorded from its start with the headers the browser sent. Its row
     // is then found by the name DevTools gives it, for the capture URL or, after a redirect, the
     // page's URL, so a background request the page sends is never taken for it. The row is looked
-    // up afresh each time it is needed: DevTools re-renders a row as its request finishes, and on
-    // the runner an element found a moment earlier was already gone (AXShowMenu answered
-    // kAXErrorInvalidUIElement).
+    // up afresh each time it is needed, and walked back to when it scrolls away (see
+    // `copy_first_row`).
     front.ensure()?;
     command(&[Key::Meta, Key::Shift], 'r')?;
     let find_rows = || {
@@ -147,11 +148,21 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
         names.extend(page_url(&window).map(|u| request_name(&u)));
         texts_reading(&devtools, &names)
     };
-    if row_on_screen(front, &devtools, &find_rows, Instant::now() + step)?.is_none() {
+    let mut walked = 0;
+    if row_on_screen(
+        front,
+        &devtools,
+        &find_rows,
+        Instant::now() + step,
+        &mut walked,
+    )?
+    .is_none()
+    {
         bail!(
-            "found no request in DevTools' Network panel for {} within {}s",
+            "found no request in DevTools' Network panel for {} within {}s ({})",
             opts.capture_url,
-            opts.timeout
+            opts.timeout,
+            walk_report(walked)
         );
     }
 
@@ -214,7 +225,10 @@ fn copy_first_row(
     // What each menu that opened started with, for the error if no row's menu turns up.
     let mut seen: Vec<String> = Vec::new();
     let mut attempts = 0;
+    // Whether a failed attempt opened a menu, for which error to give.
     let mut any_menu = false;
+    // ArrowDowns tapped to walk the log back to the row, for the error if it never came back.
+    let mut walked = 0;
     // One deadline for every attempt, so the keys tapped to walk the log stay within one step.
     let deadline = Instant::now() + step;
     loop {
@@ -237,7 +251,7 @@ fn copy_first_row(
         // requests): AXShowMenu then answers kAXErrorInvalidUIElement, or opens nothing. A stale
         // row is looked up again, and a row off screen is walked back to, as after the reload.
         let mut shown = None;
-        while let Some(row) = row_on_screen(front, devtools, rows, deadline)? {
+        while let Some(row) = row_on_screen(front, devtools, rows, deadline, &mut walked)? {
             // SAFETY: a plain action call on a live element.
             let menu = unsafe { row.perform_action(&CFString::from_static_str("AXShowMenu")) };
             shown = Some(menu);
@@ -248,15 +262,21 @@ fn copy_first_row(
         }
         let Some(shown) = shown else {
             bail!(
-                "lost the request's row in DevTools' Network panel: it went off screen, and \
-                 walking down the log did not bring it back within {}s",
-                opts.timeout
+                "lost the request's row in DevTools' Network panel: it went off screen and did not \
+                 come back within {}s ({}); earlier attempts: [{}]",
+                opts.timeout,
+                walk_report(walked),
+                seen.join("; ")
             );
         };
         let items = (shown == AXError::Success)
-            .then(|| wait_for(Instant::now() + MENU_WAIT, || menu_items(&app)))
+            .then(|| {
+                // A menu is seldom up at once, so the first look, which can be slow, waits a poll.
+                std::thread::sleep(POLL);
+                wait_for(Instant::now() + MENU_WAIT, || menu_items(&app))
+                    .or_else(|| menu_items(&app))
+            })
             .flatten();
-        any_menu |= items.is_some();
         // Only a request row's menu has a "Copy" submenu holding "Copy as cURL"; a text field's
         // "Copy" is a plain item, and an Elements node's "Copy" submenu has no cURL. A closed
         // submenu's items are already in the AX tree, so this is known before opening it.
@@ -272,6 +292,7 @@ fn copy_first_row(
                 .cloned()
         });
         let Some(copy) = copy else {
+            any_menu |= items.is_some();
             seen.push(match &items {
                 Some(items) => items
                     .iter()
@@ -351,6 +372,7 @@ fn row_on_screen(
     devtools: &AXUIElement,
     rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>>,
     deadline: Instant,
+    walked: &mut u32,
 ) -> Result<Option<CFRetained<AXUIElement>>> {
     loop {
         if let Some(row) = rows().into_iter().next() {
@@ -373,9 +395,20 @@ fn row_on_screen(
             if focused == AXError::Success {
                 front.ensure()?;
                 tap(Key::DownArrow)?;
+                *walked += 1;
             }
         }
         std::thread::sleep(POLL);
+    }
+}
+
+/// How many times [`row_on_screen`] pressed ArrowDown in the log, for an error: none means the log's
+/// grid was not found or not focusable, or no time was left to walk.
+fn walk_report(walked: u32) -> String {
+    match walked {
+        0 => "the log was not walked: its grid was not found or not focusable, or no time was left"
+            .into(),
+        n => format!("pressed ArrowDown {n} times in the log"),
     }
 }
 
