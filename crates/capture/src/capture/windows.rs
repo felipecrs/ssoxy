@@ -22,15 +22,12 @@ use uiautomation::patterns::{UIExpandCollapsePattern, UIInvokePattern};
 use uiautomation::types::{Handle, TreeScope, UIProperty};
 use uiautomation::variants::Variant;
 use uiautomation::{UIAutomation, UIElement};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
-use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::BOOL;
 
 const POLL: Duration = Duration::from_millis(100);
 
@@ -584,7 +581,7 @@ fn browser_windows(opts: &CaptureOptions) -> Vec<(HWND, u32)> {
             let title = window_title(w);
             !title.is_empty()
                 && !title.starts_with("DevTools")
-                && process_image(pid).is_some_and(|p| is_browser_process(opts.browser, &p))
+                && ui::image_of_pid(pid).is_some_and(|p| is_browser_process(opts.browser, &p))
         })
         .collect()
 }
@@ -650,19 +647,6 @@ fn wait_for_new_stable_title(window: HWND, before: &str, deadline: Instant) -> O
         prev = Some(now);
         settled
     })
-}
-
-fn process_image(pid: u32) -> Option<String> {
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok =
-            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
-        let _ = CloseHandle(h);
-        ok.ok()?;
-        Some(String::from_utf16_lossy(&buf[..len as usize]))
-    }
 }
 
 /// Poll `f` until it returns `Some`, or the deadline passes.
