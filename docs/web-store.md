@@ -10,12 +10,24 @@ taken out of `manifest.json`, which the stores refuse in a new item's package
 ([Chrome Web Store](https://github.com/clerk/javascript/issues/5532),
 [Edge Add-ons](https://github.com/microsoft/MicrosoftEdge-Extensions/issues/41)). The `extension`
 job in `.github/workflows/ci.yaml` builds it. Run the workflow by hand (Actions, CI, Run workflow)
-to get the zip as the `web-store` workflow artifact without a release. Its name contains no
-method's name, since mise's `matching` option looks for a substring of the asset names (ADR 0007).
+to get the zip as the `web-store` workflow artifact without a release; it keeps the development
+version. Its name contains no method's name, since mise's `matching` option looks for a substring
+of the asset names (ADR 0007).
 
-The stores refuse a version they already have, so bump `version` in `manifest.json` whenever the
-extension's files change: a release that changes them without a new version fails. A release
-publishes the extension only when its version differs from the previous release's.
+The extension has no version of its own. `manifest.json` says `0.0.1`, a development version, and
+a release gives the extension the version of the first release tag that contains the latest
+change to `crates/extension/extension` (`.github/extension-version.sh`), in the zip and in the
+copy built into `ssoxy`. So a release that changes the extension gives it the tag's version
+(v0.10.0 gives 0.10.0) and publishes it, and a release that doesn't keeps the earlier tag's and
+skips the stores, which refuse a version they already have. The stores started at 0.4.0, below
+every tag from v0.9.0 on, so they take the first version published this way.
+
+If a release fails before its GitHub release goes up, the next tag still computes the failed tag's
+version, since that tag contains the change. The `extension` job sees that the failed tag has no
+release and publishes the extension under its version anyway. The same happens when a second tag
+starts before the first one's release is up, and then the second run's store jobs go red on a
+version the stores already have. Only plain `vX.Y.Z` tags count: Chrome takes only integers, so
+the script skips pre-release tags.
 
 ## Extension IDs
 
@@ -166,8 +178,9 @@ hand when the icon or the popup changes.
 
 ## Publishing from CI
 
-When a release changes the extension's version, the `chrome-web-store` and `edge-add-ons` jobs
-upload `ssoxy-web-store.zip` and submit it for review. Neither job can change the repository or the
+When a release changes the extension, the `chrome-web-store` and `edge-add-ons` jobs upload
+`ssoxy-web-store.zip` and submit it for review. When it doesn't, the `extension` job says so in a
+notice and both jobs skip. Neither job can change the repository or the
 release. To retry a failed submission, re-run the failed job from the release's workflow run.
 Edge refuses a submission while an earlier one is still in certification: the job then says so, and
 you re-run it once Partner Center shows that review done.
