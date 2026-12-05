@@ -405,6 +405,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     t.worlds.delete(params.sessionId);
     for (const [id, s] of t.children) if (s === params.sessionId) t.children.delete(id);
   }
+  // A tab let go may be on a site the user didn't allow: its address only, never its title.
+  if (params?.targetInfo) delete params.targetInfo.title;
   conn.post({ method, params, sessionId: source.sessionId ?? root(source.tabId) });
 });
 chrome.debugger.onDetach.addListener((source, reason) => {

@@ -241,6 +241,7 @@ const COOKIES: &str = r#"
   out.navigateOther = await cdp("Page.navigate", { url: "OTHER/x" }, s);
   out.attachUserTab = await cdp("Target.attachToTarget", { targetId: userTarget, flatten: true });
   out.guessedSession = await ev("document.cookie", `tab-${user.id}`);
+  out.titled = events.filter((e) => e.params?.targetInfo && "title" in e.params.targetInfo).map((e) => e.method);
   relay({ cdp: 1, close: true }, post);
   return out;
 "#;
@@ -295,6 +296,8 @@ async fn the_relay_keeps_the_debugger_off_other_sites_cookies() {
     assert!(refused("navigateOther").contains("may not drive localhost"));
     assert_eq!(refused("attachUserTab"), "Not allowed");
     assert_eq!(refused("guessedSession"), "No session with given id");
+    // Target events give a page's address, never its title.
+    assert_eq!(out["titled"], json!([]), "{out:#}");
 }
 
 /// A client that floods a page with commands while the page goes to the other site, in MODE:

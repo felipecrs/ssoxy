@@ -153,8 +153,13 @@ warnings, measured with `management.getPermissionWarningsByManifest`:
 
 ssoxy-webtools opens a connection to the host whose first frame is `{"cdp":"open"}`, and speaks
 the DevTools protocol over it, as it would over a WebSocket (`Mux::relay`). The host passes each
-frame to the extension as `{cdp, msg}` and each answer back. `extension/relay.js` answers with
-`chrome.debugger`, and holds the bound whatever the other end sends:
+frame to the extension as `{cdp, msg}` and each answer back. Only "ssoxy actions" gets the frames:
+the host reads its caller's origin from its first argument and answers anyone else's `open` with
+"this ssoxy extension can't drive the browser: install ssoxy actions". The relay lives in
+`actions/relay.js`, which only the companion ships: its service worker `actions/actions.js` loads
+it before the ssoxy extension's own `background.js`, so the store package of ssoxy stays byte for
+byte the same. `relay.js` wraps `chrome.runtime.connectNative` to ride on the port `background.js`
+opens, answers with `chrome.debugger`, and holds the bound whatever the other end sends:
 
 - **Its own tabs.** `Target.createTarget` becomes `tabs.create` (or `windows.create` with
   `newWindow`) and an attach; `attachToTarget` works only for those tabs, their cross-site frames
@@ -164,20 +169,38 @@ frame to the extension as `{cdp, msg}` and each answer back. `extension/relay.js
   tabs API's `openerTabId` names the active tab instead (measured, Chrome 158), so it can't tell.
 - **Allowed sites.** Every command first reads the page it runs in (`Page.getFrameTree` on its
   session) and refuses one whose address the user didn't allow in the popup (`permissions.contains`,
-  as reads check). `Page.navigate` is checked against its target instead, so a tab on an error page
-  can go back. The extension holds its own `Fetch` guard on each tab's top-level requests. It sends
-  each one to ssoxy-webtools while that client guards the tab (`Fetch.enable`), and still fails a
-  request off the allowed sites that the client continues. `Fetch.disable` lets the tab go (an
-  action's hand-off, a tab held for the user). After that only its address can be read
-  (`Target.getTargetInfo`).
-- **The methods actions use.** `Page.navigate`, `Page.createIsolatedWorld`, `Runtime.evaluate`,
-  `DOM.describeNode`, `Input.dispatchMouseEvent`, `Emulation.setFocusEmulationEnabled` and
-  `Fetch.*` in a tab. At browser level, the
-  `Target` methods above. Everything else is refused, `Network.*` and `Storage.*` among them.
-  `crates/extension/tests/relay.rs` checks it in Chrome: an `HttpOnly` cookie of a site the user
-  didn't allow stays out of reach by every cookie method, at browser level and in the tab, and
-  through that site's frame, its address and the user's own tab. Allowing `Network.getAllCookies`
-  in `relay.js` makes the test fail.
+  as reads check), or a frame on `about:blank` other than the tab's own first page.
+  `Page.navigate` is checked against its target instead, so a tab on an error page can go back.
+- **No command outlives its page.** A check and the command after it are two steps, and the page
+  can change between them. Chrome holds a command sent to a frame whose navigation is paused and
+  runs it in the next document: a client that floods `Runtime.evaluate` while its page navigates
+  away got 5 to 39 results from the other site per run, through the tab and through a cross-site
+  frame. So the extension holds its own `Fetch` guard on each tab's and each child frame's document
+  requests, and nothing leaves while it can still be driven:
+  - It sends each top-level request to ssoxy-webtools while that client guards the tab
+    (`Fetch.enable`), and still fails one off the allowed sites that the client continues.
+  - `Fetch.disable` lets the tab go (an action's hand-off, a tab held for the user). The next
+    top-level request frees the tab: from then on only `Target.getTargetInfo` and `Page.navigate`
+    to an allowed site work in it. If a command is still in flight at that moment, the request
+    fails instead, so the command can't land on the other site. An action's hand-off only listens
+    for events, so nothing is in flight then.
+  - A frame on an allowed site can't navigate off the allowed sites while the tab is driven. The
+    guard reads frame addresses from `Page` events, not from the frame, whose commands hang while
+    its request is paused.
+  - Chrome refuses a `blob:` page of another origin, top-level and in a frame (measured), so every
+    way to another site is a request the guard sees.
+- **The methods actions use, with the fields they use.** `Page.navigate` (`url`),
+  `Page.createIsolatedWorld` (`frameId`, `worldName`), `Runtime.evaluate` (`expression`,
+  `returnByValue`, `awaitPromise`, and a `contextId` from a world the relay made on that session),
+  `DOM.describeNode` (`objectId`), `Input.dispatchMouseEvent`, `Emulation.setFocusEmulationEnabled`
+  and `Fetch.*` in a tab. At browser level, the `Target` methods above; their target infos carry
+  no titles. Every other method and field is dropped or refused, `Network.*`, `Storage.*` and
+  `DOM.describeNode`'s `pierce` among them. `crates/extension/tests/relay.rs` checks it in
+  Chrome: an `HttpOnly` cookie of a site the user didn't allow stays out of reach by every cookie
+  method, at browser level and in the tab, and through that site's frame, its address and the
+  user's own tab. Allowing `Network.getAllCookies` in `relay.js` makes the test fail. A second
+  test floods commands while the page leaves, by script and after a hand-off, and fails if one
+  lands on the other site; taking out either fix above makes it fail.
 - **Cancel** on the bar ends every connection with "the browser's "started debugging this browser"
   bar was cancelled, so the ssoxy extension stopped driving the browser. Run it again to go on." The
   Mux fails each waiting and later call with it (`Stop::Ended`).
@@ -185,7 +208,10 @@ frame to the extension as `{cdp, msg}` and each answer back. `extension/relay.js
 ssoxy-webtools tries the relay first for the user's browser and falls back to remote debugging
 when the host doesn't listen or the extension can't drive the browser (ssoxy, or an older version).
 `Target.createBrowserContext` is refused, so an isolated page loads in ssoxy's own profile while
-the relay drives the user's browser.
+the relay drives the user's browser. A site the user didn't allow in the extension fails over the
+relay with "may not drive", even where remote debugging is on: ssoxy-webtools doesn't fall back,
+and the docs say to allow the site in the popup. The companion needs Chrome 125
+(`minimum_chrome_version`), the first with `chrome.debugger`'s child sessions (`sessionId`).
 
 ### Measured
 
@@ -246,7 +272,10 @@ The last row is the real loss. Today a program running as the user gets the brow
 user clicks Allow. With the companion it can drive ssoxy's tabs on the allowed sites without
 asking. The same program can already read those sites' pages and cookies through the main
 extension's pipe and replay them, so the step from reading to clicking is small, and the bar
-shows that it happens. Payment safety doesn't change: a recipe can't pay because ssoxy-webtools
+shows that it happens. Such a program can also rewrite `relay.js`, since the unpacked folder
+(`%LOCALAPPDATA%\ssoxy\extension-actions`) is the user's to write, and Chrome loads the change on
+its next start. The bound then is only what `debugger` allows. The same is true of the main
+extension's unpacked folder today; store installs aren't writable this way. Payment safety doesn't change: a recipe can't pay because ssoxy-webtools
 refuses the click, and the browser never enforced that.
 
 ## Consequences
