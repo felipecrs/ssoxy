@@ -152,7 +152,7 @@ async fn start_as<U: Upstream>(
         .build()
         .context("building the HTTP client for requests without the session")?;
 
-    let mitm = tunnel::Mitm::new(&target)?;
+    let mitm = tunnel::Mitm::new(&target, &local_url)?;
     let ca_pem = mitm.as_ref().map(|m| m.ca_pem.clone());
     let state = Arc::new(State {
         args: args.clone(),
@@ -692,6 +692,9 @@ async fn handle<U: Upstream>(
     if let Some(page) = &state.page
         && let Some(resp) = page::answer(&state, page, &req, peer).await
     {
+        return Ok(resp);
+    }
+    if let Some(resp) = tunnel::crl(&state, &req) {
         return Ok(resp);
     }
     let accept = Accept::of(req.headers().get(header::ACCEPT));
@@ -2492,7 +2495,7 @@ mod tests {
         assert_eq!(seen.sent.load(SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn through_a_tunnel_the_site_gets_the_session_as_its_own_pages_ask() {
         let mut site = Fake::new(200);
         site.body = "hello";
@@ -2524,6 +2527,47 @@ mod tests {
         assert!(!sent.contains_key("x-requested-with"));
         assert!(!sent.contains_key(header::COOKIE));
         assert!(!sent.contains_key(header::PROXY_AUTHORIZATION));
+    }
+
+    /// The site's certificate in the tunnel names the CA's CRL on ssoxy's own address, which any
+    /// program there may read without the token, as Windows' TLS does, and nothing else may.
+    #[tokio::test]
+    async fn the_tunnel_s_certificate_names_a_crl_ssoxy_serves() {
+        let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
+        let ca = proxy.ca_pem.as_deref().unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        let ca: rustls::pki_types::CertificateDer =
+            rustls::pki_types::pem::PemObject::from_pem_slice(ca.as_bytes()).unwrap();
+        roots.add(ca).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let (conn, head) = connect(&proxy, "app.test:443", PROXY_AUTH).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let name = rustls::pki_types::ServerName::try_from("app.test").unwrap();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(tls));
+        let tls = within(tls.connect(name, conn)).await.unwrap();
+        let leaf = tls.get_ref().1.peer_certificates().unwrap()[0].to_vec();
+        let base = format!("http://127.0.0.1:{}/.ssoxy/crl/", proxy.port);
+        let at = leaf.windows(base.len()).position(|w| w == base.as_bytes());
+        let rest = &leaf[at.expect("no CRL in the site's certificate")..];
+        let end = rest.windows(4).position(|w| w == b".crl").unwrap() + 4;
+        let url = std::str::from_utf8(&rest[..end]).unwrap();
+        let resp = within(client().get(url).send()).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/pkix-crl");
+        let crl = resp.bytes().await.unwrap();
+        // An X.509 CRL, DER: a SEQUENCE.
+        assert_eq!(crl[0], 0x30, "{crl:?}");
+        // Another name there, or the CRL's path under another host, gets no CRL.
+        let other = format!("{base}{}.crl", "0".repeat(64));
+        let resp = within(client().get(&other).send()).await.unwrap();
+        assert_ne!(resp.status(), 200);
+        let rebound = client().get(url).header(header::HOST, "evil.test").send();
+        assert_eq!(within(rebound).await.unwrap().status(), 403);
     }
 
     /// Sends `CONNECT authority` with `auth` on a new connection to `proxy`, and returns the
@@ -2578,7 +2622,7 @@ mod tests {
         assert_eq!(&got, b"ping");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn only_the_site_s_host_and_port_are_answered_by_ssoxy() {
         let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
         // The site's host in any case is ssoxy's to answer, at once.
@@ -2602,6 +2646,8 @@ mod tests {
     }
 
     /// A client for https:// through `proxy`'s tunnel, trusting its CA, that follows no redirect.
+    /// Its tests run on `multi_thread`: on Windows its verifier fetches the CRL from the proxy, which a
+    /// single thread can't answer while the client blocks on it.
     fn tunneled(proxy: &Proxy) -> reqwest::Client {
         let ca = proxy.ca_pem.as_deref().expect("a CA for an https site");
         http_client()
@@ -2615,7 +2661,7 @@ mod tests {
             .unwrap()
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn through_a_tunnel_another_site_s_page_gets_no_session() {
         let site = Fake::new(200);
         let seen = site.seen.clone();
@@ -2724,7 +2770,7 @@ mod tests {
         (port, got)
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_command_through_the_tunnel_gets_the_site_s_origin_as_at_url() {
         let site = Fake::new(200);
         let seen = site.seen.clone();
@@ -2740,7 +2786,28 @@ mod tests {
         assert_eq!(sent["x-requested-with"], "XMLHttpRequest");
     }
 
-    #[tokio::test]
+    /// The TeamCity CLI through the tunnel sends ssoxy's token as its own (`TEAMCITY_TOKEN={token}`)
+    /// and, on an upload, the site as its `Origin`: the site gets the session and neither.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_a_tunnel_ssoxy_s_token_in_authorization_stays_with_ssoxy() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = tunneled(&proxy)
+            .post("https://app.test/uploadDiffChanges.html")
+            .bearer_auth("s3cret")
+            .header(header::ORIGIN, "https://app.test")
+            .send();
+        assert_eq!(within(resp).await.unwrap().status(), 200);
+        let sent = seen.headers.lock().unwrap().clone();
+        assert!(!sent.contains_key(header::AUTHORIZATION));
+        assert_eq!(sent[header::ORIGIN], "https://app.test");
+        // With the session: through the upstream, not the client for anonymous requests.
+        let got = seen.requests.lock().unwrap().clone();
+        assert_eq!(got, ["POST /uploadDiffChanges.html"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn through_a_tunnel_a_redirect_reaches_the_client() {
         let mut site = Fake::new(302);
         site.headers = vec![("location", "https://www.app.test/next")];
@@ -2758,7 +2825,7 @@ mod tests {
         assert_eq!(seen.logins.load(SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn through_a_tunnel_a_redirect_to_the_login_host_is_an_expired_session() {
         let mut site = Fake::new(302);
         site.headers = vec![("location", "https://login.test/signin?back=app")];
@@ -2776,7 +2843,7 @@ mod tests {
         logins_reach(&seen, 1).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn through_a_tunnel_only_the_user_opening_the_site_opens_the_login_page() {
         let site = Fake::new(401);
         let seen = site.seen.clone();
@@ -2847,7 +2914,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_quiet_request_gets_the_session_the_user_signed_in_to_again() {
         let site = SignedInAgain::default();
         let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
@@ -2980,7 +3047,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_quiet_read_whose_request_hung_up_still_counts() {
         let site = SlowRead::default();
         let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
@@ -3002,7 +3069,7 @@ mod tests {
         assert_eq!(site.started.load(SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_quiet_request_in_the_wait_gets_the_last_read_s_failure() {
         let mut site = Fake::new(401);
         site.silent = true;
@@ -3076,7 +3143,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn quiet_requests_read_the_cookie_source_once_in_ten_seconds() {
         let loads = Arc::new(AtomicUsize::new(0));
         let target = Url::parse("https://app.test").unwrap();
@@ -3112,7 +3179,7 @@ mod tests {
         assert_eq!(loads.load(SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn quiet_requests_at_once_share_one_read() {
         let site = SignedInAgain::default();
         let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
@@ -3129,7 +3196,7 @@ mod tests {
         assert_eq!(site.reads.load(SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn quiet_requests_read_a_silent_source_and_then_wait() {
         let mut site = Fake::new(401);
         site.silent = true;
@@ -3180,7 +3247,7 @@ mod tests {
         assert!(why.contains("the proxy ssoxy goes through failed"), "{why}");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn the_site_never_loads_in_another_site_s_frame() {
         let site = Fake::new(200);
         let seen = site.seen.clone();
@@ -3206,7 +3273,7 @@ mod tests {
         assert_eq!(seen.sent.load(SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_request_for_storage_access_counts_as_cross_site() {
         let site = Fake::new(401);
         let seen = site.seen.clone();
@@ -3387,9 +3454,12 @@ mod tests {
 
     #[test]
     fn the_ca_vouches_only_for_the_site() {
-        let mitm = tunnel::Mitm::new(&Url::parse("https://App.Test:8443/x").unwrap())
-            .unwrap()
-            .unwrap();
+        let mitm = tunnel::Mitm::new(
+            &Url::parse("https://App.Test:8443/x").unwrap(),
+            "http://127.0.0.1:1",
+        )
+        .unwrap()
+        .unwrap();
         // Name constraints (OID 2.5.29.30) bind the CA to the site's host, lowercased.
         let der = rustls::pki_types::pem::PemObject::from_pem_slice(mitm.ca_pem.as_bytes())
             .map(|c: rustls::pki_types::CertificateDer| c.to_vec())
@@ -3398,9 +3468,12 @@ mod tests {
         assert!(has(&[0x06, 0x03, 0x55, 0x1d, 0x1e]));
         assert!(has(b"app.test"));
         assert!(
-            tunnel::Mitm::new(&Url::parse("http://app.test").unwrap())
-                .unwrap()
-                .is_none()
+            tunnel::Mitm::new(
+                &Url::parse("http://app.test").unwrap(),
+                "http://127.0.0.1:1"
+            )
+            .unwrap()
+            .is_none()
         );
     }
 

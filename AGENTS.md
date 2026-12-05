@@ -28,7 +28,7 @@ build, test and release details for everyone.
 - Core code stays generic: no code path for one website. Site behavior is data, such as the site
   definitions in `crates/webtools/sites/`, in a format users can write too.
 - The main browser extension (`crates/extension/extension`) never gets the `debugger` permission
-  and has no content scripts. A company's IT review must be able to approve it.
+  and declares no content scripts. A company's IT review must be able to approve it.
 - Cookie values never go to disk, logs, error messages or the child command.
 - ssoxy is before 1.0: prefer the better design over compatibility. No migrations are owed.
 - A decision a later contributor would question gets an ADR in `docs/adr/`, with its evidence.

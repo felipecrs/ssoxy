@@ -55,8 +55,12 @@ extension once per browser profile.
 
 </Steps>
 
-The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When
-the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
+The popup says whether ssoxy is connected, and as which browser. Each browser serves ssoxy on its
+own, so the extension can run in Chrome and Brave at once: ssoxy uses the only one connected, and
+when several are, it stops and asks you to pick one with `--browser` or `"browser"` in the
+[config file](/reference/configuration/). One profile per browser can serve ssoxy at a time
+([ADR 0028](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0028-one-endpoint-per-browser.md)).
+When the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
 within a minute of the fix.
 
 ## When the browser isn't running

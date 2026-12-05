@@ -128,11 +128,11 @@ subdomains. Another site's page never gets the session through the tunnel, and a
 [HTTPS through the proxy](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#https-through-the-proxy)
 and the [scraper recipes](/guides/scrapers/).
 
-curl on Windows checks revocation, which a CA made for the run can't answer, so it needs
-`--ssl-revoke-best-effort`; other builds ignore it:
+The site's certificate names a CRL that ssoxy serves, so curl on Windows passes its revocation
+check too:
 
 ```sh
-ssoxy run https://en.wikipedia.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
+ssoxy run https://en.wikipedia.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
 ```
 
 ## Proxy variables

@@ -51,11 +51,13 @@ from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY
 ## curl
 
 ```sh
-ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' https://shop.example.org/account
+ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' https://shop.example.org/account
 ```
 
-`--ssl-revoke-best-effort` is for Windows' own curl, which checks revocation and can't for a CA made
-for the run. Other builds ignore it. On Windows, `--cacert` replaces the system's roots, so a curl
+Windows' own curl checks revocation: the site's certificate names a CRL that ssoxy serves on its
+own address, so that check passes. Windows fetches that CRL with its own proxy settings, not the
+command's: a company proxy there must leave out `127.0.0.1`, or curl can fail with "the revocation
+server was offline". On Windows, `--cacert` replaces the system's roots, so a curl
 that needs other HTTPS hosts too reaches them in a second run without it. Debian's and Ubuntu's
 curl still check `/etc/ssl/certs` as well.
 
@@ -119,9 +121,12 @@ ssoxy run https://shop.example.org --env 'PROXY={url}' --env 'TOKEN={token}' --e
 ## Other ways to trust `{ca}`
 
 Prefer a way that lasts one process, as in the recipes above: `--cacert`, `NODE_EXTRA_CA_CERTS`,
-`REQUESTS_CA_BUNDLE` or Chromium's SPKI flag. Go and OpenSSL-based tools take `SSL_CERT_FILE={ca}`
+`REQUESTS_CA_BUNDLE` or Chromium's SPKI flag. OpenSSL-based tools take `SSL_CERT_FILE={ca}`
 for one process too, which replaces their roots, so other HTTPS hosts fail (tested in
-[ADR 0016](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0016-show-the-sites-own-urls.md)).
+[ADR 0016](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0016-show-the-sites-own-urls.md)). Go on Linux adds it to the system's roots. Go on
+Windows and macOS reads it, alone, from Go 1.27 on, and in a tool whose `go.mod` is older only
+with `GODEBUG=x509sslcertoverrideplatform=1`
+([crypto/x509](https://pkg.go.dev/crypto/x509#SystemCertPool)).
 
 The ways below change trust for a whole profile or machine. Use them only inside a throwaway
 container that goes with the run, never in your desktop browser's profile or your system's store:

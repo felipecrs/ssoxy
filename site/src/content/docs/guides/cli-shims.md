@@ -10,7 +10,7 @@ tool's own name that runs the tool through ssoxy, so you keep typing `teamcity r
 
 ```sh
 ssoxy shim add teamcity https://teamcity.example.org \
-  --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
+  --env 'TEAMCITY_TOKEN={token}' --env TEAMCITY_URL=https://teamcity.example.org \n  --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'SSL_CERT_FILE={ca}' \n  --env GODEBUG=x509sslcertoverrideplatform=1
 ```
 
 `shim add` takes the arguments of a `run`, without the command, and saves the ones you type as a new

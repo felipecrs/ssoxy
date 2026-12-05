@@ -22,14 +22,15 @@ more. It defends against callers that don't share your access:
   carry the random token ssoxy put in place of `{token}`. ssoxy removes it before forwarding. With
   `--allow-anonymous`, a request with no token at all goes to the site without your session.
 - Other sites never get your cookies: ssoxy reads only the browser the extension runs in, or the
-  one you name with `--browser`, and sends cookies only to the site you name.
+  one you pick with `--browser`, and sends cookies only to the site you name.
 - Cookie values never go to disk, logs or error messages, and
   the command never sees the site's `Set-Cookie` headers.
 
 ## The extension
 
 The extension has no access to any site until you allow it in its popup, and you can remove a site
-there. It has no content scripts and never has the `debugger` permission. It hands cookies, or a
+there. It runs no content scripts on its own (only in a tab it opened to read an
+allowed page) and never has the `debugger` permission. It hands cookies, or a
 page it read in a background tab, only to the ssoxy program on the same computer, through the
 browser's native messaging, and sends nothing to the developer or anyone else. See
 [The extension method](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#the-extension-method)

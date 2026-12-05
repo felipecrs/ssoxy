@@ -62,8 +62,8 @@ or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawl
 - Cookie values never go to disk, logs or error messages. The command never sees them.
 - Every request to the proxy needs the random token, so web pages and other programs on the machine
   can't use your session.
-- The extension reads nothing until you allow a site in its popup. It has no content scripts and
-  never asks for the `debugger` permission.
+- The extension reads nothing until you allow a site in its popup. It runs no content scripts on
+  its own and never asks for the `debugger` permission.
 
 Infostealers read a browser's cookies too, then send them off the machine. ssoxy runs as your own
 command, keeps the cookies in memory, and sends them only to the site you named.

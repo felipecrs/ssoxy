@@ -25,7 +25,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
     "teamcity": {
       "url": "https://teamcity.example.org",
       "method": "extension",
-      "env": {"TEAMCITY_TOKEN": "{token}", "TEAMCITY_URL": "{url}", "TC_INSECURE_SKIP_WARN": "1"},
+      "env": {"TEAMCITY_TOKEN": "{token}", "TEAMCITY_URL": "https://teamcity.example.org",
+              "HTTPS_PROXY": "{proxy}", "NO_PROXY": "", "no_proxy": "", "SSL_CERT_FILE": "{ca}",
+              "GODEBUG": "x509sslcertoverrideplatform=1"},
       "shim": true
     }
   }
@@ -41,9 +43,10 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   tool's own token out of the file, which may end up in a public repository; the tool still reads it
   from its config or your environment.
 - `method` is `--method`: how ssoxy reads the site's session. Some keys are for one method only:
-  `profile` for `cookies`, `attach`, `launch` and the other capture flags for `capture`, and
-  `browser` for all but `extension`. A site that has one its method doesn't take is an error; one at
-  the top of the file applies only to the sites whose method takes it.
+  `profile` for `cookies`, and `attach`, `launch` and the other capture flags for `capture`. A site
+  that has one its method doesn't take is an error; one at the top of the file applies only to the
+  sites whose method takes it. The same goes for a `browser` the extension doesn't run in, such as
+  `firefox`, at the top of the file.
 - `command` is what `run <site>` runs when no `--` follows, by default the site's name. Its program
   is a name on `PATH`, a full path, or a path under `~/`. ssoxy refuses another relative path, which
   would run a different program in each directory you call it from.

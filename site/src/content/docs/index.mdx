@@ -56,7 +56,7 @@ ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
 - Cookie values never go to disk, logs or error messages, and the tool never sees them.
 - Every request to the proxy needs a random token, so web pages and other programs on the machine
   can't use your session.
-- The extension reads nothing until you allow a site in its popup. It has no content scripts and no
-  `debugger` permission.
+- The extension reads nothing until you allow a site in its popup. It runs no content scripts on
+  its own and has no `debugger` permission.
 
 <LinkCard title="Security model" href="/concepts/security/" description="What ssoxy protects your session from, and how." />

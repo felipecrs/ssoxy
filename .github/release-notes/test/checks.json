@@ -1,0 +1,28 @@
+[
+ {
+  "body": "Fix.\n\n## Release notes\n\n- Fixed: A thing.\n- Added: Another.",
+  "problems": []
+ },
+ {
+  "body": "## Release notes\n\nN/A",
+  "problems": []
+ },
+ {
+  "body": "No section.",
+  "problems": [
+   "The body has no \"## Release notes\" section. Write one note per user-facing change, each starting with Breaking:, Security:, Added:, Changed: or Fixed:, or N/A when users won't notice the change."
+  ]
+ },
+ {
+  "body": "## Release notes\n\n<!-- template guidance only -->\n",
+  "problems": [
+   "The \"## Release notes\" section is empty. Write N/A if users won't notice the change."
+  ]
+ },
+ {
+  "body": "## Release notes\n\n- Fixed: ok\n- Faster pages.",
+  "problems": [
+   "This note names no kind; start it with Breaking:, Security:, Added:, Changed: or Fixed:: Faster pages."
+  ]
+ }
+]

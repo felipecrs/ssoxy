@@ -1,7 +1,7 @@
 # ADR 0027: The extension is the default method on every OS
 
 Status: accepted (2026-12-05). Supersedes ADR 0025's per-OS default (`extension` on Windows,
-`cookies` on macOS and Linux).
+`cookies` on macOS and Linux). Amended by ADR 0028, which gives the extension method `--browser`.
 
 ## Context
 

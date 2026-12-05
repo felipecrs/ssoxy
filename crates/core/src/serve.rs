@@ -1514,7 +1514,7 @@ async fn read(req: Request<Incoming>, limit: usize) -> Option<Bytes> {
     )
 }
 
-fn full(body: impl Into<Bytes>) -> RespBody {
+pub(crate) fn full(body: impl Into<Bytes>) -> RespBody {
     Full::new(body.into()).map_err(|e| match e {}).boxed()
 }
 
