@@ -164,7 +164,8 @@ the target the site's `unwrap` rules read, scoped as usual; one they can't read 
 `/goto`) loads isolated, and the redirect follows in the private context. That also saves the
 stopped hop and the second load over DevTools. Blocking the hop in the extension
 (`declarativeNetRequest`) was rejected: it needs the "Block content on any page" install warning,
-and a new store review, to stop a GET whose response ssoxy never reads.
+and a new store review, to stop a GET whose response ssoxy never reads. (Actions take that warning
+on later for their guard: ADR 0022.)
 
 The denylist only covers the redirects someone found. Google, Bing, DuckDuckGo and Google
 Shopping also list `session_paths`, their results pages: any other path on their hosts (an ad

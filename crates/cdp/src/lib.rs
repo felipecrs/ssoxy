@@ -203,8 +203,8 @@ pub(crate) fn start(
             "--remote-debugging-pipe",
             "--no-first-run",
             "--no-default-browser-check",
-            UPDATER_OFF,
         ])
+        .args(UPDATER_OFF)
         .args(extra)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
