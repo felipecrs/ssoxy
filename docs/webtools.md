@@ -49,7 +49,7 @@ config):
 
 | Prompt | Arguments | What it asks the agent to do |
 |--------|-----------|------------------------------|
-| `compare-prices` | `product`, and optionally `stores` (store ids, separated by commas) | Search the stores by price with full detail, leave out other products and repeated listings, check the cashback of the three cheapest stores, and answer with a table. |
+| `compare-prices` | `product`, and optionally `stores` (store ids, separated by commas) | Search the stores by price with full detail, leave out other products and repeated listings, open each store's cheapest offer to check its price, check the cashback of the three cheapest stores, and answer with a table. |
 
 Hosts that complete prompt arguments get the catalog's store ids for `stores`, your own stores
 included. MCPProxy passes prompts on only with `"aggregate_upstream_prompts": true` in its
@@ -193,7 +193,7 @@ can't open it until then: it says which process holds it instead of opening a wi
 
 ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
 you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
-that says which, and what to do: try another engine or store, wait, or ask you to sign in.
+that says which, and what to do: try another source, wait, or ask you to sign in.
 
 Every failure is the same object, in `structuredContent` (each tool's output schema describes
 it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
@@ -339,6 +339,7 @@ A site file looks like this:
 | `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
+| `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
@@ -372,7 +373,7 @@ value wins.
 | `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
 | `strip_params` | For URLs: drop these query parameters, such as `["srsltid"]`, and keep the rest. |
-| `prefix` | Text put before the value once `matches` has cut it, such as a site's address before an id. |
+| `prefix`, `suffix` | Text put before and after the value once `matches` has cut it, such as a site's address before an id and `.html` after it. |
 
 ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's
 braces), a bad regular expression or an empty mark is an error that names the site.

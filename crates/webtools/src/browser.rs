@@ -17,6 +17,7 @@
 //!
 //! [`Mode`] says which of them ssoxy-webtools may use; `tools` picks one per site.
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
+use crate::failure::{Code, Failure};
 use crate::page::{Marks, Page};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -801,6 +802,8 @@ impl Browser {
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
         let hold = load.hold && load.via == Via::User && !load.isolated;
+        // Why the extension didn't read the page, when it was asked to.
+        let mut by_extension = None;
         if load.via == Via::User && !load.isolated {
             let reach = self.reach().await;
             if reach.extension.is_none() {
@@ -808,14 +811,23 @@ impl Browser {
                     Ok(page) => return Ok(page),
                     Err(e) if e.is::<Escaped>() => return Err(e),
                     // A site not allowed in the extension: DevTools, when the browser takes it.
-                    Err(e) if reach.devtools.is_some() || self.denied().is_some() => {
-                        return Err(e);
-                    }
-                    Err(_) => {}
+                    Err(e) => match reach.devtools.or_else(|| self.denied()) {
+                        Some(_) => return Err(self.not_allowed(url, &e).unwrap_or(e)),
+                        None => by_extension = Some(e),
+                    },
                 }
             }
         }
-        let mux = self.mux(load.via).await?;
+        let mux = match (self.mux(load.via).await, by_extension) {
+            // The extension's own failure is the answer under its method.
+            (Err(e), Some(first)) => {
+                return Err(match self.extension_method {
+                    true => self.not_allowed(url, &first).unwrap_or(first),
+                    false => e,
+                });
+            }
+            (mux, _) => mux?,
+        };
         let disguise = match load.via {
             Via::Dedicated => lock(&self.disguise).clone(),
             Via::User => None,
@@ -835,6 +847,21 @@ impl Browser {
                 page
             }
         }
+    }
+
+    /// The extension's refusal (`extension`) of a site the user hasn't allowed in it, under the
+    /// extension method: `browser_unreachable`, with the extension's own text as what to ask
+    /// the user. `None` for any other failure.
+    fn not_allowed(&self, url: &Url, extension: &anyhow::Error) -> Option<anyhow::Error> {
+        let refused = (extension.chain())
+            .find_map(|e| e.downcast_ref::<ssoxy_extension::NotAllowed>())
+            .filter(|_| self.extension_method)?;
+        let host = url.host_str().unwrap_or_default();
+        let message = format!("the user hasn't allowed {host} in the ssoxy extension");
+        let f = Failure::new(Code::BrowserUnreachable, message)
+            .agent("Ask the user (see `user`), or use another source.")
+            .user(refused.to_string());
+        Some(f.into())
     }
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
@@ -1584,6 +1611,55 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_a_site_not_allowed_in_the_extension_asks_the_user_to_allow_it() {
+        let text = "the ssoxy extension is not allowed to read pages for html.duckduckgo.com. \
+                    Open https://html.duckduckgo.com in the browser, click the ssoxy extension \
+                    icon and click \"Allow *.duckduckgo.com\".";
+        let refused = anyhow::Error::from(ssoxy_extension::NotAllowed(text.into()));
+        let url = Url::parse("https://html.duckduckgo.com/html/?q=x").unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, true);
+        let f = Failure::of(&b.not_allowed(&url, &refused).unwrap());
+        assert_eq!(f.code, Code::BrowserUnreachable);
+        assert_eq!(f.user.as_deref(), Some(text));
+        assert!(!f.message.contains("Open https"), "{f:?}");
+        assert!(!f.message.contains("DevTools"), "{f:?}");
+        assert!(!f.to_string().contains("  "), "{f}");
+        // DevTools is the user's method: what it says stands.
+        let b = Browser::new(BrowserKind::Chrome, None, false);
+        assert!(b.not_allowed(&url, &refused).is_none());
+    }
+
+    #[tokio::test]
+    async fn any_other_extension_failure_keeps_its_own_text() {
+        // No host listens there, so the extension fails without being asked anything.
+        static NO_HOST: std::sync::Once = std::sync::Once::new();
+        NO_HOST.call_once(|| {
+            #[cfg(not(windows))]
+            let none = std::env::temp_dir().join("ssoxy-webtools-no-host");
+            #[cfg(windows)]
+            let none = format!(r"\\.\pipe\ssoxy-webtools-no-host-{}", std::process::id());
+            // SAFETY: no other test in this binary reads or writes the variable; its only
+            // reader is the extension's connect, which this test alone reaches.
+            unsafe { std::env::set_var("SSOXY_ENDPOINT", none) };
+        });
+        let b = Browser::new(BrowserKind::Chrome, None, true);
+        let reach = Reach {
+            extension: None,
+            devtools: Some("remote debugging is off".into()),
+        };
+        *lock(&b.reach) = Some((Instant::now(), reach));
+        let url = Url::parse("http://127.0.0.1:9/").unwrap();
+        let load = Load {
+            via: Via::User,
+            ..Load::default()
+        };
+        let e = b.open_once(&url, &load).await.unwrap_err();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::Other, "{f:?}");
+        assert!(!format!("{e:#}").contains("Allow"), "{e:#}");
+    }
 
     #[tokio::test]
     async fn loads_waiting_for_a_sign_in_window_leave_the_tabs_free() {
