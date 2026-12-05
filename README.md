@@ -1,7 +1,7 @@
 # ssoxy
 
-Run CLIs, MCP servers and scrapers with the session you're already signed in to in your browser.
-No API token, no copied cookies.
+Run CLIs, MCP servers and scrapers with the session you're already signed in to in your browser,
+so they need no API token and you never copy a cookie.
 
 **[Documentation](https://ssoxy.felipecrs.com)** · [Install](#install) · [Security model](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
@@ -11,11 +11,11 @@ Your company's Grafana, Argo CD or Vault sits behind single sign-on: Google IAP,
 Cloudflare Access, or the app's own login page. You use it in your browser all day. Your agent's
 MCP server can't, because there is no API token for it, or you aren't allowed one.
 
-The usual workarounds are bad. Copying the session cookie into the tool leaves it in a config file
-and breaks when the session ends. Having the agent drive a browser is slow, and the MCP server you
-wanted to use goes unused.
+You can copy the session cookie into the tool, but then it sits in a config file and stops working
+when the session ends. You can have the agent drive a browser instead, but page by page it is slow,
+and the MCP server you wanted goes unused.
 
-## How ssoxy solves it
+## How it works
 
 ssoxy runs your command behind a proxy on `127.0.0.1`. Each request the command makes goes to the
 real site with your browser session attached:
@@ -36,18 +36,18 @@ ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
 Use ssoxy when a tool needs a web app you can open in your browser, and an API token is not an
 option:
 
-- **MCP servers** for internal apps behind SSO, run locally or
+- MCP servers for internal apps behind SSO, run locally, or
   [remote ones behind IAP](https://ssoxy.felipecrs.com/guides/remote-mcp/).
-- **CLIs** such as `teamcity`, `grafanactl` or `vault`, through a
+- CLIs such as `teamcity`, `grafanactl` or `vault`, through a
   [shim](https://ssoxy.felipecrs.com/guides/cli-shims/) that keeps their own name.
-- **Scrapers** in curl, Python, Node.js, Playwright or Crawlee that need your login.
-- **Web tools for agents**: `ssoxy web mcp` gives an agent web search, pages as Markdown, and
+- Scrapers in curl, Python, Node.js, Playwright or Crawlee that need your login.
+- Web search for agents: `ssoxy web mcp` gives an agent web search, pages as Markdown, and
   product, hotel and cashback search, loaded by your own browser, with no API key.
 
 Skip it when you can get an API token (use the token), when the app refuses cookie-only API calls,
 or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawler.
 
-## Why not just...
+## Compared with the workarounds
 
 | | Copy the cookie into the tool | Have the agent drive a browser | ssoxy |
 |-|-------------------------------|--------------------------------|-------|
@@ -56,7 +56,7 @@ or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawl
 | Works with existing MCP servers and CLIs | Yes | No, the agent clicks through pages | Yes |
 | Speed | API calls | Page loads | API calls |
 
-## Safe by design
+## Security
 
 - ssoxy sends your cookies only to the site you name, and only from the browser you allowed.
 - Cookie values never go to disk, logs or error messages. The command never sees them.
@@ -65,9 +65,9 @@ or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawl
 - The extension reads nothing until you allow a site in its popup. It has no content scripts and
   never asks for the `debugger` permission.
 
-Reading a browser's cookies is also what infostealers do. The difference is who runs it and where
-the cookies go: here, nowhere off your machine. [SECURITY.md](SECURITY.md) has the full threat
-model.
+Infostealers read a browser's cookies too, then send them off the machine. ssoxy runs as your own
+command, keeps the cookies in memory, and sends them only to the site you named.
+[SECURITY.md](SECURITY.md) has the full threat model.
 
 ## Numbers
 

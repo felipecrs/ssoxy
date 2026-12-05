@@ -1,6 +1,6 @@
 ---
 title: Security model
-description: What ssoxy protects your session from, and why reading your own cookies on your own machine is not what an infostealer does.
+description: What ssoxy protects your session from, and how it differs from an infostealer.
 sidebar:
   order: 3
 ---
@@ -8,7 +8,7 @@ sidebar:
 ssoxy gives a command the access you already have in your browser on this machine, and nothing
 more. It defends against callers that don't share your access:
 
-- **Web pages open in your browser** could try to reach the proxy (CSRF, DNS rebinding). At ssoxy's
+- Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). At ssoxy's
   own names, a loopback `Host` or `ssoxy.invalid` as the command's proxy, ssoxy rejects any request
   that carries a browser `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page,
   which has its own checks ([`serve`](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#serve)),
@@ -18,12 +18,12 @@ more. It defends against callers that don't share your access:
   except to a loopback, private or other special-use address, which ssoxy refuses. A request another
   site's page sent never opens the login page or notifies
   ([HTTPS through the proxy](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#https-through-the-proxy)).
-- **Other programs and users on the same machine** can reach `127.0.0.1` too, so every request must
+- Other programs and users on the same machine can reach `127.0.0.1` too, so every request must
   carry the random token ssoxy put in place of `{token}`. ssoxy removes it before forwarding. With
   `--allow-anonymous`, a request with no token at all goes to the site without your session.
-- **Other sites** never get your cookies: ssoxy reads only the browser the extension runs in, or the
+- Other sites never get your cookies: ssoxy reads only the browser the extension runs in, or the
   one you name with `--browser`, and sends cookies only to the site you name.
-- **Disks and logs** never see a cookie value: values never go to disk, logs or error messages, and
+- Cookie values never go to disk, logs or error messages, and
   the command never sees the site's `Set-Cookie` headers.
 
 ## The extension
@@ -37,9 +37,10 @@ and the [privacy policy](https://github.com/felipecrs/ssoxy/blob/master/PRIVACY.
 
 ## Infostealers use the same mechanism
 
-Reading a browser's cookies and replaying them is also how infostealer malware works. The difference
-is who runs it and where the cookies go: here, nowhere off your machine. ssoxy also refuses what
-only malware needs, such as injecting code into Chrome to get around App-Bound Encryption on Windows
+Infostealer malware also reads a browser's cookies and replays them, from somewhere else, after
+copying them off the machine. ssoxy runs as your own command, keeps the cookies in memory and sends
+them only to the site you named. It also refuses what only malware needs, such as injecting code
+into Chrome to get around App-Bound Encryption on Windows
 ([Supported browsers](/reference/browsers/)).
 
 ## The full model
