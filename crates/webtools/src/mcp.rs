@@ -13,22 +13,26 @@ use crate::tools::{
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ElicitRequestParams, ElicitationAction, ElicitationSchema, EnumSchema,
-    ErrorData, Icon, JsonObject, ProgressNotificationParam,
+    CallToolResult, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema,
+    EnumSchema, ErrorData, Icon, JsonObject, ProgressNotificationParam,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 mod prompts;
+mod tasks;
 
 pub struct Server<B: Browse + 'static> {
     web: Arc<Web<B>>,
+    /// The calls that turned into tasks: see [`tasks`].
+    tasks: rmcp::task_manager::TaskManager,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
 }
 
@@ -36,6 +40,7 @@ impl<B: Browse + 'static> Clone for Server<B> {
     fn clone(&self) -> Self {
         Server {
             web: self.web.clone(),
+            tasks: self.tasks.clone(),
             tool_router: self.tool_router.clone(),
         }
     }
@@ -127,22 +132,41 @@ fn per_store() -> usize {
 const ASK_WITHIN: Duration = Duration::from_secs(300);
 
 /// Asks the user through the MCP host, with a form that has nothing to fill: accepting says they
-/// will answer the page. It doesn't say they have: the tool watches the page for that.
-struct Host(Peer<RoleServer>);
+/// will answer the page. It doesn't say they have: the tool watches the page for that. In a
+/// call that may turn into a task, the question goes through the task.
+struct Host(Peer<RoleServer>, Option<Arc<tasks::Handoff>>);
+
+impl Host {
+    /// Asks `text` with the form `schema`: the answer, if one comes within [`ASK_WITHIN`].
+    async fn elicit(&self, text: &str, schema: ElicitationSchema) -> Option<ElicitResult> {
+        let params = ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message: text.to_owned(),
+            requested_schema: schema,
+        };
+        match &self.1 {
+            // A question that timed out stays in the task's `inputRequests` until the call ends.
+            // TODO: remove once https://github.com/modelcontextprotocol/rust-sdk/issues/1579 is fixed and released
+            Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(text, params))
+                .await
+                .ok()
+                .flatten(),
+            None => self
+                .0
+                .create_elicitation_with_timeout(params, Some(ASK_WITHIN))
+                .await
+                .ok(),
+        }
+    }
+}
 
 impl Ask for Host {
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
-            let params = ElicitRequestParams::FormElicitationParams {
-                meta: None,
-                message: text.to_owned(),
-                requested_schema: ElicitationSchema::new(Default::default()),
-            };
             let asked = self
-                .0
-                .create_elicitation_with_timeout(params, Some(ASK_WITHIN))
+                .elicit(text, ElicitationSchema::new(Default::default()))
                 .await;
-            matches!(asked, Ok(r) if r.action == ElicitationAction::Accept)
+            matches!(asked, Some(r) if r.action == ElicitationAction::Accept)
         })
     }
 
@@ -164,17 +188,8 @@ impl Ask for Host {
             }) else {
                 return Allow::No;
             };
-            let params = ElicitRequestParams::FormElicitationParams {
-                meta: None,
-                message: text.to_owned(),
-                requested_schema: schema,
-            };
-            let asked = self
-                .0
-                .create_elicitation_with_timeout(params, Some(ASK_WITHIN))
-                .await;
-            match asked {
-                Ok(r) if r.action == ElicitationAction::Accept => {
+            match self.elicit(text, schema).await {
+                Some(r) if r.action == ElicitationAction::Accept => {
                     match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
                         Some("once") => Allow::Once,
                         Some("always") => Allow::Always,
@@ -189,7 +204,8 @@ impl Ask for Host {
 
 /// Runs `call` for the request `cx`: it may ask the user through the host when the host can
 /// (form elicitation), reports its waits when the host sent a progress token, and it stops when
-/// the host cancels the request.
+/// the host cancels the request. In a call that may turn into a task, its first wait turns it
+/// into one, its waits are the task's status, and its owner stops it ([`tasks`]).
 async fn run<T: serde::Serialize>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
@@ -198,8 +214,12 @@ async fn run<T: serde::Serialize>(
     // On the heap: in a debug build, `search_site`'s future, moved through the blocks below,
     // overflowed a tokio worker's 2 MiB stack.
     let call = Box::pin(call);
+    let task = tasks::TASK.try_with(Arc::clone).ok();
     let cancelled = cx.ct.clone();
     let call = async {
+        if task.is_some() {
+            return call.await;
+        }
         tokio::select! {
             got = call => got,
             () = cancelled.cancelled() => Err(anyhow::anyhow!("cancelled")),
@@ -208,6 +228,10 @@ async fn run<T: serde::Serialize>(
     let token = cx.meta.get_progress_token();
     let peer = cx.peer.clone();
     let call = async {
+        if let Some(task) = task.clone() {
+            let wait: Progress = Arc::new(move |what: &str| task.wait(what));
+            return PROGRESS.scope(wait, call).await;
+        }
         let Some(token) = token else {
             return call.await;
         };
@@ -221,11 +245,19 @@ async fn run<T: serde::Serialize>(
         };
         reported(call, send).await
     };
-    let modes = cx.peer.supported_elicitation_modes();
+    // In a task, questions go through it: a 2026-07-28 host names its modes in each request. An
+    // `elicitation` that names no mode means form.
+    let modes = match &task {
+        Some(_) => (cx.client_capabilities().and_then(|c| c.elicitation))
+            .filter(|e| e.form.is_some() || e.url.is_none())
+            .map(|_| HashSet::from([ElicitationMode::Form]))
+            .unwrap_or_default(),
+        None => cx.peer.supported_elicitation_modes(),
+    };
     let call = async {
         match modes.contains(&ElicitationMode::Form) {
             true => {
-                let host = Arc::new(Host(cx.peer.clone())) as Arc<dyn Ask>;
+                let host = Arc::new(Host(cx.peer.clone(), task.clone())) as Arc<dyn Ask>;
                 ASK.scope(host, call).await
             }
             false => call.await,
@@ -345,6 +377,7 @@ impl<B: Browse + 'static> Server<B> {
         }
         Server {
             web: Arc::new(web),
+            tasks: Default::default(),
             tool_router,
         }
     }
@@ -495,12 +528,53 @@ impl<B: Browse + 'static> ServerHandler for Server<B> {
             .enable_tools()
             .enable_prompts()
             .enable_completions()
+            .enable_tasks()
             .build();
         let server = rmcp::model::Implementation::new("ssoxy-webtools", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
         rmcp::model::ServerConfig::new(tools)
             .with_server_info(server)
             .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        if context
+            .client_capabilities()
+            .is_some_and(|c| c.supports_tasks())
+        {
+            return self.tasked(request, context).await;
+        }
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(call).await
+    }
+
+    async fn get_task(
+        &self,
+        request: rmcp::model::GetTaskParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
+        let task = self.tasks.get_task(&request.task_id)?;
+        Ok(rmcp::model::GetTaskResult::new(task))
+    }
+
+    async fn update_task(
+        &self,
+        request: rmcp::model::UpdateTaskParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        (self.tasks).update_task(&request.task_id, request.input_responses)
+    }
+
+    async fn cancel_task(
+        &self,
+        request: rmcp::model::CancelTaskParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.tasks.cancel_task(&request.task_id)
     }
 
     async fn complete(
@@ -643,6 +717,101 @@ mod tests {
         assert!(tools.iter().all(|t| t.output_schema.is_some()));
     }
 
+    /// A host on the other end of an in-memory stdio: it says `line`s and hears them.
+    pub(super) struct TestHost {
+        to: tokio::io::DuplexStream,
+        from: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+        /// What a 2026-07-28 host names in each request.
+        meta: Value,
+        id: u64,
+    }
+
+    impl TestHost {
+        fn serve<B: Browse + 'static>(server: Server<B>, meta: Value) -> TestHost {
+            use rmcp::ServiceExt as _;
+            use tokio::io::AsyncBufReadExt as _;
+            let (to, server_in) = tokio::io::duplex(1 << 20);
+            let (server_out, from) = tokio::io::duplex(1 << 20);
+            tokio::spawn(async move {
+                let running = server.serve((server_in, server_out)).await.unwrap();
+                let _ = running.waiting().await;
+            });
+            let from = tokio::io::BufReader::new(from).lines();
+            TestHost {
+                to,
+                from,
+                meta,
+                id: 0,
+            }
+        }
+
+        /// Starts `server` for a 2026-07-28 host, which names its version and `capabilities` in
+        /// each request, as Claude Code does.
+        pub(super) fn current<B: Browse + 'static>(
+            server: Server<B>,
+            capabilities: Value,
+        ) -> TestHost {
+            let meta = serde_json::json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                "io.modelcontextprotocol/clientCapabilities": capabilities,
+            });
+            TestHost::serve(server, meta)
+        }
+
+        /// Sends request `method` with `params`: its id.
+        pub(super) async fn send(&mut self, method: &str, mut params: Value) -> u64 {
+            self.id += 1;
+            params["_meta"] = self.meta.clone();
+            let id = self.id;
+            let request = serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": method, "params": params
+            });
+            self.say(request).await;
+            id
+        }
+
+        /// Request `method` with `params`: its result, or its error.
+        pub(super) async fn ask(&mut self, method: &str, params: Value) -> Value {
+            let id = self.send(method, params).await;
+            let v = self.hear(|v| v["id"] == id).await;
+            v.get("result").unwrap_or(&v).clone()
+        }
+
+        pub(super) async fn notify(&mut self, method: &str, params: Value) {
+            self.say(serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+                .await;
+        }
+
+        async fn say(&mut self, v: Value) {
+            use tokio::io::AsyncWriteExt as _;
+            self.to
+                .write_all(format!("{v}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+
+        /// The first message that `is` what's awaited, within 10 s.
+        async fn hear(&mut self, is: impl Fn(&Value) -> bool) -> Value {
+            let wait = async {
+                loop {
+                    let line = self
+                        .from
+                        .next_line()
+                        .await
+                        .unwrap()
+                        .expect("the server hung up");
+                    let v: Value = serde_json::from_str(&line).unwrap();
+                    if is(&v) {
+                        return v;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), wait)
+                .await
+                .expect("no answer")
+        }
+    }
     #[test]
     fn a_failure_answers_one_object_the_schemas_describe() {
         use crate::failure::Code;
