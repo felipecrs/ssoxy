@@ -1,6 +1,6 @@
 # The extension in the Chrome Web Store and Edge Add-ons
 
-`ssoxy-extension` works with the browser extension in `crates/extension/extension`, which goes to
+ssoxy's extension method works with the browser extension in `crates/extension/extension`, which goes to
 the Chrome Web Store and Edge Add-ons as described here.
 
 ## The package
@@ -45,7 +45,7 @@ The native messaging host answers only the IDs in its `allowed_origins`, so a st
 extension reaches ssoxy only from a release that lists that store's ID. The host accepts both store
 copies, and `run`'s diagnostics and `uninstall` recognize them. `install` still writes the extension
 to load unpacked until `INSTALL_FROM_STORE`, in the same file, is on: turn it on once both listings
-are public, and `ssoxy-extension install` then has the browser add the extension from its store.
+are public, and `ssoxy install` then has the browser add the extension from its store.
 
 ## The first version, by hand
 
@@ -85,11 +85,11 @@ listings, which wants 250 characters at least:
 ```text
 ssoxy lets a local tool, such as an MCP server for an AI agent or a CLI, use a web service you are already signed in to in this browser. It runs the tool behind a proxy on 127.0.0.1 and attaches the site's cookies to the tool's requests.
 
-This extension is how ssoxy gets those cookies. It does nothing on its own: it works with the ssoxy-extension command on the same computer, which you install separately from https://github.com/felipecrs/ssoxy.
+This extension is how ssoxy gets those cookies. It does nothing on its own: it works with the ssoxy command on the same computer, which you install separately from https://github.com/felipecrs/ssoxy.
 
 How it works:
 - Open a site, click the ssoxy icon and allow that site. The browser asks you to confirm. The extension has no access to any site until you allow it, and you can remove a site from the same popup.
-- When you run `ssoxy-extension run https://your-site -- your-tool`, ssoxy asks the extension for that site's cookies through the browser's native messaging. If you allowed the site, the extension answers with its cookies; otherwise it says how to allow it.
+- When you run `ssoxy run https://your-site --method extension -- your-tool`, ssoxy asks the extension for that site's cookies through the browser's native messaging. If you allowed the site, the extension answers with its cookies; otherwise it says how to allow it.
 - The cookies stay on your computer. They go from the extension to the ssoxy program you started, which keeps them in memory and sends them only to that site.
 
 The extension has no content scripts, makes no network requests, and sends nothing to the developer or anyone else.
@@ -148,7 +148,7 @@ Edge. From the second version on, CI sends them to Edge Add-ons with each versio
 Store keeps what the tab holds.
 
 ```text
-The extension needs the ssoxy-extension program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy-extension install --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy-extension run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
+The extension needs the ssoxy program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy install --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --method extension --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
 ```
 
 ## Images

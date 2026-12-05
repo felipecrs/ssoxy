@@ -1,7 +1,7 @@
 # Alertmanager
 
 [alertmanager-mcp-server](https://github.com/ntk148v/alertmanager-mcp-server) works through
-`ssoxy-cookies` when Alertmanager sits behind a login proxy such as
+ssoxy when Alertmanager sits behind a login proxy such as
 [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/). It can list alerts and create and
 expire silences.
 
@@ -9,7 +9,7 @@ expire silences.
 {
   "mcpServers": {
     "alertmanager": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://alertmanager.example.org", "--mcp", "--browser", "chrome", "--env", "ALERTMANAGER_PASSWORD={token}",
         "--env", "ALERTMANAGER_URL={url}", "--env", "ALERTMANAGER_USERNAME=ssoxy", "--",

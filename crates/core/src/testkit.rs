@@ -63,6 +63,8 @@ pub struct FakeUpstream {
     pub rotations: Arc<AtomicUsize>,
     /// How many times the fake Jenkins and TeamCity handed out a CSRF token.
     pub tokens: Arc<AtomicUsize>,
+    /// Each request's path and query, as they arrived.
+    pub requests: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl FakeUpstream {
@@ -75,7 +77,8 @@ pub fn start() -> FakeUpstream {
     let (tx, rx) = std::sync::mpsc::channel();
     let rotations = Arc::new(AtomicUsize::new(0));
     let tokens = Arc::new(AtomicUsize::new(0));
-    let (counted, handed) = (rotations.clone(), tokens.clone());
+    let requests: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let (counted, handed, logged) = (rotations.clone(), tokens.clone(), requests.clone());
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -91,8 +94,13 @@ pub fn start() -> FakeUpstream {
                 let (stream, _) = listener.accept().await.unwrap();
                 let (flaky, slow) = (flaky.clone(), slow.clone());
                 let (rotations, tokens) = (counted.clone(), handed.clone());
+                let logged = logged.clone();
                 tokio::spawn(async move {
-                    let svc = service_fn(move |req| {
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        if let Some(p) = req.uri().path_and_query() {
+                            let mut log = logged.lock().unwrap_or_else(|e| e.into_inner());
+                            log.push(p.as_str().to_owned());
+                        }
                         let counts = (rotations.clone(), tokens.clone());
                         serve(req, flaky.clone(), slow.clone(), counts, port)
                     });
@@ -108,6 +116,7 @@ pub fn start() -> FakeUpstream {
         port: rx.recv().unwrap(),
         rotations,
         tokens,
+        requests,
     }
 }
 

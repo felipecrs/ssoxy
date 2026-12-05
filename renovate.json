@@ -39,7 +39,7 @@
       "groupName": "windows-rs"
     },
     {
-      "description": "ssoxy-webtools parses pages into dom_query's document with dom_query's own html5ever, so the two update together",
+      "description": "ssoxy web parses pages into dom_query's document with dom_query's own html5ever, so the two update together",
       "matchPackageNames": ["dom_query", "html5ever"],
       "groupName": "dom_query"
     },

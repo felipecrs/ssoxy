@@ -28,7 +28,7 @@ Copy-Item "$share\*.exe" C:\e2e\
 $env:CI = 'true'
 $env:RUST_BACKTRACE = '1'
 # The tests launch this; the proxy and the probe client are the same binary.
-$env:SSOXY_CAPTURE_BIN = 'C:\e2e\ssoxy-capture.exe'
+$env:SSOXY_BIN = 'C:\e2e\ssoxy.exe'
 $testArgs = Get-Content "$share\test-args" -TotalCount 1
 # The first Chrome start after a boot reads Chrome from a cold disk: its window took 5 to 6.5 s to
 # show in probed runs, against under a millisecond past the launch wait for every start after it, and
@@ -39,8 +39,21 @@ $took = Measure-Command {
         Wait-Process -Timeout 120 -ErrorAction SilentlyContinue
 }
 "Started Chrome once in $([int]$took.TotalSeconds) s" | Set-Content "$share\tests.log"
+# Microsoft Defender's view of the one binary every method ships in (ADR 0025): a scan now, then,
+# after the tests ran it under real-time protection and behaviour monitoring, what Defender found.
+try { Update-MpSignature } catch { "Defender signature update failed: $_" | Add-Content "$share\tests.log" }
+$defender = Get-MpComputerStatus
+"Defender $($defender.AMProductVersion), signatures $($defender.AntivirusSignatureVersion), real-time protection $($defender.RealTimeProtectionEnabled)" | Add-Content "$share\tests.log"
+Start-MpScan -ScanType CustomScan -ScanPath C:\e2e\ssoxy.exe
 # cmd writes the output straight to a file, so processes the tests start can't hold a pipe open.
 cmd /d /c "C:\e2e\e2e.exe $testArgs >> `"$share\tests.log`" 2>&1"
+$code = $LASTEXITCODE
+$found = @(Get-MpThreatDetection)
+"Defender detections: $($found.Count)" | Add-Content "$share\tests.log"
+if ($found) {
+    $found | Format-List ThreatID, Resources, ProcessName, InitialDetectionTime | Out-String | Add-Content "$share\tests.log"
+    if ($code -eq 0) { $code = 1 }
+}
 # Written elsewhere and moved in, so the xtask never reads it half written.
-Set-Content "$share\exit-code.partial" $LASTEXITCODE
+Set-Content "$share\exit-code.partial" $code
 Move-Item "$share\exit-code.partial" "$share\exit-code"

@@ -16,7 +16,7 @@ captcha, proxy or identity rotation, and dropping the per-host pace.
 
 What gives the dedicated browser away, measured on a local lab page (`crates/webtools/tests/stealth.rs`)
 with Chrome 158.0.8127.108 on Windows 11, headless over the pipe, on a throwaway profile, through
-`Browser::open` as ssoxy-webtools loads pages. The page reads each mark in the main frame, an
+`Browser::open` as `ssoxy web` loads pages. The page reads each mark in the main frame, an
 iframe, another site's iframe (a captcha's is one), a dedicated worker, a shared worker and a
 service worker, and the headers its requests carried:
 

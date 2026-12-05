@@ -1,7 +1,7 @@
 # Grafana
 
 [mcp-grafana](https://github.com/grafana/mcp-grafana), Grafana's official MCP server, works through
-`ssoxy-cookies` with a Grafana you log in to through single sign-on: behind an identity-aware proxy
+ssoxy with a Grafana you log in to through single sign-on: behind an identity-aware proxy
 such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2.4.0 and Grafana
 13.3.2 in the [SSO lab](../e2e-tests.md#the-sso-lab).
 
@@ -11,7 +11,7 @@ such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2
 {
   "mcpServers": {
     "grafana": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://grafana.example.org", "--mcp", "--browser", "chrome",
         "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
@@ -43,7 +43,7 @@ front of Grafana, give mcp-grafana the account's token as usual, and ssoxy's tok
 {
   "mcpServers": {
     "grafana": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://grafana.example.org", "--mcp", "--browser", "chrome",
         "--env", "GRAFANA_EXTRA_HEADERS={\"Proxy-Authorization\":\"Bearer {token}\"}",
@@ -65,9 +65,9 @@ token ssoxy refuses the call. See [ADR 0013](../adr/0013-proxy-authorization.md)
 
 ## Which method
 
-`ssoxy-cookies` is the method the lab verified, on Linux. Where it cannot read your browser's cookies
-(Chrome and Edge on Windows, see [Supported browsers](../../README.md#supported-browsers)), `ssoxy-extension`
-takes the same arguments; it was not tested with Grafana.
+The cookies method is the one the lab verified, on Linux. Where it cannot read your browser's cookies
+(Chrome and Edge on Windows, see [Supported browsers](../../README.md#supported-browsers)), the
+extension method takes the same arguments; it was not tested with Grafana.
 
 ## The first 30 seconds after you log in
 

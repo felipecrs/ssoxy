@@ -16,29 +16,25 @@ nothing more. See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-ssoxy ships as one binary per method (see [Install](#install)). On macOS and Linux the default is
-`ssoxy-cookies`, which reads the browser's cookie store. On Windows it is `ssoxy-extension`, which
-gets the cookies through a browser extension, because ssoxy can't read the store of Chrome or Edge
-there (³ in [Supported browsers](#supported-browsers)). Install yours with
+ssoxy reads your session one of three ways, which `--method` picks (see [Methods](#methods)). On
+macOS and Linux the default is `cookies`, which reads the browser's cookie store. On Windows it is
+`extension`, which gets the cookies through a browser extension, because ssoxy can't read the store
+of Chrome or Edge there (³ in [Supported browsers](#supported-browsers)). Install ssoxy with
 [mise](https://mise.jdx.dev):
 
 ```sh
-# macOS and Linux
-mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies
-# Windows
-mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-extension
+mise use -g packslip:github.com/felipecrs/ssoxy
 ```
 
-On Windows, [set up the extension](#set-up-the-extension-method) once, then run `ssoxy-extension`
-wherever this page runs `ssoxy-cookies`, without `--browser`: it reads the browser the extension
-answers from.
+On Windows, [set up the extension](#set-up-the-extension-method) once. ssoxy then reads the browser
+the extension answers from, so it needs no `--browser` there.
 
 Name the site and the browser to read, then give the command after `--`. Two placeholders wire
 the command to ssoxy: `{url}` where it takes the site's URL, and `{token}` in the variable it
 reads its API token from:
 
 ```sh
-ssoxy-cookies run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+ssoxy run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
 ```
 
 When it starts, ssoxy:
@@ -79,7 +75,7 @@ When a tool reads its URL, user name or token from environment variables, set th
 `--env`:
 
 ```sh
-ssoxy-cookies run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
+ssoxy run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
 ```
 
 `{token}` can also sit inside a longer value, such as a variable of extra headers. ssoxy
@@ -87,7 +83,7 @@ replaces every `{token}` in `--env` values, and refuses one in the command's arg
 users on the machine can read those:
 
 ```sh
-ssoxy-cookies run https://vault.example.org --browser chrome --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- vault kv get secret/app
+ssoxy run https://vault.example.org --browser chrome --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- vault kv get secret/app
 ```
 
 Quote the placeholders in PowerShell, which reads `{...}` as a script block, and in fish, which
@@ -107,7 +103,7 @@ instead, in the same forms. ssoxy accepts it there, never sends it on, and passe
 `GRAFANA_SERVICE_ACCOUNT_TOKEN`:
 
 ```sh
-ssoxy-cookies run https://grafana.example.org --mcp --browser chrome --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
+ssoxy run https://grafana.example.org --mcp --browser chrome --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
 ```
 
 A command that can't add a header can use ssoxy as its HTTP proxy. In an `--env` value, `{proxy}`
@@ -123,7 +119,7 @@ yt-dlp, curl_cffi) can land in any of these, depending on the fingerprint they p
 yours sends. The Argo CD MCP server, with its own token in `ARGOCD_API_TOKEN`:
 
 ```sh
-ssoxy-cookies run https://argocd.example.org --mcp --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
+ssoxy run https://argocd.example.org --mcp --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
 ```
 
 A command that needs the site's own `https://` URL, such as a scraper or a browser, can take
@@ -140,7 +136,7 @@ browser that uses `{proxy}` must leave `ssoxy.invalid` out of it: see
 can't answer, so it needs `--ssl-revoke-best-effort`; other builds ignore it:
 
 ```sh
-ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
+ssoxy run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
 ```
 
 [docs/scrapers.md](docs/scrapers.md) has tested recipes for Python, Node.js, Scrapy, Playwright,
@@ -175,11 +171,11 @@ terminal, a request waits for the dialog instead. Continue reads your session ri
 restart, and the dialog comes back if the session is still missing. Some methods need one more step
 after the login, which the dialog names:
 
-- `ssoxy-cookies` on Windows with a Chromium-based browser: quit the browser, since ssoxy can read
-  its cookies only while it is closed (see [Supported browsers](#supported-browsers)). Firefox can
-  stay open.
-- `ssoxy-capture` stops instead of starting logged out where no dialog can show (with `--ask never`,
-  or with `CI` set), since each of its reads takes the keyboard.
+- The cookies method on Windows with a Chromium-based browser: quit the browser, since ssoxy can
+  read its cookies only while it is closed (see [Supported browsers](#supported-browsers)). Firefox
+  can stay open.
+- The capture method stops instead of starting logged out where no dialog can show (with
+  `--ask never`, or with `CI` set), since each of its reads takes the keyboard.
 
 Without a dialog, ssoxy tells you in a [notification](#notifications) instead, and a later request
 picks the session up once you have logged in.
@@ -187,7 +183,7 @@ picks the session up once you have logged in.
 To see which cookies would be sent, names only:
 
 ```sh
-ssoxy-cookies cookies https://app.example.org --browser chrome
+ssoxy cookies https://app.example.org --browser chrome
 ```
 
 ## Try it with Wikipedia
@@ -195,12 +191,12 @@ ssoxy-cookies cookies https://app.example.org --browser chrome
 Wikipedia's API accepts the session cookie of a logged-in user, and anyone can create an
 account, so it is a quick way to check that ssoxy works.
 
-1. Log in at <https://en.wikipedia.org> in your browser. On Windows, quit a Chromium-based
-   browser afterwards (see [Supported browsers](#supported-browsers)).
+1. Log in at <https://en.wikipedia.org> in your browser. On Windows, allow the site in the ssoxy
+   extension (see [Set up the extension method](#set-up-the-extension-method)).
 2. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
-   ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'
+   ssoxy run https://en.wikipedia.org --browser brave --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'
    ```
 
    The answer has your user name. If it says `"anon"`, the browser had cookies for
@@ -214,7 +210,7 @@ Put ssoxy in front of the server's command in the host's configuration:
 {
   "mcpServers": {
     "app": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://app.example.org", "--mcp", "--browser", "chrome", "--env", "APP_TOKEN={token}", "--",
         "mise", "x", "npm:some-mcp-server", "--",
@@ -257,7 +253,7 @@ on stdio that sends every message on to the remote one, with your session attach
 {
   "mcpServers": {
     "app": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": ["mcp", "https://app.example.org/mcp", "--browser", "chrome"]
     }
   }
@@ -285,7 +281,7 @@ the deprecated HTTP+SSE transport. Every method has `mcp`. See
 replaces ssoxy's dialogs and notifications:
 
 ```sh
-ssoxy-cookies serve https://app.example.org/mcp --port 8931 --browser chrome
+ssoxy serve https://app.example.org/mcp --port 8931 --browser chrome
 ```
 
 Add `http://127.0.0.1:8931/mcp` to the host as a Streamable HTTP server, for example with
@@ -301,7 +297,7 @@ Hosts stay signed in when `serve` restarts. MCPProxy can connect to `serve`
 released.
 <!-- TODO: say "MCPProxy can start `serve` for you" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
 
-`ssoxy-cookies` and `ssoxy-extension` have `serve`. See
+`serve` takes the cookies and extension methods. See
 [ADR 0014](docs/adr/0014-serve-over-http.md).
 
 ### Dialogs
@@ -309,12 +305,12 @@ released.
 ssoxy asks in a native dialog before it does something on your screen, and guides you when you must
 sign in:
 
-- Before `ssoxy-capture` takes the keyboard and mouse, it asks whether it may, naming
+- Before the capture method takes the keyboard and mouse, it asks whether it may, naming
   the site and the browser. "Not now" is the default button, and no answer within a minute counts as
   Not now. Then nothing touches the screen, and the request fails with a message that says so
   (`503`). For a minute after that, requests that need the screen fail the same way without asking
   again; then the next one asks, and a restarted ssoxy asks at once. Only one ssoxy process drives
-  the screen at a time: the others wait for it. `ssoxy-capture` asks at the first request that
+  the screen at a time: the others wait for it. The capture method asks at the first request that
   needs your session, not when it starts. Under [`mcp`](#remote-mcp-servers) that request is the
   host's `initialize`, so the question still comes while the host waits for the server to start.
 - If you type, click, scroll or move the mouse while it drives the browser, it stops before its
@@ -323,7 +319,7 @@ sign in:
   browser loses the focus.
 - When you must sign in, at start or when your session expired, it opens the login page and asks
   you to sign in there, with your method's extra step, then click Continue. Continue reads your
-  session at once; for `ssoxy-capture` it also lets the capture take the screen, which the dialog
+  session at once; for the capture method it also lets the capture take the screen, which the dialog
   says. One dialog per site, however many ssoxy processes need it. In a terminal, the requests of
   the process that shows the dialog wait for it and go on once Continue finds your session, so the
   command carries on. Under an MCP host, or in another ssoxy process, a request gets a `401` at once
@@ -331,9 +327,9 @@ sign in:
   shows ssoxy's sign-in page, the host guides the sign-in for a tool call instead.
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
-to run `ssoxy-capture` unattended. They are off when `CI` is set, unless you pass `--ask always`, and
+to run the capture method unattended. They are off when `CI` is set, unless you pass `--ask always`, and
 where no dialog can show: no desktop session, or Linux without `zenity` or `kdialog`. ssoxy then
-does what it did before: a notification, and for `ssoxy-capture` a 5-second heads-up before it
+does what it did before: a notification, and for the capture method a 5-second heads-up before it
 takes the keyboard. Windows shows a task dialog, macOS an alert through `osascript`, and Linux
 `zenity` or `kdialog`. They work with no terminal, as under an MCP host that runs in the background.
 See [ADR 0011](docs/adr/0011-dialogs.md).
@@ -346,9 +342,9 @@ to know something:
 - when you must act: it stopped (with the fix, such as logging in or quitting the browser), it
   found no session at start or your session expired and it opened the login page, re-reading your
   session failed for another reason (with the fix, once a minute across all ssoxy processes);
-- before `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, when
+- before the capture method takes the keyboard, 5 seconds ahead so you can let go, when
   no [dialog](#dialogs) asked you, and after, with what it got (the site, and the cookie names for
-  `ssoxy-capture`, never values).
+  the capture method, never values).
 
 The other methods stay quiet while they work. Every message is also a line on stderr. Turn
 notifications off with `--notify never` or `SSOXY_NOTIFY=never` (`off`, `false` and `0` work too);
@@ -356,12 +352,12 @@ they are off when `CI` is set, unless you pass `--notify always`. Windows shows 
 `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`), macOS as Script Editor (on macOS 15 and
 earlier, allow Script Editor to notify: run `display notification "ssoxy"` once in Script Editor),
 and Linux through your desktop's notification service. On macOS, dismiss a notification rather
-than click it while `ssoxy-capture` runs: clicking opens Script Editor, and ssoxy
+than click it while the capture method runs: clicking opens Script Editor, and ssoxy
 stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
 
 ## Web tools for agents
 
-`ssoxy-webtools` is an MCP server with six tools that load pages in a real browser: web search,
+`ssoxy web mcp` is an MCP server with six tools that load pages in a real browser: web search,
 a page as Markdown, a website's own search, product search across Mercado Livre, Amazon Brazil,
 AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping, hotels for a trip's dates
 from Google Hotels, and cashback rates from CompareMania. No API key, no sign-up:
@@ -371,7 +367,7 @@ from Google Hotels, and cashback rates from CompareMania. No API key, no sign-up
   "mcpServers": {
     "web": {
       "command": "mise",
-      "args": ["x", "packslip:github.com/felipecrs/ssoxy/ssoxy-webtools", "--", "ssoxy-webtools", "mcp"]
+      "args": ["x", "packslip:github.com/felipecrs/ssoxy", "--", "ssoxy", "web", "mcp"]
     }
   }
 }
@@ -383,7 +379,7 @@ between the two. Sites that turn an automated browser away, such as Google, load
 extension. ssoxy's own browser drops the marks of automation and of headless mode from pages,
 their frames and their dedicated workers, and ssoxy never solves a captcha: when one shows in your browser, the agent's host can ask
 you to answer it in that tab, and otherwise the agent gets what happened and what to do. Each site is a few lines of JSON, and you
-can add your own or one someone shared with `ssoxy-webtools add`. See [docs/webtools.md](docs/webtools.md) and
+can add your own or one someone shared with `ssoxy web add`. See [docs/webtools.md](docs/webtools.md) and
 [ADR 0017](docs/adr/0017-web-tools.md) and [ADR 0026](docs/adr/0026-own-browser-looks-regular.md).
 
 ## Use it with a CLI
@@ -392,15 +388,15 @@ For a command-line tool you type yourself, a shim saves you the `run` line: it i
 tool's own name that runs the tool through ssoxy, so you keep typing `teamcity run list`.
 
 ```sh
-ssoxy-extension shim add teamcity https://teamcity.example.org \
+ssoxy shim add teamcity https://teamcity.example.org --method extension \
   --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
 ```
 
 `shim add` takes the arguments of a `run`, without the command, and saves the ones you type as a new
 site `teamcity` in your [config file](#configuration), with `"shim": true`; a `browser` at the top
 of the file stays there. For a site the file has already, `shim add teamcity` alone makes it a
-shim, and you change the site by editing the file. It puts a `teamcity` that starts `ssoxy-extension` in
-ssoxy's shim directory. Add that directory to `PATH` ahead of the real tool, once: `shim add` prints
+shim, and you change the site by editing the file. It puts a `teamcity` that starts ssoxy in ssoxy's
+shim directory. Add that directory to `PATH` ahead of the real tool, once: `shim add` prints
 the line for your shell. From then on,
 `teamcity run list` runs that `run` with the real `teamcity`, found further down `PATH`, and passes
 what you type after `teamcity` as you typed it. After `--`, give the command when it is not the
@@ -410,15 +406,15 @@ Every call of a shimmed tool reads your session again at its first request, so a
 none, such as `teamcity --help`, reads nothing and shows no dialog. When you are signed out, a
 call in a terminal waits while ssoxy's [dialog](#dialogs) guides you, then carries on, unless the
 tool gives up first (Vault after 60 seconds). The method must read your session without asking you:
-`ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (always with Firefox;
-with a Chromium-based browser, on Windows only while it is closed and on macOS only with Always
-Allow, see [Supported browsers](#supported-browsers)). `ssoxy-capture` takes the keyboard on every
-run, so it can't make shims.
+the extension method, or the cookies method where it can read the browser's store (always with
+Firefox; with a Chromium-based browser, on Windows only while it is closed and on macOS only with
+Always Allow, see [Supported browsers](#supported-browsers)). The capture method takes the keyboard
+on every run, so it can't back a shim.
 
 - `shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
   removes one (the site stays). `shim sync` makes the shims the config file asks for and removes
-  the others: run it once per method binary on a new machine whose config file came with your
-  dotfiles, or after moving ssoxy.
+  the others: run it on a new machine whose config file came with your dotfiles, or after moving
+  ssoxy.
 - `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your own
   token.
 - A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows when it reads your session
@@ -439,12 +435,12 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   "method": "cookies",
   "browser": "brave",
   "sites": {
-    // ssoxy-cookies mcp app, in an MCP host's config
+    // ssoxy mcp app, in an MCP host's config
     "app": {
       "url": "https://app.example.org/mcp",
       "login-url": "https://app.example.org"
     },
-    // the teamcity shim, and ssoxy-extension run teamcity -- teamcity run list, which runs the real
+    // the teamcity shim, and ssoxy run teamcity -- teamcity run list, which runs the real
     // teamcity: its shim steps aside inside a run of its own site
     "teamcity": {
       "url": "https://teamcity.example.org",
@@ -465,9 +461,11 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`; a
   variable you set with `--env` replaces the site's of that name. A site's own value wins over the
   defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
-- `method` names the binary that runs the site (`extension` for `ssoxy-extension`); the others
-  refuse it. `command` is what `run <site>` runs when no `--` follows, by default the site's name.
-  Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
+- `method` is `--method`: how ssoxy reads the site's session. Some keys are for one method only:
+  `profile` for `cookies`, `attach`, `launch` and the other capture flags for `capture`, and
+  `browser` for all but `extension`. A site that has one its method doesn't take is an error; one
+  at the top of the file applies only to the sites whose method takes it. `command` is what
+  `run <site>` runs when no `--` follows, by default the site's name. Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
   relative path, which would run a different program in each directory you call it from.
   `SSOXY_CONFIG` and `SSOXY_HOME` must be full paths too.
 - It is JSON with comments and trailing commas. Editors check it against the schema `$schema`
@@ -507,13 +505,13 @@ sequenceDiagram
 
 ssoxy keeps the cookies in memory and reads the browser's store again only after an
 authentication failure, at most once every 3 seconds, counting the read at startup (once a
-minute for ssoxy-capture, whose reads take over a window). A
+minute for the capture method, whose reads take over a window). A
 failure within that time skips the read: ssoxy retries only if the last read came after the
 request went out, and otherwise answers 401 and opens the login page. When that read is older
 than the request, the 401 says when ssoxy reads again, in its message and in `Retry-After`.
 
-How soon ssoxy sees a new login depends on where the method finds it. ssoxy-extension reads the
-browser's live cookies, so the next read after the login has it. ssoxy-cookies reads the cookie store on disk,
+How soon ssoxy sees a new login depends on where the method finds it. The extension method reads the
+browser's live cookies, so the next read after the login has it. The cookies method reads the cookie store on disk,
 where a Chromium-based browser writes a change
 [30 seconds later](https://github.com/chromium/chromium/blob/c34b04e4fd834e5abbfe57bd879315ea3d5e01e5/net/extras/sqlite/sqlite_persistent_cookie_store.cc#L1239-L1242)
 (at once only when 512 changes are waiting): in [the SSO lab](docs/e2e-tests.md#the-sso-lab), the
@@ -521,17 +519,17 @@ first call that worked came 24 to 30 seconds after the login. Firefox writes a p
 once, and a session-only one with its next session save, at most
 [15 seconds](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/modules/libpref/init/StaticPrefList.yaml#L2090-L2092)
 after the page load (see ⁴ under [Supported browsers](#supported-browsers)): in ssoxy's tests,
-that cookie was readable 12 to 15 seconds after the login. ssoxy-capture sees
+that cookie was readable 12 to 15 seconds after the login. The capture method sees
 it at its next read, up to a minute after the last one. The [`mcp`](#remote-mcp-servers) bridge
 waits for the next read and sends the call again when that read is 3 seconds away or less, so with
-ssoxy-extension a login that finishes in those seconds works on the same call.
+the extension method a login that finishes in those seconds works on the same call.
 
 An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
 client that asked for JSON. A `403` that is not JSON may be a refused permission or a sign-in page
 (Jenkins and oauth2-proxy answer a logged-out browser with a `403` page), so ssoxy reads the
 session again and retries once. If the `403` stays, ssoxy passes it on unchanged and opens no
 login page, but says where to log in in case you are logged out. A JSON `403`, a `404` or a `5xx`
-page always passes straight through. ssoxy-capture reads the session at most once a minute,
+page always passes straight through. The capture method reads the session at most once a minute,
 because each read takes the keyboard.
 Grafana's `401` with `session.token.rotate` is not an expiry either: the session is valid and
 Grafana wants its token rotated, so ssoxy rotates it the way Grafana's web page does and retries
@@ -601,7 +599,7 @@ difference is who runs it and where the cookies go: here, nowhere off your machi
 
 ## Supported browsers
 
-Chromium-based browsers, and Firefox for `ssoxy-cookies`. ssoxy reads cookies with
+Chromium-based browsers, and Firefox for the cookies method. ssoxy reads cookies with
 [`rookie-cookies`](https://github.com/teng-lin/rookie-cookies). The other methods drive the
 browser, through an extension or its window, and take only the Chromium-based ones.
 
@@ -627,7 +625,7 @@ so use the site's "remember me" option if it has one.
 
 ³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption
 ("v20"). Reading them means injecting code into a browser to ask its elevation service for the
-key, which is what infostealers do, so ssoxy-cookies doesn't. Use `ssoxy-extension` for them.
+key, which is what infostealers do, so ssoxy doesn't. Use the extension method for them.
 
 ⁴ Firefox keeps its cookies unencrypted, so ssoxy reads them with no key and no prompt, while
 Firefox runs, on every OS (see [SECURITY.md](SECURITY.md#firefox)). It reads the profile Firefox
@@ -652,15 +650,15 @@ containers or private windows, and a partitioned cookie only to the site it was 
   exist. <!-- TODO: link the rookie-cookies issue for ~/.config/mozilla/firefox and remove this
   limit once it is fixed and released. The issue is drafted, to be filed by the owner. -->
 
-The table is about reading the cookie store. `ssoxy-capture` copies the session out of DevTools in
+The table is about reading the cookie store. The capture method copies the session out of DevTools in
 the browser's window instead. It runs on Windows, macOS and Linux (Wayland), and can drive any of
 the Chromium-based ones, though its end-to-end tests drive only Chrome, and Chromium on KDE. On
 macOS it needs the Accessibility permission for the app you run it from (your terminal, or the app
-that starts ssoxy-capture), and macOS asks for it the first time. That grant covers everything the
-app runs, not only ssoxy-capture. The shortcuts it sends need a keyboard layout with Latin letters;
+that starts ssoxy), and macOS asks for it the first time. That grant covers everything the
+app runs, not only ssoxy. The shortcuts it sends need a keyboard layout with Latin letters;
 with a Russian, Greek or other non-Latin layout active, switch layouts first.
 
-On Linux `ssoxy-capture` runs on Wayland desktops whose portal offers remote control: GNOME and
+On Linux the capture method runs on Wayland desktops whose portal offers remote control: GNOME and
 KDE Plasma, not Sway, Hyprland or other wlroots compositors, and not X11. It types through the
 desktop's RemoteDesktop portal, so the first capture shows the desktop's own dialog: on GNOME turn
 on "Allow Remote Interaction" and choose Share, on KDE choose Approve. Both remember the choice by
@@ -675,8 +673,8 @@ keyboard layout needs Latin letters (KDE is not tested). Before each burst of ke
 the browser's window is the active one, and stops if it is not. See
 [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
-When `ssoxy-cookies` finds no session, it lists every profile it checked and what went wrong
-with each on stderr. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
+When the cookies method finds no session, it lists every profile it checked and what went wrong
+with each on stderr. Run `ssoxy cookies <url> --method cookies --browser <browser>` to see that list
 without starting anything.
 
 ## Exit codes
@@ -702,42 +700,26 @@ would without ssoxy.
 
 ## Install
 
-ssoxy is a gallery of methods for borrowing your browser's session, one per binary. Each binary
-ships and runs on its own, so you install only the methods you want, and one method's code and
-dependencies never load inside another. That matters because the approaches differ in what they do
-on your machine, and your environment's security software may object to one while leaving the rest
-alone. `ssoxy-cookies` (read the browser's cookie store directly) is the default on macOS and
-Linux, and `ssoxy-extension` on Windows; the three methods are listed [below](#methods).
+ssoxy is one binary, `ssoxy`, with three methods for borrowing your browser's session, which
+`--method` picks: `cookies` (read the browser's cookie store directly) is the default on macOS and
+Linux, and `extension` on Windows. The methods are listed [below](#methods).
 
 [mise](https://mise.jdx.dev) (2026.9.16 or later) is the primary path, through its
-[packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html). Every release since
-v0.3.1 publishes a signed [packslip](https://packslip.dev) per method: a manifest of that method's builds, signed by
-this repository's release workflow. Before installing, mise checks that signature against this
-repository, picks the build for your OS and architecture, and checks the download's digest. Each
-method is its own packslip project, `github.com/felipecrs/ssoxy/<method>`.
-
-For one method:
+[packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html). Every release publishes
+a signed [packslip](https://packslip.dev): a manifest of its builds, signed by this repository's
+release workflow. Before installing, mise checks that signature against this repository, picks the
+build for your OS and architecture, and checks the download's digest.
 
 ```sh
-mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies
-```
-
-For several, list each one in a `mise.toml`:
-
-```toml
-[tools]
-"packslip:github.com/felipecrs/ssoxy/ssoxy-cookies" = "latest"
-"packslip:github.com/felipecrs/ssoxy/ssoxy-extension" = "latest"
-"packslip:github.com/felipecrs/ssoxy/ssoxy-capture" = "latest"
-"packslip:github.com/felipecrs/ssoxy/ssoxy-webtools" = "latest"
+mise use -g packslip:github.com/felipecrs/ssoxy
 ```
 
 `latest` skips a release for its first 24 hours (mise's `minimum_release_age`). To install a newer
-one sooner, name its version: `mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies@X.Y.Z`.
+one sooner, name its version: `mise use -g packslip:github.com/felipecrs/ssoxy@X.Y.Z`.
 
-If you installed an earlier release through mise's github backend, remove that entry first so two
-tools don't provide the same command, for example
-`mise unuse -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'`.
+Earlier releases shipped one binary per method, each its own packslip project under
+`github.com/felipecrs/ssoxy/`. Remove those with `mise unuse -g`, and run `ssoxy install` again for
+each browser that has the extension, so the browser starts `ssoxy`.
 
 Each release has builds for Linux (x86_64 and aarch64), macOS (Apple silicon and Intel) and Windows
 (x86_64, and ARM64 from v0.7.0). The Linux builds need glibc 2.28 or later: Debian 10, RHEL 8,
@@ -747,10 +729,10 @@ The macOS builds aren't notarized, so Gatekeeper blocks them when they come from
 download. mise's downloads don't carry that quarantine flag; for a browser download, see
 [Company machines](docs/company-machines.md#downloads-and-gatekeeper).
 
-With Cargo, from source, name the method's crate:
+With Cargo, from source:
 
 ```sh
-cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
+cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy
 ```
 
 On Windows ARM64 the `aws-lc-sys` crate also needs `clang-cl`
@@ -761,53 +743,53 @@ on `PATH`, which is where CI's ARM64 builds find it.
 On a company machine (no administrator rights, managed browsers, security software, a proxy), see
 [Company machines](docs/company-machines.md).
 
-Each method's archive also ships a build-provenance attestation, and each release a `SHA256SUMS`
+Each archive also ships a build-provenance attestation, and each release a `SHA256SUMS`
 file; see
 [SECURITY.md](SECURITY.md#release-integrity) to verify a download by hand.
 
 ### Methods
 
 Each method borrows the session a different way, with different trade-offs in reliability and in
-what it does on your machine, and each is its own binary and its own packslip project, so the name
-after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
+what it does on your machine. `--method` picks one, and so does `method` in the
+[config file](#configuration), at the top or for one site:
 
-- `ssoxy-cookies` (default on macOS and Linux): read and decrypt the browser's own cookie store.
-  The only method that also reads Firefox.
-- `ssoxy-extension` (default on Windows): a browser extension and a small native helper hand the
+- `cookies` (default on macOS and Linux): read and decrypt the browser's own cookie store, which
+  `--browser` names. The only method that also reads Firefox.
+- `extension` (default on Windows): a browser extension and a small native helper hand the
   cookies over.
-- `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
-  DevTools (the page's request, copied as cURL or, on Linux, read from the Headers pane), then
-  replay it for every method, not only GET. It gets `HttpOnly` cookies without reading the cookie
-  store, but only the ones the browser sends to the capture URL, and it needs DevTools allowed and
-  in English. Windows, macOS (where it needs the Accessibility permission) and Linux on Wayland
-  (GNOME and KDE Plasma). It drives DevTools with keystrokes and the accessibility tree, not the
-  mouse, and takes the keyboard for a few seconds at start and on expiry, after a
-  [dialog](#dialogs) asks you. On Windows and macOS the copied command passes through
-  the clipboard. ssoxy clears the clipboard after every capture, even a failed one, and on Windows
-  asks clipboard history (Win+V) to delete the copy, and refuses to run while every copy is synced
-  to the cloud clipboard. A program watching the clipboard or a macOS clipboard manager can still
-  see it; see [SECURITY.md](SECURITY.md#the-clipboard-for-ssoxy-capture). On Linux it reads the request's
-  `Cookie` header from DevTools over the accessibility bus instead, and the clipboard is never
-  involved; see [ADR 0007](docs/adr/0007-visible-cookie-capture.md) and [ADR
-  0009](docs/adr/0009-wayland-screen-methods.md).
+- `capture` (experimental, `run` and `mcp` only): copy the session once on screen, in your own
+  browser, through its DevTools (the page's request, copied as cURL or, on Linux, read from the
+  Headers pane), then replay it for every method, not only GET. It gets `HttpOnly` cookies without
+  reading the cookie store, but only the ones the browser sends to the capture URL, and it needs
+  DevTools allowed and in English. Windows, macOS (where it needs the Accessibility permission) and
+  Linux on Wayland (GNOME and KDE Plasma). It drives DevTools with keystrokes and the accessibility
+  tree, not the mouse, and takes the keyboard for a few seconds at start and on expiry, after a
+  [dialog](#dialogs) asks you. It needs `--browser`, a Chromium-based one, and `--attach`, to use
+  your running browser, or `--launch`, to start it. On Windows and macOS the copied command passes
+  through the clipboard. ssoxy clears the clipboard after every capture, even a failed one, and on
+  Windows asks clipboard history (Win+V) to delete the copy, and refuses to run while every copy is
+  synced to the cloud clipboard. A program watching the clipboard or a macOS clipboard manager can
+  still see it; see [SECURITY.md](SECURITY.md#the-clipboard-for-the-capture-method). On Linux it
+  reads the request's `Cookie` header from DevTools over the accessibility bus instead, and the
+  clipboard is never involved; see [ADR 0007](docs/adr/0007-visible-cookie-capture.md) and
+  [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
-[ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
-binaries and how a method plugs in, and [ADR 0025](docs/adr/0025-consolidate-the-methods.md) why
-these three are the ones left.
+[ADR 0025](docs/adr/0025-consolidate-the-methods.md) records why these three are the ones left, and
+why they ship as one binary.
 
 ## Set up the extension method
 
-`ssoxy-extension` gets the cookies from your running browser through a small companion extension,
-so it works while the browser is open, including Chrome and Edge on Windows, whose cookie store
-`ssoxy-cookies` cannot read. You add the extension once per browser profile:
+The extension method gets the cookies from your running browser through a small companion
+extension, so it works while the browser is open, including Chrome and Edge on Windows, whose cookie
+store the cookies method cannot read. You add the extension once per browser profile:
 
-1. Install `ssoxy-extension` as shown in [Install](#install).
-2. Register the native messaging host, the part of `ssoxy-extension` that the browser starts to
+1. Install ssoxy as shown in [Install](#install).
+2. Register the native messaging host, the part of ssoxy that the browser starts to
    talk to the extension, and have the browser add the extension. `--browser` takes `chrome`,
    `edge`, `brave` or `chromium`:
 
    ```sh
-   ssoxy-extension install --browser chrome
+   ssoxy install --browser chrome
    ```
 
    Until the extension is listed in the Chrome Web Store and Edge Add-ons
@@ -833,25 +815,25 @@ so it works while the browser is open, including Chrome and Edge on Windows, who
 3. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
    piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
    domain too; the popup lists them.
-4. Run your command as with any other method:
+4. Run your command as with any other method, with `--method extension` where it isn't the default:
 
    ```sh
-   ssoxy-extension run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+   ssoxy run https://app.example.org --mcp --method extension --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
    ```
 
 The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When
 the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
 within a minute of the fix.
 
-If the browser isn't running yet, `ssoxy-extension run` starts the command anyway and opens
-nothing. Until the browser is up, the command's requests get `401` with a message to start it, and
+If the browser isn't running yet, `ssoxy run` with the extension method starts the command anyway
+and opens nothing. Until the browser is up, the command's requests get `401` with a message to start it, and
 the first request after that reads your session, with no restart. An MCP host that starts its
 servers when you sign in, before your browser, keeps the server.
 
 Once the extension comes from its store, the store keeps it up to date. The host keeps working
 across mise upgrades, because the registration points at mise's `global` or `latest` link and not
-at one version's folder. If the program the browser starts is gone, `ssoxy-extension run` says so
-and prints the command that repairs it. `ssoxy-extension uninstall --browser <browser>` removes the
+at one version's folder. If the program the browser starts is gone, `ssoxy run` says so
+and prints the command that repairs it. `ssoxy uninstall --browser <browser>` removes the
 registration, and the entry that adds the store's copy, which the browser then removes the next
 time it starts. If you remove the store's copy in the browser instead, the browser won't add it
 again by itself: add it from its store page, which `install` prints.
@@ -869,7 +851,7 @@ example because IT blocks extensions that other programs add, load it unpacked i
 1. Write the extension and register the host:
 
    ```sh
-   ssoxy-extension install --browser chrome --unpacked
+   ssoxy install --browser chrome --unpacked
    ```
 
    It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
@@ -880,7 +862,7 @@ example because IT blocks extensions that other programs add, load it unpacked i
    paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
    `mgdfnbnppokoknjioeopghebffgomfjk`.
 
-After an upgrade, run `ssoxy-extension install --browser <browser> --unpacked` again and click the
+After an upgrade, run `ssoxy install --browser <browser> --unpacked` again and click the
 extension's reload button on the extensions page. `uninstall` removes the extension's folder once no
 browser is registered.
 
@@ -892,9 +874,9 @@ Developer mode for unpacked extensions
 ([`ExtensionDeveloperModeSettings`](https://chromeenterprise.google/policies/#ExtensionDeveloperModeSettings)),
 user-level native messaging hosts
 ([`NativeMessagingUserLevelHosts`](https://chromeenterprise.google/policies/#NativeMessagingUserLevelHosts)),
-or this one host (`NativeMessagingBlocklist`). `ssoxy-extension install` names each policy in force
+or this one host (`NativeMessagingBlocklist`). `ssoxy install` names each policy in force
 that stops it, and what IT would change. Where only machine-wide hosts are allowed, an administrator
-registers the host with `ssoxy-extension install --browser <browser> --system`.
+registers the host with `ssoxy install --browser <browser> --system`.
 [Company machines](docs/company-machines.md) has the details, and
 [ADR 0002](docs/adr/0002-browser-extension.md) the design.
 
@@ -905,9 +887,9 @@ The toolchain and tasks are in `mise.toml`:
 ```sh
 mise run check   # fmt, clippy and tests
 mise run build   # release binary
-mise run e2e     # ssoxy-capture end-to-end tests, in a Windows VM (macOS runs on CI)
+mise run e2e     # the capture method's end-to-end tests, in a Windows VM (macOS runs on CI)
 mise run e2e:wayland gnome   # the same tests in a GNOME (or kde) Wayland desktop container
-mise run e2e:sso   # Grafana's MCP server through ssoxy-cookies, behind SSO, in Docker containers
+mise run e2e:sso   # Grafana's MCP server through the cookies method, behind SSO, in Docker containers
 ```
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
@@ -915,7 +897,7 @@ launch a real browser on a throwaway profile to reach that server, so those test
 `SSOXY_REQUIRE_BROWSER` is set (CI sets it); `mise run check` starts no browser, and no test ever
 reads your real session.
 
-`ssoxy-capture` drives a real Chrome and injects keystrokes, so its end-to-end tests run apart from
+The capture method drives a real Chrome and injects keystrokes, so its end-to-end tests run apart from
 the rest: `mise run e2e` runs them in a disposable Windows VM, never against your own browser. A
 hosted Windows runner won't deliver the keystrokes to a launched window, so the Windows cases run in
 the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness. On

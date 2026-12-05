@@ -256,7 +256,7 @@ without tokens.
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
   ([below](#the-extension-method)) and shims, the only files ssoxy writes are in the OS cache
   directory: a timestamp per site, used to open the login page once, and empty lock files, one per
-  site for its sign-in dialog and `screen.lock` for `ssoxy-capture`. On Windows it also writes
+  site for its sign-in dialog and `screen.lock` for the capture method. On Windows it also writes
   the registry key that names its notifications,
   `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
 - `shim add` saves the `run` line as a site in the config file, `~/.config/ssoxy/config.jsonc`
@@ -273,7 +273,7 @@ without tokens.
   the shim directory ahead of the real program on `PATH`, and a shim left behind by an upgrade
   starts the binary `binaries.json` names, so a program running as you can choose what a shim runs
   by changing either file, as it could already by changing your `PATH`.
-- Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
+- Desktop notifications name the site and, for the capture method, the cookie names, never values.
   Windows and macOS keep past notifications in their notification center, and so do Linux desktops
   such as GNOME and KDE, since ssoxy does not mark them transient. Dialogs name the site, the login
   page and the browser.
@@ -282,12 +282,12 @@ without tokens.
 
 ### Taking the screen
 
-`ssoxy-capture` types into your browser. Before it does, ssoxy asks in a dialog and
+The capture method types into your browser. Before it does, ssoxy asks in a dialog and
 goes ahead only on "Use the screen"; Not now, closing the dialog or no answer within a minute leaves
 the screen alone ([ADR 0011](docs/adr/0011-dialogs.md)). Not now is the default button, so a key
 pressed while the dialog appears does not agree to it. One ssoxy process drives the screen at a
 time, through a lock file in the OS cache directory. A program running as you can still answer the
-dialog, or take that lock and hold `ssoxy-capture` back, as it could already type into your
+dialog, or take that lock and hold the capture back, as it could already type into your
 browser itself. Where no dialog can show, or with `--ask never`, ssoxy takes the screen after a
 5-second notification, as before.
 
@@ -297,13 +297,13 @@ keyboard and mouse hook on Windows, an event tap on macOS. It looks only at what
 nothing. The watch starts with ssoxy's first key and ends with the capture. On macOS the tap needs no
 permission beyond the Accessibility one ssoxy already uses to type.
 
-### The clipboard, for `ssoxy-capture`
+### The clipboard, for the capture method
 
-On Windows and macOS, `ssoxy-capture` reads what the browser copies: DevTools' "Copy as cURL"
+On Windows and macOS, the capture method reads what the browser copies: DevTools' "Copy as cURL"
 command, which holds the session cookies.
 The browser writes that copy, not ssoxy, so ssoxy cannot mark it the way a password manager marks a
 password. Chrome marks only password and incognito copies that way. On Linux it doesn't use the
-clipboard ([below](#ssoxy-capture-on-linux-wayland)). What ssoxy does:
+clipboard ([below](#the-capture-method-on-linux-wayland)). What ssoxy does:
 
 - It reads the copy as soon as it lands and clears the clipboard right after, even when the read
   fails. Whatever you had copied before is gone.
@@ -317,7 +317,7 @@ clipboard ([below](#ssoxy-capture-on-linux-wayland)). What ssoxy does:
   clipboard-only probe. The Windows end-to-end tests drive Chrome in a VM with history on: they
   first check that history records a test copy, then fail if ssoxy warns or if history lists an
   entry added during a run.
-- On Windows `ssoxy-capture` refuses to run while "Automatically sync text that I copy" is on for the
+- On Windows the capture method refuses to run while "Automatically sync text that I copy" is on for the
   cloud clipboard: Windows would upload the session cookies the moment DevTools copies them.
 - Its own placeholder writes are marked to stay out of clipboard history, the cloud clipboard and
   clipboard managers.
@@ -349,18 +349,18 @@ same and security products flag it: Microsoft Defender has quarantined the libra
 ([rookie-cookies#82](https://github.com/teng-lin/rookie-cookies/pull/82)).
 
 ssoxy builds `rookie-cookies` without its `appbound` feature, so no ssoxy binary contains that code
-([ADR 0025](docs/adr/0025-consolidate-the-methods.md)). Use `ssoxy-extension` for those browsers.
+([ADR 0025](docs/adr/0025-consolidate-the-methods.md)). Use the extension method for those browsers.
 What Microsoft Defender did with the release build is in
 [company machines](docs/company-machines.md#app-bound-encryption).
 
 ## The extension method
 
-`ssoxy-extension` gets the cookies from a companion extension in the running browser
+The extension method gets the cookies from a companion extension in the running browser
 ([ADR 0002](docs/adr/0002-browser-extension.md)). Its setup leaves more on the machine than the
 other methods:
 
 - Once the extension is listed in the Chrome Web Store and Edge Add-ons,
-  `ssoxy-extension install` has the browser add it from its store with an external extension
+  `ssoxy install` has the browser add it from its store with an external extension
   entry that names the extension's ID and the store's update URL: on Windows an
   `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and Chromium read too
   (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
@@ -372,13 +372,13 @@ other methods:
   the native messaging host manifest to the
   browser's `NativeMessagingHosts` directory on macOS and Linux, and on Windows to
   `%LOCALAPPDATA%\ssoxy\<browser>` with an `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
-  key that points to it. `ssoxy-extension uninstall` removes them, the entry too, so the browser
+  key that points to it. `ssoxy uninstall` removes them, the entry too, so the browser
   removes the extension the next time it starts, and the folders `install`
   made for them once they are empty. It leaves the empty `ssoxy` folder, and on macOS and Linux
   a browser vendor's folder such as `BraveSoftware` when `install` had to create it. On Linux, when
   a browser's Flathub Flatpak is installed, `install` also writes the manifest to its
   `~/.var/app/<app ID>/config/<profile>/NativeMessagingHosts`.
-- `ssoxy-extension install --system`, run as an administrator, registers the host for every user:
+- `ssoxy install --system`, run as an administrator, registers the host for every user:
   the manifest goes to `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts` with an
   `HKLM\SOFTWARE\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy` key on Windows, to
   `/Library/Google/Chrome`, `/Library/Microsoft/Edge` or `/Library/Application Support/Chromium`
@@ -440,7 +440,7 @@ other methods:
 Firefox keeps its cookies unencrypted in the profile: the persistent ones in `cookies.sqlite`, the
 session-only ones in its session store (`sessionstore-backups/recovery.jsonlz4`, compressed JSON).
 Any program running as you can read both, with no key, no prompt and no elevation, on every OS,
-whether ssoxy is installed or not. So `ssoxy-cookies --browser firefox` unlocks nothing: no
+whether ssoxy is installed or not. So `--method cookies --browser firefox` unlocks nothing: no
 Keychain prompt on macOS, no secret service on Linux, no App-Bound Encryption on Windows. What
 protects these cookies at rest is your OS account and disk encryption. Firefox's Primary Password
 protects saved logins, not cookies.
@@ -507,16 +507,16 @@ Of the Apple-issued certificates, only Developer ID may sign software distribute
 App Store
 ([ADR 0001](docs/adr/0001-process-model.md#counterpoints-checked-before-deciding) has the terms).
 
-## `ssoxy-capture` on Linux (Wayland)
+## The capture method on Linux (Wayland)
 
-`ssoxy-capture` on Linux types through the desktop's RemoteDesktop portal and reads the browser
+The capture method on Linux types through the desktop's RemoteDesktop portal and reads the browser
 over the accessibility bus (AT-SPI). See
 [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 - The desktop asks before ssoxy may type, in its own dialog, and ssoxy asks for the keyboard only,
   never the pointer or the screen. ssoxy never answers or hides that dialog.
 - To skip the dialog on later runs, ssoxy keeps the portal's restore token in
-  `$XDG_STATE_HOME/ssoxy/ssoxy-capture.remote-desktop-token` (by default under `~/.local/state`),
+  `$XDG_STATE_HOME/ssoxy/ssoxy.remote-desktop-token` (by default under `~/.local/state`),
   readable by your user only. A program running as you that reads that file can start a keyboard
   session without the dialog, as the desktop's "remember" option intends. Delete the file to be
   asked again.
@@ -525,7 +525,7 @@ over the accessibility bus (AT-SPI). See
   the Network log, and the text "Show Network" in DevTools' command menu. A burst is sent whole: if
   focus moves while "Show Network" is being typed, the rest of it goes to the window that took the
   focus. Return is pressed only once the menu has that command selected.
-- Nothing goes through the clipboard on Linux: `ssoxy-capture` reads the request's `Cookie` header
+- Nothing goes through the clipboard on Linux: the capture method reads the request's `Cookie` header
   from DevTools' Headers pane over AT-SPI, so no clipboard history or manager (such as KDE's
   Klipper, on by default) ever sees the session. While DevTools shows that header, any program of
   yours reading the browser over AT-SPI could read it too, as it could read the page.
@@ -536,9 +536,8 @@ over the accessibility bus (AT-SPI). See
 
 ## Release integrity
 
-Each release since v0.3.1 publishes a signed [packslip](https://packslip.dev) per method,
-`packslip.ssoxy-<method>.sigstore.json`: a manifest of that method's archives with their digests and
-platforms, signed keylessly by this repository's release workflow and logged in Sigstore's Rekor.
+Each release publishes a signed [packslip](https://packslip.dev), `packslip.sigstore.json`: a
+manifest of its archives with their digests and platforms, signed keylessly by this repository's release workflow and logged in Sigstore's Rekor.
 mise's packslip backend, the install path the README gives, verifies it against this repository and
 checks the download's digest before it unpacks anything, so a replaced archive fails the install
 whatever `SHA256SUMS` says. It also remembers the repository it first installed from, by its ID
@@ -547,30 +546,28 @@ whatever `SHA256SUMS` says. It also remembers the repository it first installed 
 
 With the packslip CLI you can check a download by hand. `--pin` makes it refuse a manifest signed by
 any other repository, including one that takes this repository's name later, as long as you keep
-your own copy of the fingerprint. `ps1_5cehwyp2ie72heizvy5yvxdo2i` is this repository's, the same for
-every method:
+your own copy of the fingerprint. `ps1_5cehwyp2ie72heizvy5yvxdo2i` is this repository's:
 
 ```sh
-packslip verify packslip.ssoxy-cookies.sigstore.json \
+packslip verify packslip.sigstore.json \
   --pin ps1_5cehwyp2ie72heizvy5yvxdo2i \
-  --artifact ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz
+  --artifact ssoxy-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-Then check that its `ok:` line names `github.com/felipecrs/ssoxy/ssoxy-cookies` and the version you
-meant: one repository signs every method, so the signature alone does not tell them apart.
+Then check that its `ok:` line names `github.com/felipecrs/ssoxy` and the version you meant.
 
-Each method's archive on GitHub also carries a build-provenance attestation: a Sigstore keyless record,
+Each archive on GitHub also carries a build-provenance attestation: a Sigstore keyless record,
 signed through GitHub's OIDC identity with no private key to guard, that ties the exact archive to
 the workflow run and the commit that built it. Verify a download before you trust it:
 
 ```sh
-gh attestation verify ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/ssoxy
+gh attestation verify ssoxy-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/ssoxy
 ```
 
 Every release also publishes `SHA256SUMS` with each archive's digest.
 
 Platform code-signing is a documented later option: it needs paid certificates ssoxy does not have,
-and the packslips, attestations and checksums above already cover integrity.
+and the packslip, attestations and checksums above already cover integrity.
 
 - macOS: the binaries are ad-hoc signed only. Neither that nor a self-signed certificate helps with
   the Keychain prompt ([above](#why-signing-alone-doesnt-fix-it)), and Gatekeeper rejects both
@@ -661,9 +658,9 @@ tool calls, prompt and resource reads of a host that opens such pages with the h
 `ssoxy-sign-in`, which the proxy removes before the site; for those, ssoxy opens and notifies
 nothing.
 
-## ssoxy-webtools
+## `ssoxy web`
 
-ssoxy-webtools loads pages either in the user's browser, through the extension, or in its own
+`ssoxy web` loads pages either in the user's browser, through the extension, or in its own
 headless browser, as the config's `method` says, and never switches between them. Its own browser
 starts on a new, private temporary profile that ssoxy deletes when it exits, on Ctrl-C and on
 SIGTERM, and talks to ssoxy only over the DevTools pipe, so no other program can connect to it. A
@@ -674,11 +671,11 @@ sign-in page or, under `cookies`, answered 401 or 403. They go away with the pro
 once has them deleted when its call ends, or the whole profile when that fails (else the call
 fails). ssoxy's own browser opens no window. Under `capture`,
 each copy is a capture: it asks for the user's screen and shows their browser with DevTools for a
-few seconds, as `ssoxy-capture` does.
+few seconds, as the capture method does.
 
 A page on any other host loads without the user's session: as a plain HTTP request under the
 extension, or in a private browser context with no cookies in ssoxy's own browser. When the user
-answers "Always allow" to ssoxy-webtools' question about such a host, ssoxy writes that host into
+answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
 `webtools.allow`. Only the MCP host's form answers it: no tool argument can add a host.
 
 ## Reporting a vulnerability

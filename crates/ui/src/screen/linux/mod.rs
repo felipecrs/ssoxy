@@ -1,4 +1,4 @@
-//! Linux helpers for `ssoxy-capture`, on Wayland desktops: type into the browser through the
+//! Linux helpers for the capture method, on Wayland desktops: type into the browser through the
 //! desktop's RemoteDesktop portal ([`input`]), and find its window, address bar and page through
 //! the browser's accessibility tree ([`a11y`]). See ADR 0009.
 //!
@@ -20,7 +20,7 @@ use url::Url;
 /// Poll interval while waiting for the page to load and its text to appear.
 const POLL: Duration = Duration::from_millis(300);
 
-/// A browser window found on the accessibility bus: its application and its frame. `ssoxy-capture`
+/// A browser window found on the accessibility bus: its application and its frame. the capture method
 /// drives its windows through this too.
 pub struct Window {
     pub app: Node,
@@ -115,7 +115,7 @@ impl Window {
     }
 }
 
-/// One read's moving parts, also what `ssoxy-capture` drives the address bar with.
+/// One read's moving parts, also what the capture method drives the address bar with.
 pub struct Driver<'a> {
     pub a11y: &'a A11y,
     pub keys: &'a Keyboard,

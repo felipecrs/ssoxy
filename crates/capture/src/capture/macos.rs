@@ -686,7 +686,7 @@ fn input() -> Result<Enigo> {
     Enigo::new(&Settings::default()).map_err(|e| match e {
         NewConError::NoPermission => anyhow!(
             "macOS has not given this program the Accessibility permission, which driving the \
-             browser needs. Allow the app you run ssoxy-capture from (your terminal) in System \
+             browser needs. Allow the app you run ssoxy from (your terminal) in System \
              Settings > Privacy & Security > Accessibility, then run it again."
         ),
         e => anyhow!("could not start input injection: {e}"),

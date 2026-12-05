@@ -1,4 +1,4 @@
-//! Whether a connection to `serve`, or to ssoxy-webtools' sign-in page, comes from a program of
+//! Whether a connection to `serve`, or to `ssoxy web`'s sign-in page, comes from a program of
 //! this user. Every local user can connect to 127.0.0.1, and `serve` has no per-run secret to keep
 //! the others out as `run` does (ADR 0014): a secret in the URL would reach the browser's command
 //! line in the authorization request's `resource`, which other users can read on Linux.

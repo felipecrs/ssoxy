@@ -10,24 +10,18 @@ written need ssoxy 0.5.0 or later.
 
 ## Set it up
 
-1. Install the method with mise, as in [Install](../README.md#install). Use `-g`: mcpproxy doesn't
+1. Install ssoxy with mise, as in [Install](../README.md#install). Use `-g`: mcpproxy doesn't
    start servers in your project folders, so a project's `mise.toml` doesn't apply.
 
-   On macOS and Linux, use `ssoxy-cookies`:
-
    ```sh
-   mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies
+   mise use -g packslip:github.com/felipecrs/ssoxy
    ```
 
-   On Windows, use `ssoxy-extension`. `ssoxy-cookies` can't read Chrome's or Edge's cookies there,
-   and reads other browsers only while they're closed
-   ([Supported browsers](../README.md#supported-browsers)). The extension reads them from the
-   running browser. Install it, then set it up once as in
-   [Set up the extension method](../README.md#set-up-the-extension-method):
-
-   ```sh
-   mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-extension
-   ```
+   On macOS and Linux, ssoxy uses the cookies method. On Windows it uses the extension method: the
+   cookies method can't read Chrome's or Edge's cookies there, and reads other browsers only while
+   they're closed ([Supported browsers](../README.md#supported-browsers)). The extension reads them
+   from the running browser. Set it up once as in
+   [Set up the extension method](../README.md#set-up-the-extension-method).
 
    The tray starts mcpproxy when you sign in to Windows, usually before your browser. The server
    starts anyway, and its tool calls fail with `could not reach the ssoxy browser extension` until
@@ -53,7 +47,7 @@ written need ssoxy 0.5.0 or later.
        {
          "name": "grafana",
          "protocol": "stdio",
-         "command": "ssoxy-cookies",
+         "command": "ssoxy",
          "args": [
            "run", "https://grafana.example.org", "--mcp", "--browser", "chrome",
            "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
@@ -72,7 +66,7 @@ written need ssoxy 0.5.0 or later.
    }
    ```
 
-   On Windows, `ssoxy-extension` takes the same arguments without `--browser`, since it reads the
+   On Windows, the extension method takes the same arguments without `--browser`, since it reads the
    browser the extension runs in:
 
    ```json
@@ -81,7 +75,7 @@ written need ssoxy 0.5.0 or later.
        {
          "name": "grafana",
          "protocol": "stdio",
-         "command": "ssoxy-extension",
+         "command": "ssoxy",
          "args": [
            "run", "https://grafana.example.org", "--mcp",
            "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
@@ -97,7 +91,7 @@ written need ssoxy 0.5.0 or later.
 
    For a [remote MCP server](../README.md#remote-mcp-servers), the arguments are
    `["mcp", "https://app.example.org/mcp", "--browser", "chrome"]`; leave out `--browser chrome`
-   for `ssoxy-extension`. Once mcpproxy handles sign-in requests
+   on Windows. Once mcpproxy handles sign-in requests
    ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)),
    add `"client_features": ["elicitation"]` to its entry, so that mcpproxy shows ssoxy's sign-in
    page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
@@ -147,12 +141,12 @@ For bash, write `bash` and use `~/.bash_profile`, or `~/.profile` if that's the 
 check what a login shell finds, starting from an environment as empty as a service's:
 
 ```sh
-env -i HOME="$HOME" "$SHELL" -l -c 'command -v ssoxy-cookies mise'
+env -i HOME="$HOME" "$SHELL" -l -c 'command -v ssoxy mise'
 ```
 
-It should print both paths: the example also runs mise, to start mcp-grafana. If `ssoxy-cookies` is
-missing, the server fails at start, and its log has `ssoxy-cookies: command not found` (bash) or
-`command not found: ssoxy-cookies` (zsh).
+It should print both paths: the example also runs mise, to start mcp-grafana. If `ssoxy` is
+missing, the server fails at start, and its log has `ssoxy: command not found` (bash) or
+`command not found: ssoxy` (zsh).
 
 ## Environment
 
@@ -167,7 +161,7 @@ List only the variables you have.
 | Variable | What happens without it |
 | --- | --- |
 | `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` (Linux) | The browser ssoxy starts for the login page can't open a window. GDM and SDDM keep the X authority file somewhere other than `~/.Xauthority`, so `XAUTHORITY` matters there. |
-| `DBUS_SESSION_BUS_ADDRESS` (Linux) | Notifications use `$XDG_RUNTIME_DIR/bus`, the usual address on systemd desktops, and so does `ssoxy-cookies` when it reads Chrome's cookie key from Secret Service or KWallet. If your session bus is elsewhere, pass it, or ssoxy can't decrypt Chrome's cookies. |
+| `DBUS_SESSION_BUS_ADDRESS` (Linux) | Notifications use `$XDG_RUNTIME_DIR/bus`, the usual address on systemd desktops, and so does the cookies method when it reads Chrome's cookie key from Secret Service or KWallet. If your session bus is elsewhere, pass it, or ssoxy can't decrypt Chrome's cookies. |
 | `MISE_DATA_DIR` and other `MISE_*` | mise looks in its default folders, and runs whatever version of ssoxy it finds there, or none. |
 | `SSOXY_NOTIFY` | ssoxy keeps its default, notifications on. To turn them off, add `--notify never` to `args`. |
 | `HTTPS_PROXY` and the other proxy variables | mcpproxy forwards them only with `"forward_proxy_env": true` in its config, and then strips any `user:password@` from them. For a proxy that needs a password, set `HTTPS_PROXY` in the server's `env`. |
@@ -175,7 +169,7 @@ List only the variables you have.
 ## Logging in and expiry
 
 What you see depends on how ssoxy runs the server. Times are from the lab, on Linux with
-`ssoxy-cookies` and headless Chromium.
+the cookies method and headless Chromium.
 
 | | `run` (ssoxy in front of a local server) | `mcp` (ssoxy in front of a remote server) |
 | --- | --- | --- |
@@ -187,10 +181,10 @@ What you see depends on how ssoxy runs the server. Times are from the lab, on Li
 Where ssoxy can show a dialog, it asks you to sign in there, and Continue reads your session at
 once.
 
-With `ssoxy-cookies`, Chrome writes a new cookie to disk about 30 seconds after you log in, and
+With the cookies method, Chrome writes a new cookie to disk about 30 seconds after you log in, and
 ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds (see
 [the Grafana recipe](mcp-servers/grafana.md#the-first-30-seconds-after-you-log-in)).
-`ssoxy-extension` reads the browser's cookies as they are, so the next call works once you've
+The extension method reads the browser's cookies as they are, so the next call works once you've
 logged in.
 
 - An `mcp` server that starts logged out answers mcpproxy's `initialize` itself, so its start
@@ -202,16 +196,16 @@ logged in.
   server nobody uses doesn't read your session or open the login page. mcpproxy also retries a
   failed tool listing every 30 seconds. An `mcp` server that started logged out answers those
   itself until you've signed in, so they don't reopen the login page.
-- On macOS, `ssoxy-cookies` reads the browser's cookie key from the Keychain, and macOS asks you
+- On macOS, the cookies method reads the browser's cookie key from the Keychain, and macOS asks you
   to allow it ([macOS Keychain prompts](../SECURITY.md#macos-keychain-prompts)). The prompt also
   comes up when mcpproxy starts the server in the background, as it does to list the tools of a
   quarantined server. If you leave it open longer than the 30 seconds mcpproxy gives a server to
   start, the start fails; restart the server once you've answered.
-- `ssoxy-extension` opens the login page in your default browser. Log in in the browser that runs
+- The extension method opens the login page in your default browser. Log in in the browser that runs
   the extension; if that isn't your default browser, open the address from the notification there.
 - On Windows, mcpproxy ends a server's whole process tree when it stops or restarts the server. A
   browser that ssoxy started for the login page, because it wasn't running yet, closes with it.
-  With `ssoxy-extension` the browser is already running, so the page opens as a tab and stays.
+  With the extension method the browser is already running, so the page opens as a tab and stays.
 - When several ssoxy servers find the session missing at once, you get one login page and one
   notification.
 
@@ -254,7 +248,7 @@ signed-out start shows "Sign-in required" instead of failing and retrying.
          "name": "app",
          "protocol": "http",
          "url": "http://127.0.0.1:8931/mcp",
-         "command": "ssoxy-cookies",
+         "command": "ssoxy",
          "args": ["serve", "https://app.example.org/mcp", "--port", "8931", "--browser", "chrome"],
          "isolation": { "mode": "none" },
          "enabled": true
@@ -274,7 +268,7 @@ signed-out start shows "Sign-in required" instead of failing and retrying.
    terminal or as a program that starts when you sign in:
 
    ```sh
-   ssoxy-cookies serve https://app.example.org/mcp --port 8931 --browser chrome
+   ssoxy serve https://app.example.org/mcp --port 8931 --browser chrome
    ```
 
 2. While you're signed out, mcpproxy shows the server as "Sign-in required". Sign in from the tray,
@@ -297,12 +291,12 @@ that explains it, such as `command not found`, so read the log too.
 
 | The log or error says | Fix |
 | --- | --- |
-| `ssoxy-cookies: command not found` or `command not found: ssoxy-cookies`, or on Windows `'ssoxy-extension' is not recognized` | [Finding the command](#finding-the-command) |
-| `exec ssoxy-cookies failed: No such file or directory`, or the same for `ssoxy-extension` | Add `"isolation": { "mode": "none" }`. |
+| `ssoxy: command not found` or `command not found: ssoxy`, or on Windows `'ssoxy' is not recognized` | [Finding the command](#finding-the-command) |
+| `exec ssoxy failed: No such file or directory` | Add `"isolation": { "mode": "none" }`. |
 | `mise ERROR No version is set for shim`, or `is not provided by the active` | Install with `mise use -g`, and pass your `MISE_*` variables in `env`. |
 | `Failed to resolve secret reference` (in mcpproxy's own log, `main.log`) | A variable named in the server's `env` isn't set where mcpproxy runs. Remove it from `env`. |
 | `could not reach the ssoxy browser extension` | Start the browser that has the extension, then retry. |
-| `ssoxy: the session for … expired; log in at …` | Log in at that address in the browser ssoxy reads, then wait about 30 seconds with `ssoxy-cookies`. |
+| `ssoxy: the session for … expired; log in at …` | Log in at that address in the browser ssoxy reads, then wait about 30 seconds with the cookies method. |
 | `ssoxy: port 8931 on 127.0.0.1 is in use` | Another program, maybe another `serve`, has that port. Stop it, or pick another port in both `url` and `--port`. |
 
 Restart a server from the tray or the Web UI, or with `mcpproxy upstream restart grafana`. mcpproxy

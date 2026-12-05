@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-extension");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 const WAIT: Duration = Duration::from_secs(30);
 
 fn ssoxy(home: &Path, args: &[&str]) -> Output {
@@ -25,7 +25,7 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .env("HOME", home)
         .stdin(Stdio::null())
         .output()
-        .expect("spawn ssoxy-extension")
+        .expect("spawn ssoxy")
 }
 
 /// Where `install` writes the extension, with `home` as the home folder.
@@ -91,7 +91,7 @@ fn policy_disallowing_user_level_hosts() {
     });
     assert!(
         system.exists(),
-        "run `sudo ssoxy-extension install --browser chrome --system` first"
+        "run `sudo ssoxy install --browser chrome --system` first"
     );
     let home = tempfile::tempdir().unwrap();
     let endpoint = home.path().join("host.sock");
@@ -123,7 +123,8 @@ fn policy_disallowing_user_level_hosts() {
     let env = "SSOXY_PROBE_URL={url}".to_owned();
     #[rustfmt::skip]
     let run = [
-        "run", &target, "--no-open", "--env", "SSOXY_TOKEN={token}", "--env", &env,
+        "run", &target, "--method", "extension", "--no-open", "--env", "SSOXY_TOKEN={token}",
+        "--env", &env,
         "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN", "--path", "/echo",
     ];
     let started = Instant::now();

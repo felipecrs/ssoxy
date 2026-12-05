@@ -604,7 +604,7 @@ impl<B: Browse + 'static> ServerHandler for Server<B> {
             .enable_completions()
             .enable_tasks()
             .build();
-        let server = rmcp::model::Implementation::new("ssoxy-webtools", env!("CARGO_PKG_VERSION"))
+        let server = rmcp::model::Implementation::new("ssoxy-web", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
         rmcp::model::ServerConfig::new(tools)
             .with_server_info(server)

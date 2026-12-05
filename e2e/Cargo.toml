@@ -5,12 +5,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "ssoxy-capture end-to-end tests (run in a Windows VM, on a hosted macOS runner, or in Wayland desktop containers; see docs/e2e-tests.md)"
+description = "The capture method's end-to-end tests (run in a Windows VM, on a hosted macOS runner, or in Wayland desktop containers; see docs/e2e-tests.md)"
 
 [lib]
 path = "src/lib.rs"
 
-# The tests only run `ssoxy-capture` as a subprocess and start the fake upstream, so everything they need
+# The tests only run `ssoxy` as a subprocess and start the fake upstream, so everything they need
 # is a dev-dependency. The crate itself has no normal dependencies: xtask compiles `src/consts.rs`
 # directly, and nothing here reaches a shipping binary.
 [dev-dependencies]

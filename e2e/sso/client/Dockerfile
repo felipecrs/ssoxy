@@ -1,6 +1,6 @@
 # The user's machine in the SSO lab: Chromium, Firefox, curl, the MCP servers, and lab.mjs, which drives
 # them.
-# ssoxy-cookies itself is mounted in at run time (see ../compose.yaml).
+# ssoxy itself is mounted in at run time (see ../compose.yaml).
 FROM node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS lab
 # The browsers float with Debian's security updates: trixie-security drops old versions, so a pin breaks.
 RUN apt-get update \

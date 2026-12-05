@@ -38,10 +38,10 @@ exceptions = [
   { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
   # File-level copyleft on an unmodified crate (dirs).
   { crate = "option-ext", allow = ["MPL-2.0"] },
-  # rookie-cookies on Windows, which links them statically into ssoxy-cookies.exe.
+  # rookie-cookies on Windows, which links them statically into ssoxy.exe.
   { crate = "libesedb", allow = ["LGPL-3.0-or-later"] },
   { crate = "libesedb-sys", allow = ["LGPL-3.0-or-later"] },
-  # Servo's CSS selector engine, unmodified, through dom_query in ssoxy-webtools: file-level
+  # Servo's CSS selector engine, unmodified, through dom_query in `ssoxy web`: file-level
   # copyleft, and the source is on crates.io.
   { crate = "cssparser", allow = ["MPL-2.0"] },
   { crate = "cssparser-macros", allow = ["MPL-2.0"] },

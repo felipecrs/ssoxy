@@ -751,7 +751,7 @@ mod tests {
         const URL: &str = "SSOXY_TEST_LOGIN_URL";
         const PROFILE: &str = "SSOXY_TEST_PROFILE";
         if let (Some(url), Some(profile)) = (std::env::var_os(URL), std::env::var_os(PROFILE)) {
-            // Start the browser and exit, as a logged-out `ssoxy-cookies mcp` does.
+            // Start the browser and exit, as a logged-out `ssoxy mcp` does.
             wait_for_the_job();
             super::OPEN_FOR_REAL.store(true, std::sync::atomic::Ordering::SeqCst);
             let args = headless(Path::new(&profile), url.to_str().unwrap());

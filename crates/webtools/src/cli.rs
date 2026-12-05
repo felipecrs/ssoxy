@@ -1,32 +1,26 @@
-//! `ssoxy-webtools`: web search, pages as Markdown, and product and cashback search for agents, all
+//! `ssoxy web`: web search, pages as Markdown, and product and cashback search for agents, all
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
+use crate::browser::{Browser, Via};
+use crate::items::Detail;
+use crate::markdown::Extract;
+use crate::mcp::{self, Server};
+use crate::printable;
+use crate::sites::{MAX_FILE, Sites};
+use crate::tools::{Sort, Web, netted, netted_error};
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
 use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
 use ssoxy_core::cookie::{CookieSource, Found};
 use ssoxy_core::notify::Notify;
 use ssoxy_core::settings::{Config, Method, Paths};
-use ssoxy_webtools::browser::{Browser, Via};
-use ssoxy_webtools::items::Detail;
-use ssoxy_webtools::markdown::Extract;
-use ssoxy_webtools::mcp::{self, Server};
-use ssoxy_webtools::printable;
-use ssoxy_webtools::sites::{MAX_FILE, Sites};
-use ssoxy_webtools::tools::{Sort, Web, netted, netted_error};
 use std::sync::Arc;
 use url::Url;
 
-#[derive(Parser, Debug)]
-#[command(version, about)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
+/// `ssoxy web`'s subcommands.
 #[derive(Subcommand, Debug)]
-enum Command {
+pub enum Command {
     /// Serve the tools on stdio, for any MCP host.
     Mcp(BrowserArgs),
     /// Search the web.
@@ -123,7 +117,7 @@ enum Command {
         #[arg(long)]
         force: bool,
         /// Add it without asking: its sites get your signed-in session on the hosts it lists.
-        #[arg(long, short)]
+        #[arg(long)]
         yes: bool,
     },
     /// What cashback sites and points programs pay at a store.
@@ -135,7 +129,7 @@ enum Command {
 }
 
 #[derive(Args, Debug)]
-struct BrowserArgs {
+pub struct BrowserArgs {
     /// ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods.
     /// Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of
     /// these that is installed. Under the `extension` method, pages load in the browser that
@@ -154,7 +148,7 @@ struct BrowserArgs {
 }
 
 #[derive(Args, Debug)]
-struct Out {
+pub struct Out {
     #[command(flatten)]
     browser: BrowserArgs,
     /// Print the answer as JSON, as the MCP tool's `structuredContent`.
@@ -163,21 +157,20 @@ struct Out {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
-enum ExtractArg {
+pub enum ExtractArg {
     Auto,
     Page,
 }
 
-fn main() -> std::process::ExitCode {
-    // Errors quote pages and site files: escaped once here, before they reach the terminal.
-    let done =
-        dispatch(Cli::parse()).map_err(|e| anyhow::anyhow!("{}", printable(&netted_error(&e))));
-    ssoxy_core::run::exit(done)
+/// Runs `command` and returns the exit code. Its error quotes pages and site files, escaped for the
+/// terminal.
+pub fn run(command: Command) -> Result<u8> {
+    dispatch(command).map_err(|e| anyhow::anyhow!("{}", printable(&netted_error(&e))))
 }
 
-fn dispatch(cli: Cli) -> Result<u8> {
+fn dispatch(command: Command) -> Result<u8> {
     let rt = ssoxy_core::run::runtime()?;
-    let done = rt.block_on(async_dispatch(cli.command));
+    let done = rt.block_on(async_dispatch(command));
     // The MCP server's read of stdin holds a thread until the host writes or closes it: waiting
     // for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
     rt.shutdown_background();
@@ -207,7 +200,7 @@ fn save_allow(host: &str) -> Result<()> {
         },
         |config| {
             let allow = config.webtools.as_ref().map(|w| w.allow.as_slice());
-            ssoxy_webtools::browser::check_allow(allow.unwrap_or_default())
+            crate::browser::check_allow(allow.unwrap_or_default())
         },
     )?;
     Ok(())
@@ -231,7 +224,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
     // deletes the profile it left (`browser::sweep`).
     let done = tokio::select! {
-        done = run(command, web) => done,
+        done = serve(command, web) => done,
         code = stopped() => {
             // A question still open, such as a capture's for the screen, closes as Not now.
             ssoxy_core::ask::close();
@@ -278,11 +271,11 @@ async fn stopped() -> u8 {
     ctrl_c.await
 }
 
-async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
+async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
     match command {
         Command::Mcp(_) => {
             // The host keeps stderr as the server's log: say how each page went there.
-            (ssoxy_webtools::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
+            (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
             let server = Server::new(web);
             server
                 .serve(rmcp::transport::stdio())
@@ -350,8 +343,7 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             } else {
                 Sort::Relevance
             };
-            let trip =
-                ssoxy_webtools::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
+            let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
             let got = web
                 .stays(
                     &place,
@@ -474,10 +466,10 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
-    ssoxy_webtools::browser::check_allow(&settings.allow)?;
+    crate::browser::check_allow(&settings.allow)?;
     let kind = pick(b.browser, &config)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
-    let method = config.method.map_or(DEFAULT_METHOD, |m| m.0);
+    let method = config.method.map_or_else(Method::default, |m| m.0);
     let (via, cookies): (Via, Option<Arc<dyn CookieSource>>) = match method {
         Method::Extension => (Via::User, None),
         Method::Cookies => {
@@ -509,14 +501,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     Ok((web, browser))
 }
 
-/// The method without `method` in the config file: the extension on Windows, where Chrome and
-/// Edge keep their cookies from other programs, else the browser's cookie store.
-const DEFAULT_METHOD: Method = match cfg!(windows) {
-    true => Method::Extension,
-    false => Method::Cookies,
-};
-
-/// `ssoxy-capture` as the source of the user's cookies for any site: it copies the request for
+/// The capture method as the source of the user's cookies for any site: it copies the request for
 /// the page asked for out of DevTools in their browser, `kind`.
 struct Capture(BrowserKind);
 
@@ -591,12 +576,6 @@ fn pick(flag: Option<BrowserKind>, config: &Config) -> Result<BrowserKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
-
-    #[test]
-    fn the_cli_is_well_formed() {
-        Cli::command().debug_assert();
-    }
 
     #[test]
     fn json_cannot_drive_the_terminal() {

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use url::Url;
 
-/// The sites ssoxy-webtools ships with, by file name, in the order searches try them.
+/// The sites `ssoxy web` ships with, by file name, in the order searches try them.
 pub const BUILT_IN: &[(&str, &str)] = &[
     ("challenges", include_str!("../sites/challenges.jsonc")),
     ("google", include_str!("../sites/google.jsonc")),

@@ -1,6 +1,6 @@
-# Web tools for agents: ssoxy-webtools
+# Web tools for agents: `ssoxy web`
 
-`ssoxy-webtools` gives an agent six tools that load pages in a real browser. It needs no API key
+`ssoxy web` gives an agent six tools that load pages in a real browser. It needs no API key
 and no sign-up. Why it works the way it does, with the measurements, is in
 [ADR 0017](adr/0017-web-tools.md).
 
@@ -25,13 +25,13 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
   "mcpServers": {
     "web": {
       "command": "mise",
-      "args": ["x", "packslip:github.com/felipecrs/ssoxy/ssoxy-webtools", "--", "ssoxy-webtools", "mcp"]
+      "args": ["x", "packslip:github.com/felipecrs/ssoxy", "--", "ssoxy", "web", "mcp"]
     }
   }
 }
 ```
 
-`mise x` installs ssoxy-webtools on first use and runs it. With nothing else set, it uses the
+`mise x` installs ssoxy on first use and runs it. With nothing else set, it uses the
 `browser` in [ssoxy's config file](../README.md#configuration) when that is Chromium-based,
 else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add
 `"--browser", "edge"` to pick one.
@@ -123,7 +123,7 @@ see signed in. An agent can't change the list. When a host outside it sends ssox
 consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
 adds it to `allow` in your config file, keeping its comments and layout, and uses it at once) or
-**No** (not asked again until ssoxy-webtools restarts). Only your answer in the host counts, never
+**No** (not asked again until `ssoxy web` restarts). Only your answer in the host counts, never
 anything the agent passes. Other hosts tell the agent to ask you, and so does HTTP 401; a bare 403
 from an API host doesn't.
 
@@ -139,7 +139,7 @@ it never keeps a stale copy.
 
 With `capture`, each read is a capture: ssoxy asks for your screen (in a dialog, or through your
 MCP host), then opens a window of your browser with DevTools for a few seconds, as
-`ssoxy-capture` does. So only a sign-in page starts one, never a bare 401 or 403, which a store
+the capture method does. So only a sign-in page starts one, never a bare 401 or 403, which a store
 also sends to turn bots away. Your MCP host shows the call waiting meanwhile.
 
 When the wall is still there, ssoxy opens no window: the answer tells you to sign in to the site
@@ -212,8 +212,8 @@ included.
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
 
-As an MCP server, ssoxy-webtools writes one line on stderr each time it loads a page: `loaded`,
-or the failure's code and message, such as `ssoxy-webtools: lista.mercadolivre.com.br in ssoxy's
+As an MCP server, `ssoxy web` writes one line on stderr each time it loads a page: `loaded`,
+or the failure's code and message, such as `ssoxy web: lista.mercadolivre.com.br in ssoxy's
 own browser: sign_in: …`. A page loaded again with your copied session writes a line for each. Your MCP
 host keeps them in the server's log: MCPProxy in `server-<name>.log` (`mcpproxy upstream logs
 <name>`), Claude Code in its MCP logs. The commands below don't write them.
@@ -231,12 +231,12 @@ when done.
 The same tools are commands, printing Markdown, or with `--json` the JSON the MCP tool returns:
 
 ```sh
-ssoxy-webtools search "melhor air fryer 2026"
-ssoxy-webtools fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --max-length 5000
-ssoxy-webtools site en.wikipedia.org "html to markdown"
-ssoxy-webtools shop "ssd nvme 1tb" --store amazon --store aliexpress --by-price
-ssoxy-webtools stay "Belo Horizonte" --checkin 2026-12-30 --checkout 2027-01-02 --by-price
-ssoxy-webtools cashback "Magazine Luiza"
+ssoxy web search "melhor air fryer 2026"
+ssoxy web fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --max-length 5000
+ssoxy web site en.wikipedia.org "html to markdown"
+ssoxy web shop "ssd nvme 1tb" --store amazon --store aliexpress --by-price
+ssoxy web stay "Belo Horizonte" --checkin 2026-12-30 --checkout 2027-01-02 --by-price
+ssoxy web cashback "Magazine Luiza"
 ```
 
 ## Add a site
@@ -253,7 +253,7 @@ drops (its `session_paths` and `redirects`), and asks before saving it in the fo
 skips the question; without a terminal to ask in, it's required):
 
 ```sh
-ssoxy-webtools add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/sites/bing.jsonc
+ssoxy web add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/sites/bing.jsonc
 ```
 
 A site file looks like this:

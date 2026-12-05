@@ -1,4 +1,4 @@
-//! The browser-driving helpers of `ssoxy-capture` (ADR 0007, and ADR 0009 for Linux): find,
+//! The browser-driving helpers of the capture method (ADR 0007, and ADR 0009 for Linux): find,
 //! launch and focus the browser, type into it, watch the user's hands, and read what the browser
 //! copies without leaving it on the clipboard. They began as the screen method's (ADR 0006), which
 //! ADR 0025 dropped.

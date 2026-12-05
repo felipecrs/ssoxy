@@ -1,19 +1,19 @@
 # End-to-end tests
 
-The tests in `e2e/` run the real `ssoxy-capture` binary against the fake upstream and drive a real
+The tests in `e2e/` run the real `ssoxy` binary with `--method capture` against the fake upstream and drive a real
 Chrome: read the page's request in DevTools (copied as cURL on Windows and macOS, from the Headers
 pane on Linux), take its `Cookie` header, and replay it. The other methods' browser end-to-end tests
-live with their crates and run in the normal suite; this harness is for `ssoxy-capture`, which needs
+live in `crates/ssoxy/tests` and run in the normal suite; this harness is for the capture method, which needs
 a real desktop, and for [the SSO lab](#the-sso-lab), which runs real MCP servers through
-`ssoxy-cookies` against real apps behind single sign-on. One test with its crate stays out
+ssoxy's cookies method against real apps behind single sign-on. One test with its crate stays out
 of the normal suite: `crates/extension/tests/store.rs` has Chrome, Edge, Brave and Chromium add a
-public extension from their stores, as `ssoxy-extension install` does, and remove it again. It
+public extension from their stores, as `ssoxy install` does, and remove it again. It
 changes what the user's own browsers add, so it runs only in CI, in the e2e-store workflow on
 Linux, macOS and Windows runners: weekly, and from ci.yaml for pull requests and master pushes that
 change the store code.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
-`cargo build` never touches them and their dependencies stay out of every shipping binary. `ssoxy-capture`
+`cargo build` never touches them and their dependencies stay out of every shipping binary. The capture method
 launches Chrome and injects keys, so it steals keyboard focus and needs an interactive desktop: Windows in a VM, macOS on a
 hosted runner ([below](#macos)), or a Wayland desktop in a container on Linux
 ([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
@@ -31,8 +31,8 @@ test never runs again.
 ## How it works
 
 - [dockur/windows](https://github.com/dockur/windows) runs Windows in a container, in a real console
-  session, which is what `ssoxy-capture` needs: a focused window and working keyboard input.
-- `ssoxy-capture` drives whatever Chrome it finds in a standard install location, so the VM image
+  session, which is what the capture method needs: a focused window and working keyboard input.
+- The capture method drives whatever Chrome it finds in a standard install location, so the VM image
   bakes Chrome in. While building the image, the xtask copies Google Chrome's enterprise MSI into a
   folder shared with the host; `e2e/logon.ps1` installs it, then powers off, so Chrome is part of the
   image every later run starts from.
@@ -42,7 +42,7 @@ test never runs again.
   powers off.
 - `xtask/` boots the VM with QEMU's `-snapshot`, so whatever a run writes to disk is discarded and
   every run starts clean, from the image that already has Chrome.
-- The launch-mode cases run `ssoxy-capture` with a throwaway `--user-data-dir`, so each opens and
+- The launch-mode cases run the capture method with a throwaway `--user-data-dir`, so each opens and
   closes its own Chrome window on a clean profile (the attach-mode case starts its own Chrome the
   same way). The fake upstream runs in the test process, so the whole exchange stays on the VM's
   loopback.
@@ -64,7 +64,7 @@ in `~/.cache/ssoxy-e2e` (inside WSL on Windows). To rebuild it (for example to p
 Chrome), delete that folder. `SSOXY_E2E_CACHE` moves the cache elsewhere. Every boot must pass dockur the same `VERSION`: if it changes, dockur moves the image to a
 `backups` folder and installs Windows again.
 
-The task runs `cargo xtask e2e`, which builds `ssoxy-capture` and the tests, then runs the tests in
+The task runs `cargo xtask e2e`, which builds `ssoxy` and the tests, then runs the tests in
 the VM. Arguments after `--` go to the tests, so this runs only the first case below:
 
 ```sh
@@ -76,7 +76,7 @@ mise run e2e -- launch_captures_the_httponly_session_and_replays_a_post
 ## The cases
 
 All of them drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`). On
-Windows, each `ssoxy-capture` run is then checked against clipboard history (Win+V), which
+Windows, each capture run is then checked against clipboard history (Win+V), which
 `e2e/logon.ps1` turns on. Before the first run, the tests copy a canary and fail unless history
 lists it within 3 seconds, so a history that records nothing can't pass. After each run they list
 history for 3 seconds, since history can list a copy late, and fail if ssoxy warned about history or
@@ -117,14 +117,14 @@ method it received:
   3 seconds and sets no cookies. The capture must wait for the page, not judge the blank page the
   window opened on, so it ends with the no-session error, not as a redirect to another origin.
 
-Each capture case prints how long `ssoxy-capture` ran, browser start included, next to its stderr
-(`--- ssoxy-capture stderr (/login, 5.4s) ---`); pass `--nocapture` to see it on a passing run.
+Each capture case prints how long `ssoxy` ran, browser start included, next to its stderr
+(`--- ssoxy stderr (/login, 5.4s) ---`); pass `--nocapture` to see it on a passing run.
 
 ## Adding a case
 
 Add a `#[test]` to `e2e/tests/screen/capture.rs`. Call `require_harness()` first (it returns early
 off the harness), take `SCREEN_LOCK`, start the fake upstream, then call `capture_and_post()` with
-the page to capture on and the mode's flags. It runs `ssoxy-capture` with the probe as the command,
+the page to capture on and the mode's flags. It runs `ssoxy run --method capture` with the probe as the command,
 which prints `STATUS <code>`, a blank line, then the body, so assert on that (`assert_replayed()`
 checks the usual case). The capture steals global focus, so the lock serializes the cases; take it
 before anything else that moves focus.
@@ -144,7 +144,7 @@ before anything else that moves focus.
 
 ## How CI runs the Windows cases
 
-A hosted GitHub Windows runner cannot run these cases: `ssoxy-capture` injects keystrokes into the
+A hosted GitHub Windows runner cannot run these cases: the capture method injects keystrokes into the
 launched Chrome window, and the runner will not deliver them even once the window is foregrounded
 (which ssoxy confirms). So the normal CI only compiles and lints `e2e`/`xtask` on Windows.
 
@@ -153,7 +153,7 @@ They run instead in the same Windows VM, on an Ubuntu runner
 VM gets a real console session where the keystrokes land. A Windows runner cross-builds the two
 binaries (so no Windows-automation crate has to compile for Linux); the Ubuntu job enables KVM, puts
 the VM's disk on the `/mnt` scratch mount (the runner's `/` is too small), and runs `mise run e2e`,
-which takes the prebuilt binaries through `SSOXY_E2E_CAPTURE_EXE` and `SSOXY_E2E_TEST_EXE`. The KVM capability is undocumented and x64-only, so the job fails fast if
+which takes the prebuilt binaries through `SSOXY_E2E_EXE` and `SSOXY_E2E_TEST_EXE`. The KVM capability is undocumented and x64-only, so the job fails fast if
 `/dev/kvm` is missing.
 
 ### When the capture workflows run
@@ -180,10 +180,10 @@ On macOS the same cases run directly on a hosted GitHub macOS runner on Apple si
 with a logged-in desktop,
 and its image already grants Accessibility to the runner agent and `/bin/bash` in the TCC database
 ([actions/runner-images](https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh)).
-That is the one grant `ssoxy-capture` needs, to type and to read Chrome's accessibility tree. The
+That is the one grant the capture method needs, to type and to read Chrome's accessibility tree. The
 binary gets no grant of its own: macOS attributes it to the app that
 started it, the runner here and your terminal on your own Mac. The job makes sure Chrome is in
-`/Applications`, builds `ssoxy-capture`, and runs `cargo test -p ssoxy-e2e` with `SSOXY_CAPTURE_BIN` pointing at it (GitHub sets `CI`). If a case fails, it
+`/Applications`, builds `ssoxy`, and runs `cargo test -p ssoxy-e2e` with `SSOXY_BIN` pointing at it (GitHub sets `CI`). If a case fails, it
 uploads a screenshot of the desktop. It runs for the changes
 [above](#when-the-capture-workflows-run).
 
@@ -195,8 +195,8 @@ Chrome processes.
 Accessibility for your terminal and expect to lose the keyboard and mouse for a few minutes:
 
 ```sh
-cargo build -p ssoxy-capture
-CI=1 SSOXY_CAPTURE_BIN="$PWD/target/debug/ssoxy-capture" cargo test -p ssoxy-e2e
+cargo build -p ssoxy
+CI=1 SSOXY_BIN="$PWD/target/debug/ssoxy" cargo test -p ssoxy-e2e
 ```
 
 ### Why not a macOS VM
@@ -270,7 +270,7 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
 `e2e/sso` checks the case ssoxy exists for: an MCP server reaching an app behind single sign-on with
 the browser's session. It is a Docker Compose lab of real apps behind a realistic login, and a client
 container that logs in through it in Chromium, or in Firefox with `SSOXY_LAB_BROWSER=firefox`, and
-runs the official Grafana MCP server through `ssoxy-cookies` built from the checkout.
+runs the official Grafana MCP server through `ssoxy`, built from the checkout, with the cookies method.
 
 ```sh
 mise run e2e:sso                                   # the default scenarios
@@ -278,7 +278,7 @@ mise run e2e:sso -- sso-rotation-browser-closed    # only the named scenarios, s
 SSOXY_LAB_BROWSER=firefox mise run e2e:sso         # logged in with Firefox, read with --browser firefox
 ```
 
-On Windows the task builds `ssoxy-cookies` for Linux in WSL, with the same target directory as [the
+On Windows the task builds `ssoxy` for Linux in WSL, with the same target directory as [the
 Wayland cases](#linux-wayland), and drives Docker in WSL; on Linux it does both directly. It builds
 it against the build host's glibc, so that glibc must be no newer than the client's (Debian trixie,
 2.41). It starts the lab, runs the client container, and takes the lab down with its volumes
@@ -286,7 +286,7 @@ afterwards, even when a scenario fails. Runs share the lab, so a second run refu
 one is running. When one fails, it first saves every container's log to
 `target/e2e-sso-logs/lab.log`, which CI uploads. CI runs the default scenarios in the e2e-sso
 workflow on an Ubuntu runner, which ci.yaml calls for pull requests and master pushes that touch
-core, `ssoxy-cookies`, the lab or the xtask, and the Grafanas' again with Firefox.
+core, the cookies method, the `ssoxy` crate, the lab or the xtask, and the Grafanas' again with Firefox.
 
 Nothing is published on the host. Every `*.lab.test` name resolves only inside the lab's network, to
 Caddy, which serves TLS from its internal CA. The client trusts that CA the way a user's machine
@@ -301,7 +301,7 @@ Chromium reads, and in the certificate database of Firefox's profile. Every serv
 | `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`) |
 | `grafana` | Grafana with its own SSO login, under the sub path `/grafana`: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
-| `client` | Chromium, Firefox ESR, `ssoxy-cookies`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP (Firefox over WebDriver BiDi) and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
+| `client` | Chromium, Firefox ESR, `ssoxy`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP (Firefox over WebDriver BiDi) and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
 
 ### The IAP stand-in
 
@@ -327,7 +327,7 @@ Each starts from a logged-out Chromium on an ordinary profile with "Continue whe
 (Firefox's "Open previous windows and tabs"), logs in through Dex's login form, and waits for the
 session cookie to reach the browser's store on disk, which Chromium writes about 30 seconds after a
 change and Firefox, for a session-only cookie, within 15. Then it starts `mcp-grafana` through
-`ssoxy-cookies run --mcp`, over stdio, as an MCP host set up by the recipes would.
+`ssoxy run --mcp --method cookies`, over stdio, as an MCP host set up by the recipes would.
 
 - `iap` and `sso` list the tools and call the read ones on lab data (`search_dashboards`,
   `list_datasources`, `get_dashboard_summary`, `query_prometheus`), then a cheap write
@@ -382,7 +382,7 @@ syncs it.
 The same Argo CD has two sites: `https://argocd.lab.test`, with its own login (the local `admin` /
 `password`, or SSO against Dex), and `https://argocd-iap.lab.test`, behind the IAP stand-in too.
 
-Each scenario logs in through Argo CD's web UI and runs `argocd-mcp` through `ssoxy-cookies`, the way
+Each scenario logs in through Argo CD's web UI and runs `argocd-mcp` through ssoxy's cookies method, the way
 the Grafana scenarios do. Through it, `argocd`, `argocd-iap`, `argocd-split-token` and `argocd-sso`
 list and get `guestbook`, then sync it and wait until Argo CD reports that sync as succeeded: `argocd-mcp` returns Argo CD's errors as ordinary
 results, so a sync call that merely returns proves nothing.
@@ -450,14 +450,14 @@ with `--env`, and Vault's Go client adds those headers to every request.
 
 The default scenarios:
 
-- `vault` runs `vault-mcp-server stdio` through `ssoxy-cookies run`: it lists the mounts and the
+- `vault` runs `vault-mcp-server stdio` through `ssoxy run`: it lists the mounts and the
   secrets under `secret/lab`, reads one, writes one and reads it back. A read of `secret/admin/root`
   must come back as Vault's own `permission denied`, without ssoxy saying to log in. Then the
   `toolsAndExpiry` check: sign out of the IAP stand-in in the browser, and the same ssoxy must work
   again after a new login. The call after the logout must carry ssoxy's message to log in, which
   Vault's client prints from the `errors` list of ssoxy's JSON error.
-- `vault-mcp` does the same through `ssoxy-cookies mcp https://vault-mcp.lab.test/mcp`.
-- `vault-cli` runs `vault kv get`, `put` and `list` and the denied read through `ssoxy-cookies run`,
+- `vault-mcp` does the same through `ssoxy mcp https://vault-mcp.lab.test/mcp`.
+- `vault-cli` runs `vault kv get`, `put` and `list` and the denied read through `ssoxy run`,
   and the same read without `VAULT_HEADERS`, where the CLI must print ssoxy's refusal.
   Then `vault login -method=oidc` through ssoxy: Chromium follows the Dex URL the CLI prints, Dex
   sends it back to the CLI on `localhost:8250`, and the token the CLI gets must read the lab's
