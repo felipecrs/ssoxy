@@ -1144,7 +1144,7 @@ impl<B: Browse> Web<B> {
         let short = crate::page::short(url.as_str());
         match page.status {
             404 | 410 => bail!("{short} does not exist (HTTP {})", page.status),
-            500.. => bail!(
+            500..=599 => bail!(
                 "{short} failed on the site's side (HTTP {}): try again later, or another source",
                 page.status
             ),
