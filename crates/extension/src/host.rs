@@ -1,9 +1,11 @@
 //! The native messaging host. The browser starts it when the extension connects and stops it when
-//! the extension disconnects. It sends the extension `{ready}` once it listens, or `{error}` when it
-//! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
+//! the extension disconnects. The extension first says which browser it runs in, `{browser}`, and
+//! the host listens on that browser's endpoint. It sends the extension `{ready, browser}` once it
+//! listens, or `{error}` when it cannot, then relays each `ssoxy run` request as `{id, url}` and
+//! the extension's answer back.
 //! A request from `ssoxy web` adds `read`, and the extension answers with the page it read in a
 //! background tab. One that is `{act}` instead is a step of an action, relayed as `{id, act}`.
-use crate::{encode, frame_len};
+use crate::{HostBrowser, encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
@@ -20,21 +22,46 @@ use tokio::{
 
 /// Requests sent to the extension, by id, waiting for its answer.
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+/// The messages from the extension, as they come.
+type Frames = mpsc::Receiver<io::Result<Vec<u8>>>;
 
 /// How long a request waits for the extension before the host answers with an error.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The same for a page read in a background tab: the extension waits up to 25 s for it to load.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 
-const ALREADY_SERVED: &str = "another browser, browser profile or copy of the ssoxy extension is \
-    already serving ssoxy (or another program holds its endpoint). Only one can at a time: close \
-    the other one, or turn the other copy off on the extensions page, then click the ssoxy \
-    extension icon here to reconnect";
+/// How long the host waits for the extension to say its browser. It says it as it connects; an
+/// extension that never does (0.4.0 and before) gets the endpoint all browsers shared.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Why the host can't serve `browser`: the endpoint is taken.
+fn already_served(browser: Option<HostBrowser>) -> String {
+    match browser {
+        Some(b) => format!(
+            "another {0} profile or copy of the ssoxy extension in {0} is already serving ssoxy \
+             (or another program holds its endpoint). Only one per browser can at a time: close \
+             the other profile, or turn the other copy off on the extensions page, then click \
+             the ssoxy extension icon here to reconnect",
+            b.kind().name()
+        ),
+        None => "another copy of the ssoxy extension that doesn't say which browser it runs in \
+                 is already serving ssoxy (or another program holds its endpoint). Update the \
+                 extension, or close the other copy, then click the ssoxy extension icon here to \
+                 reconnect"
+            .to_owned(),
+    }
+}
 
 /// Entry point when the browser starts `ssoxy chrome-extension://<id>/`. Stdout carries
 /// the protocol, so diagnostics go to stderr, which the browser writes to its own log.
 pub fn main() -> ! {
-    let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve()));
+    let result = ssoxy_core::run::runtime().and_then(|rt| {
+        let r = rt.block_on(serve());
+        // Not a plain drop, which would wait for the stdin reader, blocked in a read until the
+        // browser closes stdin: a host that can't serve would never exit.
+        rt.shutdown_background();
+        r
+    });
     if let Err(e) = &result {
         ssoxy_core::eprintln!("ssoxy native host: {e:#}");
     }
@@ -54,7 +81,23 @@ async fn serve() -> Result<()> {
         }
         io::Result::Ok(())
     });
-    let listener = match Listener::bind() {
+    // Read on a task of its own, so waiting for the first message never cuts one in half.
+    let (incoming, mut frames) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let mut stdin = tokio::io::stdin();
+        while let Some(frame) = read_frame(&mut stdin).await.transpose() {
+            let failed = frame.is_err();
+            if incoming.send(frame).await.is_err() || failed {
+                break;
+            }
+        }
+    });
+    let browser = match timeout(HELLO_TIMEOUT, frames.recv()).await {
+        Ok(None) => return Ok(()), // the extension is gone already
+        Ok(Some(frame)) => said(&frame?),
+        Err(_) => None,
+    };
+    let listener = match Listener::bind(browser) {
         Ok(l) => l,
         Err(e) => {
             // Tell the extension before exiting, so its popup can show why.
@@ -64,19 +107,29 @@ async fn serve() -> Result<()> {
             return Err(e);
         }
     };
-    out.send(json!({ "ready": true })).await?;
+    let served = browser.map(HostBrowser::name);
+    out.send(json!({ "ready": true, "browser": served }))
+        .await?;
     let pending = Pending::default();
     tokio::select! {
-        r = read_answers(pending.clone()) => r,
+        r = read_answers(frames, pending.clone()) => r,
         r = accept(listener, pending, out) => r,
     }
 }
 
+/// The browser the extension says it runs in, in its first message: `{"browser": "brave"}`.
+/// `None` when it doesn't say, or names one ssoxy doesn't know.
+fn said(first: &[u8]) -> Option<HostBrowser> {
+    use clap::ValueEnum;
+    let msg = serde_json::from_slice::<Value>(first).ok()?;
+    HostBrowser::from_str(msg.get("browser")?.as_str()?, false).ok()
+}
+
 /// Hands each answer from the extension to the request waiting for it. Returns when the browser
 /// closes stdin, which it does when the extension disconnects.
-async fn read_answers(pending: Pending) -> Result<()> {
-    let mut stdin = tokio::io::stdin();
-    while let Some(body) = read_frame(&mut stdin).await? {
+async fn read_answers(mut frames: Frames, pending: Pending) -> Result<()> {
+    while let Some(frame) = frames.recv().await {
+        let body = frame?;
         let Ok(mut msg) = serde_json::from_slice::<Value>(&body) else {
             continue;
         };
@@ -174,12 +227,12 @@ struct Listener {
 
 #[cfg(unix)]
 impl Listener {
-    fn bind() -> Result<Self> {
-        Self::bind_at(&crate::endpoints()?)
+    fn bind(browser: Option<HostBrowser>) -> Result<Self> {
+        Self::bind_at(&crate::endpoints(browser)?, browser)
     }
 
     /// Listens on the first of `paths`, unless a host already serves one of them.
-    fn bind_at(paths: &[std::path::PathBuf]) -> Result<Self> {
+    fn bind_at(paths: &[std::path::PathBuf], browser: Option<HostBrowser>) -> Result<Self> {
         use std::{fs, os::unix::fs::PermissionsExt};
         let path = &paths[0];
         let dir = path.parent().context("the socket path has no directory")?;
@@ -189,12 +242,14 @@ impl Listener {
             .with_context(|| format!("making {} private", dir.display()))?;
         // Two hosts that start together, as when the browser restores two profiles, would
         // otherwise remove each other's socket.
-        let lock_path = dir.join("host.lock");
+        let mut lock_path = path.clone().into_os_string();
+        lock_path.push(".lock");
+        let lock_path = std::path::PathBuf::from(lock_path);
         let lock = fs::File::create(&lock_path)
             .with_context(|| format!("creating {}", lock_path.display()))?;
         match lock.try_lock() {
             Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => anyhow::bail!(ALREADY_SERVED),
+            Err(fs::TryLockError::WouldBlock) => anyhow::bail!(already_served(browser)),
             Err(fs::TryLockError::Error(e)) => {
                 return Err(e).with_context(|| format!("locking {}", lock_path.display()));
             }
@@ -204,7 +259,7 @@ impl Listener {
             .iter()
             .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
         {
-            anyhow::bail!(ALREADY_SERVED);
+            anyhow::bail!(already_served(browser));
         }
         // A socket file left by a host that was killed.
         let _ = fs::remove_file(path);
@@ -232,12 +287,12 @@ struct Listener {
 
 #[cfg(windows)]
 impl Listener {
-    fn bind() -> Result<Self> {
-        let name = crate::endpoint()?.into_os_string();
+    fn bind(browser: Option<HostBrowser>) -> Result<Self> {
+        let name = crate::endpoint(browser)?.into_os_string();
         let security = crate::win::PipeSecurity::current_user_only()?;
         let next = Self::create(&name, &security, true).map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied {
-                anyhow::anyhow!(ALREADY_SERVED)
+                anyhow::anyhow!(already_served(browser))
             } else {
                 anyhow::Error::new(e).context("creating the ssoxy pipe")
             }
@@ -278,28 +333,44 @@ mod tests {
     async fn a_host_stays_out_while_another_serves_either_endpoint() {
         let dir = tempfile::tempdir().unwrap();
         let paths = [
-            dir.path().join("run/host.sock"),
-            dir.path().join("host.sock"),
+            dir.path().join("run/chrome.sock"),
+            dir.path().join("chrome.sock"),
         ];
-        let taken = |r: Result<Listener>| r.err().is_some_and(|e| e.to_string() == ALREADY_SERVED);
+        let chrome = Some(HostBrowser::Chrome);
+        let taken = |r: Result<Listener>| {
+            r.err()
+                .is_some_and(|e| e.to_string() == already_served(chrome))
+        };
         let old = std::os::unix::net::UnixListener::bind(&paths[1]).unwrap();
         assert!(
-            taken(Listener::bind_at(&paths)),
+            taken(Listener::bind_at(&paths, chrome)),
             "a host on the second path"
         );
         drop(old);
-        let first = Listener::bind_at(&paths).unwrap();
+        let first = Listener::bind_at(&paths, chrome).unwrap();
         // The lock keeps a second host out even where the socket file is gone.
         std::fs::remove_file(&paths[0]).unwrap();
-        assert!(taken(Listener::bind_at(&paths)), "the lock");
+        assert!(taken(Listener::bind_at(&paths, chrome)), "the lock");
+        // Another browser's host has its own socket and lock beside it.
+        let brave = [dir.path().join("run/brave.sock")];
+        Listener::bind_at(&brave, Some(HostBrowser::Brave)).unwrap();
         drop(first);
-        Listener::bind_at(&paths).unwrap();
+        Listener::bind_at(&paths, chrome).unwrap();
     }
 }
 
 #[cfg(test)]
 mod ask_tests {
     use super::*;
+
+    #[test]
+    fn takes_the_browser_the_extension_names() {
+        assert_eq!(said(br#"{"browser":"brave"}"#), Some(HostBrowser::Brave));
+        assert_eq!(said(br#"{"browser":"edge"}"#), Some(HostBrowser::Edge));
+        assert_eq!(said(br#"{"browser":null}"#), None);
+        assert_eq!(said(br#"{"browser":"opera"}"#), None);
+        assert_eq!(said(br#"{"id":1}"#), None);
+    }
 
     #[tokio::test]
     async fn an_action_step_goes_to_the_extension_as_it_came() {

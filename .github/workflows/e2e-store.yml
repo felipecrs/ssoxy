@@ -1,7 +1,8 @@
 name: e2e-store
 # Checks, in real browsers, that the entry `ssoxy install` writes has the browser add the
 # extension from its store, and that `uninstall` has it removed again. A public extension that is in
-# both stores stands in for ssoxy's. See crates/extension/tests/store.rs.
+# both stores stands in for ssoxy's. See crates/extension/tests/store.rs. It also checks that the
+# extension names each browser it runs in: crates/extension/tests/brands.rs.
 # ci.yaml calls this on pull requests and master pushes that change what it tests (see its changes
 # job).
 on:
@@ -96,3 +97,8 @@ jobs:
         env:
           SSOXY_STORE_E2E: ${{ matrix.browsers }}
         run: mise exec -- cargo test --locked -p ssoxy-extension --test store -- --include-ignored --nocapture
+      # The extension tells the host which browser it runs in, from its brands (ADR 0028).
+      - name: Check the browser the extension names
+        env:
+          SSOXY_STORE_E2E: ${{ matrix.browsers }}
+        run: mise exec -- cargo test --locked -p ssoxy-extension --test brands -- --include-ignored --nocapture

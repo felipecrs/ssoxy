@@ -450,7 +450,7 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
     // interpreter is missing.
     let hint = if cfg!(windows) {
         ": install it or give its full path. On Windows only .exe files are found by name, so \
-         start Node and Python tools through `mise x`, as the README shows"
+         start Node and Python tools through `mise x`, as https://ssoxy.felipecrs.com/guides/mcp-servers/ shows"
     } else {
         ", or the interpreter its #! line names: install it or give its full path"
     };

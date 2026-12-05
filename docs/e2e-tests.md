@@ -298,7 +298,7 @@ Chromium reads, and in the certificate database of Firefox's profile. Every serv
 | `caddy` | TLS for every site, and the routing of the IAP stand-in |
 | `dex` | The IdP, with static password users: `lab@lab.test`, and `long@lab.test` for Argo CD's split token, both with `password` |
 | `oauth2-proxy`, `valkey` | The identity-aware proxy standing in for Google IAP, with its sessions in Valkey so signing out revokes them |
-| `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`) |
+| `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`). It fetches Dex's keys over HTTPS and checks them against the lab CA, which `lab-ca` copies out of Caddy's data for it |
 | `grafana` | Grafana with its own SSO login, under the sub path `/grafana`: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
 | `client` | Chromium, Firefox ESR, `ssoxy`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP (Firefox over WebDriver BiDi) and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
@@ -395,7 +395,7 @@ The default scenarios:
 - `argocd-iap` logs in as the local `admin` behind the IAP stand-in.
 - `argocd-iap-own-token` signs in to the IAP stand-in only, and the tools bring the local `admin`'s
   API token. A loopback listener stands in for an `http_proxy` from the user's shell: it records
-  what reaches it and answers 502. `argocd-mcp`, set up as `docs/mcp-servers/argocd.md` says, with
+  what reaches it and answers 502. `argocd-mcp`, set up as [the Argo CD recipe](https://ssoxy.felipecrs.com/recipes/mcp-servers/argocd/) says, with
   ssoxy as its HTTP proxy through `{proxy}` and `http://ssoxy.invalid` as Argo CD's URL, must sync
   as `admin` while the listener gets nothing, and so must a call with `HTTP_PROXY` alone, `NO_PROXY`
   left as it is; without `NODE_USE_ENV_PROXY`, the call must fail at the DNS lookup of
@@ -419,7 +419,7 @@ These run only when named:
   token, then logs out in the browser. Argo CD must then reject the browser's token, and ssoxy's
   calls must keep working, before and after Chromium writes the logout to disk.
 
-[docs/mcp-servers/argocd.md](mcp-servers/argocd.md) has what they found.
+[The Argo CD recipe](https://ssoxy.felipecrs.com/recipes/mcp-servers/argocd/) has what they found.
 
 ### Vault
 
@@ -468,7 +468,7 @@ MCP server do through ssoxy without `VAULT_HEADERS`: with ssoxy's token in `VAUL
 with Vault's token there and ssoxy's unused, with `--allow-anonymous`, and with ssoxy's token in
 `VAULT_ADDR`'s user info, which Go's HTTP client sends as Basic auth.
 
-[docs/mcp-servers/vault.md](mcp-servers/vault.md) has what they found.
+[The Vault recipe](https://ssoxy.felipecrs.com/recipes/mcp-servers/vault/) has what they found.
 
 ### Adding an app
 
