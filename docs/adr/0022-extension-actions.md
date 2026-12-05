@@ -100,14 +100,16 @@ a page handed to the user works as the site meant (a sign-in or 3-D Secure popup
 
 A run ends, and its rules go, on `close`, after `idle_ms` without a step (6 minutes by default,
 past a 5-minute wait for the user), when its last tab closes, when the native host disconnects,
-and when the extension's service worker starts. Each run tab is listed in `storage.local` as
-`act:<tab id>`, which outlives the worker and an update, reload or disabling of the extension
-(`storage.session` doesn't). Every new worker clears every session rule. Tab ids start over
-when the browser does, so it closes tabs by the list only when the list is from this browser
-session: when an earlier worker of this session left a marker in `storage.session`, or when
-`runtime.onInstalled` says the extension was updated or reloaded. On `runtime.onStartup` (a
-browser start) it drops the list and closes nothing. Even then, a listed tab closes only while it
-is still in a group titled ssoxy. Tabs kept for the user to answer a captcha are listed in
+and when the extension's service worker starts. Each run tab, and each page read's tab, is listed
+in `storage.local` as `act:<tab id>`, which outlives the worker and an update, reload or
+disabling of the extension (`storage.session` doesn't). Every new worker clears every session
+rule, after closing the tabs it may. Tab ids start over when the browser does, so it trusts the
+list only when it is from this browser session. When an earlier worker of this session left a
+marker in `storage.session`, the listed tabs close wherever they are: they are all ssoxy's.
+Otherwise the worker relists them as `unsure:<tab id>`, and waits. If `runtime.onInstalled`
+says the extension was updated or reloaded, those still in a group titled ssoxy close. On
+`runtime.onStartup` (a browser start) it drops them and closes nothing. After a disabling and
+enabling neither comes, and the list waits for the next. Tabs kept for the user to answer a captcha are listed in
 `storage.session` (`keep:<tab id>`), since their alarms can outlive a browser restart; after an
 update such a tab stays open for the user. The tabs close before the rules go, so no tab is left
 unguarded.
@@ -151,6 +153,50 @@ Chrome shows its error page, and `read` answers `{blocked: true, url}`. The rule
 blocked (`onRuleMatchedDebug` is for unpacked extensions only), and a tab on a host the user never
 allowed has no visible address, so `url` is the address only when the extension can see it, else
 `null`. Actions read `null` as "the page left the action's sites".
+
+### Page reads
+
+The same tab rule guards the extension's page reads (`read_page`, `ssoxy web`'s `extension`
+backend). Before, the tab opened at the page's URL, and the extension only watched it: a
+redirect, a script navigation or a meta refresh to a host outside the read's scope had already
+sent the request with the user's cookies when the extension closed the tab. Now the tab opens
+blank and gets rules for the read's scope (none when the scope is `*` or absent): one blocks
+every top-level load in the tab, and one per host at a higher priority allows that exact host, by
+a `regexFilter` on the URL's host (`*.example.com` takes its subdomains too). A domain condition
+such as `excludedRequestDomains`, which the action rules use, would also match the hosts'
+subdomains, so a hop to `sub.b.test` on a read scoped to `b.test` would go out. One rule can't
+hold them all: Chrome caps a rule's expression at 2 KB of memory, and `isRegexSupported` answers
+`memoryLimitExceeded` from four hosts of about 25 characters on (five exact ones). A single host
+fits up to at least 60 characters but not 120; a host that doesn't fit is allowed by domain
+(`requestDomains`), its subdomains with it. Then the page loads. From the moment it starts, the extension also watches the tab and closes it at the first
+address outside the scope, or one it can't see. A page that left the scope reads as
+`{escaped: true}`, and webtools loads its target in a private context as before.
+
+What still goes out with the user's cookies:
+
+- A hop to a scope host the user hasn't allowed in the extension. It is in the scope, so the rule
+  lets it through. The extension can't see its address, so the watch closes the tab at once. In
+  the lab, the document request went out and none of the requests its script makes.
+- Requests other than the tab's top-level loads: the page's images, scripts, frames and fetches,
+  and those of its service worker. The rule covers `main_frame` only.
+- Anything from a tab kept for the user to answer a captcha or sign-in. The rule goes before the
+  tab is kept, so the user can sign in anywhere.
+
+A read's page can't open a tab of its own: nothing clicks in it, and the popup blocker stops a
+`window.open` without a user gesture (no tab and no request in the lab). The rules go with the
+tab. Read tabs are listed with the run tabs, so a new worker closes one an old worker left
+mid-read, whatever its group, before it drops the old worker's rules.
+
+Measured in the lab of `crates/extension/tests/act.rs` (headless Chrome, a read with scope
+`127.0.0.1`, the other site `localhost`, 10 tries each). For the subdomain row the scope is
+`127.0.0.1` and `b.test`, and the hop goes to `sub.b.test`:
+
+| From a read's page to the other site | Before (watch only) | Domain rule (`excludedRequestDomains`) | Exact-host rule |
+|---|---|---|---|
+| A 302 | 10 reached | 0 | 0 |
+| `location.href` from a script | 10 reached | 0 | 0 |
+| `<meta http-equiv=refresh>` | 10 reached | 0 | 0 |
+| A 302 to a subdomain the scope doesn't list | not run | 10 reached | 0 |
 
 ## Measured
 

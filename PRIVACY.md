@@ -19,9 +19,13 @@ name, directly or through the proxy server your system is configured with.
   file the page links as its search description), passes them to that program and closes the
   tab. When the page is at a captcha or sign-in address instead, the program can ask it to keep
   that tab, bring it to the front for you to answer, read it again, and close it after; the
-  extension closes a kept tab after six minutes in any case. When the
-  page goes to a site the program didn't ask for (a redirect), the extension closes the tab as
-  soon as it sees it there, without reading it. For a site you haven't allowed the extension
+  extension closes a kept tab after six minutes in any case. While it reads, a browser rule on
+  that tab blocks its top-level loads (a redirect, a script or a meta refresh) to any host the
+  program didn't ask for, and the extension closes the tab unread. Three things still go out with
+  your cookies: a load to a host the program asked for but you haven't allowed in the extension
+  (the extension can't see that tab's address, so it closes the tab as soon as that load starts);
+  the page's own images, scripts, frames and other requests, as on any visit; and anything from a
+  tab kept for you, which has no rule, so you can sign in wherever the site sends you. For a site you haven't allowed the extension
   answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the start
   of the tab strip, behind a first tab that says what the group is for. That first tab, and so
   the group, stay after a read; close the tab to remove them, and the next read makes them again.
@@ -56,11 +60,11 @@ name, directly or through the proxy server your system is configured with.
   remove that site, and the address of each site the program asks about.
 
 The extension keeps none of this. Its only storage is the numbers of the tabs it opened: those of
-an action in the extension's local storage, cleared when the browser starts, and those kept for
-you in the browser's session storage, with an alarm each; all go with the tab. After the
-extension restarts or updates, it closes the action tabs it left that are still in the ssoxy
-group. After the browser restarts, when tab numbers start over, it drops the list and closes
-nothing; the browser remembers which sites you
+a page read or an action in the extension's local storage, cleared when the browser starts, and
+those kept for you in the browser's session storage, with an alarm each; all go with the tab.
+After the extension's background worker restarts, it closes the read and action tabs it left;
+after the extension updates, only those still in the ssoxy group. After the browser restarts,
+when tab numbers start over, it drops the list and closes nothing; the browser remembers which sites you
 allowed, and you can remove them from the same popup or from the browser's extension settings.
 It has no content scripts that run on their own: it runs a script only in a tab it opened to read
 an allowed page, and makes no network requests besides loading that page and the search
