@@ -2784,6 +2784,27 @@ mod tests {
         assert_eq!(sent["x-requested-with"], "XMLHttpRequest");
     }
 
+    /// The TeamCity CLI through the tunnel sends ssoxy's token as its own (`TEAMCITY_TOKEN={token}`)
+    /// and, on an upload, the site as its `Origin`: the site gets the session and neither.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_a_tunnel_ssoxy_s_token_in_authorization_stays_with_ssoxy() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = tunneled(&proxy)
+            .post("https://app.test/uploadDiffChanges.html")
+            .bearer_auth("s3cret")
+            .header(header::ORIGIN, "https://app.test")
+            .send();
+        assert_eq!(within(resp).await.unwrap().status(), 200);
+        let sent = seen.headers.lock().unwrap().clone();
+        assert!(!sent.contains_key(header::AUTHORIZATION));
+        assert_eq!(sent[header::ORIGIN], "https://app.test");
+        // With the session: through the upstream, not the client for anonymous requests.
+        let got = seen.requests.lock().unwrap().clone();
+        assert_eq!(got, ["POST /uploadDiffChanges.html"]);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn through_a_tunnel_a_redirect_reaches_the_client() {
         let mut site = Fake::new(302);
