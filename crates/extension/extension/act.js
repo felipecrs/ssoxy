@@ -17,6 +17,9 @@ const IDLE_MS = 6 * 60 * 1000;
 // empty: a hidden tab's timers run about once a second.
 const OPENS_MS = 1000;
 const ADDRESS_MS = 5000;
+// How long a hand-off may take to leave the run's sites (a page that fetches first, or a page on
+// them that redirects by script): as long as `ssoxy web` waits for a page to change.
+const LEAVES_MS = 20000;
 // Rule ids: 1, the tab-less rule; 2 to 499, one per click under way, in turn; 500 to 999, a page
 // read's allow rules, one per host (background.js, `readRuleId`); a tab's own, past 1000.
 const TABLESS_RULE = 1;
@@ -234,6 +237,30 @@ async function seen(tabId) {
   return tab.url || tab.pendingUrl || null;
 }
 
+// Waits, at most `ms`, for tab `tabId` to leave `scope`'s sites: whether it still shows a web page
+// on them then. An address this extension may not see is off them.
+function stays(tabId, scope, ms) {
+  return new Promise((ok) => {
+    const done = (on) => {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(updated);
+      chrome.tabs.onRemoved.removeListener(removed);
+      ok(on);
+    };
+    const look = () =>
+      seen(tabId).then(
+        (at) => (/^https?:/.test(at ?? "") && inScope(scope, at)) || done(false),
+        () => done(false),
+      );
+    const updated = (id) => id === tabId && look();
+    const removed = (id) => id === tabId && done(false);
+    const timer = setTimeout(() => done(true), ms);
+    chrome.tabs.onUpdated.addListener(updated);
+    chrome.tabs.onRemoved.addListener(removed);
+    look();
+  });
+}
+
 // Starts `start` and waits for tab `tabId` to finish loading, at most `ms`. With `begun`, the
 // load is already under way.
 function loaded(tabId, start, ms = LOAD_MS, begun = false) {
@@ -391,6 +418,12 @@ async function actClick(r, a) {
       if (a.leaves) {
         unguarded = false;
         await handOff(a.run, r, a.tab);
+      }
+      // A hand-off whose tab is still on the run's sites once it had time to go (a dialog, a
+      // click the page ignored).
+      if (a.leaves) {
+        const stayed = await stays(a.tab, r.scope, LEAVES_MS);
+        return stayed ? { opened: null, stayed: true } : { opened: null };
       }
       // The click may have started a load in this tab: let it finish, as a new tab's would.
       if ((await chrome.tabs.get(a.tab)).status === "loading") await loaded(a.tab, null, LOAD_MS, true);

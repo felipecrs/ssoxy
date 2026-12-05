@@ -1212,6 +1212,64 @@ pub(crate) mod tests {
         );
     }
 
+    /// A user's browser the extension can't reach; each `ready` noted.
+    #[derive(Default)]
+    struct Unready {
+        asked: std::sync::Mutex<Vec<Via>>,
+    }
+
+    impl Browse for Unready {
+        fn via(&self) -> Via {
+            Via::User
+        }
+        async fn open(&self, _: &Url, _: Load) -> Result<Page> {
+            unreachable!()
+        }
+        async fn unreachable(&self) -> Option<String> {
+            None
+        }
+        async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
+            Ok(())
+        }
+        async fn forget(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn front(&self, _: u64) -> Result<()> {
+            Ok(())
+        }
+        async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
+            unreachable!()
+        }
+        fn release(&self, _: u64) {}
+    }
+
+    impl Acts for Unready {
+        type Tab = NoTab;
+        async fn tab(&self, _: Via, _: Scope, _: Vec<String>) -> Result<NoTab> {
+            Ok(NoTab)
+        }
+        async fn close_tab(&self, _: NoTab, _: bool) {}
+        async fn hold(&self, _: &NoTab) -> Option<u64> {
+            None
+        }
+        fn unhold(&self, _: u64) {}
+        fn forget_hold(&self, _: u64) {}
+        async fn ready(&self, via: Via) -> Result<()> {
+            self.asked.lock().unwrap().push(via);
+            bail!("the ssoxy native messaging host is not installed")
+        }
+    }
+
+    #[tokio::test]
+    async fn through_the_extension_an_unreachable_browser_fails_the_action() {
+        let sites = Sites::built_in().unwrap();
+        let w = Web::new(Arc::new(Unready::default()), sites, &[]);
+        let e = w.ready_via(w.action_site("gog").unwrap()).await;
+        let e = format!("{:#}", e.unwrap_err());
+        assert!(e.contains("native messaging host is not installed"), "{e}");
+        assert_eq!(*w.browser.asked.lock().unwrap(), [Via::User]);
+    }
+
     /// The user's browser, where the user signs in once ssoxy asks; its tab's page shows a
     /// button until clicked, then what the click did.
     #[derive(Default)]

@@ -35,10 +35,10 @@ button on its sites, including one that pays with a saved card. The confirmation
 so.
 
 With the `cookies` or `capture` method, actions run in ssoxy's own browser, with your session
-copied in from your browser at a sign-in, as for any page; a captcha there stops the item. They
-don't run through the extension yet, so with the `extension` method (the default), and on a site that loads
-only in your own browser (Epic, Méliuz), an action fails and says why. Before each page load and
-click, and after each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder.
+copied in from your browser at a sign-in, as for any page; on a site that loads only in your own
+browser (Epic, Méliuz), an action fails and says why. With the `extension` method (the default),
+they run in your browser through the extension, on the sites you allowed in its popup. Either way a
+captcha stops the item. Before each page load and click, and after each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder.
 Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
 toward the action's daily limit, and the ones not started don't.
 

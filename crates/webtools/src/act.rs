@@ -25,6 +25,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc::UnboundedReceiver;
 use url::Url;
 
+pub mod extension;
+
 /// How long a DevTools command may take.
 const COMMAND: Duration = Duration::from_secs(30);
 /// How long after a click a tab it opened may take to show up.
@@ -61,47 +63,61 @@ pub trait Acts: Browse {
     fn ready(&self, via: Via) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// Why an action can't run in the user's browser: ssoxy drives only its own over DevTools.
-fn no_user_browser() -> anyhow::Error {
-    crate::failure::Failure::new(
-        crate::failure::Code::BrowserUnreachable,
-        "ssoxy can't run actions through the ssoxy extension yet, and it reaches your own \
-         browser only through the extension.",
-    )
-    .user(
-        "to run actions in ssoxy's own browser, with your session copied from yours, set \
-         `method` to `cookies` or `capture` in ssoxy's config file.",
-    )
-    .into()
+/// The tab of a [`Browser`]'s run: over DevTools in ssoxy's own browser, or through the
+/// extension in the user's ([`Browser::act_through`]).
+pub enum ActTab {
+    Cdp(Box<CdpTab>),
+    Extension(extension::ExtTab),
 }
 
 impl Browser {
-    /// The browser an action's tab opens in, ssoxy's own, and the disguise its tabs show sites.
+    /// Runs every action in the user's browser through the extension's act host from now on,
+    /// never over DevTools.
+    pub fn act_through(&self, host: Arc<dyn extension::ActHost>) {
+        let _ = self.act_host.set(host);
+    }
+
+    /// ssoxy's own browser, for an action's tab there, and the disguise its tabs show sites.
     async fn act_mux(&self, via: Via) -> Result<(Arc<Mux>, Arc<Value>)> {
         match via {
             Via::Own => self.own().await,
-            Via::User => Err(no_user_browser()),
+            Via::User => {
+                bail!("actions in the user's browser run only through the ssoxy extension")
+            }
         }
     }
 }
 
 impl Acts for Browser {
-    type Tab = CdpTab;
+    type Tab = ActTab;
 
-    async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<CdpTab> {
+    async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<ActTab> {
+        if let Some(host) = self.act_host.get().filter(|_| via == Via::User) {
+            let paced = self.paced.clone();
+            let tab = extension::ExtTab::open(host.clone(), &scope, challenge, paced).await?;
+            return Ok(ActTab::Extension(tab));
+        }
         // Held until the action ends, so the idle close leaves ssoxy's own profile running.
         let permit = self.tabs.clone().acquire_owned().await?;
         let (mux, disguise) = self.act_mux(via).await?;
         let paced = self.paced.clone();
-        CdpTab::open(mux, Some(disguise), scope, paced, permit, challenge).await
+        let tab = CdpTab::open(mux, Some(disguise), scope, paced, permit, challenge).await?;
+        Ok(ActTab::Cdp(Box::new(tab)))
     }
 
-    async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
-        tab.close(hand_over).await;
+    async fn close_tab(&self, tab: ActTab, hand_over: bool) {
+        match tab {
+            ActTab::Cdp(tab) => tab.close(hand_over).await,
+            ActTab::Extension(tab) => tab.close(hand_over).await,
+        }
     }
 
-    /// ssoxy's own browser has no window to show the user, so nothing is held.
-    async fn hold(&self, _: &CdpTab) -> Option<u64> {
+    /// Nothing is held: ssoxy's own browser has no window to show the user, and a run through
+    /// the extension can't wait for them, since ADR 0022's protocol has no op to bring its tab to
+    /// the front and read it while they work there. The item stops at `needs_you`.
+    // TODO: hold a run's tab through the extension once
+    // https://github.com/felipecrs/ssoxy/issues/139 adds that op to the act protocol.
+    async fn hold(&self, _: &ActTab) -> Option<u64> {
         None
     }
 
@@ -110,7 +126,66 @@ impl Acts for Browser {
     fn forget_hold(&self, _: u64) {}
 
     async fn ready(&self, via: Via) -> Result<()> {
+        if let Some(host) = self.act_host.get().filter(|_| via == Via::User) {
+            return host.reachable().await;
+        }
         self.act_mux(via).await.map(drop)
+    }
+}
+
+impl crate::actions::run::Tab for ActTab {
+    async fn pace(&mut self, host: &str, gap: Duration) {
+        match self {
+            ActTab::Cdp(t) => t.pace(host, gap).await,
+            ActTab::Extension(t) => t.pace(host, gap).await,
+        }
+    }
+
+    async fn goto(&mut self, url: &Url) -> Result<Snapshot> {
+        match self {
+            ActTab::Cdp(t) => t.goto(url).await,
+            ActTab::Extension(t) => t.goto(url).await,
+        }
+    }
+
+    async fn enter_frame(&mut self, css: &str) -> Result<()> {
+        match self {
+            ActTab::Cdp(t) => t.enter_frame(css).await,
+            ActTab::Extension(t) => t.enter_frame(css).await,
+        }
+    }
+
+    async fn read(&mut self) -> Result<Snapshot> {
+        match self {
+            ActTab::Cdp(t) => t.read().await,
+            ActTab::Extension(t) => t.read().await,
+        }
+    }
+
+    async fn url(&mut self) -> Result<Url> {
+        match self {
+            ActTab::Cdp(t) => t.url().await,
+            ActTab::Extension(t) => t.url().await,
+        }
+    }
+
+    fn handed(&self) -> bool {
+        match self {
+            ActTab::Cdp(t) => t.handed(),
+            ActTab::Extension(t) => t.handed(),
+        }
+    }
+
+    async fn click(
+        &mut self,
+        at: &Locate<'_>,
+        veto: Veto<'_>,
+        leaves: bool,
+    ) -> Result<Option<Halt>> {
+        match self {
+            ActTab::Cdp(t) => t.click(at, veto, leaves).await,
+            ActTab::Extension(t) => t.click(at, veto, leaves).await,
+        }
     }
 }
 
