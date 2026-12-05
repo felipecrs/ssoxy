@@ -270,9 +270,18 @@ do the same, and Microsoft Defender has quarantined that library's Python module
 `Trojan:Win64/InfoStealer!AMTB`
 ([rookie-cookies#82](https://github.com/teng-lin/rookie-cookies/pull/82)).
 
-ssoxy's builds went through Microsoft Defender Antivirus in a fresh Windows 11 LTSC VM:
-product 4.18.23110.3, signatures 1.463.581.0 from 2 December 2026, real-time protection,
-behaviour monitoring and cloud protection on, sample submission off.
+CI runs Microsoft Defender Antivirus on the `ssoxy` binary whenever it runs the Windows capture
+tests (e2e-windows-vm.yml). On 5 December 2026:
+
+- On windows-latest (product 4.18.26100.4, signatures 1.463.608.0, cloud protection on), an
+  on-demand scan found no threat in `ssoxy.exe`. The same scan flags the EICAR test file, which
+  the job checks first.
+- In a fresh Windows 11 LTSC VM (product 4.18.23110.3, signatures 1.463.608.0, real-time protection
+  and behaviour monitoring on), Defender found nothing after a scan and seven capture runs of
+  `ssoxy.exe`.
+
+Before the methods became one binary, the cookies method's own builds went through the same VM
+(signatures 1.463.581.0 from 2 December 2026, cloud protection on, sample submission off):
 
 | Build of the cookies method | Copied to disk | On-demand scan | Reading a v20 cookie from a closed Chrome | Detections after 2 minutes |
 |---|---|---|---|---|
