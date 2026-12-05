@@ -25,7 +25,7 @@ use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -341,9 +341,6 @@ pub struct Browser {
     notice: Mutex<Option<String>>,
     /// The last look at what can be reached, and when.
     reach: Mutex<Option<(Instant, Reach)>>,
-    /// Whether the user's browser is driven through "ssoxy actions" rather than over remote
-    /// debugging. It opens no private context, so isolated pages load in ssoxy's own profile.
-    relayed: AtomicBool,
 }
 
 /// A tab ssoxy left open in the user's browser.
@@ -369,7 +366,6 @@ impl Browser {
             temp: Default::default(),
             notice: Default::default(),
             reach: Default::default(),
-            relayed: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
@@ -446,6 +442,16 @@ impl Browser {
         }
     }
 
+    /// The connection a load goes through. "ssoxy actions" opens no private context, so an
+    /// isolated page for the user's browser loads in ssoxy's own profile while it drives that.
+    async fn mux_for(&self, load: &Load) -> Result<(Via, Arc<Mux>)> {
+        let mux = self.mux(load.via).await?;
+        if load.isolated && load.via == Via::User && mux.is_relay() {
+            return Ok((Via::Dedicated, self.mux(Via::Dedicated).await?));
+        }
+        Ok((load.via, mux))
+    }
+
     async fn connected(&self, via: Via) -> Result<Arc<Mux>> {
         let slot = match via {
             Via::Dedicated => &self.dedicated,
@@ -494,15 +500,11 @@ impl Browser {
         // time (docs/adr/0020-extension-debugger.md); remote debugging is the fallback.
         let relay = match via {
             Via::User => match ssoxy_extension::devtools().await {
-                Ok((out, incoming)) => {
-                    self.relayed.store(true, Ordering::Relaxed);
-                    return Ok(Mux::relay(out, incoming));
-                }
+                Ok((out, incoming)) => return Ok(Mux::relay(out, incoming)),
                 Err(e) => Some(e),
             },
             Via::Dedicated => None,
         };
-        self.relayed.store(false, Ordering::Relaxed);
         tokio::task::spawn_blocking(move || {
             ssoxy_devtools::check_policies_once(|| cdp::check_policies(kind))
         })
@@ -673,12 +675,7 @@ impl Browser {
                 }
             }
         }
-        let mut via = load.via;
-        let mut mux = self.mux(via).await?;
-        if load.isolated && via == Via::User && self.relayed.load(Ordering::Relaxed) {
-            via = Via::Dedicated;
-            mux = self.mux(via).await?;
-        }
+        let (via, mux) = self.mux_for(load).await?;
         let tab = Tab::open(mux, via, load.isolated).await?;
         let page = tab.load(url, load).await;
         *lock(&self.last_use) = Instant::now();
@@ -1316,6 +1313,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// "ssoxy actions" can't open a private context: an isolated page for the user's browser
+    /// loads in ssoxy's own while the relay drives the user's, whichever connected last.
+    #[tokio::test]
+    async fn an_isolated_page_leaves_the_relay_for_ssoxys_own_browser() {
+        let b = Browser::new(BrowserKind::Chrome, None);
+        let (out, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_answer, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let relay = Arc::new(Mux::relay(out, incoming));
+        let (out, _sent2) = tokio::sync::mpsc::unbounded_channel();
+        let (_answer2, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let own = Arc::new(Mux::relay(out, incoming));
+        *b.user.lock().await = Some(relay.clone());
+        *b.dedicated.lock().await = Some(own.clone());
+        let user = |isolated| Load {
+            via: Via::User,
+            isolated,
+            ..Load::default()
+        };
+        for _ in 0..2 {
+            let (via, mux) = b.mux_for(&user(true)).await.unwrap();
+            assert!(via == Via::Dedicated && Arc::ptr_eq(&mux, &own));
+            let (via, mux) = b.mux_for(&user(false)).await.unwrap();
+            assert!(via == Via::User && Arc::ptr_eq(&mux, &relay));
+        }
+    }
 
     fn cookie(domain: &str) -> Cookie {
         Cookie {
