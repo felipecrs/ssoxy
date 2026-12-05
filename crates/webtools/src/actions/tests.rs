@@ -1069,6 +1069,8 @@ async fn epic_hands_over_a_checkout_that_asks_for_payment() {
         "</body>",
         "<iframe src=\"https://payment-website-pci.ol.epicgames.com/purchase?x=1\"></iframe></body>",
     );
+    // A `needs_you` beside it (the license box) is waited for; the payment, never, so it wins.
+    let paid = paid.replace("</body>", "<input id=\"agree\" type=\"checkbox\"></body>");
     tab.frames
         .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid.clone()));
     let out = run_epic(&mut tab).await;
