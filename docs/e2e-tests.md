@@ -128,6 +128,10 @@ the cookies and method it received:
   closes it. The session cookie lives only in that browser's memory, which is the case attach mode
   is for. It captures on `/redirect`, which bounces to `/echo` on the same site, so it also checks
   that a capture URL that redirects still works.
+- `capture::attach_drives_its_own_devtools_not_one_already_open` (macOS only) is the attach case
+  with the user's own DevTools already open for the `/login` tab, undocked into a window of its own
+  over the DevTools protocol. ssoxy's DevTools docks in its new window, and the capture must drive
+  that one, not the user's, which shows another tab's requests.
 - `capture::launch_copies_the_page_not_its_background_requests` captures on `/busy`, which logs in
   like `/login` and twice a second polls `/bg/poll` on its own origin, where one more cookie
   (`bg`) applies, and fetches from `localhost`, another origin. The capture must copy the page's own

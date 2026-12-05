@@ -28,6 +28,9 @@ pub(crate) fn late() -> Option<String> {
     ))
 }
 
+mod stays;
+pub use stays::{SiteAnswer, Stayed, trip};
+
 /// The most characters of a page's URL after its host, as a result shows it: a page can
 /// `pushState` megabytes.
 pub(crate) const URL_MAX: usize = 2_000;
@@ -1870,7 +1873,7 @@ impl<B: Browse> Web<B> {
             }
             said_once(&mut stores);
             Ok(Shopped {
-                products: merge(lists, sort),
+                products: merge(lists, sort, |p| p.price),
                 stores,
                 skipped,
                 notice: self.notice(),
@@ -2265,6 +2268,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(price) = p.price {
             let cur = net(p.currency.as_deref().unwrap_or(""));
             let mut f = format!("{cur} {price:.2}");
+            if let Some(list) = p.list_price {
+                f += &format!(" (list {list:.2})");
+            }
             if let Some(was) = p.original_price {
                 f += &format!(" (was {was:.2})");
             }
@@ -2395,7 +2401,7 @@ fn opensearch_url(template: &str, query: &str, page: u32) -> Result<Option<Url>>
 }
 
 /// One list from per-store lists: by price, or taking turns so each store's best come first.
-fn merge(lists: Vec<Vec<Product>>, sort: Sort) -> Vec<Product> {
+fn merge<T>(lists: Vec<Vec<T>>, sort: Sort, price: impl Fn(&T) -> Option<f64>) -> Vec<T> {
     let mut out = Vec::new();
     let longest = lists.iter().map(Vec::len).max().unwrap_or_default();
     let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
@@ -2403,7 +2409,7 @@ fn merge(lists: Vec<Vec<Product>>, sort: Sort) -> Vec<Product> {
         out.extend(lists.iter_mut().filter_map(Iterator::next));
     }
     if sort == Sort::Price {
-        out.sort_by(|a, b| match (a.price, b.price) {
+        out.sort_by(|a, b| match (price(a), price(b)) {
             (Some(a), Some(b)) => a.total_cmp(&b),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -2683,7 +2689,7 @@ pub(crate) mod tests {
     }
 
     /// `got` as the commands print it: its JSON netted, and its Markdown field by field.
-    fn netted_both<T: Serialize>(got: &T, markdown: String) {
+    pub(crate) fn netted_both<T: Serialize>(got: &T, markdown: String) {
         assert!(
             longest(&serde_json::to_value(got).unwrap()) > NET,
             "nothing to cut"
@@ -4101,6 +4107,25 @@ pub(crate) mod tests {
         assert!(line.contains("seller Loja · brand CLAMPER"), "{line}");
     }
 
+    #[test]
+    fn product_lines_give_the_card_price_beside_the_price() {
+        let p = Product {
+            title: "T".into(),
+            store: "kabum".into(),
+            url: "https://s.test/p".into(),
+            price: Some(1149.99),
+            list_price: Some(1352.93),
+            original_price: Some(1499.0),
+            currency: Some("BRL".into()),
+            ..Product::default()
+        };
+        let line = products_markdown(&[p], 1);
+        assert!(
+            line.contains(": BRL 1149.99 (list 1352.93) (was 1499.00) · kabum"),
+            "{line}"
+        );
+    }
+
     #[tokio::test]
     async fn a_store_product_page_without_schema_org_is_read_by_its_definition() {
         let html = std::fs::read_to_string(concat!(
@@ -4282,12 +4307,9 @@ pub(crate) mod tests {
         // Left out unless named, and said so, and then never loaded in ssoxy's profile.
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        assert_eq!(
-            got.skipped,
-            [format!(
-                "google_shopping: it needs the user's browser. {OFF}"
-            )]
-        );
+        let skipped = ["magalu", "casasbahia", "google_shopping"]
+            .map(|s| format!("{s}: it needs the user's browser. {OFF}"));
+        assert_eq!(got.skipped, skipped);
         let gs = ["google_shopping".to_owned()];
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         assert!(got.failed());
@@ -4613,8 +4635,8 @@ pub(crate) mod tests {
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
         // Named, it is tried.
         assert!(w.search("x", Some("google"), 1).await.is_err());
-        // Bing, three stores, then Google.
-        assert_eq!(loads(&w).len(), 5);
+        // Bing, four stores, then Google.
+        assert_eq!(loads(&w).len(), 6);
     }
 
     #[tokio::test]
@@ -5292,6 +5314,7 @@ pub(crate) mod tests {
         let merged = merge(
             vec![vec![p("a", 1), p("a", 2), p("a", 3)], vec![p("b", 1)]],
             Sort::Relevance,
+            |p| p.price,
         );
         let titles: Vec<_> = merged.iter().map(|p| p.title.as_str()).collect();
         assert_eq!(titles, ["a1", "b1", "a2", "a3"]);

@@ -199,7 +199,7 @@ The guards:
 | Guard | What it prevents |
 |---|---|
 | Attach mode opens its window through the browser's own command line and types only into that window | typing a URL into a terminal, a chat window, a web app or one of the user's tabs |
-| Every key burst and every menu opened re-confirms the capture window is in the foreground; in attach mode a lost foreground stops the capture instead of being taken back | input landing in a window that took focus, or pulling focus from under the user's typing; if DevTools lacked focus, Ctrl+Shift+P opens the print dialog, which takes the foreground and stops the run |
+| Every key burst and every menu opened re-confirms the capture window, or DevTools' own new window, is in the foreground (on macOS: the browser is the frontmost app and its focused window is one of those); in attach mode a lost foreground stops the capture instead of being taken back | input landing in a window that took focus, or pulling focus from under the user's typing; if DevTools lacked focus, Ctrl+Shift+P opens the print dialog, which takes the foreground and stops the run |
 | DevTools must open in the capture window or its own new window, and its command menu must be on screen, before anything is typed into it | typing "Show Network" into the page when DevTools is disabled |
 | Enter goes to the command menu only while "Show Network Panel" is its selected entry; otherwise Escape closes it | running another DevTools command that happened to be selected |
 | The context menu is opened on the request row's own element through UIA (AX on macOS), never at a screen point | clicking into an overlay, another app or the wrong row |
@@ -480,6 +480,15 @@ with a scripted probe before the backend was written, and it ports with these di
   (`lsappinfo front`). On the runner `AXFrontmost` reported Chrome as not frontmost right after the
   reload, while Launch Services named that same Chrome, pid included, as the app in front; a busy
   browser can miss the one-second AX timeout ssoxy sets.
+- DevTools in a window of its own counts only if that window is new and titled "DevTools". In attach
+  mode the user may already have DevTools open for another tab in a window
+  of its own; macOS lists windows front to back, and that window's web area can show up before
+  ssoxy's DevTools has loaded, so a look at every "DevTools" window could drive the user's.
+- The front check also needs the browser's focused window (`AXFocusedWindow`) to be the capture
+  window or DevTools' new window, as Windows checks the foreground window. With only the app checked,
+  a click on another of the browser's windows, such as the user's own DevTools, would send the next
+  keys there. When the AX API doesn't name the focused window, even on a second ask, the capture
+  stops.
 - Attach mode finds the running browser with the screen method's process list (libproc), retried for
   3 seconds. On the runner Chrome updated itself mid-run, and the running browser's executable path
   then was gone or pointed at the moved-away old bundle, so a process also counts when its name is
@@ -572,8 +581,9 @@ differences:
   with it (attach through a capture URL that redirects within the site), and a browser with no
   session stops with the not-logged-in error. They pass, alongside
   `ssoxy-ui`'s two cases, locally with `mise run e2e` and in the e2e-windows-vm job on the Ubuntu KVM
-  CI runner. The same three cases run on a hosted macOS runner in the e2e-macos job, next to
-  `ssoxy-ui`'s macOS cases. Measured over parallel runs of that job, the capture cases passed 18 of
+  CI runner. The capture cases run on a hosted macOS runner in the e2e-macos job too, next to
+  `ssoxy-ui`'s macOS cases, with one more there: attach mode while the user's own DevTools is open
+  for another tab in a window of its own. Measured over parallel runs of that job, the capture cases passed 18 of
   18 in 6 runs at 62e3991 (all 8 cases of each run passed), after 15 of 15 at 8be7365 and 23 of 24
   at 50367dd (the miss was the `AXFrontmost` false "no" that the Launch Services check now
   catches); the plain right-click scan had passed 1 run in 3.
@@ -613,6 +623,10 @@ differences:
   times. With `/busy` fetching 50 times a second and no wait, the previous flow failed 2 of 90
   captures and the row walk none of 90; the "Preserve log" case failed in all 6 of those runs either
   way.
+- The DevTools pick on macOS, with the user's own DevTools undocked for another tab: the earlier
+  check, any window titled "DevTools", drove the user's DevTools in 1 of 3 e2e-macos runs (its
+  command menu never opened in ssoxy's view, so the capture failed); requiring a new window passed 5
+  of 5.
 - Not exercised: a hidden Type column (the error that says how to show it again).
 - In the VM, with history on, the tests first copy a canary and fail unless history lists it
   within 3 s; each `ssoxy-ui` and `ssoxy-capture` case then lists history for 3 s and fails on any

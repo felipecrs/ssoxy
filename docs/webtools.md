@@ -9,7 +9,8 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
 | `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org, or a store's product page as its site definition reads it), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. On the results host of a `search_products` store or a `search` engine, or its domain (`mercadolivre.com.br`), the error names that tool's call instead; the site's other hosts, such as its help pages, are searched as any other site. |
-| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `price` is the lowest a buyer can pay: where Amazon, KaBuM!, Magazine Luiza or Casas Bahia sell for less by PIX, that price, with the card price as `list_price`; `sort: price` sorts by it. `original_price` is a price before a sale, never the card price. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller, brand and installments; Casas Bahia installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
+| `search_stays` | Hotels and other places to stay in a `place` from `checkin` to `checkout` (`yyyy-mm-dd`), from Google Hotels, ten per site (`per_site`, those with a price first): name, a night's `price`, the `total`, stars, rating, reviews, and `sponsored` for ads. `sort: price` puts the cheapest night first. Google Hotels can't be told how many guests: it prices for 2 adults, and when the agent names `adults` the site's answer says so in its `caveats`, as it does when the site priced other nights than asked. An ad comes without a price, which on Google isn't for the dates asked, names its `provider`, and links to Google's page of the hotel rather than the ad click; an ad for a place the results also list is that place. [ADR 0024](adr/0024-stays.md) has the measurements. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for the user](#act-for-the-user). |
 
@@ -74,11 +75,14 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
   - DevTools: turn on remote debugging once at `chrome://inspect/#remote-debugging` (`edge://`,
     `brave://`, ...); then your browser asks you to click Allow once each time the server starts.
 
-A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping) always loads in your
-browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in
-page, or fails, the same page loads in your browser, and ssoxy remembers it (in
-`webtools/browsers.json` under ssoxy's data folder) so the next request goes straight there. If
-such a site then fails in your browser or is turned away there, ssoxy's profile gets a try too.
+A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping, Magazine Luiza, Casas
+Bahia) always loads in your browser. Any other site loads in ssoxy's profile first; if that one
+gets a captcha or a sign-in page, or fails, the same page loads in your browser, and ssoxy
+remembers it (in `webtools/browsers.json` under ssoxy's data folder) so the next request goes
+straight there. If such a site then fails in your browser or is turned away there, ssoxy's
+profile gets a try too. A site with no session to bring stays in ssoxy's profile: Google Hotels
+(www.google.com shares your session only with `/search`) reports a captcha as it is, and the page
+doesn't move to your browser.
 
 Only the sites in the catalog load with your session, in your browser or with your cookies copied
 into ssoxy's profile: each site's own host, or the hosts its `session` key lists, and on those
@@ -266,6 +270,7 @@ ssoxy-webtools search "melhor air fryer 2026"
 ssoxy-webtools fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --max-length 5000
 ssoxy-webtools site en.wikipedia.org "html to markdown"
 ssoxy-webtools shop "ssd nvme 1tb" --store amazon --store aliexpress --by-price
+ssoxy-webtools stay "Belo Horizonte" --checkin 2026-12-30 --checkout 2027-01-02 --by-price
 ssoxy-webtools cashback "Magazine Luiza"
 ```
 
@@ -352,10 +357,10 @@ A site file looks like this:
 {
   "sites": [
     {
-      "id": "kabum",
-      "name": "KaBuM!",
+      "id": "mystore",
+      "name": "My Store",
       "kind": "shop",
-      "url": "https://www.kabum.com.br/busca/{query:slug}",
+      "url": "https://www.mystore.example/busca/{query:slug}",
       // Products the page describes with schema.org; fields default to the usual ones.
       "items": { "schema": "Product" }
     },
@@ -379,8 +384,8 @@ A site file looks like this:
 | Key | Meaning |
 |-----|---------|
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
-| `kind` | `search` (for `search`), `shop` (`search_products`), `cashback` or `site` (`search_site`). |
-| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). |
+| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `cashback` or `site` (`search_site`). |
+| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); and `{adults}`. |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `wait` | A CSS selector that matches once results are on the page. |
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
@@ -391,28 +396,39 @@ A site file looks like this:
 | `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port or another spelling (capitals) is refused with the right form; so is an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`). Default: the `url`'s host. |
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
-| `currency`, `decimal` | For a `shop`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. JSON items write numbers as JSON does (`261.81`), whatever these say. |
-| `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
+| `currency`, `decimal` | For a `shop` or a `stay`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. JSON items write numbers as JSON does (`261.81`), whatever these say. |
+| `thousands` | For a `shop` or a `stay` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
+| `adults` | For a `stay` whose `url` has no `{adults}`: how many adults its prices are for (Google Hotels: 2). An agent that names another number is told the prices are for this one. |
 | `default` | `false` to search it only when named. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
 | `actions` | What ssoxy can do for you on the site (above). A site can have only `actions`, without `kind`, `url` and `items`. The format is in [ADR 0019](adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
-come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`,
+come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price`, `currency`,
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
-`sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from `page`. A
-price of 0 is no price: an unavailable listing shows that, so the product comes without one. `id`
-is the store's own id for a listing, which the results leave out: products with the same `id` (or
-else URL) are one, and an ad for a listing the results also show on their own becomes that
-listing, unsponsored, where the ad was.
+`sponsored` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
+nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
+`reviews`, `sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from
+`page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
+one. `id` is the store's own id for a listing, which the results leave out: products with the same
+`id` (or else URL) are one, and an ad for a listing the results also show on their own gives way to
+that listing, unsponsored, where the listing is: an ad's place on the page is paid for.
 
-A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
-its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). With a number
-on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99). When the price is another,
-pick it with `matches`. A space ends a number unless the site sets `thousands`: then `1 099,00 €` is
-1.099,00, and so is a count right before a price (`Kit 2 199,00 €` reads 2.199,00).
+A store that shows two prices now, one paid at once by PIX and one by card or in installments,
+gets both: `price` reads the lower (the PIX price) and `list_price` the other. When a definition
+reads them the other way round, the lower one is still the `price`, and that is the one
+`search_products` sorts by. `original_price` is the struck-through price before a discount; one
+at or below the card price is the card price itself (Amazon strikes it through beside a PIX
+price), and is left out.
+
+A `price`, `list_price` or `original_price` text may hold more than one amount: the first one
+wins, read next to its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is
+2,49). With a number on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99).
+When the price is another, pick it with `matches`. A space ends a number unless the site sets
+`thousands`: then `1 099,00 €` is 1.099,00, and so is a count right before a price
+(`Kit 2 199,00 €` reads 2.199,00).
 
 A field is a CSS selector under the result (`.` is the result itself), a path on JSON items
 (`offers.price`), an object with the keys below, or a list of these, where the first that finds a
