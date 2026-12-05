@@ -90,14 +90,15 @@ private window, so a page an agent picks can't read what you see signed in. With
 browser when ssoxy reaches it over DevTools; otherwise it is in ssoxy's own, and the answer says
 so.
 
-`fetch` asks for such a page (outside the catalog and `webtools.allow`) over plain HTTP first,
-with no browser and no cookies, in a request that looks like Chrome's down to its TLS and HTTP/2
-handshakes. When the server answers 200 with a page that has text of its own before any script
-runs, that is the page, in well under a second. Otherwise (another status, a captcha or sign-in
-page, a script's empty shell, a `<noscript>` wall, not HTML, a redirect to a catalog site) a
-browser loads it as above. With `--devtools running` nothing goes out but your browser. To send a
-public site to the browser every time, add it to `webtools.allow`, which also gives it your
-session.
+`fetch` asks for such a page (outside the catalog and `webtools.allow`) over plain HTTP first, with
+no browser and no cookies, in a request that looks like Chrome's down to its TLS and HTTP/2
+handshakes. When the server answers 200 with a page that has text of its own before any script runs,
+that is the page, in well under a second ([ADR
+0023](adr/0023-own-browser-looks-regular.md#public-pages-over-plain-http-first)). Otherwise (another
+status, a captcha or sign-in page, a script's empty shell, a `<noscript>` wall, not HTML, a redirect
+to a catalog site) a browser loads it as above. With `--devtools running` nothing goes out but your
+browser. To send a public site to the browser every time, add it to `webtools.allow`, which also
+gives it your session.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site
@@ -246,12 +247,11 @@ ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a 
 for one person's use. Respect each site's terms; this is not a crawler.
 
 As an MCP server, ssoxy-webtools writes one line on stderr for each browser a page tried: `loaded`,
-or the failure's code and message, such as `ssoxy-webtools: lista.mercadolivre.com.br in ssoxy's
-own profile: sign_in: …`. A page that falls back to your browser writes a line for each, and so
-does a page tried over plain HTTP first (`… over plain HTTP: no content before scripts, so a
-browser loads it`). Your MCP
-host keeps them in the server's log: MCPProxy in `server-<name>.log` (`mcpproxy upstream logs
-<name>`), Claude Code in its MCP logs. The commands below don't write them.
+or the failure's code and message, such as `ssoxy-webtools: lista.mercadolivre.com.br in ssoxy's own
+profile: sign_in: …`. A page that falls back to your browser writes a line for each, and so does a
+page tried over plain HTTP first (`… over plain HTTP: no content before scripts, so a browser loads
+it`). Your MCP host keeps them in the server's log: MCPProxy in `server-<name>.log` (`mcpproxy
+upstream logs <name>`), Claude Code in its MCP logs. The commands below don't write them.
 
 To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEBTOOLS_DUMP` to a folder. Each
 page that ends refused, or without what the tool looked for, is written there as it was read:
