@@ -108,9 +108,9 @@ fn debuggable_browser(exe: &Path, dir: &Path, url: &str) -> (KillOnDrop, cdp::Se
                 "--headless",
                 "--no-first-run",
                 "--no-default-browser-check",
-                cdp::UPDATER_OFF,
                 url,
             ])
+            .args(cdp::UPDATER_OFF)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
