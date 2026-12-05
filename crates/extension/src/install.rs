@@ -19,12 +19,13 @@ use std::path::{Path, PathBuf};
 pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
 
 /// The extension, built into the binary so a release needs nothing else.
-const EXTENSION_FILES: [(&str, &[u8]); 8] = [
+const EXTENSION_FILES: [(&str, &[u8]); 9] = [
     ("manifest.json", MANIFEST.as_bytes()),
     (
         "background.js",
         include_bytes!("../extension/background.js"),
     ),
+    ("group.html", include_bytes!("../extension/group.html")),
     ("popup.html", include_bytes!("../extension/popup.html")),
     ("popup.js", include_bytes!("../extension/popup.js")),
     ("icon-16.png", include_bytes!("../extension/icon-16.png")),

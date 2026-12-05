@@ -6,8 +6,9 @@
 // looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
 // KEEP_MS. With `read.scope`, a tab is watched from its first navigation: the moment it is on a
 // host outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
-// an "ssoxy" tab group in their window, apart from the user's tabs and groups; a tab kept for the
-// user leaves the group.
+// an "ssoxy" tab group at the start of their window's tab strip, apart from the user's tabs and
+// groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
+// group.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
@@ -137,27 +138,38 @@ function letGo(id) {
 }
 
 // The group of ssoxy's tabs in each window: found by its title, so a group the user renames is
-// theirs from then on.
+// theirs from then on. Its first tab is always INFO, a page that says what the group is for.
 const GROUP = "ssoxy";
+const INFO = chrome.runtime.getURL("group.html");
 let grouping = Promise.resolve();
-// Puts `tab` in its window's group, made when there is none. One tab at a time, so two reads at
-// once don't make two groups. Not collapsed: Chrome freezes the tabs of a collapsed group, and a
-// frozen tab can't be read. Only the tab strip shows the group: a tab that can't be grouped is
-// read all the same.
+// Puts `tab` in its window's group, made when there is none, with INFO first and the group first
+// in the tab strip, after the pinned tabs (which no group can come before). One tab at a time, so
+// two reads at once don't make two groups. Not collapsed: Chrome freezes the tabs of a collapsed
+// group, and a frozen tab can't be read. Only the tab strip shows the group: a tab that can't be
+// grouped is read all the same.
 function group(tab) {
+  const windowId = tab.windowId;
   grouping = grouping
     .then(async () => {
       // Not one the user collapsed (its tabs freeze) or shared (its collaborators see its tabs).
       // `shared` is only in Chrome 137 and later, so it isn't in the query.
-      const groups = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
-      const g = groups.find((g) => !g.collapsed && !g.shared);
+      const groups = await chrome.tabGroups.query({ title: GROUP, windowId });
+      let id = groups.find((g) => !g.collapsed && !g.shared)?.id;
       // Its last tab may have left it since: then it is gone, and a new one is made.
-      if (g && (await edit(() => chrome.tabs.group({ groupId: g.id, tabIds: tab.id })).catch(() => null))) {
-        return;
+      if (id == null || !(await edit(() => chrome.tabs.group({ groupId: id, tabIds: tab.id })).catch(() => null))) {
+        id = await edit(() => chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId } }));
+        await edit(() => chrome.tabGroups.update(id, { title: GROUP, color: "grey" }));
       }
-      const createProperties = { windowId: tab.windowId };
-      const id = await edit(() => chrome.tabs.group({ tabIds: tab.id, createProperties }));
-      await edit(() => chrome.tabGroups.update(id, { title: GROUP, color: "grey" }));
+      const inGroup = await chrome.tabs.query({ groupId: id });
+      let info = inGroup.find((t) => t.url === INFO || t.pendingUrl === INFO);
+      if (!info) {
+        info = await edit(() => chrome.tabs.create({ url: INFO, active: false, windowId }));
+        await edit(() => chrome.tabs.group({ groupId: id, tabIds: info.id }));
+      }
+      const first = Math.min(...inGroup.map((t) => t.index));
+      if (info.index !== first) await edit(() => chrome.tabs.move(info.id, { index: first }));
+      const pinned = (await chrome.tabs.query({ windowId, pinned: true })).length;
+      await edit(() => chrome.tabGroups.move(id, { index: pinned }));
     })
     .catch(() => {});
   return grouping;
@@ -165,7 +177,7 @@ function group(tab) {
 
 // Closes tab `id`, out of its group first. Chrome saves every tab group: one whose last tab
 // closes stays in the user's saved groups, synced to their devices; one whose last tab leaves it
-// is deleted.
+// is deleted. (The group keeps INFO, but the user may have closed it.)
 function closeTab(id) {
   return edit(() => chrome.tabs.ungroup(id))
     .catch(() => {})
