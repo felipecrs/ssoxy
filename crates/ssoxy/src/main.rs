@@ -294,11 +294,11 @@ fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
                 .collect();
             // Runs written when `cookies` was the default on macOS and Linux.
             let hint = match s.method {
-                None => {
+                None if Method::Cookies.takes(flag) => {
                     ". The default method is now extension (ADR 0027): `--method cookies \
                      --browser <name>` reads the browser's cookie store as before"
                 }
-                Some(_) => "",
+                _ => "",
             };
             bail!(
                 "--{flag} is for --method {}, not {}{hint}",
@@ -430,6 +430,12 @@ mod tests {
                  cookies --browser <name>`"
             ),
             "{e:#}"
+        );
+        // A capture-only flag gets no cookies advice: cookies doesn't take it either.
+        let e = check(&["--attach", "--", "x"]).unwrap_err().to_string();
+        assert!(
+            e == "--attach is for --method capture, not extension",
+            "{e}"
         );
         // `serve` and `cookies` don't take `capture`.
         let serve =

@@ -899,12 +899,12 @@ pub fn expand(
                     let hint = match typed_method.or(settings.get("method").and_then(Value::as_str))
                     {
                         // Sites written when `cookies` was the default on macOS and Linux.
-                        None => format!(
+                        None if Method::Cookies.takes(flag) => format!(
                             ". The default method is now extension (ADR 0027): set \"method\": \
                              \"cookies\" on the site to keep reading the cookie store, or remove \
                              \"{flag}\" to use the extension"
                         ),
-                        Some(_) => String::new(),
+                        _ => String::new(),
                     };
                     bail!(
                         "{file}: the site {name} has \"{flag}\"{at}, which the {m} method doesn't \
@@ -1866,6 +1866,8 @@ mod tests {
                 browser: Option<Browser>,
                 #[arg(long)]
                 profile: Option<String>,
+                #[arg(long)]
+                attach: bool,
             },
             Mcp(crate::bridge::McpArgs),
             Shim,
@@ -2107,6 +2109,16 @@ mod tests {
             e.contains("which the extension method doesn't take. The default method is now")
                 && e.contains("set \"method\": \"cookies\" on the site")
                 && e.ends_with("or remove \"browser\" to use the extension"),
+            "{e}"
+        );
+        // A capture-only key gets no cookies advice: cookies doesn't take it either.
+        let text = r#"{"sites": {"cap": {"url": "https://e.test", "attach": true}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let e = super::expand("ssoxy", &cli(), strings(&["ssoxy", "run", "cap"]), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.ends_with("which the extension method doesn't take"),
             "{e}"
         );
     }

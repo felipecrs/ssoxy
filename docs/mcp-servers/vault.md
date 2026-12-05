@@ -107,7 +107,8 @@ oauth2-proxy standing in for Google IAP. The token's policy reads, writes and li
 | `vault-cli` | `vault kv get`, `put`, `list` and a denied read through `ssoxy run`; the same read without `VAULT_HEADERS`; `vault login -method=oidc` through ssoxy, against Dex; a read after logging out of IAP | works. Without `VAULT_HEADERS`, the CLI prints ssoxy's refusal. The token from the OIDC login reads the lab's secrets. After the logout, the CLI prints ssoxy's message to log in |
 
 The wait of up to 30 seconds after a new login is Chromium writing the new cookie to disk, as in
-the other labs (see [Grafana](grafana.md#the-first-30-seconds-after-you-log-in)).
+the other labs (see [Grafana](grafana.md#the-first-30-seconds-after-you-log-in)). It applies only to
+the cookies method these scenarios used, not to the extension method.
 
 Without `VAULT_HEADERS`, nothing reaches Vault. The `vault-no-authorization` scenario
 recorded this:

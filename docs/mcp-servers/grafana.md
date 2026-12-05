@@ -72,8 +72,9 @@ the default, which was not tested with Grafana.
 
 ## The first 30 seconds after you log in
 
-Chrome writes cookies to disk about 30 seconds after they change (28 to 30 seconds in the lab), and
-ssoxy reads them from disk. Until then, ssoxy finds no session and says so. When you log in again
+This applies only with `--method cookies`, which reads cookies from disk; the extension method,
+the default, reads the running browser's cookies at once. Chrome writes cookies to disk about 30
+seconds after they change (28 to 30 seconds in the lab). Until then, ssoxy finds no session and says so. When you log in again
 while it runs, it keeps answering with its "log in" message for those 30 seconds, then works without
 a restart.
 
