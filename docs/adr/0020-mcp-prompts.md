@@ -13,8 +13,7 @@ The owner's feedback on ssoxy-webtools suggested four newer MCP features:
 
 The owner reaches ssoxy-webtools from Claude Code through MCPProxy and also uses Claude Desktop. A
 feature helps only if one of these hosts uses it and MCPProxy passes it on. rmcp 3.12.1, which ssoxy
-already uses and is the latest release, implements all four. So the question was whether each one
-reaches a person, not what it costs to build.
+already uses and is the latest release, implements all four, so building any of them is cheap.
 
 What each of them does with the four, on 2026-12-04. Claude Code 2.1.337 and Claude Desktop
 18.35363 were checked by reading their bundles. MCPProxy was read at `0c25b15`, v0.76.0 plus 28
@@ -30,24 +29,24 @@ commits; the owner runs v0.74.0-dev.
 
 ## Decision
 
-- **Prompts:** `compare-prices` (`product`, optional `stores`). It asks the agent to call
+- A `compare-prices` prompt (`product`, optional `stores`). It asks the agent to call
   `search_products` by price with full detail, leave out other products and repeated listings,
   check `cashback` for the three cheapest stores, and answer with a table. Unknown store ids fail
   with the list of valid ones, as `search_products` does.
-- **Completions** for `stores`. They come from the loaded catalog, the user's own stores included,
+- Completions for `stores`. They come from the loaded catalog, the user's own stores included,
   never from a list in code. No host the owner uses asks for them yet, but they are core MCP and
   take a few dozen lines.
-- **One stderr line per browser a page tried** (`ssoxy-webtools: <host> in <browser>: loaded` or
-  why not), in place of MCP log messages. That is the replacement the spec names. MCPProxy keeps
+- One stderr line per browser a page tried (`ssoxy-webtools: <host> in <browser>: loaded` or
+  why not), in place of MCP log messages, as the spec advises. MCPProxy keeps
   stderr in `server-<name>.log` and Claude Code keeps it in its MCP logs, so the owner can see which
   profile served a page and what fell back, with no host support. Page text in a reason is made
   printable and cut to 300 characters.
-- **No tasks, for now.** Claude Code would poll a task, but MCPProxy never hands one on: it calls
+- No tasks for now. Claude Code would poll a task, but MCPProxy never hands one on: it calls
   ssoxy synchronously and returns one result. Revisit when MCPProxy wires `internal/mcptasks`, or
   when the owner connects ssoxy-webtools to Claude Code directly. A captcha wait can last five
   minutes, longer than MCPProxy's two-minute `call_tool_timeout`, so that wait is the first
   candidate.
-- **No MCP App.** The only host that would render it is Claude Desktop, and MCPProxy drops the
+- No MCP App. The only host that would render it is Claude Desktop, and MCPProxy drops the
   `_meta` that points to the App. An App is HTML and JavaScript, plus a `ui://` resource to keep
   up, with nobody to see it today.
 
@@ -62,5 +61,5 @@ commits; the owner runs v0.74.0-dev.
   answered, `completion/complete` refused with -32601 "completions not supported". In the same
   run a `fetch` through `call_tool_read` left `ssoxy-webtools: example.com in ssoxy's own
   profile: loaded` in `server-ssoxy.log`.
-- MCPProxy doesn't pass on the server instructions in its `retrieve_tools` mode either. That is
-  reported to MCPProxy separately and isn't solved here.
+- MCPProxy doesn't pass on the server instructions in its `retrieve_tools` mode either. That needs a
+  change in MCPProxy, and an issue for it is drafted.
