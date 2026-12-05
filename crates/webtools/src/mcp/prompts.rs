@@ -4,6 +4,7 @@
 //! MCP features.
 use super::Server;
 use crate::browser::Browse;
+use crate::failure::{Code, Failure};
 use crate::sites::Kind;
 use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
@@ -33,12 +34,11 @@ impl<B: Browse + 'static> Server<B> {
         let sites = self.web.sites();
         let product = a.product.trim();
         if product.is_empty() {
-            return Err(ErrorData::invalid_params("name the product", None));
+            return Err(invalid("`product` is empty: name the product"));
         }
         let mut stores = Vec::new();
         for id in listed(a.stores.as_deref().unwrap_or_default()) {
-            let site = (sites.get(Kind::Shop, id))
-                .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+            let site = (sites.get(Kind::Shop, id)).map_err(|e| invalid(&format!("{e:#}")))?;
             stores.push(site.id.clone());
         }
         let args = match stores.is_empty() {
@@ -85,6 +85,13 @@ impl<B: Browse + 'static> Server<B> {
             .expect("at most MAX_VALUES");
         CompleteResult::new(info)
     }
+}
+
+/// A wrong argument, as the host shows it: `-32602` with `message`, and the [`Failure`] the
+/// tools answer, under `error`, as its data.
+fn invalid(message: &str) -> ErrorData {
+    let failed = serde_json::json!({ "error": Failure::new(Code::InvalidInput, message) });
+    ErrorData::invalid_params(message.to_owned(), Some(failed))
 }
 
 /// The ids in `value`, a list separated by commas.
@@ -160,6 +167,7 @@ mod tests {
         assert!(!serde_json::to_string(&all).unwrap().contains("stores:"));
         let e = server.compare_prices(args(Some("nope"))).await.unwrap_err();
         assert!(e.message.contains("amazon"), "{e:?}");
+        assert_eq!(e.data.unwrap()["error"]["code"], "invalid_input");
     }
 
     #[test]

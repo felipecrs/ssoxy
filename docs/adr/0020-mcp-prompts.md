@@ -52,8 +52,10 @@ commits; the owner runs v0.74.0-dev.
 
 ## Consequences
 
-- `mcp.rs` writes `get_info` itself: rmcp's `tool_handler` and `prompt_handler` macros don't
-  declare `completions`. The server instructions moved to a constant beside it.
+- `get_info` in `mcp.rs` declares `prompts` and `completions` itself: rmcp's `tool_handler` and
+  `prompt_handler` macros don't declare `completions`.
+- A wrong argument, such as an unknown store id, fails `prompts/get` with -32602 and the tools'
+  `{"error": Failure}` (`invalid_input`) as its data.
 - Prompts live in `crates/webtools/src/mcp/prompts.rs`. A new prompt is an `#[prompt]` method
   there, and its argument completions go in the `completions` match.
 - Behind MCPProxy the prompt needs `"aggregate_upstream_prompts": true`. Measured with the owner's
@@ -61,5 +63,5 @@ commits; the owner runs v0.74.0-dev.
   answered, `completion/complete` refused with -32601 "completions not supported". In the same
   run a `fetch` through `call_tool_read` left `ssoxy-webtools: example.com in ssoxy's own
   profile: loaded` in `server-ssoxy.log`.
-- MCPProxy doesn't pass on the server instructions in its `retrieve_tools` mode either. That needs a
-  change in MCPProxy, and an issue for it is drafted.
+- MCPProxy doesn't pass on the server instructions in its `retrieve_tools` mode either. The tool
+  descriptions repeat what matters, and an issue for MCPProxy is drafted.

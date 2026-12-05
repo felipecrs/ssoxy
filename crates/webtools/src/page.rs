@@ -80,69 +80,10 @@ pub enum Refusal {
     },
 }
 
+/// The [`Failure`](crate::failure::Failure) it is, as one text.
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Signing in or answering a consent page is the user's to do, in their own browser
-        // first: ssoxy uses it for sites that need it. `login` signs ssoxy's own profile in.
-        let sign_in = |site: &str| {
-            format!(
-                "ask the user to sign in to {site} in their own browser, or to run \
-                 `ssoxy-webtools login https://{site}` to sign in ssoxy's own profile"
-            )
-        };
-        match self {
-            Refusal::Challenge { site, url, by } => write!(
-                f,
-                "{site} showed a captcha or bot check ({}, by its {by}). ssoxy does not solve \
-                 them or hide that its browser is automated. Don't retry {site} for a few \
-                 minutes: use another engine or store.",
-                short(url)
-            ),
-            Refusal::Consent { site, url } => write!(
-                f,
-                "{site} asks for cookie consent first ({}), which ssoxy does not answer for the \
-                 user: ask them to answer it in their own browser, or to run `ssoxy-webtools \
-                 login https://{site}` to answer it in ssoxy's own profile.",
-                short(url)
-            ),
-            Refusal::RateLimited { site } => write!(
-                f,
-                "{site} asked ssoxy to slow down (rate limit). Wait a minute before the next \
-                 request to {site}, or use another source."
-            ),
-            Refusal::Denied { site, status } => write!(
-                f,
-                "{site} refused the request (HTTP {status}) and showed no page. Sites do that to \
-                 turn automated browsers away, not only to ask for a sign-in: use another \
-                 source, or ask the user whether the page opens in their own browser."
-            ),
-            Refusal::SignIn { site, url } => write!(
-                f,
-                "{site} sent the browser to a sign-in page ({}): {}.",
-                short(url),
-                sign_in(site)
-            ),
-            Refusal::Unfinished { site, url, wait } => {
-                let short = short(url);
-                match wait {
-                    Some(wait) => write!(
-                        f,
-                        "{site}'s page ({short}) showed none of what ssoxy waits for there \
-                         ({wait:?}) when it was read, and nothing of its own"
-                    )?,
-                    None => write!(
-                        f,
-                        "{site}'s page ({short}) came without the data ssoxy reads its results \
-                         from"
-                    )?,
-                }
-                write!(
-                    f,
-                    ", so it may not have finished loading: a page in a background tab can \
-                     stall. Try again in a moment, or use another source."
-                )
-            }
-        }
+        crate::failure::Failure::from(self).fmt(f)
     }
 }
 

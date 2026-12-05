@@ -1,7 +1,8 @@
 //! The MCP server: the tools over stdio. Each answers with `structuredContent` and its
-//! `outputSchema`, the same JSON as text (MCP 2025-11-25), and `isError` with what to do next when
-//! a site refused.
+//! `outputSchema`, the same JSON as text (MCP 2025-11-25). A failed call answers `isError` with
+//! `{"error": Failure}` the same way, which the output schemas also describe.
 use crate::browser::Browse;
+use crate::failure::Failure;
 use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::sites::Kind;
@@ -11,7 +12,7 @@ use crate::tools::{
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ElicitRequestParams, ElicitationAction, ElicitationSchema,
+    CallToolResult, ElicitRequestParams, ElicitationAction, ElicitationSchema, Icon, JsonObject,
     ProgressNotificationParam,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
@@ -65,6 +66,7 @@ pub struct FetchArgs {
     pub start_index: usize,
     /// The most characters to return.
     #[serde(default = "max_length")]
+    #[schemars(range(min = 1))]
     pub max_length: usize,
 }
 
@@ -79,8 +81,9 @@ pub struct ProductArgs {
     /// `relevance` (each store's order, taking turns) or `price` (cheapest first).
     #[serde(default)]
     pub sort: Sort,
-    /// The most products from each store.
+    /// The most products from each store, of its first results page.
     #[serde(default = "per_store")]
+    #[schemars(range(min = 1))]
     pub per_store: usize,
     /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, units sold,
     /// shipping and installments.
@@ -150,6 +153,9 @@ async fn run<T: serde::Serialize>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
 ) -> Result<CallToolResult, String> {
+    // On the heap: in a debug build, `search_site`'s future, moved through the blocks below,
+    // overflowed a tokio worker's 2 MiB stack.
+    let call = Box::pin(call);
     let cancelled = cx.ct.clone();
     let call = async {
         tokio::select! {
@@ -187,13 +193,13 @@ async fn run<T: serde::Serialize>(
     answer(got)
 }
 
-/// What a tool answers for `got`: its JSON as [`crate::tools::netted`] cuts it, which the tool's
-/// `output_schema` describes, or its error, cut too.
+/// What a tool answers for `got`: its JSON as [`crate::tools::netted`] cuts it, or its
+/// `{"error": Failure}`, cut too; the tool's `output_schema` describes both.
 fn answer<T: serde::Serialize>(got: anyhow::Result<T>) -> Result<CallToolResult, String> {
-    match got.and_then(|got| crate::tools::netted(&got)) {
-        Ok(got) => Ok(CallToolResult::structured(got)),
-        Err(e) => Err(crate::tools::netted_error(&e)),
-    }
+    Ok(match got.and_then(|got| crate::tools::netted(&got)) {
+        Ok(got) => CallToolResult::structured(got),
+        Err(e) => CallToolResult::structured_error(crate::tools::netted_failure(&e)),
+    })
 }
 
 /// Runs `call` with [`PROGRESS`] sending what it reports through `send`, numbered from 1 and in
@@ -240,7 +246,8 @@ impl<B: Browse + 'static> Server<B> {
                 "search",
                 format!(
                     "Search the web in a real browser, with {} by default. Engines (`engine`): \
-                     {}. Returns each result's title, URL and snippet.",
+                     {}. Returns each result's title, URL and snippet. For products and prices, \
+                     use `search_products`.",
                     sites.names(Kind::Search),
                     sites.ids(Kind::Search)
                 ),
@@ -249,9 +256,21 @@ impl<B: Browse + 'static> Server<B> {
                 "search_products",
                 format!(
                     "Search stores for a product and compare offers side by side: {} by \
-                     default. Stores (`stores`): {}.",
+                     default. Stores (`stores`): {}. Reads each store's first results page.",
                     sites.names(Kind::Shop),
                     sites.ids(Kind::Shop)
+                ),
+            ),
+            (
+                "search_site",
+                format!(
+                    "Search one website with its own search box: any site that describes its \
+                     search (OpenSearch), such as most wikis, or a site the user defined. \
+                     Returns its results, its products when it is a store, or else the start of \
+                     the results page as Markdown. The stores of `search_products` ({}) are \
+                     searched there, and the engines of `search` ({}) there.",
+                    sites.ids(Kind::Shop),
+                    sites.ids(Kind::Search)
                 ),
             ),
             (
@@ -272,7 +291,12 @@ impl<B: Browse + 'static> Server<B> {
         for route in tool_router.map.values_mut() {
             let attr = &mut route.attr;
             attr.input_schema = Arc::new(lean(attr.input_schema.as_ref()));
-            attr.output_schema = attr.output_schema.take().map(|s| Arc::new(lean(&s)));
+            let output = attr.output_schema.take().map(|s| or_failure(&s));
+            attr.output_schema = output.map(|s| Arc::new(lean(&s)));
+            attr.icons = TOOL_ICONS
+                .iter()
+                .find(|(name, _)| *name == attr.name)
+                .map(|(_, glyph)| vec![icon(&format!("{SVG_OPEN}{glyph}</svg>"))]);
         }
         Server {
             web: Arc::new(web),
@@ -305,8 +329,8 @@ impl<B: Browse + 'static> Server<B> {
     #[tool(
         description = "Read a web page as Markdown, loaded and rendered by a real browser. Long \
                        pages come in parts: call again with `start_index` set to the last \
-                       answer's `next_start_index`. A store's product page also gives its \
-                       products' price, rating and seller.",
+                       answer's `next_start_index`. On a store's product page, `products` gives \
+                       its price and availability, when the page describes them.",
         annotations(
             title = "Fetch a page",
             read_only_hint = true,
@@ -347,7 +371,7 @@ impl<B: Browse + 'static> Server<B> {
         let call = async {
             let shopped = self
                 .web
-                .shop(&a.query, &a.stores, a.sort, a.per_store.max(1))
+                .shop(&a.query, &a.stores, a.sort, a.per_store)
                 .await?;
             failed.store(shopped.failed(), Ordering::Relaxed);
             Ok(shopped.at(a.detail))
@@ -355,15 +379,14 @@ impl<B: Browse + 'static> Server<B> {
         let mut got = run(cx, call).await?;
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
-        got.is_error = Some(failed.into_inner());
+        if failed.into_inner() {
+            got.is_error = Some(true);
+        }
         Ok(got)
     }
 
     #[tool(
-        description = "Search one website with its own search box: any site that describes its \
-                       search (OpenSearch), such as most wikis, or a site the user defined. \
-                       Returns its results, its products when it is a store, or else the start \
-                       of the results page as Markdown.",
+        description = "Search one website with its own search box.",
         annotations(
             title = "Search a site",
             read_only_hint = true,
@@ -402,30 +425,33 @@ impl<B: Browse + 'static> Server<B> {
     }
 }
 
-const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's own profile of the \
-                    user's browser, or the user's running browser. Pages load at a person's pace, \
-                    a few seconds each. When a site shows a captcha or a sign-in page in the \
-                    user's browser, the tool may ask the user to answer it there and wait for \
-                    them; else it says what happened and what to do. ssoxy never solves \
-                    captchas. Search for pages with `search`, read one with `fetch`, search \
-                    inside one website with `search_site`, compare products across stores with \
-                    `search_products`, and check cashback with `cashback`.";
+/// What every agent hears first. mcpproxy, for one, doesn't pass it on in its `retrieve_tools`
+/// mode: each tool's description says which tool to use too.
+const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's own profile of \
+    the user's browser, or the user's running browser. Pages load at a person's pace, a few \
+    seconds each. Find pages with `search` and read one with `fetch`, which also gives a store \
+    product page's `products`. Compare a product's prices across stores with `search_products`, \
+    not `search`. Search inside one website with `search_site`: the stores and engines of the \
+    other tools are searched there instead. Check what cashback sites pay at a store with \
+    `cashback`. When a site shows a captcha or a sign-in page in the user's browser, a tool may \
+    ask the user to answer it there and wait for them; ssoxy never solves captchas. A failed call \
+    answers `isError` with an `error` object: branch on its `code`, do what its `agent` says, \
+    ask the user what its `user` says, and leave its `site` alone for `retry_after_s` seconds.";
 
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler(router = Self::prompt_router())]
 impl<B: Browse + 'static> ServerHandler for Server<B> {
     fn get_info(&self) -> rmcp::model::ServerConfig {
-        let capabilities = rmcp::model::ServerCapabilities::builder()
+        let tools = rmcp::model::ServerCapabilities::builder()
             .enable_tools()
             .enable_prompts()
             .enable_completions()
             .build();
-        rmcp::model::ServerConfig::new(capabilities)
-            .with_server_info(rmcp::model::Implementation::new(
-                "ssoxy-webtools",
-                env!("CARGO_PKG_VERSION"),
-            ))
-            .with_instructions(INSTRUCTIONS.to_owned())
+        let server = rmcp::model::Implementation::new("ssoxy-webtools", env!("CARGO_PKG_VERSION"))
+            .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
+        rmcp::model::ServerConfig::new(tools)
+            .with_server_info(server)
+            .with_instructions(INSTRUCTIONS)
     }
 
     async fn complete(
@@ -435,6 +461,75 @@ impl<B: Browse + 'static> ServerHandler for Server<B> {
     ) -> Result<rmcp::model::CompleteResult, rmcp::ErrorData> {
         Ok(self.completions(&request))
     }
+}
+
+/// An SVG as an icon (SEP-973): a `data:` URI, so a host shows it without fetching anything.
+fn icon(svg: &str) -> Icon {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(svg);
+    Icon::new(format!("data:image/svg+xml;base64,{data}"))
+        .with_mime_type("image/svg+xml")
+        .with_sizes(vec!["any".into()])
+}
+
+/// Each tool's icon: a line glyph in the server icon's blue.
+const SVG_OPEN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##;
+const TOOL_ICONS: [(&str, &str); 5] = [
+    // A magnifier.
+    (
+        "search",
+        r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#,
+    ),
+    // A page.
+    (
+        "fetch",
+        r#"<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/>"#,
+    ),
+    // A cart.
+    (
+        "search_products",
+        r#"<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l3 12h11l2-8H6.5"/>"#,
+    ),
+    // A globe.
+    (
+        "search_site",
+        r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#,
+    ),
+    // A coin.
+    (
+        "cashback",
+        r#"<circle cx="12" cy="12" r="9"/><path d="M15 9h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v2M12 16v2"/>"#,
+    ),
+];
+
+/// `schema`, a tool's answer, that also takes a failed call's: `{"error": Failure}` instead of
+/// the answer's own required fields.
+fn or_failure(schema: &JsonObject) -> JsonObject {
+    let mut failure = (*schema_for_output::<Failure>()).clone();
+    let mut out = schema.clone();
+    let mut defs = match out.remove("$defs") {
+        Some(Value::Object(d)) => d,
+        _ => Default::default(),
+    };
+    if let Some(Value::Object(d)) = failure.remove("$defs") {
+        defs.extend(d);
+    }
+    defs.insert("Failure".into(), Value::Object(failure));
+    out.insert("$defs".into(), Value::Object(defs));
+    if let Some(Value::Object(p)) = out.get_mut("properties") {
+        p.insert(
+            "error".into(),
+            serde_json::json!({ "$ref": "#/$defs/Failure" }),
+        );
+    }
+    let required = out
+        .remove("required")
+        .unwrap_or_else(|| serde_json::json!([]));
+    out.insert(
+        "anyOf".into(),
+        serde_json::json!([{ "required": required }, { "required": ["error"] }]),
+    );
+    out
 }
 
 /// `schema` without what an agent gets nothing from: `$schema`, number `format`s (`uint`,
@@ -521,6 +616,73 @@ mod tests {
             "{input}"
         );
         assert!(tools.iter().all(|t| t.output_schema.is_some()));
+    }
+
+    #[test]
+    fn a_failure_answers_one_object_the_schemas_describe() {
+        use crate::failure::Code;
+        let failed = Failure::new(Code::RateLimited, "slow down").site("a.test");
+        let got = answer::<()>(Err(failed.into())).unwrap();
+        assert_eq!(got.is_error, Some(true));
+        let json = got.structured_content.unwrap();
+        assert_eq!(json["error"]["code"], "rate_limited");
+        assert_eq!(json["error"]["site"], "a.test");
+        // The same JSON as text.
+        let text = got.content[0].as_text().unwrap().text.clone();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json);
+        let server = Server::new(crate::tools::tests::web(Vec::new()));
+        for tool in server.tool_router.list_all() {
+            let schema = Value::Object((*tool.output_schema.unwrap()).clone());
+            assert_eq!(
+                schema["properties"]["error"]["$ref"], "#/$defs/Failure",
+                "{}",
+                tool.name
+            );
+            assert_eq!(schema["anyOf"][1]["required"][0], "error");
+            assert!(schema["$defs"]["Failure"]["properties"]["code"].is_object());
+            // The answer's own fields are required in the other branch.
+            assert!(schema["anyOf"][0]["required"].as_array().unwrap().len() > 1);
+        }
+    }
+
+    #[test]
+    fn tools_come_in_a_fixed_order_with_icons_and_pointers_to_each_other() {
+        let server = Server::new(crate::tools::tests::web(Vec::new()));
+        let tools = server.tool_router.list_all();
+        let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
+        assert_eq!(
+            names,
+            [
+                "cashback",
+                "fetch",
+                "search",
+                "search_products",
+                "search_site"
+            ]
+        );
+        assert!(
+            tools
+                .iter()
+                .all(|t| t.icons.as_ref().is_some_and(|i| i.len() == 1))
+        );
+        let described = |name: &str| {
+            let t = tools.iter().find(|t| t.name == name).unwrap();
+            t.description.as_deref().unwrap().to_owned()
+        };
+        assert!(described("search").contains("use `search_products`"));
+        assert!(described("search_site").contains("`mercadolivre`"));
+        assert!(described("fetch").contains("`products` gives"));
+        let fetch = tools.iter().find(|t| t.name == "fetch").unwrap();
+        assert_eq!(fetch.input_schema["properties"]["max_length"]["minimum"], 1);
+        let shop = tools.iter().find(|t| t.name == "search_products").unwrap();
+        assert_eq!(shop.input_schema["properties"]["per_store"]["minimum"], 1);
+        let info = server.get_info();
+        assert!(info.server_info.icons.is_some());
+        let said = info.instructions.unwrap();
+        for name in names {
+            assert!(said.contains(&format!("`{name}`")), "{name}");
+        }
+        assert!(said.contains("`retry_after_s`"));
     }
 
     #[test]
