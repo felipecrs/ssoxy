@@ -230,8 +230,8 @@ pub fn open(browser: impl Into<Browser>, url: &Url, profile: Option<&Path>) {
 
 /// Starts the browser at `exe` with `args` so that it outlives ssoxy: it is the one the user logs
 /// in with, and a host that stops ssoxy must not close it under them. On Windows it gets
-/// Explorer's working directory, so a path in `args` must be absolute. Starts nothing under
-/// [`NO_OPEN_ENV`].
+/// Explorer's working directory, so a path in `args` must be absolute. Starts nothing while
+/// [`no_open`]: under [`NO_OPEN_ENV`], or after [`hold`].
 pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
     if no_open() {
         return Ok(());

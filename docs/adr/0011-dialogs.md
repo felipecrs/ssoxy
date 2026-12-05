@@ -28,8 +28,8 @@ notifications wherever no dialog can show.
 ### Consent before each takeover
 
 Before a screen method takes the screen it waits for a lock that one ssoxy process holds at a time
-(`<cache>/ssoxy/screen.lock`, locked with `std::fs::File::lock`, which is `LockFileEx` on Windows and
-`flock` elsewhere), then asks:
+(`screen.lock` in `--state-dir` or `SSOXY_STATE_DIR` when set, else in `<cache>/ssoxy`, locked with
+`std::fs::File::lock`, which is `LockFileEx` on Windows and `flock` elsewhere), then asks:
 
 > **Can ssoxy-ui use your screen?**
 >
