@@ -176,7 +176,12 @@ fn main() -> std::process::ExitCode {
 }
 
 fn dispatch(cli: Cli) -> Result<u8> {
-    ssoxy_core::run::runtime()?.block_on(async_dispatch(cli.command))
+    let rt = ssoxy_core::run::runtime()?;
+    let done = rt.block_on(async_dispatch(cli.command));
+    // The MCP server's read of stdin holds a thread until the host writes or closes it: waiting
+    // for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
+    rt.shutdown_background();
+    done
 }
 
 /// Adds `host` to `webtools.allow` in the config file, which keeps its comments and layout.
@@ -227,7 +232,11 @@ async fn async_dispatch(command: Command) -> Result<u8> {
     // deletes the profile it left (`browser::sweep`).
     let done = tokio::select! {
         done = run(command, web) => done,
-        code = stopped() => Ok(code),
+        code = stopped() => {
+            // A question still open, such as a capture's for the screen, closes as Not now.
+            drop(ssoxy_core::ask::CloseOnDrop);
+            Ok(code)
+        }
     };
     // ssoxy's own browser quits and its profile goes, with the user's cookies copied into it, on
     // success and on error alike.
