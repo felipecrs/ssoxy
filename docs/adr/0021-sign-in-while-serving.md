@@ -99,7 +99,10 @@ works there.
   elicitation, a fresh random `elicitationId` and the URL of ssoxy's page, with a message that
   names the site and what it showed. Opening the page opens the window. When the window ends, for
   any reason, the server sends `notifications/elicitation/complete` with that id, so the host can
-  retry: the retry's own answer says whether the user got through.
+  retry: the retry's own answer says whether the user got through. While a site's link is
+  unopened, another call for that site gets no second `-32042`: its failure says the user was asked
+  for another call, and to call again once they're through. A call while the window is open or
+  waiting is told so.
 - **A host with form elicitation only**: ssoxy asks first, "<site> showed a sign-in page to
   ssoxy's browser, which runs without a window. Open it in a window so you can sign in to <site>?",
   as an empty form the user accepts or declines. On a yes the window opens, and the tool's failure
@@ -108,10 +111,12 @@ works there.
   again", its `user` says "sign in at <site> in the window of ssoxy's browser on your desktop", and
   it drops `retry_after_s`: the window is the way now. A product search where every store failed
   still answers with each store's failure: the failures at that site get the same `agent` and
-  `user`, and its `notice` says it too. On a no (or a decline, a cancel, a timeout) no window
-  opens, ssoxy doesn't ask about that site for 10 minutes, and the agent hears how long that lasts
-  and to use another source or have the user sign in in their own browser: an agent that retries
-  in a loop must not keep asking.
+  `user`, and its `notice` says it too. On a no (a decline or a cancel) no window opens, ssoxy
+  doesn't ask about that site for 10 minutes, and the agent hears how long that lasts and to use
+  another source or have the user sign in in their own browser: an agent that retries in a loop
+  must not keep asking. No answer at all (the host's 5-minute timeout, a host that went away) is
+  not a no: nothing opens, the agent hears that no answer came, and the next call asks again.
+  Calls waiting on the question tell the host they wait, as progress, when it asked for that.
 - **A host that can't ask at all**, or a proxy that passes neither capability on: no window. The
   failure's `user` carries a link to ssoxy's page, made for that failure alone ("open
   http://127.0.0.1:<port>/sign-in/<secret> to have ssoxy show its browser in a window at <site>
@@ -120,7 +125,7 @@ works there.
   answer here: the server holds the profile.
 
 No window opens unasked: a test `fetch` opened one on the owner's desktop without warning, and
-parallel or background agents could open more. Calls that need the same site while its question is
+parallel or background agents could open more. A call the host cancelled asks nothing. Calls that need the same site while its question is
 out wait for that one answer; a call for a site whose window is open or waiting joins it without a
 question. So a site gets one question and one window however many calls need it.
 

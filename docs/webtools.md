@@ -218,12 +218,13 @@ When that page showed in your own browser and your MCP host can ask you question
 elicitation), the tool call waits for you, and tells the host every ten seconds that it is still
 waiting when the host asked for progress. In this order:
 
-1. ssoxy keeps the tab open and brings it to the front. Through the extension, a tab is kept
-   only when its page is at a captcha or sign-in path. It stays open while you go through pages
-   the extension can't see, such as another site's sign-in, and the extension closes it after six
+1. ssoxy keeps the tab open, in the background. Through the extension, a tab is kept only when
+   its page is at a captcha or sign-in path. It stays open while you go through pages the
+   extension can't see, such as another site's sign-in, and the extension closes it after six
    minutes in any case.
-2. Your MCP host asks you to answer the page in that tab. Decline, and the tool call ends there.
-3. ssoxy checks the same tab every two seconds, without reloading it.
+2. Your MCP host asks whether to bring that tab to the front so you can answer it. Decline, and
+   the tool call ends there; the tab never comes forward.
+3. ssoxy brings the tab to the front, then checks it every two seconds, without reloading it.
 4. Once the page is past the check, ssoxy reads it there, going back to the page it asked for if
    your answer led elsewhere, and the tool answers as usual.
 
@@ -231,8 +232,8 @@ All of it, the question included, takes at most five minutes.
 
 After five minutes the answer says the page wasn't answered and not to retry right away.
 Cancelling the tool call closes the tab. From the shell, or with a host that can't ask,
-`--show-challenges` does the same without the question. Otherwise nothing comes to the front and
-the tab closes.
+`--show-challenges` brings the tab to the front at once, with a desktop notification, and
+watches it the same way. Otherwise nothing comes to the front and the tab closes.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.

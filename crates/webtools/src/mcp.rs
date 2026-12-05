@@ -134,7 +134,7 @@ const ASK_WITHIN: Duration = Duration::from_secs(300);
 struct Host(Peer<RoleServer>);
 
 impl Ask for Host {
-    fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+    fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async move {
             let params = ElicitRequestParams::FormElicitationParams {
                 meta: None,
@@ -145,7 +145,8 @@ impl Ask for Host {
                 .0
                 .create_elicitation_with_timeout(params, Some(ASK_WITHIN))
                 .await;
-            matches!(asked, Ok(r) if r.action == ElicitationAction::Accept)
+            // A timeout or a lost host is no answer; a decline or a cancel is the user's no.
+            asked.ok().map(|r| r.action == ElicitationAction::Accept)
         })
     }
 
@@ -193,8 +194,9 @@ impl Ask for Host {
 /// Runs `call` for the request `cx`: it may ask the user through the host when the host can
 /// (form elicitation), reports its waits when the host sent a progress token, and it stops when
 /// the host cancels the request. When a page in ssoxy's own profile needed the user and the call
-/// `failed` for it, `desk` lets them answer it in a window: through the host's URL elicitation
-/// (`-32042`) when it has one, else at once.
+/// `failed` for it, `desk` lets them answer it in a window, which opens only once they ask for
+/// it: through the host's URL elicitation (`-32042`) when it has one, else its form elicitation,
+/// else a link to ssoxy's page for the user.
 async fn run<B: Browse + 'static, T: serde::Serialize>(
     desk: &Arc<Desk<B>>,
     cx: RequestContext<RoleServer>,
@@ -211,22 +213,6 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
             () = cancelled.cancelled() => Err(anyhow::anyhow!("cancelled")),
         }
     };
-    let token = cx.meta.get_progress_token();
-    let peer = cx.peer.clone();
-    let call = async {
-        let Some(token) = token else {
-            return call.await;
-        };
-        let send = |count: u32, what: String| {
-            let param =
-                ProgressNotificationParam::new(token.clone(), f64::from(count)).with_message(what);
-            let peer = peer.clone();
-            async move {
-                let _ = peer.notify_progress(param).await;
-            }
-        };
-        reported(call, send).await
-    };
     let modes = cx.peer.supported_elicitation_modes();
     let call = async {
         match modes.contains(&ElicitationMode::Form) {
@@ -237,36 +223,55 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
             false => call.await,
         }
     };
-    let (got, needs) = crate::tools::needing_user(call).await;
-    let failed = got.as_ref().map_or(true, &failed);
-    // shortcut: one window per call, for its first page that needed the user; a call that met
-    // two such sites gets the second's on its retry.
-    let Some(needs) = needs.into_iter().next() else {
-        return Ok(answer(got, failed, None));
+    // The question about a window, if any, reports its wait like the call: within one scope, so
+    // the host's count only goes up.
+    let work = async {
+        let (got, needs) = crate::tools::needing_user(call).await;
+        let failed = got.as_ref().map_or(true, &failed);
+        // shortcut: one window per call, for its first page that needed the user; a call that
+        // met two such sites gets the second's on its retry.
+        let needs = needs.into_iter().next();
+        // A call the host stopped asks the user nothing.
+        let Some(needs) = needs.filter(|_| !cx.ct.is_cancelled()) else {
+            return Ok(answer(got, failed, None));
+        };
+        let site = needs.site.clone();
+        if !failed {
+            let agent = alone(&needs);
+            return Ok(answer(
+                got,
+                false,
+                Some(Help {
+                    site,
+                    agent,
+                    user: None,
+                }),
+            ));
+        }
+        let (agent, user) = if modes.contains(&ElicitationMode::Url) {
+            desk.ask(needs, cx.peer.clone()).await?
+        } else {
+            let host = modes
+                .contains(&ElicitationMode::Form)
+                .then(|| Host(cx.peer.clone()));
+            desk.offer(needs, host.as_ref().map(|h| h as &dyn Ask))
+                .await
+        };
+        Ok(answer(got, true, Some(Help { site, agent, user })))
     };
-    let site = needs.site.clone();
-    if !failed {
-        let agent = alone(&needs);
-        return Ok(answer(
-            got,
-            false,
-            Some(Help {
-                site,
-                agent,
-                user: None,
-            }),
-        ));
-    }
-    if modes.contains(&ElicitationMode::Url) {
-        return Err(desk.ask(needs, cx.peer).await);
-    }
-    let host = modes
-        .contains(&ElicitationMode::Form)
-        .then(|| Host(cx.peer.clone()));
-    let (agent, user) = desk
-        .offer(needs, host.as_ref().map(|h| h as &dyn Ask))
-        .await;
-    Ok(answer(got, true, Some(Help { site, agent, user })))
+    let Some(token) = cx.meta.get_progress_token() else {
+        return work.await;
+    };
+    let peer = cx.peer.clone();
+    let send = |count: u32, what: String| {
+        let param =
+            ProgressNotificationParam::new(token.clone(), f64::from(count)).with_message(what);
+        let peer = peer.clone();
+        async move {
+            let _ = peer.notify_progress(param).await;
+        }
+    };
+    reported(work, send).await
 }
 
 /// What to do about a page of `site` in ssoxy's profile that needed the user, and what to ask
@@ -910,36 +915,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_elicitation_for_a_site_hears_when_its_one_window_ends() {
+    async fn a_site_gets_one_url_elicitation_at_a_time() {
         let server = Server::new(crate::tools::tests::walled_web());
         let web = server.web.clone();
         let gate = crate::tools::tests::gate(&web);
         let mut host = TestHost::start(server, serde_json::json!({ "url": {} })).await;
-        let mut asked = Vec::new();
-        for call in [1, 2] {
-            let refused = host.shop(call).await;
-            let elicitation = &refused["error"]["data"]["elicitations"][0];
-            let page = url::Url::parse(elicitation["url"].as_str().unwrap()).unwrap();
-            let id = elicitation["elicitationId"].as_str().unwrap().to_owned();
-            asked.push((id, page.port().unwrap(), page.path().to_owned()));
-        }
+        let refused = host.shop(1).await;
+        let elicitation = &refused["error"]["data"]["elicitations"][0];
+        let page = url::Url::parse(elicitation["url"].as_str().unwrap()).unwrap();
+        let id = elicitation["elicitationId"].as_str().unwrap().to_owned();
+        // Another call while the link is unopened: no second link.
+        let agent = |answer: &Value| {
+            let error = &answer["result"]["structuredContent"]["stores"][0]["error"];
+            error["agent"].as_str().unwrap_or_default().to_owned()
+        };
+        let second = host.shop(2).await;
+        assert!(
+            agent(&second).starts_with("ssoxy asked the user a moment ago, for another call"),
+            "{second}"
+        );
+        // The user opens it; a call while the window is open joins it.
         let held = gate.lock().await;
-        for (_, port, path) in &asked {
-            let (status, body) = get(*port, path, &format!("Host: 127.0.0.1:{port}\r\n")).await;
-            assert_eq!(status, 200, "{body}");
-        }
+        let port = page.port().unwrap();
+        let (status, body) = get(port, page.path(), &format!("Host: 127.0.0.1:{port}\r\n")).await;
+        assert_eq!(status, 200, "{body}");
+        let third = host.shop(3).await;
+        assert!(
+            agent(&third).starts_with("A window of ssoxy's browser is open"),
+            "{third}"
+        );
         drop(held);
-        let mut heard = Vec::new();
-        for _ in &asked {
-            let done = host
-                .hear(|v| v["method"] == "notifications/elicitation/complete")
-                .await;
-            heard.push(done["params"]["elicitationId"].as_str().unwrap().to_owned());
-        }
-        heard.sort();
-        let mut ids: Vec<_> = asked.into_iter().map(|(id, ..)| id).collect();
-        ids.sort();
-        assert_eq!(heard, ids);
+        let done = host
+            .hear(|v| v["method"] == "notifications/elicitation/complete")
+            .await;
+        assert_eq!(done["params"]["elicitationId"], id.as_str());
         assert_eq!(crate::tools::tests::windows(&web).len(), 1);
     }
 

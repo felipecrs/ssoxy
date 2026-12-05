@@ -44,9 +44,8 @@ pub struct Desk<B: Browse + 'static> {
     /// Told when a window ends, so the next one takes its turn.
     turns: tokio::sync::Notify,
     /// The question about a window at each site while it is asked: calls that need the same site
-    /// meanwhile wait for its answer instead of asking again. The answer is where the window
-    /// went, or `None` for a no.
-    asking: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Option<Window>>>>>,
+    /// meanwhile wait for its answer instead of asking again.
+    asking: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Answer>>>>,
     /// When the user last said no to a window, by site.
     declined: Mutex<HashMap<String, Instant>>,
 }
@@ -64,6 +63,16 @@ struct Asked {
     until: Instant,
     /// Whether its page was opened: it opens one window, once.
     used: bool,
+}
+
+/// The user's answer to the question about a window.
+#[derive(Clone)]
+enum Answer {
+    /// Yes: where the window went.
+    Open(Window),
+    No,
+    /// None came: the question timed out, or the host went away.
+    Silent,
 }
 
 /// What became of a request for a window.
@@ -91,16 +100,36 @@ impl<B: Browse + 'static> Desk<B> {
         })
     }
 
-    /// The `-32042` error that asks the host to have the user open ssoxy's page for `needs`.
-    pub async fn ask(self: &Arc<Self>, needs: NeedsUser, peer: Peer<RoleServer>) -> ErrorData {
+    /// The `-32042` error that asks the host to have the user open ssoxy's page for `needs`. When
+    /// the site's window is open or waiting, or another call's link to it is still unopened,
+    /// what the agent should do instead, and what to ask the user: one question per site.
+    pub async fn ask(
+        self: &Arc<Self>,
+        needs: NeedsUser,
+        peer: Peer<RoleServer>,
+    ) -> Result<(String, Option<String>), ErrorData> {
+        if let Some(window) = ahead(&lock(&self.open), &needs.site) {
+            return Ok(told(&needs, &window));
+        }
         let id = random_secret();
         let url = match self.page_for(needs.clone(), Some((peer, id.clone()))).await {
-            Ok(url) => url,
+            Ok(Some(url)) => url,
+            Ok(None) => {
+                let agent = format!(
+                    "ssoxy asked the user a moment ago, for another call, to open a window at {} \
+                     so they can {}. Call this tool again once they're through, within {} \
+                     minutes.",
+                    needs.site,
+                    verb_at(&needs),
+                    SIGN_IN_WITHIN.as_secs() / 60
+                );
+                return Ok((agent, None));
+            }
             Err(e) => {
-                return ErrorData::internal_error(
+                return Err(ErrorData::internal_error(
                     format!("ssoxy could not start its sign-in page: {e:#}"),
                     None,
-                );
+                ));
             }
         };
         let message = format!(
@@ -112,7 +141,7 @@ impl<B: Browse + 'static> Desk<B> {
             verb(&needs),
             needs.site
         );
-        ErrorData::new(
+        Err(ErrorData::new(
             ErrorCode(URL_ELICITATION_REQUIRED),
             format!("{} needs the user: {}", needs.site, needs.what),
             Some(json!({
@@ -123,21 +152,26 @@ impl<B: Browse + 'static> Desk<B> {
                     "message": message,
                 }]
             })),
-        )
+        ))
     }
 
     /// A new one-time address of ssoxy's page that opens the window for `needs`; `done` is the
-    /// elicitation its end completes.
+    /// elicitation its end completes. `None` for an elicitation while another for the site is
+    /// still unopened: the host shows the user one.
     async fn page_for(
         self: &Arc<Self>,
         needs: NeedsUser,
         done: Option<Done>,
-    ) -> std::io::Result<String> {
+    ) -> std::io::Result<Option<String>> {
         let at = self.listen().await?;
         let secret = random_secret();
         let url = format!("http://{at}/sign-in/{secret}");
         let mut asked = lock(&self.asked);
         asked.retain(|_, a| a.until > Instant::now());
+        let pending = |a: &Asked| a.needs.site == needs.site && a.done.is_some() && !a.used;
+        if done.is_some() && asked.values().any(pending) {
+            return Ok(None);
+        }
         let until = Instant::now() + SIGN_IN_WITHIN;
         asked.insert(
             secret,
@@ -148,7 +182,7 @@ impl<B: Browse + 'static> Desk<B> {
                 used: false,
             },
         );
-        Ok(url)
+        Ok(Some(url))
     }
 
     /// For a host that can't open ssoxy's page: asks the user through `ask` whether to open the
@@ -180,19 +214,16 @@ impl<B: Browse + 'static> Desk<B> {
             needs.what,
             verb_at(&needs)
         );
-        let window = cell
-            .get_or_init(|| async {
-                match ask.ask(&text).await {
-                    true => Some(self.window(needs.clone(), None)),
-                    false => {
-                        lock(&self.declined).insert(needs.site.clone(), Instant::now());
-                        None
-                    }
+        let init = || async {
+            let answer = match ask.ask(&text).await {
+                Some(true) => Answer::Open(self.window(needs.clone(), None)),
+                Some(false) => {
+                    lock(&self.declined).insert(needs.site.clone(), Instant::now());
+                    Answer::No
                 }
-            })
-            .await
-            .clone();
-        {
+                None => Answer::Silent,
+            };
+            // Answered: a call from now on sees the window or the no, or asks anew.
             let mut asking = lock(&self.asking);
             if asking
                 .get(&needs.site)
@@ -200,10 +231,26 @@ impl<B: Browse + 'static> Desk<B> {
             {
                 asking.remove(&needs.site);
             }
-        }
-        match window {
-            Some(window) => told(&needs, &window),
-            None => (self.declined(&needs).unwrap_or_default(), None),
+            answer
+        };
+        let what = format!(
+            "Waiting for the user to answer whether to open a window at {}",
+            needs.site
+        );
+        let answer = crate::tools::reporting(&what, Duration::ZERO, cell.get_or_init(init)).await;
+        match answer.clone() {
+            Answer::Open(window) => told(&needs, &window),
+            Answer::No => (self.declined(&needs).unwrap_or_default(), None),
+            Answer::Silent => (
+                format!(
+                    "ssoxy asked the user whether to open a window of its browser at {}, so they \
+                     can {}, and got no answer. Call this tool again to ask once more, or use \
+                     another source.",
+                    needs.site,
+                    verb_at(&needs)
+                ),
+                None,
+            ),
         }
     }
 
@@ -228,7 +275,12 @@ impl<B: Browse + 'static> Desk<B> {
     async fn link(self: &Arc<Self>, needs: NeedsUser) -> (String, Option<String>) {
         let (site, verb) = (needs.site.clone(), verb(&needs));
         let what = needs.what;
-        match self.page_for(needs, None).await {
+        // Without an elicitation, always a page of its own.
+        let url = self
+            .page_for(needs, None)
+            .await
+            .map(Option::unwrap_or_default);
+        match url {
             Ok(url) => (
                 format!(
                     "{site} showed {what} to ssoxy's browser, and this MCP host can't ask the \
@@ -548,10 +600,10 @@ mod tests {
         }
     }
 
-    /// A user who answers every question `yes` or no, after a moment.
+    /// A user who answers every question with `answer` after a moment, `None` for no answer.
     #[derive(Default)]
     struct Says {
-        yes: bool,
+        answer: Option<bool>,
         asked: std::sync::atomic::AtomicUsize,
     }
 
@@ -559,11 +611,11 @@ mod tests {
         fn ask<'a>(
             &'a self,
             _: &'a str,
-        ) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        ) -> std::pin::Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
             Box::pin(async {
                 self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                self.yes
+                self.answer
             })
         }
     }
@@ -577,7 +629,10 @@ mod tests {
     #[tokio::test]
     async fn a_no_holds_for_ten_minutes() {
         let desk = Desk::new(Arc::new(walled_web()));
-        let no = Says::default();
+        let no = Says {
+            answer: Some(false),
+            ..Default::default()
+        };
         for _ in 0..2 {
             let (agent, user) = desk.offer(needs("shop.test"), Some(&no)).await;
             assert_eq!(
@@ -596,12 +651,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_answer_is_not_a_no() {
+        let desk = Desk::new(Arc::new(walled_web()));
+        let away = Says::default();
+        for asked in [1, 2] {
+            let (agent, user) = desk.offer(needs("shop.test"), Some(&away)).await;
+            assert!(agent.contains("and got no answer"), "{agent}");
+            assert_eq!(user, None);
+            // Asked again on the next call: nobody said no.
+            assert_eq!(away.asked(), asked);
+        }
+        assert!(windows(&desk.web).is_empty());
+    }
+
+    #[tokio::test]
     async fn parallel_calls_for_a_site_ask_once_and_open_one_window() {
         let desk = Desk::new(Arc::new(walled_web()));
         let gate = crate::tools::tests::gate(&desk.web);
         let held = gate.lock().await;
         let yes = Says {
-            yes: true,
+            answer: Some(true),
             ..Default::default()
         };
         let calls = (0..5).map(|_| desk.offer(needs("shop.test"), Some(&yes)));
@@ -628,7 +697,7 @@ mod tests {
         let gate = crate::tools::tests::gate(&desk.web);
         let held = gate.lock().await;
         let yes = Says {
-            yes: true,
+            answer: Some(true),
             ..Default::default()
         };
         desk.offer(needs("first.test"), Some(&yes)).await;

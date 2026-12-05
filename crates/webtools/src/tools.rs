@@ -238,9 +238,9 @@ impl Counts {
 
 /// Asks the user something while a tool runs: through the MCP host (elicitation).
 pub trait Ask: Send + Sync {
-    /// Shows the user `text` about a page that needs them, in a tab ssoxy brought to the front;
-    /// whether they agreed to answer it.
-    fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+    /// Asks the user the yes-or-no question `text`, about a page that needs them: their answer,
+    /// or `None` when none came (a timeout, a host that went away).
+    fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>>;
     /// Asks the user whether `host`'s pages may load with their session (`webtools.allow`), as
     /// `text` explains. Only the user answers this: never an argument the agent passed.
     fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
@@ -1187,35 +1187,35 @@ impl<B: Browse> Web<B> {
             .entry(host.to_owned())
             .or_default()
             .clone();
-        let answer = *cell
-            .get_or_init(|| async {
-                let answer = ask.allow(&text).await;
-                match answer {
-                    Allow::No => _ = lock(&self.not_allowed).insert(host.to_owned()),
-                    Allow::Once => {}
-                    Allow::Always => {
-                        if let Some(save) = self.save_allow.clone() {
-                            // The config file and its lock: off the async threads.
-                            let owned = host.to_owned();
-                            let saved = tokio::task::spawn_blocking(move || save(&owned)).await;
-                            match saved.unwrap_or_else(|e| Err(e.into())) {
-                                Ok(()) => self.grant(host),
-                                Err(e) => note(format!(
-                                    "ssoxy could not add {host} to `webtools.allow`: {e:#}"
-                                )),
-                            }
+        let init = || async {
+            let answer = ask.allow(&text).await;
+            match answer {
+                Allow::No => _ = lock(&self.not_allowed).insert(host.to_owned()),
+                Allow::Once => {}
+                Allow::Always => {
+                    if let Some(save) = self.save_allow.clone() {
+                        // The config file and its lock: off the async threads.
+                        let owned = host.to_owned();
+                        let saved = tokio::task::spawn_blocking(move || save(&owned)).await;
+                        match saved.unwrap_or_else(|e| Err(e.into())) {
+                            Ok(()) => self.grant(host),
+                            Err(e) => note(format!(
+                                "ssoxy could not add {host} to `webtools.allow`: {e:#}"
+                            )),
                         }
                     }
                 }
-                answer
-            })
-            .await;
-        {
+            }
+            // Answered: a call from now on sees the answer's effect, or asks anew.
             let mut allowing = lock(&self.allowing);
             if allowing.get(host).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
                 allowing.remove(host);
             }
-        }
+            answer
+        };
+        let what =
+            format!("Waiting for the user to answer whether {host} may load with their session");
+        let answer = *reporting(&what, Duration::ZERO, cell.get_or_init(init)).await;
         Some(match answer {
             Allow::No => Ok(format!(
                 " The user chose not to let {host} load with their session."
@@ -1253,30 +1253,46 @@ impl<B: Browse> Web<B> {
             ))
         };
         let lost = |err: anyhow::Error| Some(format!("ssoxy lost the tab: {err:#}"));
-        match self.browser.front(tab).await {
-            Err(err) if err.is::<Gone>() => return Err(lost(err)),
-            Err(err) => {
-                return Err(Some(format!(
+        let front = || async {
+            match self.browser.front(tab).await {
+                Err(err) if err.is::<Gone>() => Err(lost(err)),
+                Err(err) => Err(Some(format!(
                     "ssoxy could not bring it to the front in the user's browser: {err:#}"
-                )));
+                ))),
+                Ok(()) => Ok(()),
             }
-            Ok(()) => {}
-        }
-        let text = format!(
-            "{} shows {} in a tab of your browser, which ssoxy brought to the front. Answer it \
-             there: ssoxy never answers one for you. It goes on by itself once the page is past \
-             it, for up to {} minutes.",
-            e.site(),
-            e.what(),
-            ANSWER_WITHIN.as_secs() / 60
-        );
-        ssoxy_core::notify::tell("needs you", &text);
+        };
+        let (site, what, within) = (e.site(), e.what(), ANSWER_WITHIN.as_secs() / 60);
         let waiting = async {
-            if let Some(ask) = ask {
-                match tokio::time::timeout_at(deadline, ask.ask(&text)).await {
-                    Ok(true) => {}
-                    Ok(false) => return Err(Some("The user chose not to answer it.".into())),
-                    Err(_) => return Err(late()),
+            // The tab comes forward only once the user says so, when the host can ask.
+            match ask {
+                Some(ask) => {
+                    let text = format!(
+                        "{site} shows {what} in a tab of your browser. Bring that tab to the \
+                         front to answer it? ssoxy never answers one for you. It goes on by \
+                         itself once the page is past it, for up to {within} minutes."
+                    );
+                    match tokio::time::timeout_at(deadline, ask.ask(&text)).await {
+                        Ok(Some(true)) => front().await?,
+                        Ok(Some(false)) => {
+                            return Err(Some("The user chose not to answer it.".into()));
+                        }
+                        Ok(None) => {
+                            return Err(Some(
+                                "The user didn't answer ssoxy's question about it.".into(),
+                            ));
+                        }
+                        Err(_) => return Err(late()),
+                    }
+                }
+                None => {
+                    front().await?;
+                    let text = format!(
+                        "{site} shows {what} in a tab of your browser, which ssoxy brought to \
+                         the front. Answer it there: ssoxy never answers one for you. It goes on \
+                         by itself once the page is past it, for up to {within} minutes."
+                    );
+                    ssoxy_core::notify::tell("needs you", &text);
                 }
             }
             self.watch(tab, url, load, &found, deadline)
@@ -2890,9 +2906,12 @@ pub(crate) mod tests {
     }
 
     impl Ask for User {
-        fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        fn ask<'a>(
+            &'a self,
+            text: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
             lock(&self.asked).push(text.to_owned());
-            Box::pin(async move { self.yes })
+            Box::pin(async move { Some(self.yes) })
         }
     }
 
@@ -3267,8 +3286,11 @@ pub(crate) mod tests {
     }
 
     impl Ask for Allower {
-        fn ask<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-            Box::pin(async { false })
+        fn ask<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+            Box::pin(async { Some(false) })
         }
         fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
             lock(&self.asked).push(text.to_owned());
@@ -3621,12 +3643,14 @@ pub(crate) mod tests {
             assert_eq!(
                 asked,
                 [
-                    "google.com shows a captcha or bot check in a tab of your browser, which ssoxy \
-                  brought to the front. Answer it there: ssoxy never answers one for you. It \
-                  goes on by itself once the page is past it, for up to 5 minutes."
+                    "google.com shows a captcha or bot check in a tab of your browser. Bring that \
+                     tab to the front to answer it? ssoxy never answers one for you. It goes on by \
+                     itself once the page is past it, for up to 5 minutes."
                 ]
             );
-            assert_eq!(*lock(&w.browser.fronted), [1]);
+            // The tab comes forward only on a yes.
+            let fronted: &[u64] = if yes { &[1] } else { &[] };
+            assert_eq!(*lock(&w.browser.fronted), fronted);
             assert_eq!(*lock(&w.browser.released), [1]);
             match yes {
                 true => assert_eq!(got.unwrap().results.len(), 10),
@@ -4010,7 +4034,10 @@ pub(crate) mod tests {
     struct Away;
 
     impl Ask for Away {
-        fn ask<'a>(&'a self, _text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        fn ask<'a>(
+            &'a self,
+            _text: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
             Box::pin(std::future::pending())
         }
     }
