@@ -417,6 +417,9 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # find master's last successful run
     outputs:
       windows-vm: ${{ steps.paths.outputs.windows-vm }}
       macos: ${{ steps.paths.outputs.macos }}
@@ -433,13 +436,18 @@ jobs:
         id: paths
         shell: bash
         env:
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            # Everything since master's previous push, or every file if that commit is gone (a force
-            # push).
-            if git fetch -q --depth=1 origin "$BEFORE"; then
-              changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BEFORE" HEAD)
+            # Everything since the last master commit whose run of this workflow passed, so a suite
+            # that failed on one push runs again on the next, whatever that one changes. Every file
+            # if there is none, or that commit is gone (a force push).
+            workflow=${GITHUB_WORKFLOW_REF%@*}
+            url="repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?event=push&branch=master&status=success"
+            base=$(gh api "$url" --jq "[.workflow_runs[] | select(.id < $GITHUB_RUN_ID)][0].head_sha // empty")
+            echo "Last master commit whose run passed: ${base:-none}"
+            if [ -n "$base" ] && git fetch -q --depth=1 origin "$base"; then
+              changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
             else
               changed=$(git ls-files)
             fi
