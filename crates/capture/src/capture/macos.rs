@@ -30,8 +30,8 @@ const POLL: Duration = Duration::from_millis(300);
 /// How long a context menu gets to show after `AXShowMenu`, counted after one [`POLL`]. On the
 /// runner, all 225 menus that opened in probes showed by the second look (within about 0.35 s); the
 /// one that never did was on a row that had scrolled away, which the next attempt walks back to.
-/// The first look waits one poll, so a slow look (a large tree in attach mode) still leaves room
-/// for a second within the wait.
+/// The menu gets one more look after the wait, so even a look slower than the wait (a large tree in
+/// attach mode) leaves two.
 const MENU_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
@@ -271,8 +271,10 @@ fn copy_first_row(
         };
         let items = (shown == AXError::Success)
             .then(|| {
+                // A menu is seldom up at once, so the first look, which can be slow, waits a poll.
                 std::thread::sleep(POLL);
                 wait_for(Instant::now() + MENU_WAIT, || menu_items(&app))
+                    .or_else(|| menu_items(&app))
             })
             .flatten();
         // Only a request row's menu has a "Copy" submenu holding "Copy as cURL"; a text field's
@@ -400,13 +402,13 @@ fn row_on_screen(
     }
 }
 
-/// How far [`row_on_screen`] walked, for an error: none means the log's grid was not found or not
-/// focusable, or no time was left to walk.
+/// How many times [`row_on_screen`] pressed ArrowDown in the log, for an error: none means the log's
+/// grid was not found or not focusable, or no time was left to walk.
 fn walk_report(walked: u32) -> String {
     match walked {
         0 => "the log was not walked: its grid was not found or not focusable, or no time was left"
             .into(),
-        n => format!("walked {n} rows down the log"),
+        n => format!("pressed ArrowDown {n} times in the log"),
     }
 }
 
