@@ -1563,16 +1563,26 @@ pub(crate) mod tests {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        // A thread per connection: Chrome may open one it sends nothing on, which would hold up
+        // the frame's request. The page has no text of its own, so it can't settle before the
+        // frame is attached; the frame's has some, in case it ran.
+        let answer = move |mut conn: std::net::TcpStream| {
+            let mut got = [0; 4096];
+            let n = conn.read(&mut got).unwrap_or(0);
+            let body = match got[..n].starts_with(b"GET /frame") {
+                true => "the frame ran".to_owned(),
+                false => format!("<iframe src='http://localhost:{port}/frame'></iframe>"),
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = conn.write_all(reply.as_bytes());
+        };
         std::thread::spawn(move || {
-            for mut conn in listener.incoming().flatten() {
-                let _ = conn.read(&mut [0; 4096]);
-                let body = format!("<p>top</p><iframe src='http://localhost:{port}/'></iframe>");
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\
-                     Content-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = conn.write_all(reply.as_bytes());
+            for conn in listener.incoming().flatten() {
+                std::thread::spawn(move || answer(conn));
             }
         });
         let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
