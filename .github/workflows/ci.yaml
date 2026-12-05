@@ -517,7 +517,7 @@ jobs:
   # because a job it needs failed is caught by that job, which is here too. Release-only jobs are
   # left out.
   required-checks-passed:
-    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store, build]
+    needs: [ci, deny, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -557,6 +557,9 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v7
+        with:
+          # On a tag, the tags and history, to find the tag that last changed the extension.
+          fetch-depth: ${{ !startsWith(github.ref, 'refs/tags/v') && 1 || 0 }}
       - uses: jdx/mise-action@v5
       - name: Stamp the version from the tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -568,6 +571,11 @@ jobs:
           grep -q "^version = \"${version}\"\$" Cargo.lock
           # Fail if any crate kept the development version, so a missed rewrite can't ship silently.
           ! grep -q "0\.0\.0-development" Cargo.toml Cargo.lock
+          # The extension built into the binary gets the version the extension job gives the stores'.
+          extension=$(bash .github/extension-version.sh)
+          manifest=crates/extension/extension/manifest.json
+          perl -pi -e "s/^  \"version\": \"0\.0\.1\",\$/  \"version\": \"${extension}\",/" "$manifest"
+          grep -q "^  \"version\": \"${extension}\",\$" "$manifest"
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
       - if: runner.os != 'Linux'
@@ -653,55 +661,50 @@ jobs:
   # package with the item's own key. The packslip lists the binary's archives, so mise never takes
   # this one for them. docs/web-store.md has the rest.
   #
-  # It also decides whether this release publishes the extension: only when its version differs
-  # from the previous release's, since the stores refuse a version they already have. A release
-  # that changes the extension's files but not its version fails here.
-  # Runs on pull requests too, so a missing version bump fails there rather than at a release tag.
+  # On a release tag it also gives the extension its version, from .github/extension-version.sh:
+  # the tag that last changed it. The release publishes the extension only when that is this tag,
+  # since the stores refuse a version they already have. Run by hand, the zip keeps
+  # manifest.json's development version.
   extension:
-    if: >-
-      startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request' ||
-      github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # read the repository; cannot change the release
     outputs:
-      version: ${{ steps.package.outputs.version }}
       changed: ${{ steps.package.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The tags and history, to find the previous release.
+          # The tags and history, to find the tag that last changed the extension.
           fetch-depth: 0
       - name: Package the extension
         id: package
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           manifest=crates/extension/extension/manifest.json
           version=$(jq -r .version "$manifest")
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=$(bash .github/extension-version.sh)
+            # Publish unless v$version already has a release: this tag changed the extension (its
+            # release goes up after this job), or v$version failed before its release did. An API
+            # error also publishes, on purpose: the stores refuse a version they have, which only
+            # turns a store job red, while failing here would block the whole release.
+            if ! gh release view "v$version" > /dev/null 2>&1; then
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice title=Extension unchanged::The extension last changed in v$version, so this release skips the store jobs. If a store missed v$version, run its job again from that release."
+            fi
+          fi
           dir="$RUNNER_TEMP/extension"
           mkdir "$dir"
           cp -r crates/extension/extension/. "$dir"
-          jq 'del(.key)' "$manifest" > "$dir/manifest.json"
+          jq --arg version "$version" 'del(.key) | .version = $version' "$manifest" > "$dir/manifest.json"
           (cd "$dir" && zip -X -r "$GITHUB_WORKSPACE/ssoxy-web-store.zip" .)
           unzip -l ssoxy-web-store.zip
-          unzip -p ssoxy-web-store.zip manifest.json | jq -e 'has("key") | not' > /dev/null
-          # The previous release is the newest tag before this commit.
-          previous=$(git describe --tags --abbrev=0 --match 'v*.*.*' HEAD^ 2>/dev/null || true)
-          before=$(git show "$previous:$manifest" 2>/dev/null | jq -r .version || true)
-          echo "Extension $version; ${previous:-no previous release} had ${before:-none}."
-          if [ -n "$previous" ] && [ "$version" = "$before" ] &&
-            ! git diff --quiet "$previous" HEAD -- crates/extension/extension; then
-            message="crates/extension/extension changed since $previous, but its version is still $version: bump it in manifest.json."
-            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-              echo "::warning title=Extension version::$message"
-            else
-              echo "::error title=Extension version::$message"
-              exit 1
-            fi
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "changed=$([ "$version" != "$before" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          unzip -p ssoxy-web-store.zip manifest.json | jq -e --arg version "$version" '(has("key") | not) and .version == $version' > /dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-store
@@ -803,7 +806,7 @@ jobs:
           path: ${{ steps.packslip.outputs.bundle }}
           if-no-files-found: error
 
-  # Publish the extension in each store when a release changes its version. The store's API takes a
+  # Publish the extension in each store when a release changes it. The store's API takes a
   # new version of an existing item, so each store's first version goes up by hand
   # (docs/web-store.md). These jobs run after the release, so a store gets only what was released.
   # Each runs once the repository variable of its name (CHROME_WEB_STORE, EDGE_ADD_ONS) is `true`,
