@@ -1299,7 +1299,7 @@ impl<B: Browse> Web<B> {
                 let agent = "Check the URL, or `search` for the page.".into();
                 return Err(gone(what, agent, None).into());
             }
-            500.. => {
+            500..=599 => {
                 let what = format!("{short} failed on the site's side (HTTP {})", page.status);
                 let wait = crate::failure::RATE_LIMIT_WAIT_S;
                 let agent = format!("Try again in {wait} seconds, or use another source.");
