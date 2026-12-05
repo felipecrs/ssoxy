@@ -9,7 +9,7 @@ your Jenkins login, for writes as well as reads: it can list jobs and start buil
     "jenkins": {
       "command": "ssoxy",
       "args": [
-        "run", "https://jenkins.example.org", "--mcp", "--browser", "chrome", "--env", "JENKINS_PASSWORD={token}",
+        "run", "https://jenkins.example.org", "--mcp", "--env", "JENKINS_PASSWORD={token}",
         "--env", "JENKINS_URL={url}", "--env", "JENKINS_USERNAME=ssoxy", "--",
         "mise", "x", "uv", "pypi:mcp-jenkins", "--", "mcp-jenkins"
       ]
@@ -46,7 +46,7 @@ it with your Jenkins login:
   "mcpServers": {
     "jenkins": {
       "command": "ssoxy",
-      "args": ["mcp", "https://jenkins.example.org/mcp-server/mcp", "--browser", "chrome"]
+      "args": ["mcp", "https://jenkins.example.org/mcp-server/mcp"]
     }
   }
 }

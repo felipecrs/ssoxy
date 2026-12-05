@@ -17,11 +17,8 @@ written need ssoxy 0.5.0 or later.
    mise use -g packslip:github.com/felipecrs/ssoxy
    ```
 
-   On macOS and Linux, ssoxy uses the cookies method. On Windows it uses the extension method: the
-   cookies method can't read Chrome's or Edge's cookies there, and reads other browsers only while
-   they're closed ([Supported browsers](../README.md#supported-browsers)). The extension reads them
-   from the running browser. Set it up once as in
-   [Set up the extension method](../README.md#set-up-the-extension-method).
+   ssoxy uses the extension method, which reads the cookies from the running browser. Set it up
+   once as in [Set up the extension method](../README.md#set-up-the-extension-method).
 
    The tray starts mcpproxy when you sign in to Windows, usually before your browser. The server
    starts anyway, and its tool calls fail with `could not reach the ssoxy browser extension` until
@@ -39,7 +36,7 @@ written need ssoxy 0.5.0 or later.
 
    On Linux, the `env` block lets ssoxy open the login page on your screen. Keep only the variables
    that `env | grep -E '^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY)='` prints in your desktop session (see
-   [Environment](#environment)). On macOS, leave `env` out.
+   [Environment](#environment)). On macOS and Windows, leave `env` out.
 
    ```json
    {
@@ -49,7 +46,7 @@ written need ssoxy 0.5.0 or later.
          "protocol": "stdio",
          "command": "ssoxy",
          "args": [
-           "run", "https://grafana.example.org", "--mcp", "--browser", "chrome",
+           "run", "https://grafana.example.org", "--mcp",
            "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
            "--env", "GRAFANA_URL={url}", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
@@ -66,32 +63,8 @@ written need ssoxy 0.5.0 or later.
    }
    ```
 
-   On Windows, the extension method takes the same arguments without `--browser`, since it reads the
-   browser the extension runs in:
-
-   ```json
-   {
-     "mcpServers": [
-       {
-         "name": "grafana",
-         "protocol": "stdio",
-         "command": "ssoxy",
-         "args": [
-           "run", "https://grafana.example.org", "--mcp",
-           "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
-           "--env", "GRAFANA_URL={url}", "--",
-           "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
-         ],
-         "isolation": { "mode": "none" },
-         "enabled": true
-       }
-     ]
-   }
-   ```
-
    For a [remote MCP server](../README.md#remote-mcp-servers), the arguments are
-   `["mcp", "https://app.example.org/mcp", "--browser", "chrome"]`; leave out `--browser chrome`
-   on Windows. Once mcpproxy handles sign-in requests
+   `["mcp", "https://app.example.org/mcp"]`. Once mcpproxy handles sign-in requests
    ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)),
    add `"client_features": ["elicitation"]` to its entry, so that mcpproxy shows ssoxy's sign-in
    page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
@@ -249,7 +222,7 @@ signed-out start shows "Sign-in required" instead of failing and retrying.
          "protocol": "http",
          "url": "http://127.0.0.1:8931/mcp",
          "command": "ssoxy",
-         "args": ["serve", "https://app.example.org/mcp", "--port", "8931", "--browser", "chrome"],
+         "args": ["serve", "https://app.example.org/mcp", "--port", "8931"],
          "isolation": { "mode": "none" },
          "enabled": true
        }
@@ -268,7 +241,7 @@ signed-out start shows "Sign-in required" instead of failing and retrying.
    terminal or as a program that starts when you sign in:
 
    ```sh
-   ssoxy serve https://app.example.org/mcp --port 8931 --browser chrome
+   ssoxy serve https://app.example.org/mcp --port 8931
    ```
 
 2. While you're signed out, mcpproxy shows the server as "Sign-in required". Sign in from the tray,

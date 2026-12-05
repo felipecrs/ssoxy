@@ -11,7 +11,7 @@ expire silences.
     "alertmanager": {
       "command": "ssoxy",
       "args": [
-        "run", "https://alertmanager.example.org", "--mcp", "--browser", "chrome", "--env", "ALERTMANAGER_PASSWORD={token}",
+        "run", "https://alertmanager.example.org", "--mcp", "--env", "ALERTMANAGER_PASSWORD={token}",
         "--env", "ALERTMANAGER_URL={url}", "--env", "ALERTMANAGER_USERNAME=ssoxy", "--",
         "mise", "x", "uv", "pypi:alertmanager-mcp-server", "--", "alertmanager-mcp-server"
       ]

@@ -22,7 +22,7 @@ with `X-Vault-` in `VAULT_HEADERS`, and the CLI and `vault-mcp-server` then fail
     "vault": {
       "command": "ssoxy",
       "args": [
-        "run", "https://vault.example.com", "--mcp", "--browser", "chrome",
+        "run", "https://vault.example.com", "--mcp",
         "--env", "VAULT_ADDR={url}",
         "--env", "VAULT_HEADERS={\"Authorization\":\"Bearer {token}\"}", "--",
         "mise", "x", "http:vault-mcp-server[url=https://releases.hashicorp.com/vault-mcp-server/{{version}}/vault-mcp-server_{{version}}_{{os(macos='darwin')}}_{{arch(x64='amd64')}}.zip]@0.2.0", "--",
@@ -48,7 +48,7 @@ its KV tools reads `sys/mounts` first, so the token's policy needs `read` on `sy
 The `vault` CLI works the same way:
 
 ```sh
-ssoxy run https://vault.example.com --browser chrome --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault kv get secret/app
+ssoxy run https://vault.example.com --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault kv get secret/app
 ```
 
 The line runs as it is in sh, bash, zsh, fish and PowerShell 7.3 or later. The single quotes keep
@@ -74,7 +74,7 @@ mcp` connects to it as to any [remote MCP server](../../README.md#remote-mcp-ser
   "mcpServers": {
     "vault": {
       "command": "ssoxy",
-      "args": ["mcp", "https://vault-mcp.example.com/mcp", "--browser", "chrome"]
+      "args": ["mcp", "https://vault-mcp.example.com/mcp"]
     }
   }
 }
@@ -107,7 +107,8 @@ oauth2-proxy standing in for Google IAP. The token's policy reads, writes and li
 | `vault-cli` | `vault kv get`, `put`, `list` and a denied read through `ssoxy run`; the same read without `VAULT_HEADERS`; `vault login -method=oidc` through ssoxy, against Dex; a read after logging out of IAP | works. Without `VAULT_HEADERS`, the CLI prints ssoxy's refusal. The token from the OIDC login reads the lab's secrets. After the logout, the CLI prints ssoxy's message to log in |
 
 The wait of up to 30 seconds after a new login is Chromium writing the new cookie to disk, as in
-the other labs (see [Grafana](grafana.md#the-first-30-seconds-after-you-log-in)).
+the other labs (see [Grafana](grafana.md#the-first-30-seconds-after-you-log-in)). It applies only to
+the cookies method these scenarios used, not to the extension method.
 
 Without `VAULT_HEADERS`, nothing reaches Vault. The `vault-no-authorization` scenario
 recorded this:

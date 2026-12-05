@@ -31,10 +31,13 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 }
 ```
 
-`mise x` installs ssoxy on first use and runs it. With nothing else set, it uses the
-`browser` in [ssoxy's config file](../README.md#configuration) when that is Chromium-based,
-else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add
-`"--browser", "edge"` to pick one.
+`mise x` installs ssoxy on first use and runs it. By default the pages load in your running
+browser through the ssoxy extension, so set that up once with `ssoxy install --browser <name>`, as
+in [Set up the extension method](../README.md#set-up-the-extension-method); `--browser` doesn't
+apply there. With `"method": "cookies"` or `"capture"` in
+[ssoxy's config file](../README.md#configuration), ssoxy starts its own browser instead: the
+config's `browser` when that is Chromium-based, else the first of Chrome, Edge, Brave, Chromium and
+Vivaldi that is installed. Add `"--browser", "edge"` to pick one.
 
 The server tells the host which tool to use when in its `instructions`, and again in each tool's
 description, for hosts and proxies that don't pass the instructions on (mcpproxy's
@@ -63,11 +66,11 @@ a server named `ssoxy`). It doesn't pass completions on
 The `method` in [ssoxy's config file](../README.md#configuration) picks one of two, and ssoxy never
 switches to the other ([ADR 0025](adr/0025-consolidate-the-methods.md#webtools-backends)):
 
-- `extension` (the default on Windows): **your running browser**, through the
+- `extension` (the default): **your running browser**, through the
   [ssoxy browser extension](../README.md), in background tabs that close once read. Sites work
   here as they do for you. When the extension doesn't answer, the error says why (the browser is
   closed, say), and nothing else loads the page.
-- `cookies` or `capture` (`cookies` is the default on macOS and Linux): **ssoxy's own browser**,
+- `cookies` or `capture`: **ssoxy's own browser**,
   started without a window on the first request, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
   and closed after five idle minutes. Nothing shows on screen. Pages, their frames and their
