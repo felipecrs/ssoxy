@@ -172,9 +172,14 @@ pub fn row<'a>(
     let row = Row {
         index,
         count: nodes.len(),
-        text: squash(&here.text()),
+        text: row_text(&here),
     };
     Some((row, here))
+}
+
+/// A row's text as the click checks it again in the browser, squashed as there.
+pub fn row_text(row: &Selection) -> String {
+    squash(&row.text())
 }
 
 /// Whether the page shows the user signed in, by the recipe's `signed_in` or `signed_out` mark.
@@ -335,7 +340,8 @@ fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
 
 /// Text with runs of whitespace collapsed to one space.
 pub fn squash(s: &str) -> String {
-    s.split(|c: char| c.is_whitespace() || c == '\u{a0}')
+    // The browser's `squash` splits on the same characters: JavaScript's `\s` and U+0085.
+    s.split(|c: char| c.is_whitespace() || c == '\u{feff}')
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")

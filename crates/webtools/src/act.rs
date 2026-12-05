@@ -464,7 +464,8 @@ const READ: &str = r#"(a) => {
 macro_rules! find {
     () => {
         r#"(a) => {
-        const squash = s => (s ?? '').split(/[\s ]+/).filter(Boolean).join(' ');
+        // As Rust's `list::squash`: Unicode white space and U+FEFF.
+        const squash = s => (s ?? '').split(/[\s\u0085]+/).filter(Boolean).join(' ');
         const name = n => n.tagName.toLowerCase() + (n.id ? '#' + n.id : '')
             + [...n.classList].slice(0, 2).map(c => '.' + c).join('');
         if (!a.origins.includes(location.origin)) return {why: 'origin', url: location.href};
@@ -764,7 +765,9 @@ mod tests {
                 <p id="total">R$ 0,00</p>
                 <ul><li class="row">Tea <button class="apply" onclick="this.textContent='On'">Apply</button></li>
                 <li class="row">Cake <button class="apply" onclick="this.textContent='On'">Apply</button></li></ul>
+                <ul><li class="odd">Pie&#xFEFF; <span id="nel"></span>crust<template>Hidden</template> <button class="odd-apply">Use</button></li></ul>
                 <script>
+                    document.querySelector('#nel').textContent = '\u0085';
                     document.querySelector('#mb').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy for R$ 9,99 <slot></slot></button>';
                     document.querySelector('#wc').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy ' + 'now</button>';
                     document.querySelector('#open-root').attachShadow({{mode: 'open'}}).innerHTML = '<p>in an ' + 'open root</p>';
@@ -985,6 +988,25 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("rows changed"), "{err}");
+        // A row's text as ssoxy reads it is what the browser checks there, though it holds a
+        // zero-width no-break space, a next-line character and a template.
+        let html = tab.read().await.unwrap().html;
+        let doc = dom_query::Document::from(html.as_str());
+        let text = crate::actions::list::row_text(&doc.select(".odd"));
+        assert_eq!(text, "Pie crust Use");
+        let odd = target(".odd-apply");
+        let in_odd = Locate {
+            row: Some((
+                ".odd",
+                Row {
+                    index: 0,
+                    count: 1,
+                    text,
+                },
+            )),
+            ..at(&odd)
+        };
+        assert_eq!(tab.click(&in_odd, pass, false).await.unwrap(), None);
 
         // The `zero` total is read as the click aims: a built-in recipe's veto lets a purchase
         // button through at zero, and not once the page shows another amount.
