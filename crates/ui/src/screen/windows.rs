@@ -14,7 +14,6 @@ use crate::screen::{
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
 use ssoxy_core::config::BrowserKind;
-use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
@@ -56,7 +55,7 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
             // enigo types into the foreground window, so bring ours there and confirm it, rather
             // than typing into whatever else had focus (which is why the read timed out on CI).
             Front {
-                hwnd: focus_launched_window(c, &host, opts.timeout)?,
+                hwnd: focus_launched_window(c, &browser_exe(opts.browser)?, &host, opts.timeout)?,
                 reclaim: true,
             }
         } else {
@@ -304,12 +303,15 @@ pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Res
 /// whatever else had focus and the navigation never happens (the read then times out reading the
 /// title). Fails with a clear error if the window cannot be foregrounded, rather than typing into
 /// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
-pub fn focus_launched_window(browser: &mut Child, host: &str, timeout_secs: u64) -> Result<HWND> {
+pub fn focus_launched_window(
+    browser: &mut Child,
+    exe: &std::path::Path,
+    host: &str,
+    timeout_secs: u64,
+) -> Result<HWND> {
     let started = Instant::now();
     let deadline = started + Duration::from_secs(timeout_secs.max(1));
     let pid = browser.id();
-    // Read now, while the process is surely there, for the report below.
-    let exe = image_of(HANDLE(browser.as_raw_handle()));
     // What the browser's process showed while ssoxy waited, for the error if no window came: it
     // once exited with code 0 and no window in CI, and probes never reproduced it.
     let mut seen: Vec<String> = Vec::new();
@@ -347,7 +349,7 @@ pub fn focus_launched_window(browser: &mut Child, host: &str, timeout_secs: u64)
                 seen => format!("its windows: [{}]", seen.join("; ")),
             };
             let after = if browser.try_wait().is_ok_and(|s| s.is_some()) {
-                after_exit(exe.as_deref())
+                after_exit(exe)
             } else {
                 String::new()
             };
@@ -376,29 +378,27 @@ pub fn focus_launched_window(browser: &mut Child, host: &str, timeout_secs: u64)
 
 /// Chrome also exits 0 when it hands the launch to a running instance
 /// (`NORMAL_EXIT_PROCESS_NOTIFIED`) or relaunches itself as another process: to swap in a staged
-/// update (`new_chrome.exe` beside it) or to drop admin rights (see `IsNormalResultCode` in
+/// update (`new_chrome.exe` beside it, `new_msedge.exe` for Edge) or to drop admin rights (see `IsNormalResultCode` in
 /// Chromium's `chrome_result_codes.cc`). The window then comes from another process, so after a
 /// moment this lists the visible windows of the other processes running the same exe (class and
 /// process only, never titles) and whether an update is staged.
-fn after_exit(exe: Option<&str>) -> String {
-    let Some(exe) = exe else {
-        return "; its exe is unknown".into();
-    };
+fn after_exit(exe: &std::path::Path) -> String {
     std::thread::sleep(Duration::from_secs(2));
-    let same_exe = |p: u32| image_of_pid(p).is_some_and(|i| i.eq_ignore_ascii_case(exe));
+    let same_exe =
+        |p: u32| image_of_pid(p).is_some_and(|i| i.eq_ignore_ascii_case(&exe.to_string_lossy()));
     let others = top_windows(|_| true)
         .into_iter()
         .filter(|w| w.visible && same_exe(w.pid))
         .map(|w| format!("{} (process {})", w.class, w.pid))
         .collect::<Vec<_>>();
-    let path = std::path::Path::new(exe);
-    let name = path
+    let name = exe
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    let staged = path.with_file_name("new_chrome.exe").exists();
+    // Chrome stages `new_chrome.exe`, Edge `new_msedge.exe`.
+    let staged = exe.with_file_name(format!("new_{name}")).exists();
     format!(
-        "; 2s later, other {name} processes' windows: [{}]; new_chrome.exe beside it: {}",
+        "; 2s later, other {name} processes' windows: [{}]; new_{name} beside it: {}",
         others.join(", "),
         if staged { "yes" } else { "no" }
     )
@@ -769,21 +769,25 @@ mod tests {
     fn a_browser_that_quits_without_a_window_is_reported_at_once() {
         use std::os::windows::process::CommandExt;
         use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-        let mut quits = std::process::Command::new("cmd")
-            .args(["/d", "/c", "exit 0"])
-            .stdin(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .spawn()
-            .expect("start cmd");
+        let mut quits =
+            std::process::Command::new(std::env::var("ComSpec").expect("ComSpec is set"))
+                .args(["/d", "/c", "exit 0"])
+                .stdin(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .spawn()
+                .expect("start cmd");
+        // Gone before the wait starts, as a quick hand-off is after the callers' 1.5 s sleep.
+        std::thread::sleep(Duration::from_millis(500));
         let started = Instant::now();
-        let err = focus_launched_window(&mut quits, "example.com", 30)
+        let cmd = std::path::PathBuf::from(std::env::var("ComSpec").expect("ComSpec is set"));
+        let err = focus_launched_window(&mut quits, &cmd, "example.com", 30)
             .expect_err("no window to drive")
             .to_string();
         assert!(started.elapsed() < Duration::from_secs(10), "{err}");
         assert!(err.contains("exited (exit code: 0)"), "{err}");
         assert!(err.contains("it had no window"), "{err}");
         assert!(err.contains("other cmd.exe processes' windows: ["), "{err}");
-        assert!(err.contains("new_chrome.exe beside it: no"), "{err}");
+        assert!(err.contains("new_cmd.exe beside it: no"), "{err}");
     }
 
     /// [`sweep`] over entries given as (text, whether deleting it works): what it leaves, the texts

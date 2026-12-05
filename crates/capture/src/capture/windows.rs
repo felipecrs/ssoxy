@@ -55,7 +55,7 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
             let c = child.insert(ui::launch(opts.browser, opts.user_data_dir.as_deref())?);
             // Let the new window come up before foregrounding it.
             std::thread::sleep(Duration::from_millis(1500));
-            ui::focus_launched_window(c, &host, opts.timeout)?
+            ui::focus_launched_window(c, &ui::browser_exe(opts.browser)?, &host, opts.timeout)?
         } else {
             open_window_in_running_browser(opts, &mut opened)?
         };
