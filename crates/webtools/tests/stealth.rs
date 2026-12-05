@@ -31,6 +31,7 @@ const PROBE: &str = r#"<!doctype html><title>probe</title><body><script>
   r.outer = [outerWidth, outerHeight];
   r.inner = [innerWidth, innerHeight];
   r.screen = [screen.width, screen.height];
+  r.avail = [screen.availWidth, screen.availHeight];
   // A DevTools client with Runtime enabled reads what the console logs, getters included.
   let read = false;
   const e = new Error();
@@ -51,6 +52,15 @@ const PROBE: &str = r#"<!doctype html><title>probe</title><body><script>
   const src = "postMessage({webdriver: navigator.webdriver, ua: navigator.userAgent, brands: navigator.userAgentData?.brands.map(b => b.brand) ?? null})";
   const w = new Worker(URL.createObjectURL(new Blob([src])));
   r.worker = await new Promise(ok => { w.onmessage = m => ok(m.data); setTimeout(() => ok(null), 3000) });
+  const said = "({ ua: navigator.userAgent, brands: navigator.userAgentData?.brands.map(b => b.brand) ?? null })";
+  const shared = new SharedWorker(URL.createObjectURL(new Blob(["onconnect = e => e.ports[0].postMessage(" + said + ")"])));
+  r.sharedWorker = await new Promise(ok => { shared.port.onmessage = m => ok(m.data); setTimeout(() => ok(null), 3000) });
+  r.serviceWorker = await Promise.race([new Promise(ok => setTimeout(() => ok('timed out'), 5000)), (async () => {
+    await navigator.serviceWorker.register('/sw.js');
+    const sw = (await navigator.serviceWorker.ready).active;
+    const ch = new MessageChannel();
+    return await new Promise(ok => { ch.port1.onmessage = m => ok(m.data); setTimeout(() => ok(null), 3000); sw.postMessage(0, [ch.port2]) });
+  })().catch(e => String(e))]);
   r.headers = HEADERS;
   const m = document.createElement('main');
   m.id = 'done';
@@ -58,6 +68,12 @@ const PROBE: &str = r#"<!doctype html><title>probe</title><body><script>
   document.body.append(m);
 })();
 </script></body>"#;
+
+/// A service worker that answers a message with what it reads.
+const SW: &str = "self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(clients.claim()));
+self.addEventListener('message', e => e.ports[0].postMessage({ ua: navigator.userAgent,
+  brands: navigator.userAgentData?.brands.map(b => b.brand) ?? null }));";
 
 /// The frame of another site, on `127.0.0.1` under the probe on `localhost`: what it reads, sent
 /// to the page.
@@ -93,15 +109,20 @@ fn answer(mut conn: TcpStream, port: u16) {
         }
     }
     let frame = format!("'http://127.0.0.1:{port}/frame'");
+    let mut kind = "text/html";
     let body = match first.split(' ').nth(1) {
         Some("/frame") => FRAME.to_owned(),
+        Some("/sw.js") => {
+            kind = "text/javascript";
+            SW.to_owned()
+        }
         _ => {
             (PROBE.replace("HEADERS", &Value::Object(headers).to_string())).replace("FRAME", &frame)
         }
     };
     // Asks for the high-entropy hints too, as a site that reads them would.
     let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nAccept-CH: Sec-CH-UA-Full-Version-List, \
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nAccept-CH: Sec-CH-UA-Full-Version-List, \
          Sec-CH-UA-Platform-Version\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
@@ -171,9 +192,19 @@ async fn ssoxys_own_browser_shows_no_automation_marks() {
         let notification = r["notification"].as_str().unwrap();
         let permission = r["permission"].as_str().unwrap();
         assert_eq!(notification.replace("default", "prompt"), permission, "{r}");
-        // A desktop's screen and window, not headless mode's own.
+        // A desktop's screen less its taskbar, and a window that fills it, not headless mode's
+        // own; the page inside it is smaller, as under a window's tab strip and toolbar.
         assert_eq!(r["screen"], serde_json::json!([1920, 1080]), "{r}");
+        assert_eq!(r["avail"], serde_json::json!([1920, 1040]), "{r}");
         assert_eq!(r["outer"], serde_json::json!([1920, 1040]), "{r}");
+        let inner = |i: usize| r["inner"][i].as_u64().unwrap();
+        assert!(inner(0) > 1800 && inner(0) <= 1920, "{r}");
+        assert!(inner(1) > 800 && inner(1) < 1040, "{r}");
+        // Service and shared workers start as before: still as `HeadlessChrome`, a known gap
+        // (ADR 0026), but they run.
+        for w in ["serviceWorker", "sharedWorker"] {
+            assert!(r[w]["ua"].is_string(), "{w}: {r}");
+        }
     }
     browser.shutdown().await;
 }

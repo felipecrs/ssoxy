@@ -9,9 +9,10 @@
 //! - [`Via::Own`] (`cookies` or `capture`): ssoxy's own browser, headless, over the DevTools
 //!   protocol, on a throwaway profile made for the run and deleted on exit. It starts on the first
 //!   request and quits after a few idle minutes. The tools copy the user's cookies into it, read
-//!   by that method, for the hosts that may see their session ([`Browse::seed`]). It shows sites
-//!   what the same browser shows with a window: no `navigator.webdriver`, no `HeadlessChrome`, a
-//!   desktop's screen (docs/adr/0026-own-browser-looks-regular.md). It never solves a captcha.
+//!   by that method, for the hosts that may see their session ([`Browse::seed`]). Its pages,
+//!   their frames and dedicated workers see no `navigator.webdriver`, no `HeadlessChrome`, and a
+//!   desktop's screen; shared and service workers still see `HeadlessChrome`
+//!   (docs/adr/0026-own-browser-looks-regular.md). It never solves a captcha.
 //!
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
 use crate::failure::{Code, Failure};
@@ -487,14 +488,14 @@ impl Browser {
         let name = self.kind.name();
         let exe = cdp::executable(self.kind)?;
         let lang = self.lang.as_ref().map(|l| format!("--lang={l}"));
-        // The session cookies copied in survive a restart after an idle quit. No
-        // `navigator.webdriver`, which the pipe turns on, and a desktop's screen rather than
-        // headless mode's 800x600 (ADR 0026).
+        // No `navigator.webdriver`, which the pipe turns on, and a desktop's screen less a
+        // taskbar rather than headless mode's 800x600 (ADR 0026). No `--restore-last-session`:
+        // tabs open at a crash would come back undisguised and unpaced ([`Browse::seed`] keeps
+        // the session cookies instead).
         let mut flags = vec![
             "--headless",
-            "--restore-last-session",
             "--disable-blink-features=AutomationControlled",
-            "--screen-info={1920x1080}",
+            "--screen-info={1920x1080 workAreaBottom=40}",
             "--window-size=1920,1040",
         ];
         flags.extend(lang.as_deref());
@@ -721,11 +722,23 @@ impl Browse for Browser {
     }
 
     async fn seed(&self, host: &str, cookies: Vec<Cookie>) -> Result<()> {
+        // A session cookie gets a day to live, so the profile keeps it on disk across a restart
+        // after an idle quit; the profile goes when the run ends.
+        let day = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+            + 86_400;
         // Partitioned (CHIPS) cookies belong to another top-level site's embeds: left out.
         let params: Vec<Value> = cookies
             .iter()
             .filter(|c| c.partition_key.is_none())
             .filter_map(|c| cookie_param(c, host))
+            .map(|mut p| {
+                if p.get("expires").is_none() {
+                    p["expires"] = json!(day);
+                }
+                p
+            })
             .collect();
         if params.is_empty() {
             return Ok(());
@@ -951,8 +964,8 @@ struct Open {
     mux: Arc<Mux>,
     target: String,
     session: String,
-    /// The sessions [`disguise_frames`] listens to.
-    frames: Arc<Mutex<Vec<String>>>,
+    /// What [`disguise_frames`] watches.
+    frames: Arc<Frames>,
     context: Option<String>,
     closed: std::sync::atomic::AtomicBool,
 }
@@ -960,7 +973,7 @@ struct Open {
 impl Open {
     fn unlisten(&self) {
         self.mux.unlisten(&self.session);
-        for s in lock(&self.frames).drain(..) {
+        for s in lock(&self.frames.watched).take().into_iter().flatten() {
             self.mux.unlisten(&s);
         }
     }
@@ -1043,7 +1056,7 @@ impl Tab {
             mux: mux.clone(),
             target: target.clone(),
             session: session.clone(),
-            frames: Default::default(),
+            frames: Arc::new(Frames::new()),
             context,
             closed: Default::default(),
         });
@@ -1145,6 +1158,12 @@ impl Tab {
             return Err(escaped(to));
         }
         let page = self.read(url, load).await?;
+        if let Some(why) = lock(&self.open.frames.failed).clone() {
+            bail!(
+                "ssoxy stopped loading {}: {why}",
+                crate::page::short(url.as_str())
+            );
+        }
         // A page can change its address without a request (`history.pushState`).
         if !load.isolated && outside(&load.scope, &page.url) {
             return Err(escaped(page.url));
@@ -1238,60 +1257,139 @@ impl Tab {
     }
 }
 
+/// The frames and workers a tab started, as [`disguise_frames`] watches them.
+#[derive(Default)]
+struct Frames {
+    /// The sessions it listens to; `None` once the tab closed, when it listens to no more.
+    watched: Mutex<Option<Vec<String>>>,
+    /// Why one of them runs without the disguise, once one does: the tab's load fails with it.
+    failed: Mutex<Option<String>>,
+}
+
+impl Frames {
+    fn new() -> Frames {
+        Frames {
+            watched: Mutex::new(Some(Vec::new())),
+            failed: Mutex::default(),
+        }
+    }
+}
+
+/// How a target of `kind` (`Target.TargetInfo.type`) takes its tab's disguise: `Ok(None)` for
+/// one that can't take it before it runs and starts without it (ADR 0026), and an error for a
+/// kind ssoxy doesn't know.
+fn override_for(kind: &str) -> Result<Option<&'static str>> {
+    match kind {
+        "page" | "iframe" => Ok(Some("Emulation.setUserAgentOverride")),
+        "worker" => Ok(Some("Network.setUserAgentOverride")),
+        // Measured: a service worker answers no command until it runs, and then keeps
+        // `HeadlessChrome` whatever it is told.
+        "service_worker" | "shared_worker" => Ok(None),
+        _ => bail!("a {kind} target, which ssoxy can't disguise"),
+    }
+}
+
+/// Whether `e` only says the target went away (`Target detached`), as a frame that navigates
+/// away does: nothing of it runs undisguised.
+fn gone(e: &anyhow::Error) -> bool {
+    (e.chain())
+        .filter_map(|e| e.downcast_ref::<cdp::mux::ProtocolError>())
+        .any(|p| p.code == -32001)
+}
+
 /// Gives the frames and workers that `session`'s target starts, and theirs in turn, its tab's
 /// `disguise`. Another site's frame runs in a process of its own, which the tab's override
 /// doesn't reach: its `navigator.userAgent` would still say `HeadlessChrome`. Each waits, paused,
-/// until it has the disguise. The sessions it listens to go in `watched`.
-fn disguise_frames(
+/// until it has the disguise; one that can't get it stays paused, and `frames` says why.
+async fn disguise_frames(
     mux: Arc<Mux>,
     session: String,
     disguise: Arc<Value>,
-    watched: Arc<Mutex<Vec<String>>>,
-) -> futures_util::future::BoxFuture<'static, Result<()>> {
-    Box::pin(async move { watch_frames(mux, session, disguise, watched).await })
-}
-
-async fn watch_frames(
-    mux: Arc<Mux>,
-    session: String,
-    disguise: Arc<Value>,
-    watched: Arc<Mutex<Vec<String>>>,
+    frames: Arc<Frames>,
 ) -> Result<()> {
-    let mut events = mux.events(&session);
-    lock(&watched).push(session.clone());
+    if !listen(&mux, &session, disguise, frames) {
+        return Ok(());
+    }
     let params = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true });
     (mux.call("Target.setAutoAttach", params, Some(&session), COMMAND)).await?;
+    Ok(())
+}
+
+/// Handles the targets `session` attaches to, for [`disguise_frames`]: `false`, and nothing,
+/// once the tab closed. A plain function, so the futures it spawns don't contain themselves.
+fn listen(mux: &Arc<Mux>, session: &str, disguise: Arc<Value>, frames: Arc<Frames>) -> bool {
+    let mut events = {
+        let mut watched = lock(&frames.watched);
+        // The tab closed: its targets go with it.
+        let Some(watched) = watched.as_mut() else {
+            return false;
+        };
+        watched.push(session.to_owned());
+        mux.events(session)
+    };
+    let mux = mux.clone();
     tokio::spawn(async move {
         while let Some(ev) = events.recv().await {
-            let started = ev["params"]["sessionId"].as_str().unwrap_or_default();
+            let p = &ev["params"];
+            let started = p["sessionId"].as_str().unwrap_or_default().to_owned();
             match ev["method"].as_str() {
                 Some("Target.attachedToTarget") => {
-                    let (mux, disguise, watched) = (mux.clone(), disguise.clone(), watched.clone());
-                    let child = started.to_owned();
-                    tokio::spawn(async move {
-                        let call = |method: &'static str, params: Value| {
-                            mux.call(method, params, Some(&child), COMMAND)
-                        };
-                        // A worker has no Emulation: it takes it through Network.
-                        let set = "Emulation.setUserAgentOverride";
-                        if call(set, (*disguise).clone()).await.is_err() {
-                            let set = "Network.setUserAgentOverride";
-                            let _ = call(set, (*disguise).clone()).await;
-                        }
-                        let nested = disguise_frames(mux.clone(), child.clone(), disguise, watched);
-                        let _ = nested.await;
-                        let _ = call("Runtime.runIfWaitingForDebugger", json!({})).await;
-                    });
+                    let kind = p["targetInfo"]["type"].as_str().unwrap_or_default();
+                    let (mux, disguise, frames) = (mux.clone(), disguise.clone(), frames.clone());
+                    tokio::spawn(disguise_target(
+                        mux,
+                        started,
+                        kind.to_owned(),
+                        disguise,
+                        frames,
+                    ));
                 }
                 Some("Target.detachedFromTarget") => {
-                    mux.unlisten(started);
-                    lock(&watched).retain(|s| s != started);
+                    mux.unlisten(&started);
+                    if let Some(w) = lock(&frames.watched).as_mut() {
+                        w.retain(|s| *s != started);
+                    }
                 }
                 _ => {}
             }
         }
     });
-    Ok(())
+    true
+}
+
+/// [`disguise_frames`] for one target the tab started, of `kind`, paused at `session`.
+async fn disguise_target(
+    mux: Arc<Mux>,
+    session: String,
+    kind: String,
+    disguise: Arc<Value>,
+    frames: Arc<Frames>,
+) {
+    let call =
+        |method: &'static str, params: Value| mux.call(method, params, Some(&session), COMMAND);
+    let disguised = async {
+        if let Some(set) = override_for(&kind)? {
+            call(set, (*disguise).clone()).await?;
+            disguise_frames(
+                mux.clone(),
+                session.clone(),
+                disguise.clone(),
+                frames.clone(),
+            )
+            .await?;
+        }
+        anyhow::Ok(())
+    };
+    match disguised.await {
+        Ok(()) => {
+            let _ = call("Runtime.runIfWaitingForDebugger", json!({})).await;
+        }
+        Err(e) if gone(&e) => {}
+        Err(e) => {
+            let why = format!("a {kind} the page started couldn't take ssoxy's disguise: {e:#}");
+            lock(&frames.failed).get_or_insert(why);
+        }
+    }
 }
 
 /// What ssoxy's own browser behind `mux` tells sites it is: its own user agent and client hints,
@@ -1359,6 +1457,25 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn each_target_takes_the_disguise_its_own_way() {
+        let set = |kind: &str| override_for(kind).unwrap();
+        assert_eq!(set("iframe"), Some("Emulation.setUserAgentOverride"));
+        assert_eq!(set("worker"), Some("Network.setUserAgentOverride"));
+        assert_eq!(set("service_worker"), None);
+        // A kind ssoxy doesn't know stays paused, and the load fails naming it.
+        let e = override_for("auction_worklet").unwrap_err();
+        assert!(format!("{e:#}").contains("auction_worklet"), "{e:#}");
+        // A target that went away ran nothing; any other failure counts.
+        let protocol = |code| {
+            let message = "Session with given id not found.".into();
+            anyhow::Error::from(cdp::mux::ProtocolError { code, message }).context("call failed")
+        };
+        assert!(gone(&protocol(-32001)));
+        assert!(!gone(&protocol(-32000)));
+        assert!(!gone(&anyhow!("timed out")));
+    }
 
     #[test]
     fn the_own_browser_names_itself_as_with_a_window() {

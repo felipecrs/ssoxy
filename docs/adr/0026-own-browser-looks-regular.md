@@ -17,15 +17,17 @@ captcha, proxy or identity rotation, and dropping the per-host pace.
 What gives the dedicated browser away, measured on a local lab page (`crates/webtools/tests/stealth.rs`)
 with Chrome 158.0.8127.108 on Windows 11, headless over the pipe, on a throwaway profile, through
 `Browser::open` as ssoxy-webtools loads pages. The page reads each mark in the main frame, an
-iframe, another site's iframe (a captcha's is one) and a worker, and the headers its request
-carried:
+iframe, another site's iframe (a captcha's is one), a dedicated worker, a shared worker and a
+service worker, and the headers its request carried:
 
 | Mark | Before | After |
 |------|--------|-------|
 | `navigator.webdriver`, page and iframes | `true` | `false` |
-| User agent: `navigator`, `User-Agent` header, iframes, worker | `HeadlessChrome/158.0.0.0` | `Chrome/158.0.0.0` |
+| User agent: `navigator`, `User-Agent` header, iframes, dedicated worker | `HeadlessChrome/158.0.0.0` | `Chrome/158.0.0.0` |
+| User agent in a shared or service worker | `HeadlessChrome/158.0.0.0` | the same |
 | Client hints: `brands`, `fullVersionList`, `Sec-CH-UA` | Chromium, Google Chrome | the same |
-| Screen, window | 800x600, 780x580 | 1920x1080, 1920x1040 |
+| Screen, its available area, window | 800x600, 800x600, 780x580 | 1920x1080, 1920x1040, 1920x1040 |
+| Page in the window (`innerWidth`, `innerHeight`) | smaller than the window | 1904x945 |
 | Plugins, `window.chrome`, notification permission | 5, an object, consistent | the same |
 | A DevTools client reading console messages (`Runtime.enable`) | no | no |
 
@@ -37,8 +39,8 @@ browser's own.
 
 ## Decision
 
-ssoxy's own browser shows sites what the same browser shows with a window. It changes only the
-marks above, by Chrome's own flags first and the DevTools protocol only where a flag can't:
+ssoxy's own browser shows sites what the same browser shows with a window, except in shared and
+service workers (below). It changes only the marks above, by Chrome's own flags first and the DevTools protocol only where a flag can't:
 
 - `--disable-blink-features=AutomationControlled`. Chromium turns the `AutomationControlled`
   Blink feature, which is `navigator.webdriver`, on for automation
@@ -48,8 +50,10 @@ marks above, by Chrome's own flags first and the DevTools protocol only where a 
   command-line flag" bar for it
   ([bad_flags_prompt.cc](https://chromium.googlesource.com/chromium/src/+/HEAD/chrome/browser/ui/startup/bad_flags_prompt.cc)),
   but only in a window, which ssoxy's own browser never opens.
-- `--screen-info={1920x1080}` and `--window-size=1920,1040`: a common desktop screen, and a
-  window that fills it less a taskbar.
+- `--screen-info={1920x1080 workAreaBottom=40}` and `--window-size=1920,1040`: a common desktop
+  screen less a 40-pixel taskbar (`screen.availHeight` 1040), and a window that fills that.
+  Headless mode already lays the page out below a window's tab strip and toolbar, so
+  `innerHeight` (945) is less than `outerHeight`, as with a window.
 - The user agent, by `Emulation.setUserAgentOverride` on each tab. A `--user-agent` flag would
   need the browser's version before it starts, and an override that names no client hints turns
   them off (`navigator.userAgentData` empty, no `Sec-CH-UA`), itself a mark. So when it starts,
@@ -65,7 +69,17 @@ marks above, by Chrome's own flags first and the DevTools protocol only where a 
   its own: there `navigator.userAgent` still said `HeadlessChrome`, a sharper tell than before
   since its request header didn't. So each tab also auto-attaches (`Target.setAutoAttach`, with
   the new target paused until ssoxy resumes it) to the frames and workers it starts, and theirs,
-  and gives each the override before it runs.
+  and gives each the override before it runs: `Emulation.setUserAgentOverride` to a frame,
+  `Network.setUserAgentOverride` to a dedicated worker. A target that can't take it stays paused
+  and the tab's load fails, naming the target's type; so does a type ssoxy doesn't know. One that
+  went away while ssoxy dealt with it (`Session with given id not found`) ran nothing and doesn't
+  count.
+- A service worker is resumed without the override. Measured: paused, it answers no command, so
+  waiting for the override's answer kept it from ever starting; and once it runs it keeps
+  `HeadlessChrome` whatever it is told. A shared worker isn't auto-attached to a tab at all.
+- No `--restore-last-session`: on a throwaway profile it only matters after a crash, when it
+  would load the tabs open then again, undisguised and outside the pace. A session cookie copied
+  in gets a day to live instead, so the profile keeps it across a restart after an idle quit.
 - No script injected into pages (`Page.addScriptToEvaluateOnNewDocument`): no mark is left that
   needs one, and patched JavaScript is a mark of its own (an overridden
   `Function.prototype.toString`, a getter where the browser has none).
@@ -96,17 +110,20 @@ What stays, whatever the browser looks like:
   where the extension isn't allowed and ssoxy's own browser is the only one. The catalog's
   `"browser": "user"` sites (Google, DuckDuckGo, Google Shopping) stay out of it until a live
   check shows it passes them; the owner runs those.
-- Pages a page opens in new windows aren't reached by the override and still say
-  `HeadlessChrome`. ssoxy reads none, and a check that reads them would see it. Service workers
-  aren't measured.
+- Shared and service workers still say `HeadlessChrome` in `navigator.userAgent` (their
+  `userAgentData` brands are already Google Chrome's), and so do pages a page opens in new
+  windows. ssoxy reads none of them, but a bot check that reads them sees it. A `--user-agent`
+  flag would fix the workers (measured: both then say `Chrome/158.0.0.0`) but empties the page's
+  `fullVersionList` (measured: `[]`), a mark every page shows; see Alternatives.
 - Pages lay out for a 1920-pixel-wide window, as on most desktops, so a scroll reads more of them.
 - Chrome may rename the feature or the brand. The lab test fails when a mark comes back.
 
 ## Alternatives
 
-- **A `--user-agent` flag.** It would reach every target, but it empties
-  `getHighEntropyValues(['fullVersionList'])`, itself a mark, and needs the browser's version
-  before it starts.
+- **A `--user-agent` flag.** It reaches every target, shared and service workers too, but it
+  empties `getHighEntropyValues(['fullVersionList'])` even where a tab's override sets client
+  hints, since ssoxy reads the hints it copies from the flagged browser, and it needs the
+  browser's version before it starts.
 - **spider_fingerprint**, above.
 - **A stealth browser stack** (Camoufox, Botasaurus) or a patched Chromium: a second browser to
   install and keep current, for marks the real browser drops with one flag.
