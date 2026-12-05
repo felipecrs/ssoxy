@@ -1,7 +1,9 @@
-# ADR 0025: Keep three methods
+# ADR 0025: Keep three methods, in one binary
 
 Status: accepted (2026-12-05). Supersedes ADR 0003 (`ssoxy-devtools`), ADR 0004 (`ssoxy-browser`),
-ADR 0006 (`ssoxy-ui`) and ADR 0021 (ssoxy-webtools' sign-in window).
+ADR 0006 (`ssoxy-ui`) and ADR 0021 (ssoxy-webtools' sign-in window). Amended the same day to put the
+three methods and the web tools in one `ssoxy` binary, which supersedes ADR 0005 (see
+[One binary](#one-binary)). The sections before it name the binaries as they were then.
 
 ## Context
 
@@ -101,6 +103,52 @@ This removes `crates/devtools`, the persistent profile and `login`, the sign-in 
 local page (ADR 0021, superseded), the per-site memory of which browser worked, and `--devtools`.
 `crates/cdp` keeps only the pipe to a browser ssoxy starts: no WebSocket client for a running
 browser is left.
+
+## One binary
+
+ADR 0005 split ssoxy into one binary per method for two reasons: a build of one method could not
+pull another's risky code (the `app-bound` decryptor above all), and a security product that
+objected to one approach would have one small binary to object to. With three methods left and
+`app-bound` gone, neither holds much. No method carries code that injects into a browser or reads
+the system account's keys. What's left costs every user something: they have to pick a binary
+before they know which method works on their machine, and shims, the native messaging host, the
+config file and the release each have to know which binary runs which site (four binaries ×
+six targets, and a packslip project per method).
+
+ssoxy is now one binary, `ssoxy`, built from `crates/ssoxy`. The method is a flag, `--method`, and
+a config key, `method` (at the top of the file or per site), that `run`, `mcp`, `serve` and
+`cookies` take:
+
+- `extension` is the default on Windows, where the cookies method can't read Chrome or Edge.
+- `cookies` is the default on macOS and Linux. It reads one browser's store, so it needs
+  `--browser` or the config's `browser`.
+- `capture` is never a default. It takes the keyboard, so the user picks it.
+
+The web tools are `ssoxy web …` (`web mcp`, `web read`, …), and `serve` stays. There is no `login`:
+the DevTools sign-in and ssoxy-webtools' own profile went with ADR 0021. The native messaging host
+is the same binary: the browser starts it with the extension's origin as its first argument, which
+no subcommand takes. A release is one archive per target, listed in one packslip at the repository's
+own project, `github.com/felipecrs/ssoxy`.
+
+The method crates (`cookies`, `extension`, `capture`, `webtools`) stay libraries, so each one's
+dependencies are still declared in one place and Cargo still keeps a method's code out of core. The
+binary links them all.
+
+A security product that flags any method now flags all of them. Microsoft Defender's on-demand
+scan, with cloud protection on and the day's signatures, and a VM run of the capture tests under
+real-time protection and behaviour monitoring both check the merged binary in CI
+(e2e-windows-vm.yml). docs/company-machines.md has what they found.
+
+### The seam
+
+ADR 0005 made core's proxy generic over an `Upstream` trait so a method could serve a request
+without cookies (`ssoxy-browser`, `ssoxy-ui`). With those gone, one production type implements
+it: `CookieReplayUpstream`, which every method uses, fed by a `CookieSource` (`RookieSource`,
+`ExtensionSource`, `CaptureSource`). Six proxy tests implement `Upstream` themselves, to stand in
+for the site without a server: an upstream that signs in again, one that reads slowly, one that
+refuses. The trait stays as that test seam. The paths only the dropped methods used are gone:
+`run::run` and `run::run_signed_out` for an `Upstream` other than cookie replay, and the
+`sends_silently` hook that kept a browser-backed upstream from showing itself on a page's request.
 
 ## Consequences
 

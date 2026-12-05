@@ -12,10 +12,6 @@ keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 name = "ssoxy_extension"
 path = "src/lib.rs"
 
-[[bin]]
-name = "ssoxy-extension"
-path = "src/main.rs"
-
 [dependencies]
 ssoxy-core = { path = "../core" }
 anyhow = "1.0.105"

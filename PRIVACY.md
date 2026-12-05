@@ -1,20 +1,20 @@
 # Privacy policy
 
 This policy covers the ssoxy browser extension (in the Chrome Web Store and Edge Add-ons, or loaded
-from this repository) and the `ssoxy-extension` program it works with. The developer collects no
+from this repository) and the `ssoxy` program it works with. The developer collects no
 data: nothing in ssoxy sends anything to the developer, and it sends cookies only to the site you
 name, directly or through the proxy server your system is configured with.
 
 ## What the extension reads
 
 - The cookies of the sites you allow. The extension has no access to any site until you open it,
-  click the ssoxy icon and allow it; the browser asks you to confirm. When the `ssoxy-extension`
+  click the ssoxy icon and allow it; the browser asks you to confirm. When the `ssoxy`
   program on your computer asks for one of those sites, the extension reads the cookies the browser
   would send to it, including session cookies, and passes them to that program. They come with
   the site's partitioned cookies, the ones it set while embedded in other sites; the program drops
   all of those but the ones a direct visit to the site would send. For a site you haven't allowed
   the extension answers with an error instead.
-- Pages of the sites you allow, when `ssoxy-webtools` on your computer asks for one. The extension
+- Pages of the sites you allow, when `ssoxy web` on your computer asks for one. The extension
   opens the page in a background tab, waits for it to load, reads its HTML (and, when asked, the
   file the page links as its search description), passes them to that program and closes the
   tab. When the page is at a captcha or sign-in address instead, the program can ask it to keep
@@ -36,7 +36,7 @@ name, directly or through the proxy server your system is configured with.
   address, and during a read the page's address and title too. If the tab, its window or the
   browser closes during a read, the page can stay in that saved group; you can delete it from the
   saved groups.
-- Actions you start in `ssoxy-webtools` (such as claiming a free game) on the sites you allow.
+- Actions you start in `ssoxy web` (such as claiming a free game) on the sites you allow.
   The extension opens a tab in the ssoxy group, loads the action's pages there, reads them, and
   clicks one element at a time after the program has checked what it is; it never types into a
   page. While the action runs, browser rules block any top-level load in its tabs to a site
@@ -72,11 +72,11 @@ description it links.
 
 ## Where the cookies go
 
-The extension sends cookies only through the browser's native messaging to the `ssoxy-extension`
+The extension sends cookies only through the browser's native messaging to the `ssoxy`
 program installed on the same computer. That program:
 
 - passes them over a local channel only your user account can open (a Unix socket in a private
-  folder, or a Windows named pipe restricted to your account) to the `ssoxy-extension` command that
+  folder, or a Windows named pipe restricted to your account) to the `ssoxy` command that
   asked: `run`, `mcp` or a shim, which attach them to requests, or `cookies`, which prints only
   their names. Any program that runs as your user can open that channel and ask for an allowed
   site's cookies;

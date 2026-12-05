@@ -1,4 +1,4 @@
-//! Live end-to-end checks for `ssoxy-capture`, the visible-capture method, driving a real Chrome.
+//! Live end-to-end checks for the visible-capture method, driving a real Chrome.
 //!
 //! These launch Chrome and inject keys and clicks, so they steal keyboard focus and need an
 //! interactive desktop. On Windows they run inside a disposable Windows VM, locally or on an Ubuntu

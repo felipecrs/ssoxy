@@ -1,8 +1,8 @@
 // Answers ssoxy's requests over native messaging, for the sites the user allowed. The host
 // (`ssoxy` started by the browser) sends {id, url}; we answer {id, cookies} or {id, error}. With
-// `read`, ssoxy-webtools asks for the page itself: it loads in a background tab, is read, and the
+// `read`, `ssoxy web` asks for the page itself: it loads in a background tab, is read, and the
 // tab closes ({id, page}). With `read.keep`, a tab whose page is at one of the `read.stop` paths
-// (a captcha, a sign-in) stays open for the user: ssoxy-webtools then brings it to the front,
+// (a captcha, a sign-in) stays open for the user: `ssoxy web` then brings it to the front,
 // looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
 // KEEP_MS. With `read.scope`, the tab's top-level loads to hosts outside it are blocked, redirect
 // hops included, by a declarativeNetRequest rule on the tab that is in place before the page
@@ -88,9 +88,9 @@ async function answer(url) {
   return { cookies };
 }
 
-// How long a page may take to show its content, as ssoxy-webtools waits in its own browser.
+// How long a page may take to show its content, as `ssoxy web` waits in its own browser.
 const LOAD_MS = 25000;
-// How long a tab stays kept for the user: past ssoxy-webtools' own five-minute wait.
+// How long a tab stays kept for the user: past `ssoxy web`'s own five-minute wait.
 const KEEP_MS = 6 * 60 * 1000;
 // The most screens a read scrolls.
 const SCROLLS = 10;
@@ -439,7 +439,7 @@ function inScope(scope, url) {
 }
 
 // Whether `path` holds one of the `stop` paths as whole segments in a row: "/login" matches
-// "/en/login" but not "/docs/login-flow". As ssoxy-webtools matches them.
+// "/en/login" but not "/docs/login-flow". As `ssoxy web` matches them.
 function atStop(stop, path) {
   const segs = (p) => p.toLowerCase().split("/").filter(Boolean);
   const have = segs(path);
@@ -449,7 +449,7 @@ function atStop(stop, path) {
   });
 }
 
-// Waits until `ready` matches, or the loaded page's text stops changing, as ssoxy-webtools does,
+// Waits until `ready` matches, or the loaded page's text stops changing, as `ssoxy web` does,
 // until `deadline`. A page at one of the `stop` paths (a captcha, a sign-in) never shows the
 // content: read it at once.
 async function settle(tabId, ready, stop, watch, deadline) {
@@ -470,7 +470,7 @@ async function settle(tabId, ready, stop, watch, deadline) {
     }
     if (!p || p.ready || p.stopped || !p.html) return;
     // Text stands still while the server holds the rest of the HTML back (a shell flushed before
-    // its results): it counts once all of it is in, as in ssoxy-webtools.
+    // its results): it counts once all of it is in, as in `ssoxy web`.
     stable = p.arrived && p.len > 0 && p.len === last ? stable + 1 : 0;
     last = p.len;
     if (stable >= (p.complete ? (ready ? 8 : 1) : 8)) return;
@@ -478,7 +478,7 @@ async function settle(tabId, ready, stop, watch, deadline) {
 }
 
 // Runs in the page. `stopped`: the path holds one of the `stop` paths as whole segments in a
-// row, as ssoxy-webtools matches them: "/login" matches "/en/login", not "/docs/login-flow".
+// row, as `ssoxy web` matches them: "/login" matches "/en/login", not "/docs/login-flow".
 function probe(ready, stop) {
   const segs = (p) => p.toLowerCase().split("/").filter(Boolean);
   const have = segs(location.pathname);

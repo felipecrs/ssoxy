@@ -1,4 +1,4 @@
-//! ssoxy-webtools' own browser against a local lab page that looks for the marks of an automated
+//! `ssoxy web`'s own browser against a local lab page that looks for the marks of an automated
 //! browser, the ones bot checks read (docs/adr/0026-own-browser-looks-regular.md): a real headless
 //! Chrome over its pipe, on a throwaway profile, never a window. Like `browser.rs`, it runs only
 //! when `SSOXY_REQUIRE_BROWSER` is set. Never pointed at a real site's bot check.

@@ -1,4 +1,4 @@
-//! Loads pages in a real browser and reads back the DOM. ssoxy-webtools loads every page in the
+//! Loads pages in a real browser and reads back the DOM. `ssoxy web` loads every page in the
 //! one browser its config's `method` picks, and never tries the other (ADR 0025):
 //!
 //! - [`Via::User`] (`extension`): the user's running browser, through the ssoxy extension, in a
@@ -41,7 +41,7 @@ const TABS: usize = 4;
 const IDLE: Duration = Duration::from_secs(300);
 /// The least time between two page loads on one site: a person's pace, not a crawler's.
 const PACE: Duration = Duration::from_millis(1500);
-/// How long ssoxy's own browser has to quit when ssoxy-webtools exits.
+/// How long ssoxy's own browser has to quit when `ssoxy web` exits.
 const CLOSE: Duration = Duration::from_secs(2);
 /// The most screens a page scrolls before it is read.
 pub const SCROLLS: u8 = 10;
@@ -533,7 +533,7 @@ impl Browser {
     pub(crate) async fn own(&self) -> Result<(Arc<Mux>, Arc<Value>)> {
         let mut own = self.own.lock().await;
         if self.closed.load(Ordering::Relaxed) {
-            bail!("ssoxy-webtools is stopping");
+            bail!("ssoxy web is stopping");
         }
         if let Some(m) = own.as_ref().filter(|(m, _)| !m.is_closed()) {
             return Ok(m.clone());
@@ -1616,7 +1616,7 @@ pub(crate) mod tests {
         let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
         b.shutdown().await;
         let e = b.own().await.err().unwrap();
-        assert_eq!(e.to_string(), "ssoxy-webtools is stopping");
+        assert_eq!(e.to_string(), "ssoxy web is stopping");
         assert!(b.profile_dir().is_none());
     }
 

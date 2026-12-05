@@ -84,7 +84,7 @@ fn enabled(mode: Notify, ci: bool) -> bool {
 }
 
 /// Print `msg` to stderr and, when notifications are on, show it on the desktop under a title made of
-/// the program's name and `status`, such as `ssoxy-capture is done`.
+/// the program's name and `status`, such as `ssoxy is done`.
 pub fn tell(status: &str, msg: &str) {
     eprintln!("ssoxy: {msg}");
     desktop(status, msg);
@@ -196,7 +196,7 @@ pub fn first_line(e: &anyhow::Error) -> String {
         .to_owned()
 }
 
-/// The running binary's name, such as `ssoxy-capture`.
+/// The running binary's name, such as `ssoxy`.
 pub(crate) fn program() -> String {
     std::env::current_exe()
         .ok()

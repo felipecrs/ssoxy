@@ -2,7 +2,7 @@ name: e2e-sso
 # Runs the SSO lab (e2e/sso) on a hosted Ubuntu runner: Grafana behind an identity-aware proxy
 # standing in for Google IAP and Grafana with its own SSO login, both against Dex, with TLS from a
 # local CA. A Chromium in the lab's client container logs in through the real login form, and the
-# official Grafana MCP server runs through ssoxy-cookies built from this checkout. More jobs do the
+# official Grafana MCP server runs through ssoxy built from this checkout. More jobs do the
 # same with Argo CD and Vault and their MCP servers, and with Firefox. See
 # docs/e2e-tests.md#the-sso-lab.
 # ci.yaml calls this on pull requests and master pushes that change what it tests (see its changes

@@ -1,4 +1,4 @@
-// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+// A site definition for `ssoxy web`: docs/webtools.md#add-a-site has the format.
 {
   "sites": [
     // An action that isn't a claim: it takes the store as a param and ends at the store.

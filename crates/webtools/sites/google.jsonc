@@ -1,4 +1,4 @@
-// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+// A site definition for `ssoxy web`: docs/webtools.md#add-a-site has the format.
 {
   // Google sends a browser it suspects to /sorry/.
   "challenges": { "captcha": { "paths": ["/sorry/"] } },

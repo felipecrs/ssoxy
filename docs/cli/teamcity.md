@@ -5,15 +5,15 @@ shim with a TeamCity you log in to in the browser. It reads the server from `TEA
 `TEAMCITY_TOKEN` as `Authorization: Bearer`:
 
 ```sh
-ssoxy-cookies shim add teamcity https://teamcity.example.org --browser chrome \
+ssoxy shim add teamcity https://teamcity.example.org --browser chrome \
   --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' \
   --env TC_INSECURE_SKIP_WARN=1 -- mise x github:JetBrains/teamcity-cli -- teamcity
 ```
 
 The part from `--` on has mise fetch the CLI on first use; leave it out when `teamcity` is already
 installed (winget, Homebrew, Scoop, `mise use -g github:JetBrains/teamcity-cli`), which also saves
-mise's start on every command (about 0.1 s on Linux). On Windows, where `ssoxy-cookies` reads only a
-closed browser, use `ssoxy-extension shim add` with the same options except `--browser`. Then
+mise's start on every command (about 0.1 s on Linux). On Windows, where the cookies method reads only a
+closed browser, ssoxy uses the extension method by default, so leave out `--browser` there. Then
 `teamcity` works as usual:
 
 ```sh
@@ -31,7 +31,7 @@ and ssoxy fetches it after the first refusal.
 Tested on 2026-12-02 with teamcity 1.9.1 against TeamCity 2026.2.3 with its own login, as a user
 without admin rights: `auth status`, `project list`, `run list`, `api /app/rest/server` and
 `run start`. On Linux with Chromium, through `mise x` and through an installed binary; on Windows 11
-with `ssoxy-extension` and the session in a headless Chrome, from PowerShell and `cmd.exe`, through
+with the extension method and the session in a headless Chrome, from PowerShell and `cmd.exe`, through
 `mise x`.
 
 ## What doesn't work

@@ -336,7 +336,7 @@ pub(crate) fn problems(
         out.sure.push(format!(
             "{browser}'s policy allows only native messaging hosts registered for the whole \
              machine (NativeMessagingUserLevelHosts is false), and ssoxy's is registered for this \
-             user. An administrator can register it machine-wide with `ssoxy-extension install \
+             user. An administrator can register it machine-wide with `ssoxy install \
              --browser {} --system`.",
             browser.to_lowercase()
         ));

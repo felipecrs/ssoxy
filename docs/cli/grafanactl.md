@@ -6,7 +6,7 @@ own SSO login. It reads the server from `GRAFANA_SERVER` and sends `GRAFANA_TOKE
 `Authorization: Bearer`:
 
 ```sh
-ssoxy-cookies shim add grafanactl https://grafana.example.org --browser chrome \
+ssoxy shim add grafanactl https://grafana.example.org --browser chrome \
   --env 'GRAFANA_TOKEN={token}' --env 'GRAFANA_SERVER={url}' \
   --env GRAFANA_ORG_ID=1 -- mise x github:grafana/grafanactl -- grafanactl
 ```
@@ -14,9 +14,8 @@ ssoxy-cookies shim add grafanactl https://grafana.example.org --browser chrome \
 The part from `--` on has mise fetch grafanactl on first use; leave it out when `grafanactl` is
 already installed. `{url}` is ssoxy's local address without a path, so for a Grafana under a sub
 path, give the site with it and add the path to the variable: `https://example.org/grafana` and
-`GRAFANA_SERVER={url}/grafana`. On Windows, where `ssoxy-cookies` reads only a closed browser, use
-`ssoxy-extension shim add` with the same options except `--browser`. Then `grafanactl` works as
-usual, with your Grafana role:
+`GRAFANA_SERVER={url}/grafana`. On Windows, where the cookies method reads only a closed browser, ssoxy uses the extension method by
+default, so leave out `--browser` there. Then `grafanactl` works as usual, with your Grafana role:
 
 ```sh
 grafanactl resources get dashboards

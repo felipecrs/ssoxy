@@ -848,7 +848,7 @@ impl<B: Browse> Web<B> {
         if !matches!(given.scheme(), "http" | "https") {
             let f = Failure::new(
                 Code::NotAllowed,
-                format!("ssoxy-webtools loads only http and https pages, not {given}"),
+                format!("ssoxy web loads only http and https pages, not {given}"),
             )
             .agent("Pass an http or https URL.");
             return Err(f.into());
@@ -914,8 +914,8 @@ impl<B: Browse> Web<B> {
                      browser load pages."
                 ),
                 format!(
-                    "to let ssoxy load {host}, install the ssoxy extension (`ssoxy-extension \
-                     install`) and set `method` to `extension` in ssoxy's config file."
+                    "to let ssoxy load {host}, install the ssoxy extension (`ssoxy install`) \
+                     and set `method` to `extension` in ssoxy's config file."
                 ),
             );
         }
@@ -1490,7 +1490,7 @@ impl<B: Browse> Web<B> {
         let Some(doc) = doc else {
             let f = Failure::new(
                 Code::Unsupported,
-                format!("{short} is a PDF, which ssoxy-webtools cannot read yet"),
+                format!("{short} is a PDF, which ssoxy web cannot read yet"),
             )
             .agent("Read it with a tool that reads PDFs, or use another source.");
             return Err(f.site(host).into());
@@ -1943,7 +1943,7 @@ fn by(via: Via, isolated: bool) -> &'static str {
 }
 
 fn trace_line(host: &str, by: &str, what: &str) {
-    let line = crate::printable(&format!("ssoxy-webtools: {host} in {by}: {what}"));
+    let line = crate::printable(&format!("ssoxy web: {host} in {by}: {what}"));
     #[cfg(test)]
     TRACED.with(|t| t.borrow_mut().push(line.clone()));
     if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -3057,7 +3057,7 @@ pub(crate) mod tests {
         let traced = TRACED.with(|t| t.take());
         assert_eq!(traced.len(), 1, "{traced:?}");
         // The code and what happened, without what to tell the agent or the user.
-        let refused = format!("ssoxy-webtools: {host} in ssoxy's own browser: sign_in: ");
+        let refused = format!("ssoxy web: {host} in ssoxy's own browser: sign_in: ");
         assert!(traced[0].starts_with(&refused), "{traced:?}");
         assert!(!traced[0].contains("Ask the user"), "{traced:?}");
         // The user's browser fails to open the page: nothing else is tried.
@@ -3073,15 +3073,12 @@ pub(crate) mod tests {
         assert_eq!(
             traced,
             [format!(
-                "ssoxy-webtools: {host} in the user's browser: other: the user's browser crashed"
+                "ssoxy web: {host} in the user's browser: other: the user's browser crashed"
             )]
         );
         assert_eq!(loads(&w), [(host.to_owned(), Via::User)]);
         // Page text can't start a line of its own.
-        let forged = Failure::new(
-            Code::Other,
-            "boom\nssoxy-webtools: evil.example in x: loaded",
-        );
+        let forged = Failure::new(Code::Other, "boom\nssoxy web: evil.example in x: loaded");
         trace(host, by(Via::User, false), &forged);
         let traced = TRACED.with(|t| t.take());
         assert_eq!(traced.len(), 1);

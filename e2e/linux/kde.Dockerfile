@@ -1,5 +1,5 @@
 # KDE Plasma 6 on Wayland (KWin, with KDE's desktop portal), from linuxserver.io's webtop, for the
-# `ssoxy-capture`'s Linux end-to-end tests. Its own entrypoint starts the desktop. See
+# The capture method's Linux end-to-end tests. Its own entrypoint starts the desktop. See
 # docs/e2e-tests.md. Pulled from Docker Hub, which doesn't rate-limit GitHub-hosted runners
 # (https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/run-jobs-in-a-container#defining-the-container-image):
 # GHCR, and lscr.io, which redirects there through Scarf's gateway, answered CI's pulls with 429 Too

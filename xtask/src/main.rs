@@ -1,14 +1,14 @@
 //! Project tasks, run through mise.
 //!
-//! `cargo xtask e2e [test arguments]` runs the `ssoxy-capture` end-to-end tests in a disposable Windows
+//! `cargo xtask e2e [test arguments]` runs the capture method's end-to-end tests in a disposable Windows
 //! VM, building its image first if there isn't one. On Windows it drives Docker through WSL; on Linux
-//! it uses the system Docker directly. It builds `ssoxy-capture` and the tests itself,
-//! unless `SSOXY_E2E_CAPTURE_EXE` and `SSOXY_E2E_TEST_EXE` point at prebuilt
+//! it uses the system Docker directly. It builds `ssoxy` and the tests itself,
+//! unless `SSOXY_E2E_EXE` and `SSOXY_E2E_TEST_EXE` point at prebuilt
 //! Windows binaries, which is how CI passes in exes cross-built on a Windows runner.
 //!
 //! `cargo xtask e2e-wayland <gnome|kde> [test arguments]` runs the same tests in a Wayland desktop
 //! container, and `cargo xtask e2e-sso [--argocd|--vault] [scenarios]` runs the SSO lab: real MCP
-//! servers through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers.
+//! servers through `ssoxy` against real apps behind a single sign-on, in Linux containers.
 //! See docs/e2e-tests.md.
 
 use std::io::{self, BufRead, BufReader};
@@ -65,10 +65,7 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
     let linux = Linux::new(&sh)?;
     let repo = linux.repo(root)?;
     let cargo = |args: &str| linux.cargo(&repo, args);
-    let capture = built_executable(
-        cargo("build --package ssoxy-capture --locked"),
-        "ssoxy-capture",
-    )?;
+    let capture = built_executable(cargo("build --package ssoxy --locked"), "ssoxy")?;
     let tests = built_executable(
         cargo("test --package ssoxy-e2e --locked --no-run"),
         "screen",
@@ -111,7 +108,7 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
         ])
         // Chrome's sandbox needs the namespaces a default seccomp profile blocks in a container.
         .args(["--security-opt", "seccomp=unconfined"])
-        .args(["--volume", &mount(&capture, "/e2e/ssoxy-capture")])
+        .args(["--volume", &mount(&capture, "/e2e/ssoxy")])
         .args(["--volume", &mount(&tests, "/e2e/screen")])
         .arg(&image)
         .ignore_stdout()
@@ -119,7 +116,7 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
     let exec = linux
         .cmd("docker")
         .args(["exec", "--env", "CI=1"])
-        .args(["--env", "SSOXY_CAPTURE_BIN=/e2e/ssoxy-capture"])
+        .args(["--env", "SSOXY_BIN=/e2e/ssoxy"])
         .args([&desktop.name, "/usr/local/bin/in-session.sh", "/e2e/screen"])
         .args(test_args);
     let code = Command::from(exec).status()?.code().unwrap_or(1);
@@ -152,7 +149,7 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
 }
 
 /// Runs the SSO lab (`e2e/sso/compose.yaml`) and returns the exit code of its runner, which runs the
-/// named scenarios (all but the slow ones when none is named). It builds a Linux `ssoxy-cookies` the
+/// named scenarios (all but the slow ones when none is named). It builds a Linux `ssoxy` the
 /// way [`e2e_wayland`] builds its binaries and mounts it into the lab's client. With `--argocd` or
 /// `--vault` the lab is that app's (`e2e/sso/compose.<app>.yaml`) instead of the Grafanas. See
 /// docs/e2e-tests.md.
@@ -171,8 +168,8 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
     // Built against the host's glibc, so the host's must be no newer than the client's (Debian trixie,
     // 2.41).
     let cookies = built_executable(
-        linux.cargo(&repo, "build --package ssoxy-cookies --locked"),
-        "ssoxy-cookies",
+        linux.cargo(&repo, "build --package ssoxy --locked"),
+        "ssoxy",
     )?;
     let mut files = vec![format!("{repo}/e2e/sso/compose.yaml")];
     for lab in labs {
@@ -258,7 +255,7 @@ struct Lab<'a> {
     linux: &'a Linux<'a>,
     /// compose.yaml and its overlays, as the Linux side sees them.
     files: Vec<String>,
-    /// The Linux ssoxy-cookies the client mounts.
+    /// The Linux ssoxy the client mounts.
     cookies: String,
 }
 
@@ -266,7 +263,7 @@ impl Lab<'_> {
     fn compose(&self) -> Cmd<'_> {
         self.linux
             .cmd("env")
-            .arg(format!("SSOXY_COOKIES_BIN={}", self.cookies))
+            .arg(format!("SSOXY_BIN={}", self.cookies))
             // WSL doesn't inherit Windows' environment: ARGOCD_SESSION_DURATION for argocd-renewal,
             // which needs short sessions, and SSOXY_LAB_BROWSER for the browser the client logs in with.
             .args(
@@ -338,14 +335,14 @@ fn e2e(test_args: &[String]) -> Result<i32> {
     // can't build those, so CI cross-builds them on a Windows runner and passes them in; everywhere
     // else the xtask builds them itself.
     let (capture_app, tests) = match (
-        env::var_os("SSOXY_E2E_CAPTURE_EXE"),
+        env::var_os("SSOXY_E2E_EXE"),
         env::var_os("SSOXY_E2E_TEST_EXE"),
     ) {
         (Some(capture), Some(test)) => (PathBuf::from(capture), PathBuf::from(test)),
         _ => (
             built_executable(
-                cmd!(sh, "cargo build --package ssoxy-capture --release --locked"),
-                "ssoxy-capture",
+                cmd!(sh, "cargo build --package ssoxy --release --locked"),
+                "ssoxy",
             )?,
             built_executable(
                 cmd!(sh, "cargo test --package ssoxy-e2e --locked --no-run"),
@@ -464,7 +461,7 @@ fn e2e(test_args: &[String]) -> Result<i32> {
     }
 
     fs::copy(&tests, vm.file("e2e.exe"))?;
-    fs::copy(&capture_app, vm.file("ssoxy-capture.exe"))?;
+    fs::copy(&capture_app, vm.file("ssoxy.exe"))?;
     // One line, since logon.ps1 reads only the first.
     fs::write(vm.file("test-args"), test_args.join(" ") + "\n")?;
     // The VM's Samba server reads and writes these as another user.

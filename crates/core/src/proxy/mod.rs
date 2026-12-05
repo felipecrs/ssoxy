@@ -473,7 +473,7 @@ fn security_reject<U>(
 
 /// What a browser's `User-Agent` names: its engine or itself. A command that names one too gets
 /// the quiet rules at `http://ssoxy.invalid` (no login page, no read of Chromium's cookies after
-/// expiry, and no session from `ssoxy-capture`), the safe side to err on, so the list leans wide.
+/// expiry, and no session from the capture method), the safe side to err on, so the list leans wide.
 /// PowerShell's `Mozilla/`, curl's and a bot's in the classic `Mozilla/5.0 (compatible; …)` form
 /// name none; a crawler's that copies a browser's, as Googlebot's current one does, names one.
 const BROWSER_TOKENS: [&[u8]; 10] = [
@@ -758,10 +758,7 @@ async fn handle<U: Upstream>(
     } else {
         base != state.local_url && browser_agent(&req)
     };
-    // An upstream that shows something to send (the screen) gets only the command's requests and
-    // the pages the user opened; a page's goes without the session, as another site's does.
-    let anonymous =
-        (anonymous || quiet && !state.upstream.sends_silently()).then_some(&state.direct);
+    let anonymous = anonymous.then_some(&state.direct);
     // A WebSocket needs a tunnel through both hops, which ssoxy does not build. Say so, instead of
     // passing on the site's `101 Switching Protocols` to a client that then waits forever. Other
     // upgrades (such as curl's `h2c`) are dropped with the hop-by-hop headers, as a server may.
@@ -1112,13 +1109,13 @@ async fn handle<U: Upstream>(
                     state.target_origin
                 ),
                 // Running the command again reads the session where the method reads at start
-                // (ssoxy-cookies); where only a request with the user in it reads (capture's
+                // (cookies); where only a request with the user in it reads (capture's
                 // dialog, --read-on-request), a method that reads silently is the way.
                 None => format!(
                     "ssoxy: the session for {} expired, and a request that a page may have sent \
                      (with Sec-Fetch-Site, or a browser's User-Agent) doesn't make ssoxy read \
                      your browser with this method: sign in and run the command again, or use a \
-                     method that reads silently (ssoxy-cookies with Firefox, or ssoxy-extension)",
+                     method that reads silently (cookies with Firefox, or extension)",
                     state.target_origin
                 ),
             };
@@ -1439,8 +1436,6 @@ mod tests {
         login_takes: Duration,
         /// Whether reading the session shows nothing ([`Upstream::reads_silently`]).
         silent: bool,
-        /// Whether sending shows something ([`Upstream::sends_silently`]), as the screen's does.
-        loud: bool,
         seen: Arc<Seen>,
     }
 
@@ -1467,7 +1462,6 @@ mod tests {
                 refresh: Refresh::LoggedOut,
                 login_takes: Duration::ZERO,
                 silent: false,
-                loud: false,
                 seen: Arc::default(),
             }
         }
@@ -1515,10 +1509,6 @@ mod tests {
 
         fn reads_silently(&self) -> bool {
             self.silent
-        }
-
-        fn sends_silently(&self) -> bool {
-            !self.loud
         }
 
         fn reads(&self) -> u64 {
@@ -2874,37 +2864,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_s_request_never_reaches_an_upstream_that_shows_itself() {
-        let mut site = Fake::new(200);
-        site.loud = true;
-        let seen = site.seen.clone();
-        let (proxy, _dir) = serve_at("https://app.test", site).await;
-        let client = tunneled(&proxy);
-        for fetch_site in ["same-origin", "same-site"] {
-            let resp = within(
-                client
-                    .get("https://app.test/data")
-                    .header("sec-fetch-site", fetch_site)
-                    .send(),
-            )
-            .await
-            .unwrap();
-            // Without the session, to app.test itself, which doesn't resolve.
-            assert_eq!(resp.status(), 502, "{fetch_site}");
-        }
-        assert_eq!(seen.sent.load(SeqCst), 0);
-        // The command's own request, and a page the user opened, do use it.
-        for fetch_site in [None, Some("none")] {
-            let mut req = client.get("https://app.test/data");
-            if let Some(site) = fetch_site {
-                req = req.header("sec-fetch-site", site);
-            }
-            assert_eq!(within(req.send()).await.unwrap().status(), 200);
-        }
-        assert_eq!(seen.sent.load(SeqCst), 2);
-    }
-
-    #[tokio::test]
     async fn a_browser_s_request_at_ssoxy_invalid_finds_an_expired_session_quietly() {
         const FIREFOX: &str =
             "Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0";
@@ -2919,21 +2878,14 @@ mod tests {
             async move { within(req).await.unwrap() }
         };
         const FIREFOX_BYTES: &[u8] = FIREFOX.as_bytes();
-        // An upstream that shows itself never gets it: it goes to the site without the session.
-        let mut loud = Fake::new(401);
-        loud.loud = true;
-        let seen = loud.seen.clone();
-        let (proxy, _dir) = serve_at("https://app.test", loud).await;
-        for agent in [FIREFOX_BYTES, FIREFOX_LOCALIZED] {
-            assert_eq!(get(&proxy, agent).await.status(), 502);
-        }
-        assert_eq!(seen.sent.load(SeqCst), 0);
-        // One that doesn't gets it, and the expired session opens and reads nothing.
+        // The upstream gets it, and the expired session opens and reads nothing.
         let site = Fake::new(401);
         let seen = site.seen.clone();
         let (proxy, _dir) = serve_at("https://app.test", site).await;
+        for agent in [FIREFOX_BYTES, FIREFOX_LOCALIZED] {
+            assert_eq!(get(&proxy, agent).await.status(), 401);
+        }
         let resp = get(&proxy, FIREFOX_BYTES).await;
-        assert_eq!(resp.status(), 401);
         let body = resp.text().await.unwrap();
         assert!(body.contains("use a method that reads silently"), "{body}");
         assert!(body.contains("run the command again"), "{body}");
