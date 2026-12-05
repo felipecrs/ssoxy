@@ -1040,8 +1040,13 @@ fn mercadolivre_lists_its_coupons_once_each() {
             ),
         ]
     );
-    // The id is what the list reads, and what a run finds the card by again.
-    assert!(got.items.iter().all(|i| i.id == i.title));
+    // The id is what the list reads, and what a run finds the card by again: the title and
+    // every subtitle line.
+    assert_eq!(
+        got.items[0].id,
+        "10% OFF Itens de construção · Em produtos selecionados · Compra mínimaR$200 · Limite de R$50"
+    );
+    assert!(got.items.iter().all(|i| i.id.starts_with(&i.title)));
     let out = ml_page().replace("nav-header-user-myml", "nav-header-guest");
     assert_eq!(listed(&coupons(), ML_CUPONS, &out).signed_in, Some(false));
 }
@@ -1113,10 +1118,53 @@ async fn a_coupon_gone_from_the_page_is_not_clicked() {
     let mut tab = FakeTab::new(&[(ML_CUPONS, page)], |p| p.to_owned());
     let out = run_ml(&mut tab, &item).await;
     assert!(
-        matches!(&out, Outcome::Failed { why } if why.contains("no longer on")),
+        matches!(&out, Outcome::Failed { why } if why.contains("never showed")),
         "{out:?}"
     );
     assert!(tab.clicks.is_empty());
+}
+
+/// Two cards alike in every line are still two coupons: listed as two, the second as "#2", and
+/// each activated in its own card.
+#[tokio::test(start_paused = true)]
+async fn coupons_alike_in_every_line_are_two() {
+    let page = ml_page();
+    let start = page.find("<div class=\"coupon-card").unwrap();
+    let end = start + 1 + page[start + 1..].find("<div class=\"coupon-card").unwrap();
+    let twin = format!("{}{}{}", &page[..end], &page[start..end], &page[end..]);
+    let got = listed(&coupons(), ML_CUPONS, &twin);
+    let titles: Vec<&str> = got.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(
+        titles[..2],
+        [
+            "10% OFF Itens de construção · Em produtos selecionados",
+            "10% OFF Itens de construção · Em produtos selecionados #2"
+        ]
+    );
+    assert_ne!(got.items[0].id, got.items[1].id);
+
+    // The second is activated in the second card; the first card still offers "Aplicar".
+    let mut tab = FakeTab::new(&[(ML_CUPONS, twin)], |p| {
+        let second = 1 + p[1..].find("Cupom 10% OFF Itens").unwrap();
+        let second = second + 1 + p[second + 1..].find("Cupom 10% OFF Itens").unwrap();
+        let (head, tail) = p.split_at(second);
+        let tail = tail
+            .replacen("Cupom 10% OFF", "Cupom ativado de 10% OFF", 1)
+            .replacen(">Aplicar<", ">Conferir<", 1)
+            .replacen(
+                "aria-label=\"Aplicar cupom",
+                "aria-label=\"Conferir produtos do cupom",
+                1,
+            );
+        format!("{head}{tail}")
+    });
+    let out = run_ml(&mut tab, &got.items[1]).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert_eq!(tab.clicks.len(), 1);
+    let after = &tab.pages[ML_CUPONS];
+    assert_eq!(after.matches("Cupom ativado de 10% OFF").count(), 1);
+    let first = after.find("Cupom 10% OFF Itens").unwrap();
+    assert!(first < after.find("Cupom ativado de 10% OFF").unwrap());
 }
 
 const IG_SHOWCASE: &str = "https://www.indiegala.com/showcase";

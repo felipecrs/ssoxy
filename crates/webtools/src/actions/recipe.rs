@@ -129,6 +129,11 @@ pub struct PageList {
     /// wins. Only `open` items can be acted on.
     #[serde(default)]
     pub states: BTreeMap<String, Target>,
+    /// Rows whose `id` reads the same are different things, such as two coupons worded alike:
+    /// each after the first gets ` #2`, ` #3` on its id and title, in page order. Without it
+    /// they are one thing shown twice (Luna's "top" and "all" rows), listed once.
+    #[serde(default)]
+    pub distinct: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

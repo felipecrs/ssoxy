@@ -72,13 +72,23 @@ pub fn url(list: &List, params: &BTreeMap<String, String>) -> Result<Url> {
 /// Reads a rendered page; relative links resolve against the page's URL.
 pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
     let doc = Document::from(page.html.as_str());
+    let rows = doc.select(&list.each);
+    let nodes = rows.nodes();
     let mut items: Vec<Item> = Vec::new();
-    for node in doc.select(&list.each).nodes() {
+    for (node, id) in nodes.iter().zip(ids(list, nodes, &page.url)) {
         let mut fields = BTreeMap::new();
         for (name, f) in &list.fields {
             if let Some(v) = read(node, f, &page.url) {
                 fields.insert(name.clone(), v);
             }
+        }
+        // A distinct repeat: its number goes on the title too, so the user tells them apart.
+        if let (Some(id), Some(raw)) = (id, fields.get("id"))
+            && let Some(n) = id.strip_prefix(raw.as_str()).filter(|n| !n.is_empty())
+        {
+            let n = n.to_owned();
+            fields.entry("title".into()).and_modify(|t| t.push_str(&n));
+            fields.insert("id".into(), id);
         }
         let here = Selection::from(*node);
         let state = list
@@ -103,28 +113,46 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
     }
 }
 
+/// Each row's `id` as the list gives it: with `distinct`, a repeat gets ` #2`, ` #3` in page
+/// order.
+fn ids(list: &PageList, nodes: &[NodeRef], url: &Url) -> Vec<Option<String>> {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let field = list.fields.get("id");
+    nodes
+        .iter()
+        .map(|n| {
+            let id = read(n, field?, url)?;
+            let k = seen.entry(id.clone()).or_default();
+            *k += 1;
+            Some(match *k {
+                k if k > 1 && list.distinct => format!("{id} #{k}"),
+                _ => id,
+            })
+        })
+        .collect()
+}
+
 /// Where an item's own row is on its list page: the first of the list's `each` elements whose
-/// `id` field reads as the item's (rows with the same id show the same thing, as the list read
-/// them as one item), and how many rows there are.
+/// `id` reads as the item's (rows with the same id show the same thing, as the list read them as
+/// one item, unless the list says they are `distinct`), and how many rows there are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
     pub index: usize,
     pub count: usize,
 }
 
-/// The row of the item whose `id` field is `id` in `doc`, the page at `url`, and the row itself.
+/// The row of the item whose `id` is `id` in `doc`, the page at `url`, and the row itself.
 pub fn row<'a>(
     list: &PageList,
     doc: &'a Document,
     url: &Url,
     id: &str,
 ) -> Option<(Row, Selection<'a>)> {
-    let field = list.fields.get("id")?;
     let rows = doc.select(&list.each);
     let nodes = rows.nodes();
-    let index = nodes
+    let index = ids(list, nodes, url)
         .iter()
-        .position(|n| read(n, field, url).as_deref() == Some(id))?;
+        .position(|i| i.as_deref() == Some(id))?;
     let row = Row {
         index,
         count: nodes.len(),
