@@ -200,15 +200,20 @@ async fn start() -> Option<(Mux, String, String, String, tempfile::TempDir)> {
 
 /// Runs `scenario` in the service worker, after `COMMON`, and returns what it returns.
 async fn run(mux: &Mux, session: &str, scenario: &str, base: &str, other: &str) -> Value {
-    let code = format!("(async () => {{ {COMMON}\n{scenario} }})()")
-        .replace("BASE", base)
-        .replace("OTHER", other);
+    // A scenario that hangs answers, before WAIT, with the commands that never answered.
+    let code = format!(
+        "(async () => {{ {COMMON}\nreturn Promise.race([(async () => {{ {scenario} }})(), \
+         pause(50000).then(() => ({{ hung }}))]); }})()"
+    )
+    .replace("BASE", base)
+    .replace("OTHER", other);
     let params = json!({ "expression": code, "awaitPromise": true, "returnByValue": true });
     let r = mux
         .call("Runtime.evaluate", params, Some(session), WAIT)
         .await
-        .unwrap();
+        .unwrap_or_else(|e| panic!("the scenario didn't answer: {e:#}"));
     let out = r["result"]["value"].clone();
+    assert!(out.get("hung").is_none(), "the scenario hung: {out}");
     assert!(
         out.is_object() && r.get("exceptionDetails").is_none(),
         "the scenario failed: {r}"
@@ -223,8 +228,11 @@ const COMMON: &str = r#"
   const events = [];
   const post = (m) => (m.msg?.id != null ? replies.get(m.msg.id)(m.msg) : events.push(m.msg ?? m));
   let n = 0;
+  // The commands that took over 20 s to answer, or never did.
+  const hung = [];
   const cdp = (method, params = {}, sessionId) => new Promise((ok) => {
-    replies.set(++n, ok);
+    const late = setTimeout(() => hung.push([method, JSON.stringify(params).slice(0, 80)]), 20000);
+    replies.set(++n, (reply) => (clearTimeout(late), ok(reply)));
     relay({ cdp: 1, msg: { id: n, method, params, sessionId } }, post);
   });
   const ev = (expression, session) => cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
@@ -410,6 +418,7 @@ async fn a_command_checked_on_an_allowed_page_never_runs_after_it_leaves() {
     };
     for mode in ["free", "frame", "sw", "guess"] {
         let scenario = format!("const MODE = {mode:?};\n{FLOOD}");
+        eprintln!("{mode}");
         let out = run(&mux, &session, &scenario, &base, &other).await;
         assert!(out["sent"].as_u64().unwrap() > 1000, "{mode}: {out}");
         assert_eq!(
