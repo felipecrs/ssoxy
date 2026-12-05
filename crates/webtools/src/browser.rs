@@ -318,6 +318,9 @@ pub struct Browser {
     next_held: AtomicU64,
     /// The last look at whether the extension can be reached (why not, if not), and when.
     reach: Mutex<Option<(Instant, Option<String>)>>,
+    /// The extension's act host, which runs actions in the user's browser: set with the
+    /// extension method.
+    pub(crate) act_host: std::sync::OnceLock<Arc<dyn crate::act::extension::ActHost>>,
 }
 
 /// The throwaway profile of ssoxy's own browser, with its [`IN_USE`] file, locked while this
@@ -415,6 +418,7 @@ impl Browser {
             last_use: Mutex::new(Instant::now()),
             held: Default::default(),
             next_held: AtomicU64::new(0),
+            act_host: Default::default(),
             reach: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));

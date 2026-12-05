@@ -10,6 +10,10 @@ use regex::Regex;
 use std::sync::LazyLock;
 use url::Url;
 
+/// The address of a page the guard stopped where the extension can't see it: on a host the user
+/// never allowed in the extension. Off every action's sites.
+pub const UNSEEN: &str = "ssoxy:unseen";
+
 /// The tab's page as the runner reads it.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -106,6 +110,9 @@ impl Halt {
                  payment details.",
                 quote(seen, QUOTED)
             ),
+            Halt::Offsite if url.as_str() == UNSEEN => "The page moved off this action's \
+                sites, to an address ssoxy can't see. Nothing more was done."
+                .into(),
             Halt::Offsite => format!(
                 "The page moved to {at}, which this action doesn't act on. Nothing more was \
                  done: open it in your browser if it's expected."
