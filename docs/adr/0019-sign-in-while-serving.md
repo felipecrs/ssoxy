@@ -83,7 +83,8 @@ This keeps an answer from being traded for a question the host may cancel: ADR 0
 elicitation was canceled by the user".
 
 `tools` collects these pages in a task-local while a server's tool call runs. From the shell,
-nothing collects them, and the error keeps the `ssoxy-webtools login` advice, which works there.
+nothing collects them, and the failure's `user` adds the `ssoxy-webtools login` advice, which
+works there.
 
 ### How the server asks
 
@@ -93,11 +94,13 @@ nothing collects them, and the error keeps the `ssoxy-webtools login` advice, wh
   any reason, the server sends `notifications/elicitation/complete` with that id, so the host can
   retry: the retry's own answer says whether the user got through.
 - **Any other host**, or a proxy that doesn't pass the capability on: the window opens at once,
-  with ssoxy's desktop notification (ADR 0008), and the tool's error says "A window of ssoxy's
-  browser is open on the user's desktop at <site>: ask them to sign in there … then call this tool
-  again", in place of the `login` command. If the user closes such a window without getting
-  through, ssoxy opens none for that site for 10 minutes and says so: an agent that retries in a
-  loop must not keep opening windows the user closed.
+  with ssoxy's desktop notification (ADR 0008). The tool's failure keeps its `code` (`sign_in`,
+  `captcha` or `consent`); its `agent` says "A window of ssoxy's browser is open on the user's
+  desktop at <site>: ask them to sign in there … then call this tool again", and it drops `user`
+  and `retry_after_s`, which point elsewhere. A product search where every store failed still
+  answers with each store's failure, and that text goes into its `notice`. If the user closes such
+  a window without getting through, ssoxy opens none for that site for 10 minutes and says so: an
+  agent that retries in a loop must not keep opening windows the user closed.
 
 The 2026-07-28 shape (`InputRequiredResult`) is not implemented: the rmcp release in use (3.12.1)
 negotiates 2025-11-25 over stdio with today's hosts, and the draft removed the notification this

@@ -8,8 +8,8 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
 | `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
-| `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. |
-| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, units sold, shipping and installments. |
+| `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. A store of `search_products` or an engine of `search` is searched with that tool instead, and the error names the call. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, units sold, shipping and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 
 A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_site` lists 10 results or products per `page`. It finds the site's results page that holds them by what each page before it held, which it remembers until ten minutes pass without a call using it (for up to 500 pages), and says where they stand (`Results 11–20 of 48 or more`). So a later `page` usually loads only its own site page, or none when it is among the 16 pages ssoxy keeps whole for ten minutes after reading them. A page that came back empty is read again next time. Calls that need the same page at once share one load and its result, even an error, and each waiting call tells the MCP host every ten seconds that it waits. One call reads at most five site pages it knows nothing of yet; past them it asks for the same `page` again, and the next call reads on. Results past the 100 it keeps of a site page aren't counted, and the answer says how many there were. When a site has no `paging`, or its OpenSearch template no `{startPage}`, ssoxy can't turn its pages: the tools say so, and say there are no more results past its first page instead of showing it again.
@@ -34,6 +34,12 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 `browser` in [ssoxy's config file](../README.md#configuration) when that is Chromium-based,
 else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add
 `"--browser", "edge"` to pick one.
+
+The server tells the host which tool to use when in its `instructions`, and again in each tool's
+description, for hosts and proxies that don't pass the instructions on (mcpproxy's
+`retrieve_tools` mode). It lists its tools in a fixed order, by name, so a host's prompt cache
+holds across starts, with an icon for the server and each tool
+([SEP-973](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/973)).
 
 ## Which browser loads the pages
 
@@ -102,15 +108,19 @@ outside it sends ssoxy to a sign-in or consent page and your MCP host can ask yo
 elicitation), ssoxy asks you whether that host may load with your session: **Allow once** (this
 tool call), **Always allow** (ssoxy adds it to `allow` in your config file, keeping its comments
 and layout, and uses it at once) or **No** (not asked again until ssoxy-webtools restarts). Only
-your answer in the host counts, never anything the agent passes. Other hosts tell the agent to
-ask you.
+your answer in the host counts, never anything the agent passes. Other hosts tell the agent to ask
+you, and so does HTTP 401; a bare 403 from an API host doesn't.
 
 When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
 again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
 While it waits for you, a tool call tells an MCP host that asked for progress every ten seconds.
-The error says how to turn remote debugging on. Searches leave out the engines and stores that
-need your browser unless the agent names them, and list each one left out under `skipped` with
-the reason.
+The error says what keeps your browser away, by the method in your ssoxy config: with
+`extension`, why the extension doesn't answer (the browser is closed, say), never how to turn
+remote debugging on; with the others, how to turn it on or install the extension. A page that
+loads without your session in your browser opens in a private tab, which only DevTools opens:
+with `extension` and remote debugging off, the error names the site that needed it, and the
+agent goes elsewhere. Searches leave out the engines and stores that need your browser unless
+the agent names them, and list each one left out under `skipped` with the reason.
 
 When another ssoxy-webtools, or `ssoxy-webtools login`, already has ssoxy's profile open, ssoxy
 starts its browser on a temporary profile for this run, deletes it on exit, and
@@ -154,8 +164,23 @@ can't open it until then: it says which process holds it instead of opening a wi
 
 ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
 you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
-that says which, and what to do: try another engine or store, wait a few minutes, or ask you to
-sign in. A page that found nothing is an error as well when it may not have finished loading:
+that says which, and what to do: try another engine or store, wait, or ask you to sign in.
+
+Every failure is the same object, in `structuredContent` (each tool's output schema describes
+it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
+of `search_products` has its own `error`.
+
+| Field | What it holds |
+|-------|---------------|
+| `code` | What kind, to branch on: `captcha`, `sign_in`, `consent`, `rate_limited`, `http_status`, `unfinished`, `not_allowed`, `browser_unreachable`, `wrong_tool`, `invalid_input`, `not_found`, `unsupported` or `other`. |
+| `site` | The host that failed. |
+| `message` | What happened, in each browser that tried. |
+| `status` | The HTTP status, with `http_status`. |
+| `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit, 10 after a page that didn't finish. |
+| `agent` | What the agent can do now, said once even when both browsers failed: another engine, store or tool, by its exact call. |
+| `user` | What to ask you, when only you can change the answer. |
+
+A page that found nothing is an error as well when it may not have finished loading:
 it shows none of what its site's `wait` selector names and no text of its own (a blank page, a
 footer alone), or it lacks the data its site's `items` `script` reads. A page with text of its
 own and no results, such as "no results for …", is an empty result, and so is a loading screen

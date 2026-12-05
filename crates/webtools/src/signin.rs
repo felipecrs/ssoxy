@@ -157,11 +157,7 @@ impl<B: Browse + 'static> Desk<B> {
 
     /// Opens the window for `needs`, unless one is open for its site already; `done` is the
     /// elicitation its end completes. Whether this opened one.
-    fn window(
-        self: &Arc<Self>,
-        needs: NeedsUser,
-        done: Option<Done>,
-    ) -> bool {
+    fn window(self: &Arc<Self>, needs: NeedsUser, done: Option<Done>) -> bool {
         // Opened from the host's page, not unasked.
         let asked = done.is_some();
         {
