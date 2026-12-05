@@ -711,6 +711,13 @@ mod tests {
             .find(|p| p.title.contains("Kingston NV3"))
             .unwrap();
         assert_eq!(kingston.price, Some(1274.15));
+        // A bundle deal's card links to the deal: the item it shows instead.
+        assert!(
+            got.iter().all(|p| !p.url.contains("BundleDeals")),
+            "{got:#?}"
+        );
+        let bundle = "https://www.aliexpress.com/item/1005007129568085.html";
+        assert!(got.iter().any(|p| p.url == bundle), "{got:#?}");
     }
 
     #[test]
