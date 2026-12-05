@@ -80,8 +80,8 @@ pub struct ProductArgs {
     /// The most products from each store.
     #[serde(default = "per_store")]
     pub per_store: usize,
-    /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, units sold,
-    /// shipping and installments.
+    /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, brand, units
+    /// sold, shipping and installments.
     #[serde(default)]
     pub detail: Detail,
 }

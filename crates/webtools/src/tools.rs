@@ -1710,6 +1710,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(s) = &p.seller {
             facts.push(format!("seller {}", net(s)));
         }
+        if let Some(b) = &p.brand {
+            facts.push(format!("brand {}", net(b)));
+        }
         if let Some(r) = p.rating {
             let n = p
                 .reviews
