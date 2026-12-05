@@ -4,6 +4,7 @@
 //! MCP 2026-07-28's `requestState`, which the client echoes back and ssoxy doesn't trust). An
 //! answer counts for the plan it was asked about, once, within [`TTL`].
 use crate::actions::list::Item;
+use rmcp::model::{ConstTitle, TitledItems, TitledMultiSelectEnumSchema};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -102,6 +103,12 @@ pub fn message(plan: &Plan) -> String {
     for n in notes {
         m.push_str(&format!("\n\n{} says: \"{n}\"", plan.name));
     }
+    // Then the items, as the site listed them: a host that can't draw the form's fields could
+    // send its defaults, every item, unseen.
+    m.push('\n');
+    for item in &plan.items {
+        m.push_str(&format!("\n• {}", shown(item)));
+    }
     m
 }
 
@@ -110,23 +117,15 @@ pub fn message(plan: &Plan) -> String {
 /// checkbox per item. No links: the spec says a form SHOULD NOT hold URLs meant to be clicked.
 pub fn form(plan: &Plan, multi: bool) -> Value {
     if multi && plan.items.len() > 1 {
-        let options: Vec<Value> = (plan.items.iter().enumerate())
-            .map(|(n, item)| {
-                let title = match &item.until {
-                    Some(until) => format!("{} (until {until})", item.title),
-                    None => item.title.clone(),
-                };
-                json!({ "const": key(n), "title": title })
-            })
+        let options = (plan.items.iter().enumerate())
+            .map(|(n, item)| ConstTitle::new(key(n), shown(item)))
             .collect();
-        let all: Vec<String> = (0..plan.items.len()).map(key).collect();
-        let pick = json!({
-            "type": "array",
-            "title": "Items",
-            "description": "Untick any you want left out.",
-            "items": { "anyOf": options },
-            "default": all,
-        });
+        // At least one: leaving them all out is a decline, which the form offers too.
+        let pick = TitledMultiSelectEnumSchema::new(TitledItems::new(options))
+            .with_title("Items")
+            .with_description("Untick any you want left out.")
+            .with_min_items(1)
+            .with_default((0..plan.items.len()).map(key).collect());
         return json!({ "type": "object", "properties": { ITEMS: pick } });
     }
     let mut props = Map::new();
@@ -163,17 +162,18 @@ const ITEMS: &str = "items";
 
 /// The native dialog's heading and text, for hosts that can't show a form: all the items or none.
 pub fn dialog(plan: &Plan) -> (String, String) {
-    let list: Vec<String> = plan
-        .items
-        .iter()
-        .map(|i| match &i.until {
-            Some(u) => format!("• {} (until {u})", i.title),
-            None => format!("• {}", i.title),
-        })
-        .collect();
-    // ssoxy's own lines first, then what the site listed.
-    let text = format!("{}\n\n{}", message(plan), list.join("\n"));
-    (format!("Let your agent act on {}?", plan.name), text)
+    (
+        format!("Let your agent act on {}?", plan.name),
+        message(plan),
+    )
+}
+
+/// An item as the user sees it: its title, and until when it's offered.
+fn shown(item: &Item) -> String {
+    match &item.until {
+        Some(until) => format!("{} (until {until})", item.title),
+        None => item.title.clone(),
+    }
 }
 
 fn key(n: usize) -> String {
@@ -243,6 +243,7 @@ mod tests {
         let pick = &f["properties"]["items"];
         assert_eq!(pick["type"], "array");
         assert_eq!(pick["default"], json!(["item_0", "item_1"]));
+        assert_eq!(pick["minItems"], 1);
         assert_eq!(
             pick["items"]["anyOf"],
             json!([
