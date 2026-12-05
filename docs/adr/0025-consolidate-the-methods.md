@@ -36,16 +36,22 @@ ssoxy keeps three ways to borrow the session:
 
 It drops `ssoxy-devtools`, `ssoxy-browser` and `ssoxy-ui` with their CI, docs and tests; the
 `app-bound` feature, so `ssoxy-cookies` points at `ssoxy-extension` when it meets v20 cookies; and
-`--token-env`. ssoxy is pre-1.0, so no migration is owed. A config file that names a dropped method
-or the `devtools` key fails to load with the usual unknown-value error.
+`--token-env`. ssoxy is pre-1.0, so no migration is owed. A config file whose `method` names a
+dropped method fails to load with the usual unknown-value error; the `devtools` key is skipped with
+the usual warning for an unknown key.
+
+`ssoxy-extension` gains `serve` (ADR 0014 planned it), so `serve` keeps working on Windows with
+Chrome or Edge, where `ssoxy-cookies` can't read v20 cookies.
 
 What is left of `crates/devtools` is ssoxy-webtools' own profile (`login`, `dedicated_dir` and the
-policy check), which goes once webtools reads pages only through the extension.
+policy check). It goes when webtools drops its persistent profile and its DevTools connection to
+the user's running browser.
 
 ## Consequences
 
-- No ssoxy binary opens a DevTools port of the user's running browser, injects code into a
-  browser, or reads a page off the clipboard.
+- No method binary connects to the user's running browser over DevTools, injects code into a
+  browser, or reads a page off the clipboard. ssoxy-webtools' `--devtools running` still does,
+  until webtools drops it.
 - Windows users reading Chrome or Edge need the extension. Firefox and the other Chromium browsers
   still work through `ssoxy-cookies`.
 - The windows-vm, macOS and Wayland e2e suites stay, for `ssoxy-capture`.
