@@ -22,16 +22,25 @@
       },
       "fields": {
         "title": "polycard.components.title.text",
-        // The address comes without its scheme. An ad's is its click counter, whose query (which
-        // ad) comes apart from it.
+        // The listing's own id: an ad and a result for the same listing are one product.
+        "id": "polycard.metadata.id",
+        // An ad's address is its click counter, whose query names the listing: go to the listing.
+        // Any other comes without its scheme.
         "url": [
-          { "template": "https://{polycard.metadata.url}{polycard.metadata.url_params}" },
+          {
+            "path": "polycard.metadata.url_params",
+            "matches": "pdp_filters=item_id%3AMLB(\\d+)",
+            "prefix": "https://produto.mercadolivre.com.br/MLB-"
+          },
           { "template": "https://{polycard.metadata.url}" }
         ],
         "price": "polycard.components.price.current_price.value",
         "currency": "polycard.components.price.current_price.currency",
         "original_price": "polycard.components.price.price_labels.values.price.value",
-        "seller": "polycard.components.seller.values.label.text",
+        // The card's label is the brand. Only an official store's card names the seller as well:
+        // "{label} por Loja Exemplo {icon_cockade}".
+        "brand": "polycard.components.seller.values.label.text",
+        "seller": { "path": "polycard.components.seller.text", "matches": " por (.+?) \\{" },
         // "Classificação 4.8 de 5 estrelas. Mais de 500 produtos vendidos."
         "rating": { "path": "polycard.components.review_compacted.alt_text", "matches": "Classificação ([\\d.]+)" },
         "sold": { "path": "polycard.components.review_compacted.alt_text", "matches": "Mais de (\\S+) produtos? vendidos?" },

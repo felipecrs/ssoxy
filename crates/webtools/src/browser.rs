@@ -1250,7 +1250,7 @@ impl Tab {
             .eval(&format!(
                 "(() => {{ const h = document.documentElement.outerHTML; return {{ \
                  url: location.href, title: document.title, type: document.contentType, \
-                 status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, \
+                 status: globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseStatus ?? 0, \
                  state: `${{document.readyState}} ${{document.body?.innerText.length ?? 0}}`, \
                  html: {html}.filter(m => h.includes(m)).join('\\n') }} }})()"
             ))
@@ -1267,7 +1267,7 @@ impl Tab {
         let mut v = self
             .eval(
                 "({url: location.href, title: document.title, html: document.documentElement.outerHTML, \
-                  status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, \
+                  status: globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseStatus ?? 0, \
                   type: document.contentType})",
             )
             .await?;

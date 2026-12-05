@@ -425,18 +425,26 @@ impl Action {
             );
             dom_query::Matcher::new(css)
                 .map_err(|e| anyhow::anyhow!("{what}: {css:?} is not a selector ({e:?})"))?;
-            // ssoxy reads pages with dom_query but waits and clicks with the browser's
-            // querySelector, which rejects these. A list's items and fields are only read.
+            // ssoxy reads pages with dom_query, but these go to the browser's querySelector,
+            // which rejects dom_query's own pseudo-classes: what a click aims at, a frame to
+            // enter, the total beside a click, the site's captcha and a list page's `ready`.
             // shortcut: a substring check, which escapes get past and a quoted value trips, both
             // failing safe; dom_query keeps its parsed selector private, so walking it needs a
             // second parser.
+            let in_browser = matches!(
+                what,
+                "steps.click" | "steps.frame" | "zero" | "challenge" | "list.ready"
+            );
             let lower = css.to_ascii_lowercase();
-            let read_only = matches!(what, "list.each" | "list.fields");
             if let Some(p) = DOM_QUERY_ONLY
                 .iter()
-                .find(|p| !read_only && lower.contains(*p))
+                .find(|p| in_browser && lower.contains(*p))
             {
-                bail!("{what}: {css:?} uses `{p}`, which browsers don't support; use `text`");
+                let advice = match what {
+                    "steps.click" | "zero" => "; use `text`",
+                    _ => "",
+                };
+                bail!("{what}: {css:?} uses `{p}`, which browsers don't support{advice}");
             }
         }
         Ok(())
@@ -473,15 +481,15 @@ impl Action {
             all.extend(p.states.values().map(|t| ("list.states", t.css.as_str())));
         }
         for s in &self.steps {
-            let css: Vec<&str> = match s {
-                Step::Frame(css) => vec![css],
-                Step::Wait(w) => w.0.iter().map(|t| t.css.as_str()).collect(),
-                Step::Click(t) => vec![&t.css],
-                Step::StopIf(s) => vec![&s.target.css],
-                Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => vec![&t.css],
+            let (what, css): (_, Vec<&str>) = match s {
+                Step::Frame(css) => ("steps.frame", vec![css]),
+                Step::Wait(w) => ("steps.wait", w.0.iter().map(|t| t.css.as_str()).collect()),
+                Step::Click(t) => ("steps.click", vec![&t.css]),
+                Step::StopIf(s) => ("steps.stop_if", vec![&s.target.css]),
+                Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => ("steps.expect", vec![&t.css]),
                 Step::Goto(_) | Step::Expect(Expect::Away) => continue,
             };
-            all.extend(css.into_iter().map(|c| ("steps", c)));
+            all.extend(css.into_iter().map(|c| (what, c)));
         }
         all
     }

@@ -325,6 +325,11 @@ pub fn cause(action: &Action, page: &Snapshot) -> Option<String> {
 }
 
 fn judge(action: &Action, p: &Parsed, settled: bool) -> Option<(Halt, String)> {
+    // Payment first, in every frame: it is never waited for, so a captcha, a sign-in or a
+    // `needs_you` beside it mustn't make it a wait that ends with the item run again.
+    if let Some(h) = p.all().find_map(|(page, doc)| paying(action, page, doc)) {
+        return Some(h);
+    }
     if let Some(h) = p
         .all()
         .find_map(|(page, doc)| where_it_is(action, page, doc))
@@ -345,18 +350,14 @@ fn judge(action: &Action, p: &Parsed, settled: bool) -> Option<(Halt, String)> {
         return Some((Halt::SignIn, format!("{mark} on {at}")));
     }
     p.all()
-        .find_map(|(page, doc)| what_it_shows(action, page, doc))
+        .find_map(|(_, doc)| walled(action, doc))
         .map(|h| (h, format!("on {}", short(&p.page.url))))
 }
 
-/// A payment provider, another site, a captcha, a sign-in page, with what showed it.
+/// Another site, a captcha, a sign-in page, with what showed it.
 fn where_it_is(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt, String)> {
     let path = page.url.path().to_ascii_lowercase();
     let at = short(&page.url);
-    if payment_host(&page.url) {
-        let host = page.url.host_str().unwrap_or_default();
-        return Some((Halt::Payment(format!("a payment page ({host})")), at));
-    }
     let signin = SIGNIN_PATH.iter().find(|p| path.contains(*p));
     if !action.allows(&page.url) {
         // A store's own sign-in, on its accounts domain, is still a sign-in.
@@ -388,43 +389,58 @@ fn where_it_is(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt
     signin.map(|p| (Halt::SignIn, format!("sign-in path `{p}` at {at}")))
 }
 
-/// What only the user may deal with, and signs of money.
-fn what_it_shows(action: &Action, page: &Snapshot, doc: &Document) -> Option<Halt> {
-    let root = doc.select("html");
-    // Before `needs_you`, which is waited for: a payment never is.
+/// Signs of money: a payment provider's page or frame, a card field, the recipe's `payment`,
+/// a total that isn't zero. Off the origins only the address is read.
+fn paying(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt, String)> {
+    let at = short(&page.url);
+    if payment_host(&page.url) {
+        let host = page.url.host_str().unwrap_or_default();
+        return Some((Halt::Payment(format!("a payment page ({host})")), at));
+    }
+    if !action.allows(&page.url) {
+        return None;
+    }
+    let src = |n: &dom_query::NodeRef| n.attr("src").and_then(|s| page.url.join(&s).ok());
     for css in &action.payment {
         if let Some(n) = doc.select(css).nodes().first() {
-            let src = n.attr("src").and_then(|s| page.url.join(&s).ok());
-            let host = src.as_ref().and_then(|u| u.host_str());
-            return Some(Halt::Payment(host.map_or_else(
-                || "a payment form".into(),
-                |h| format!("a payment form ({h})"),
-            )));
-        }
-    }
-    for w in &action.needs_you {
-        if matches(&root, &w.target) > 0 {
-            return Some(Halt::Wall(w.why.clone()));
+            let seen = match src(n).as_ref().and_then(|u| u.host_str()) {
+                Some(h) => format!("a payment form ({h})"),
+                None => "a payment form".into(),
+            };
+            return Some((Halt::Payment(seen), format!("`{css}` on {at}")));
         }
     }
     if doc.select(CARD_FIELDS).exists() {
-        return Some(Halt::Payment("a card field".into()));
+        return Some((Halt::Payment("a card field".into()), format!("on {at}")));
     }
     for n in doc.select("iframe[src]").nodes() {
-        let src = n.attr("src").and_then(|s| page.url.join(&s).ok());
-        if let Some(u) = src.filter(payment_host) {
+        if let Some(u) = src(n).filter(payment_host) {
             let host = u.host_str().unwrap_or_default();
-            return Some(Halt::Payment(format!("a payment form ({host})")));
+            let seen = format!("a payment form ({host})");
+            return Some((Halt::Payment(seen), format!("on {at}")));
         }
     }
     if let Some(z) = &action.zero
-        && let Some(text) = hits(&root, z)
+        && let Some(text) = hits(&doc.select("html"), z)
             .map(|n| squash(&n.text()))
             .find(|t| !is_zero(t))
     {
-        return Some(Halt::Payment(format!("a total of \"{text}\"")));
+        return Some((
+            Halt::Payment(format!("a total of \"{text}\"")),
+            format!("on {at}"),
+        ));
     }
     None
+}
+
+/// What the recipe names in `needs_you`.
+fn walled(action: &Action, doc: &Document) -> Option<Halt> {
+    let root = doc.select("html");
+    action
+        .needs_you
+        .iter()
+        .find(|w| matches(&root, &w.target) > 0)
+        .map(|w| Halt::Wall(w.why.clone()))
 }
 
 /// The elements under `root` that match the target.

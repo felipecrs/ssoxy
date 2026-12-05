@@ -187,7 +187,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
 ### Guards that the recipe can't turn off
 
 Before every click, and after every page load, the runner checks the page. It stops the run
-when it finds any of these, and the item comes back as `needs_you`:
+when it finds any of these, and the item comes back as `needs_you`. Signs of payment come first,
+in the page and every frame, so a captcha, a sign-in or a `needs_you` page beside one never
+makes it a page to wait on:
 
 - **Payments.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree, Checkout.com,
   Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe from one; a card
@@ -239,8 +241,8 @@ needs them: it brings the tab to the front, asks through the host's form (or ope
 `--show-challenges`), and looks at the tab until the guard no longer stops there. Then, if the
 tab is back on the action's origins and no guard stops there, it runs that item and the ones
 after it once more; the user confirmed them already. If the user took the tab anywhere else,
-ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page or a page off
-the action's origins is never waited for. While it waits it looks at the tab's address and the
+ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page or form, even
+with a captcha or sign-in beside it, or a page off the action's origins is never waited for. While it waits it looks at the tab's address and the
 catalog's markers, and reads the whole page, as the action reads it, once those are clear, or
 when a captcha's script with no widget is all that set them off (read again only once that
 look changes, and never off the action's origins); a tab the user closed ends the wait. Otherwise the result says

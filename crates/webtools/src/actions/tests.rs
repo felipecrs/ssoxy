@@ -586,6 +586,8 @@ struct FakeTab {
     later: Option<(usize, String)>,
     /// A click inside a frame sends the frame to about:blank.
     blanks_frame: bool,
+    /// What the browser saw rendered inside the frame, when not `challenges`.
+    frame_challenges: Option<Vec<String>>,
 }
 
 impl FakeTab {
@@ -607,6 +609,7 @@ impl FakeTab {
             blank_reads: 0,
             later: None,
             blanks_frame: false,
+            frame_challenges: None,
         }
     }
 
@@ -708,7 +711,7 @@ impl Tab for FakeTab {
         Ok(match &self.frame {
             Some((u, h)) => Snapshot {
                 top: Some(Box::new(top)),
-                challenges: self.challenges.clone(),
+                challenges: self.frame_challenges.clone().or(self.challenges.clone()),
                 ..Snapshot::new(u.clone(), h.clone())
             },
             None => top,
@@ -1357,14 +1360,27 @@ async fn epic_hands_over_a_checkout_that_asks_for_payment() {
         "</body>",
         "<iframe src=\"https://payment-website-pci.ol.epicgames.com/purchase?x=1\"></iframe></body>",
     );
+    // A `needs_you` beside it (the license box) is waited for; the payment, never, so it wins.
+    let paid = paid.replace("</body>", "<input id=\"agree\" type=\"checkbox\"></body>");
     tab.frames
-        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
+        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid.clone()));
     let out = run_epic(&mut tab).await;
     assert!(
         matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("a payment form (payment-website-pci.ol.epicgames.com)") && why.contains("before paying")),
         "{out:?}"
     );
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+
+    // Talon's check shown in the same frame is waited for; the payment, never, so it wins.
+    let mut tab = epic_tab();
+    tab.frames
+        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
+    tab.frame_challenges = Some(vec!["div#talon_error_container_checkout_free_prod".into()]);
+    let out = run_epic(&mut tab).await;
+    assert!(
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("before paying")),
+        "{out:?}"
+    );
 }
 
 /// The sidebar's button shows before its text: the run waits for any of the texts it reads,
@@ -1635,16 +1651,25 @@ fn recipes_cant_leave_their_origins_or_run_script() {
         *bad.pointer_mut("/actions/save_search/steps/1/click/css")
             .unwrap() = css.into();
         let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
-        assert!(err.contains("browsers don't support"), "{css}: {err}");
+        assert!(
+            err.contains("browsers don't support; use `text`"),
+            "{css}: {err}"
+        );
     }
-    // A list's items and fields are only read, by dom_query, which knows them.
+    let mut bad = search.clone();
+    bad["actions"]["save_search"]["steps"][1] = serde_json::json!({ "frame": "iframe:only-text" });
+    let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
+    assert!(err.ends_with("browsers don't support"), "{err}");
+    // What ssoxy only reads, with dom_query, may use them: a list's items and fields, and what
+    // a step waits for or expects.
     let shop = parse(
         "shop",
         r##"{"name": "Shop", "actions": {"claim": {
             "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
             "list": {"page": {"url": "https://shop.test/", "each": "li:has-text('Free')",
                 "fields": {"id": {"css": "a", "attr": "href"}, "title": "a:only-text"}}},
-            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
+            "steps": [{"goto": "{url}"}, {"wait": "p:contains('Free')"},
+                {"expect": {"shown": "p:has-text('Saved')"}}]}}}"##,
     )
     .unwrap();
     let html = "<li><a href='/g/1'>Free</a></li><li><a href='/g/2'>R$ 9</a></li>";

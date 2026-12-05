@@ -357,8 +357,8 @@ pub struct Fetched {
     pub next_start_index: Option<usize>,
     /// The whole page's length in characters.
     pub total_length: usize,
-    /// The first products the page describes in schema.org (a store's product page), with
-    /// price, rating and seller. In the first part only.
+    /// The first products the page describes, in schema.org or, on a store's product page, as
+    /// its site definition reads them: price, rating, seller. In the first part only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
     /// How many products the page describes, when there are more than `products` lists.
@@ -1171,7 +1171,10 @@ impl<B: Browse> Web<B> {
                 if p.content_type.starts_with("application/pdf") {
                     return (None, Ok(true));
                 }
-                let doc = markdown::convert(&p.html, &p.url, extract);
+                let drop = (self.sites.product_page(&p.url))
+                    .and_then(|s| s.product.as_ref())
+                    .map_or(&[][..], |d| &d.drop);
+                let doc = markdown::convert(&p.html, &p.url, extract, drop);
                 let found = doc.markdown.chars().count() > 1500;
                 (Some(doc), Ok(found))
             })
@@ -1182,16 +1185,26 @@ impl<B: Browse> Web<B> {
                 crate::page::short(url.as_str())
             );
         };
-        if matches!(page.status, 404 | 410) {
-            bail!(
-                "{} does not exist (HTTP {})",
-                crate::page::short(url.as_str()),
+        let short = crate::page::short(url.as_str());
+        match page.status {
+            404 | 410 => bail!("{short} does not exist (HTTP {})", page.status),
+            500.. => bail!(
+                "{short} failed on the site's side (HTTP {}): try again later, or another source",
                 page.status
-            );
+            ),
+            _ => {}
         }
         let (products, listed) = sites::described(&page);
+        // A store's product page that says nothing in schema.org, read with its definition.
+        let products = match self.sites.product_page(&page.url) {
+            Some(s) if products.is_empty() => {
+                let found = s.product(&page).into_iter().collect();
+                items::products(found, &s.id, s.style_of(false))
+            }
+            _ => items::products(products, page.host(), Default::default()),
+        };
         Ok(Rendered {
-            products: items::products(products, page.host(), Default::default()),
+            products,
             listed: items::hits(listed),
             url: page.url,
             doc,
@@ -3073,6 +3086,63 @@ pub(crate) mod tests {
             e.contains("Note: www.google.com loaded in ssoxy's own browser"),
             "{e}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_server_error_is_an_error() {
+        let mut failed = Page::from_html(
+            "https://example.org/manual.pdf",
+            "<title>500 Internal Server Error</title><h1>Internal Server Error</h1>",
+        );
+        failed.status = 500;
+        let fake = Fake {
+            pages: [("example.org", failed)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let got = w
+            .fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100)
+            .await;
+        let e = format!("{:#}", got.err().unwrap());
+        assert!(e.contains("failed on the site's side (HTTP 500)"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_store_product_page_without_schema_org_is_read_by_its_definition() {
+        let html = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/amazon-product.html"
+        ))
+        .unwrap();
+        let url = "https://www.amazon.com.br/Disjuntor-Tripolar-MCB-Curva-Elgin/dp/B0B2K9M1G4?th=1";
+        let w = web(vec![("www.amazon.com.br", Page::from_html(url, &html))]);
+        let got = w.fetch(url, Extract::Auto, 0, 10_000).await.unwrap();
+        let p = &got.products[0];
+        assert_eq!(p.title, "Disjuntor Tripolar MCB Curva C 63A Elgin");
+        assert_eq!(p.store, "amazon");
+        assert_eq!(p.price, Some(36.66));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.rating, Some(5.0));
+        assert_eq!(p.reviews, Some(6));
+        assert_eq!(p.availability.as_deref(), Some("Somente 1 em estoque."));
+        assert_eq!(p.seller.as_deref(), Some("Amazon.com.br"));
+        assert_eq!(p.brand.as_deref(), Some("Elgin"));
+        assert!(
+            p.shipping
+                .as_deref()
+                .unwrap()
+                .starts_with("Entrega GRÁTIS Sexta-feira")
+        );
+        assert_eq!(
+            p.url,
+            "https://www.amazon.com.br/Disjuntor-Tripolar-MCB-Curva-Elgin/dp/B0B2K9M1G4"
+        );
+        assert!(
+            !got.content.contains("Atalho do teclado"),
+            "{}",
+            got.content
+        );
+        assert!(got.content.contains("curva C"), "{}", got.content);
     }
 
     /// An MCP host whose user never answers the question.
