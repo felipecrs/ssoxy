@@ -1,0 +1,60 @@
+---
+title: Your first run
+description: Check that ssoxy works by asking Wikipedia's API who you are, with your browser session.
+sidebar:
+  order: 3
+---
+
+import { Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+Wikipedia's API accepts the session cookie of a signed-in user, and anyone can create an account,
+so it is a quick way to check that ssoxy works.
+
+<Steps>
+
+1. [Install ssoxy](/getting-started/install/) and [set up the extension](/getting-started/extension/).
+
+2. Sign in at [en.wikipedia.org](https://en.wikipedia.org) in your browser, and allow the site in
+   the ssoxy extension: click its icon and click Allow.
+
+3. Ask the API who you are. curl 8.3 or later can read the token from the environment:
+
+   ```sh
+   ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'
+   ```
+
+   The answer has your user name. If it says `"anon"`, the browser had cookies for Wikipedia but no
+   signed-in session.
+
+</Steps>
+
+## What happened
+
+`ssoxy run` takes the site, then the command after `--`. Two placeholders wire the command to
+ssoxy: `{url}` where it takes the site's URL, and `{token}` in the variable it reads its API token
+from. When it starts, ssoxy:
+
+1. reads the cookies your browser would send to `https://en.wikipedia.org`, and prints the cookie
+   names (never values);
+2. starts a proxy on `http://127.0.0.1:<port>` and puts that URL in place of `{url}`, in the
+   command's arguments and `--env` values;
+3. puts a random token in `TOKEN`, in place of `{token}`, and starts the command.
+
+curl sends the token as the password of `Authorization: Basic`. ssoxy checks it, removes it, and
+sends the request on to Wikipedia with your cookies. The site sees only your session; other
+programs on your machine can't use the proxy without the token.
+
+To see which cookies ssoxy would send, names only:
+
+```sh
+ssoxy cookies https://en.wikipedia.org
+```
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Connect a tool" href="/guides/connect-a-tool/" description="The placeholders, the token, and the ways a tool can reach ssoxy." />
+  <LinkCard title="Use it from an MCP host" href="/guides/mcp-servers/" description="Put ssoxy in front of an MCP server in your host's config." />
+  <LinkCard title="Shims for CLIs" href="/guides/cli-shims/" description="Keep typing the tool's own name." />
+  <LinkCard title="Web tools for agents" href="/web-tools/" description="Search, fetch and shop with your own browser." />
+</CardGrid>

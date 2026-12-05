@@ -1,0 +1,51 @@
+name: site
+# Builds the docs site (site/), which fails on a broken internal link, and deploys it to GitHub Pages
+# from master. ci.yaml calls this on pull requests and master pushes that change site/ (see its
+# changes job), so required-checks-passed covers the build. Run it by hand to deploy master again.
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Every commit, for each page's last-updated date.
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5
+        with:
+          working_directory: site
+          # Only site/mise.toml's tools: the repository's mise.toml would add the Rust toolchain.
+          install_args: node pnpm
+      - run: pnpm install --frozen-lockfile
+        working-directory: site
+      - run: pnpm run build
+        working-directory: site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist/
+
+  deploy:
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write # deploy the artifact
+      id-token: write # prove to Pages that this workflow made it
+    # One deployment at a time, and never cancel one halfway.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

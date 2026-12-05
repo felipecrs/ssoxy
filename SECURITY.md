@@ -29,8 +29,8 @@ session token on a schedule, as its web page does. Once ssoxy holds such a sessi
 out in the browser doesn't end ssoxy's access while ssoxy runs. ssoxy loses it when it exits,
 since the token is only in its memory. The session itself stays valid in the app until it
 times out or you revoke it there (in Grafana, under Profile > Sessions). See
-[Logging out](docs/mcp-servers/argocd.md#logging-out) and
-[Session token rotation](docs/mcp-servers/grafana.md#session-token-rotation).
+[Logging out](https://ssoxy.felipecrs.com/recipes/mcp-servers/argocd/#logging-out) and
+[Session token rotation](https://ssoxy.felipecrs.com/recipes/mcp-servers/grafana/#session-token-rotation).
 
 ## Threats and protections
 
@@ -63,7 +63,7 @@ point its own domain at `127.0.0.1` (DNS rebinding).
   (see [HTTPS through the proxy](#https-through-the-proxy)). A browser that uses `{proxy}` must
   leave `ssoxy.invalid` out of its proxy (in Playwright, `bypass: "ssoxy.invalid"`), so it can't
   resolve that name at all, and reach the site at its own `https://` URL, through the tunnel. The
-  recipes in [docs/scrapers.md](docs/scrapers.md) do.
+  recipes in [the scraper recipes](https://ssoxy.felipecrs.com/guides/scrapers/) do.
 
 ### Other users on the same machine
 
@@ -122,6 +122,13 @@ user a temporary folder), which goes with the run, or stays behind if ssoxy is k
 command (`--cacert`, `NODE_EXTRA_CA_CERTS`, the SPKI flag), never in a desktop browser's profile or
 the system's store.
 
+Before it drops the key, the CA also signs an empty CRL, and the site's certificate names it at
+`http://127.0.0.1:<port>/.ssoxy/crl/<random>.crl`. ssoxy answers that one path without the
+secret, since Windows fetches it (CryptoAPI, for the curl that comes with Windows) without the command's
+proxy or credentials: it holds the CA's name and nothing else. Windows' TLS refuses a certificate
+whose revocation it can't check, so no command needs to turn that check off. Windows keeps each
+CRL it fetches in its URL cache, a few hundred bytes per run that checks one.
+
 The tunnel is for browsers and scrapers. A browser's requests keep their `Origin`, `Referer` and
 `Sec-Fetch-*`; a command's get the site's `Origin` and `Referer`, as at `{url}`. ssoxy follows Fetch
 Metadata to decide what gets your session:
@@ -161,7 +168,7 @@ ssoxy acts as for a command: it may open the login page, notify, read Chromium's
 ask for your keychain). Bypassing `ssoxy.invalid`, as these docs
 require, prevents it: the browser then can't load that origin at all. Apify's browser actors can't
 bypass it, and three of them can run Firefox: Playwright Scraper (`launcher: firefox`), Camoufox
-Scraper, and RAG Web Browser in its image. The Playwright `route` hook in docs/scrapers.md was
+Scraper, and RAG Web Browser in its image. The Playwright `route` hook in the [scraper recipes](https://ssoxy.felipecrs.com/guides/scrapers/) was
 tested with Crawlee's `PlaywrightCrawler` in Chromium, as Playwright Scraper runs by default; it is
 expected to cover Playwright Scraper on Firefox and Camoufox Scraper, but wasn't run there. RAG Web
 Browser takes no hooks. Any other request, the site's own pages' in the tunnel included, gets
@@ -175,7 +182,7 @@ or repeats the error the last read met. Requests at the same moment share one re
 gets `501`, as at `{url}`.
 
 ssoxy dials a `CONNECT` to any other host directly, past the proxy that its own requests use
-([docs/company-machines.md](docs/company-machines.md#proxies-and-tls-inspection)). On a network
+([Company machines](https://ssoxy.felipecrs.com/guides/company-machines/#proxies-and-tls-inspection)). On a network
 that allows the internet only through that proxy, those hosts fail with `502`.
 
 A browser that can't take `bypass` stays open to one blind attack: any page it loads can send a
@@ -188,7 +195,7 @@ takes no Chromium arguments. A `preNavigationHooks` that aborts requests to `sso
 it in a test with Crawlee's `PlaywrightCrawler` in Chromium, as Playwright Scraper runs by default,
 and is expected to for Camoufox Scraper, where it wasn't run; for Web and Puppeteer Scraper it
 closes all but what a new window sends while it first loads; RAG Web Browser takes no hooks. ssoxy
-accepts what is left, and [docs/scrapers.md](docs/scrapers.md#an-open-source-apify-actor) says so
+accepts what is left, and [the scraper recipes](https://ssoxy.felipecrs.com/guides/scrapers/#an-open-source-apify-actor) says so
 next to their recipe. ssoxy can't tell them apart by their headers, which tools that imitate a
 browser fake.
 
@@ -212,7 +219,7 @@ so if that variable holds proxy credentials, those serve the call too.
 It is off by default. Without the flag, a tool that fails to send the token gets ssoxy's
 `bad_token` error. With it, the tool gets the site's anonymous answer instead, and some sites
 answer that with data: Wikipedia's API tells an anonymous caller it is `"anon"` rather than
-refusing it ([Try it with Wikipedia](README.md#try-it-with-wikipedia)). Of the MCP servers tested
+refusing it ([Try it with Wikipedia](README.md#try-it)). Of the MCP servers tested
 through ssoxy, only SonarSource's needs it.
 
 ### CSRF tokens
@@ -335,7 +342,7 @@ ssoxy has the operating system check the site's TLS certificate (rustls with
 macOS certificate APIs, or the system CA bundle on Linux), so a corporate TLS-inspection proxy
 that installs its own CA keeps working. It honours `HTTPS_PROXY` and `NO_PROXY`, and the proxy set
 in Windows Settings or macOS System Settings;
-[company machines](docs/company-machines.md#proxies-and-tls-inspection) lists what it doesn't
+[company machines](https://ssoxy.felipecrs.com/guides/company-machines/#proxies-and-tls-inspection) lists what it doesn't
 support.
 
 ## Windows App-Bound Encryption
@@ -351,7 +358,7 @@ same and security products flag it: Microsoft Defender has quarantined the libra
 ssoxy builds `rookie-cookies` without its `appbound` feature, so no ssoxy binary contains that code
 ([ADR 0025](docs/adr/0025-consolidate-the-methods.md)). Use the extension method for those browsers.
 What Microsoft Defender did with the release build is in
-[company machines](docs/company-machines.md#app-bound-encryption).
+[company machines](https://ssoxy.felipecrs.com/guides/company-machines/#app-bound-encryption).
 
 ## The extension method
 
@@ -386,7 +393,7 @@ other methods:
   shared by Brave and Chromium. On macOS and Linux the manifest is 0644 and the folders `install`
   creates are 0755. Every user's browser then starts the program the manifest names, so that
   program has to be somewhere only administrators can change; `install --system` warns when it
-  isn't ([company machines](docs/company-machines.md#a-machine-wide-native-messaging-host)).
+  isn't ([company machines](https://ssoxy.felipecrs.com/guides/company-machines/#a-machine-wide-native-messaging-host)).
 - While the browser runs with the extension, the host listens on a Unix socket in a 0700
   `ssoxy-extension` directory under `/run/user/<uid>` or the cache directory, or on a named pipe
   whose ACL names only the current user. Before it sends anything, `run` checks that the host on
@@ -473,7 +480,7 @@ for your login password
 ([report](https://github.com/nicobailon/pi-web-access/issues/9)).
 
 - Allow grants that one run of `security`. macOS asks again the next time ssoxy reads the key: at
-  startup, and after an authentication failure (see [How it works](README.md#how-it-works)).
+  startup, and after an authentication failure (see [How it works](https://ssoxy.felipecrs.com/concepts/how-it-works/)).
 - Always Allow adds `security`, an Apple tool, to the item's access list. ssoxy updates don't
   change that program, so the grant lasts. It also covers every other program that runs
   `security`: from then on, any process running as you can read the key without a prompt and

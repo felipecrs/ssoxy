@@ -2,9 +2,11 @@
 //! (`extension/`). See docs/adr/0002-browser-extension.md.
 //!
 //! The browser starts `ssoxy chrome-extension://<id>/` as the extension's native
-//! messaging host ([`host`]). The host listens on a local endpoint only the current user can open:
-//! a Unix socket in a 0700 directory, or a named pipe whose ACL names only that user. `ssoxy run`
-//! connects there with the target URL; the host asks the extension, and relays the extension's
+//! messaging host ([`host`]). The extension tells it which browser it runs in, and the host listens
+//! on that browser's local endpoint, which only the current user can open: a Unix socket in a 0700
+//! directory, or a named pipe whose ACL names only that user (docs/adr/0028-one-endpoint-per-browser.md).
+//! `ssoxy run` connects to the endpoint of the browser `--browser` names, or of the only one
+//! connected, with the target URL; the host asks the extension, and relays the extension's
 //! `chrome.cookies.getAll` answer back. One request per connection.
 //!
 //! Both hops use the native messaging framing: a 32-bit length in native byte order, then that
@@ -25,6 +27,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, NotReady, select_cookies};
 use std::io::{self, Read, Write};
+use std::sync::{Mutex, PoisonError};
 use url::Url;
 
 /// The native messaging host name the extension connects to.
@@ -44,6 +47,16 @@ pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
 pub const INSTALL_FROM_STORE: bool = false;
 /// Largest message accepted in either direction (what Chrome allows towards a host).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
+
+/// The browser whose extension ssoxy asks: `--browser`, or `browser` in the config file. `None`
+/// asks the only one connected. One per process, set by the subcommand before its first request,
+/// so the calls that reach the extension don't each carry it.
+static BROWSER: Mutex<Option<HostBrowser>> = Mutex::new(None);
+
+/// Asks the extension in `browser` from now on, or with `None` the only one connected.
+pub fn use_browser(browser: Option<HostBrowser>) {
+    *BROWSER.lock().unwrap_or_else(PoisonError::into_inner) = browser;
+}
 
 /// The extension method as a [`CookieSource`]: ask the running browser's ssoxy extension.
 pub struct ExtensionSource;
@@ -174,7 +187,7 @@ pub fn load_for(target: &Url) -> Result<Found> {
 const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn ask(target: &Url) -> Result<Reply> {
-    let mut conn = connect().map_err(not_connected)?;
+    let mut conn = open()?;
     let request = serde_json::json!({ "url": target.as_str() }).to_string();
     conn.write_all(&encode(request.as_bytes()))
         .context("sending the request to the ssoxy native host")?;
@@ -182,9 +195,9 @@ fn ask(target: &Url) -> Result<Reply> {
     serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")
 }
 
-/// Whether the host of a running browser with the extension is listening. Asks it nothing.
+/// Whether the host of the extension ssoxy would ask is listening. Asks it nothing.
 pub fn reachable() -> Result<()> {
-    connect().map(drop).map_err(not_connected)
+    open().map(drop)
 }
 
 /// Asks the extension to load `target` in a background tab of the user's browser, wait and read
@@ -212,7 +225,7 @@ pub fn act(op: &serde_json::Value) -> Result<serde_json::Value> {
 /// Sends `request` to the host and gives the extension's answer, or its `error`: [`NotAllowed`]
 /// for a site the user hasn't allowed, else one that says it could not `what`.
 fn ask_extension(request: &serde_json::Value, what: &str) -> Result<serde_json::Value> {
-    let mut conn = connect().map_err(not_connected)?;
+    let mut conn = open()?;
     conn.write_all(&encode(request.to_string().as_bytes()))
         .context("sending the request to the ssoxy native host")?;
     let reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
@@ -343,8 +356,105 @@ fn blocked(host: &str, rules: &[(&str, Option<String>)]) -> Option<Blocked> {
     })
 }
 
-/// Why nothing is listening, as precisely as ssoxy can tell from outside the browser.
-fn not_connected(e: io::Error) -> anyhow::Error {
+#[cfg(unix)]
+type Conn = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Conn = std::fs::File;
+
+/// Connects to the host of the extension in the browser [`use_browser`] named, else of the only
+/// one connected. Never picks one of several: it says how to.
+fn open() -> Result<Conn> {
+    let chosen = *BROWSER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(b) = chosen {
+        return connect(chosen).map_err(|e| {
+            let others: Vec<_> = serving()
+                .filter(|o| *o != chosen && connect(*o).is_ok())
+                .collect();
+            match others.is_empty() {
+                true => not_connected(e, chosen),
+                false => NotReady(elsewhere(b, &others)).into(),
+            }
+        });
+    }
+    let (mut up, mut first) = (Vec::new(), None);
+    for b in serving() {
+        match connect(b) {
+            Ok(conn) => up.push((b, conn)),
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    match up.len() {
+        0 => Err(not_connected(first.expect("serving() is not empty"), None)),
+        1 => Ok(up.swap_remove(0).1),
+        _ => Err(anyhow::anyhow!(several(
+            &up.iter().map(|(b, _)| *b).collect::<Vec<_>>()
+        ))),
+    }
+}
+
+/// Each extension that may serve ssoxy: one per browser, then one that doesn't say its
+/// browser (0.4.0 and before, or a browser it doesn't recognize), which serves the endpoint all browsers shared before.
+fn serving() -> impl Iterator<Item = Option<HostBrowser>> {
+    use clap::ValueEnum;
+    let browsers = HostBrowser::value_variants().iter().copied();
+    browsers.map(Some).chain([None])
+}
+
+/// `browsers` for a message: "Chrome", "Chrome and Brave", "Chrome, Edge and Brave".
+fn list(browsers: &[Option<HostBrowser>]) -> String {
+    let names: Vec<_> = browsers
+        .iter()
+        .map(|b| {
+            b.map_or(
+                "a browser whose ssoxy extension doesn't say which browser it is (one at 0.4.0 or \
+                 before, which an update fixes, or a browser ssoxy doesn't recognize)",
+                |b| b.kind().name(),
+            )
+        })
+        .collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// What `--browser` takes to pick one of `browsers`: `chrome` or `--browser chrome|brave`.
+fn ids(browsers: &[Option<HostBrowser>]) -> String {
+    let ids: Vec<_> = browsers.iter().flatten().map(|b| b.name()).collect();
+    ids.join("|")
+}
+
+/// Why ssoxy won't pick one of the extensions connected in `up`, more than one.
+fn several(up: &[Option<HostBrowser>]) -> String {
+    let pick = match ids(up) {
+        ids if ids.contains('|') => format!(
+            ": pick one with --browser {ids}, or with \"browser\" in the config file (for all \
+             sites, or one)"
+        ),
+        ids => format!(", and ssoxy won't pick one by itself: pass --browser {ids}"),
+    };
+    format!("the ssoxy extension is connected in {}{pick}", list(up))
+}
+
+/// Why the extension in `chosen` can't be asked, when it is connected in `others`.
+fn elsewhere(chosen: HostBrowser, others: &[Option<HostBrowser>]) -> String {
+    let name = chosen.kind().name();
+    let instead = match ids(others) {
+        ids if ids.is_empty() => String::new(),
+        ids => format!(", or pass --browser {ids} to use another"),
+    };
+    format!(
+        "the ssoxy extension is not connected in {name}, only in {}. Start {name} if it has the \
+         extension{instead}",
+        list(others)
+    )
+}
+
+/// Why nothing is listening for `browser` (any, with `None`), as precisely as ssoxy can tell from
+/// outside the browser.
+fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
     use clap::ValueEnum;
     let registered = install::registered();
     if registered.is_empty() {
@@ -354,9 +464,13 @@ fn not_connected(e: io::Error) -> anyhow::Error {
             .collect();
         return anyhow::anyhow!(
             "the ssoxy native messaging host is not installed. Run `ssoxy install \
-             --browser <{}>` once, add the extension to the browser as it says, then try again \
-             ({e})",
-            browsers.join("|")
+             --browser <{}>` once, add the extension to the browser as it says (it is at {}), \
+             then try again. To read the browser's cookie store instead, set \"method\": \
+             \"cookies\" and a \"browser\" in the config file, or pass `--method cookies \
+             --browser <name>` to `ssoxy run`, `mcp`, `serve` or `cookies`; Firefox works only \
+             that way ({e})",
+            browsers.join("|"),
+            store::Store::ChromeWebStore.page()
         );
     }
     let gone: Vec<_> = registered
@@ -378,8 +492,17 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     if gone.len() == registered.len() {
         return anyhow::anyhow!("{}", gone.join(". "));
     }
-    let at = endpoint().map_or_else(|_| String::new(), |p| format!(" at {}", p.display()));
+    let at = match browser {
+        Some(b) => endpoint(browser).map_or_else(
+            |_| format!(" in {}", b.kind().name()),
+            |p| format!(" in {} at {}", b.kind().name(), p.display()),
+        ),
+        None => String::new(),
+    };
     let unreachable = format!("could not reach the ssoxy browser extension{at} ({e})");
+    let start = browser.map_or("the browser that has the ssoxy extension", |b| {
+        b.kind().name()
+    });
     let mut browsers: Vec<_> = registered.iter().map(|r| r.browser).collect();
     browsers.dedup();
     let read: Vec<_> = browsers
@@ -432,8 +555,8 @@ fn not_connected(e: io::Error) -> anyhow::Error {
         );
     let unread = read.iter().filter_map(|(b, p, _)| b.unread_policies(p));
     NotReady(format!(
-        "{unreachable}. Start the browser that has the ssoxy extension. If it is already running, \
-         click the extension's icon: it reconnects and shows what went wrong{}{}{}{}{blocked}",
+        "{unreachable}. Start {start}. If it is already running, click the ssoxy extension's \
+         icon: it reconnects and shows what went wrong{}{}{}{}{blocked}",
         off.unwrap_or_default(),
         gone.collect::<String>(),
         cloud.unwrap_or_default(),
@@ -470,15 +593,20 @@ fn policy_verdict(unreachable: &str, problems: &[policy::Problems]) -> Result<St
     })
 }
 
-/// Where the host listens: the first of [`endpoints`].
-fn endpoint() -> io::Result<std::path::PathBuf> {
-    Ok(endpoints()?.swap_remove(0))
+/// Where the host for `browser` listens: the first of [`endpoints`].
+fn endpoint(browser: Option<HostBrowser>) -> io::Result<std::path::PathBuf> {
+    Ok(endpoints(browser)?.swap_remove(0))
 }
 
-/// Where the host may listen, best first: the host takes the first, and `run` tries each in turn.
-/// `SSOXY_ENDPOINT` replaces them, so tests can run their own host.
-fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
-    if let Some(p) = std::env::var_os("SSOXY_ENDPOINT") {
+/// Where the host of the extension in `browser` may listen, best first: the host takes the first,
+/// and `run` tries each in turn. `None` is the endpoint of an extension too old to say its browser.
+/// `SSOXY_ENDPOINT` replaces them, so tests can run their own hosts: `<it>-<browser>`, and itself
+/// for `None`.
+fn endpoints(browser: Option<HostBrowser>) -> io::Result<Vec<std::path::PathBuf>> {
+    if let Some(mut p) = std::env::var_os("SSOXY_ENDPOINT") {
+        if let Some(b) = browser {
+            p.push(format!("-{}", b.name()));
+        }
         return Ok(vec![p.into()]);
     }
     #[cfg(unix)]
@@ -513,16 +641,18 @@ fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
         }
         Ok(bases
             .into_iter()
-            .map(|d| d.join("ssoxy-extension").join("host.sock"))
+            .map(|d| d.join("ssoxy-extension").join(socket(browser)))
             .collect())
     }
     #[cfg(windows)]
     {
         // Pipe names are global to the machine; the SID keeps each user's apart.
+        let browser = browser.map(|b| format!("-{}", b.name()));
         Ok(vec![
             format!(
-                r"\\.\pipe\ssoxy-extension-{}",
-                win::UserSid::current()?.string()?
+                r"\\.\pipe\ssoxy-extension-{}{}",
+                win::UserSid::current()?.string()?,
+                browser.unwrap_or_default()
             )
             .into(),
         ])
@@ -543,14 +673,25 @@ fn socket_dirs(
     ours.then_some(run).into_iter().chain(cache).collect()
 }
 
-/// Where hosts that sandboxed browsers started listen, seen from outside: a browser snap's runtime
-/// directory, and a browser Flatpak's, which the app sees as `run` itself. Only browsers': any other
-/// snap or Flatpak app of this user could listen in its own and pose as the host.
+/// The socket's file name for `browser`'s host: `chrome.sock`, or `host.sock` for an extension
+/// too old to say its browser.
+#[cfg(unix)]
+fn socket(browser: Option<HostBrowser>) -> String {
+    format!("{}.sock", browser.map_or("host", HostBrowser::name))
+}
+
+/// Where the host of `browser`'s extension listens when a sandboxed browser started it, seen from
+/// outside: the browser snap's runtime directory, and the browser Flatpak's, which the app sees as
+/// `run` itself. Only browsers': any other snap or Flatpak app of this user could listen in its own
+/// and pose as the host. `None`, an extension that doesn't say its browser, may be in any of them.
 // shortcut: a parallel snap instance (snap.chromium_<key>) isn't looked in; list `run` if one shows up.
 #[cfg(unix)]
-fn sandboxed(run: &std::path::Path) -> Vec<std::path::PathBuf> {
+fn sandboxed(run: &std::path::Path, browser: Option<HostBrowser>) -> Vec<std::path::PathBuf> {
     use clap::ValueEnum;
-    let browsers = install::HostBrowser::value_variants();
+    let browsers: Vec<_> = HostBrowser::value_variants()
+        .iter()
+        .filter(|b| browser.is_none_or(|o| o == **b))
+        .collect();
     let snaps = browsers
         .iter()
         .filter_map(|b| Some(run.join(format!("snap.{}", b.snap()?))));
@@ -559,17 +700,17 @@ fn sandboxed(run: &std::path::Path) -> Vec<std::path::PathBuf> {
         .map(|b| run.join(".flatpak").join(b.flatpak().0).join("xdg-run"));
     snaps
         .chain(flatpaks)
-        .map(|d| d.join("ssoxy-extension").join("host.sock"))
+        .map(|d| d.join("ssoxy-extension").join(socket(browser)))
         .collect()
 }
 
 #[cfg(unix)]
-fn connect() -> io::Result<std::os::unix::net::UnixStream> {
+fn connect(browser: Option<HostBrowser>) -> io::Result<std::os::unix::net::UnixStream> {
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
-    let mut paths = endpoints()?;
+    let mut paths = endpoints(browser)?;
     if std::env::var_os("SSOXY_ENDPOINT").is_none() {
-        paths.extend(sandboxed(format!("/run/user/{uid}").as_ref()));
+        paths.extend(sandboxed(format!("/run/user/{uid}").as_ref(), browser));
     }
     let conn = connect_any(paths, uid)?;
     conn.set_read_timeout(Some(ANSWER_TIMEOUT))?;
@@ -638,8 +779,8 @@ fn peer_uid(conn: &std::os::unix::net::UnixStream) -> io::Result<u32> {
 }
 
 #[cfg(windows)]
-fn connect() -> io::Result<std::fs::File> {
-    let name = endpoint()?;
+fn connect(browser: Option<HostBrowser>) -> io::Result<std::fs::File> {
+    let name = endpoint(browser)?;
     let mut tries = 0;
     let pipe = loop {
         match std::fs::OpenOptions::new()
@@ -834,13 +975,25 @@ mod tests {
     #[test]
     fn looks_for_hosts_only_in_browser_snaps_and_flatpaks() {
         let run = std::path::Path::new("/run/user/1000");
-        let sock = |d: &str| run.join(d).join("ssoxy-extension/host.sock");
-        let found = sandboxed(run);
-        assert!(found.contains(&sock("snap.chromium")));
-        assert!(found.contains(&sock("snap.brave")));
-        assert!(found.contains(&sock(".flatpak/org.chromium.Chromium/xdg-run")));
-        assert!(found.contains(&sock(".flatpak/com.google.Chrome/xdg-run")));
+        let sock = |d: &str, f: &str| run.join(d).join("ssoxy-extension").join(f);
+        let found = sandboxed(run, None);
+        assert!(found.contains(&sock("snap.chromium", "host.sock")));
+        assert!(found.contains(&sock("snap.brave", "host.sock")));
+        assert!(found.contains(&sock(".flatpak/org.chromium.Chromium/xdg-run", "host.sock")));
+        assert!(found.contains(&sock(".flatpak/com.google.Chrome/xdg-run", "host.sock")));
         assert_eq!(found.len(), 6, "two snaps and four Flatpaks: {found:?}");
+        // A browser's own host listens only in that browser's sandbox.
+        assert_eq!(
+            sandboxed(run, Some(HostBrowser::Brave)),
+            [
+                sock("snap.brave", "brave.sock"),
+                sock(".flatpak/com.brave.Browser/xdg-run", "brave.sock")
+            ]
+        );
+        assert_eq!(
+            sandboxed(run, Some(HostBrowser::Chrome)),
+            [sock(".flatpak/com.google.Chrome/xdg-run", "chrome.sock")]
+        );
     }
 
     #[cfg(unix)]
@@ -883,6 +1036,32 @@ mod tests {
         // The same host, as another user would see it.
         let e = connect_any(paths[1..].to_vec(), uid + 1).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn says_how_to_pick_one_of_several_extensions() {
+        use HostBrowser::*;
+        assert_eq!(
+            several(&[Some(Chrome), Some(Edge), Some(Brave)]),
+            "the ssoxy extension is connected in Chrome, Edge and Brave: pick one with --browser \
+             chrome|edge|brave, or with \"browser\" in the config file (for all sites, or one)"
+        );
+        let old = several(&[Some(Chrome), None]);
+        assert!(
+            old.starts_with("the ssoxy extension is connected in Chrome and a browser whose")
+                && old.ends_with("and ssoxy won't pick one by itself: pass --browser chrome"),
+            "{old}"
+        );
+        assert_eq!(
+            elsewhere(Edge, &[Some(Chrome)]),
+            "the ssoxy extension is not connected in Edge, only in Chrome. Start Edge if it has \
+             the extension, or pass --browser chrome to use another"
+        );
+        let only_old = elsewhere(Edge, &[None]);
+        assert!(
+            only_old.ends_with("Start Edge if it has the extension"),
+            "{only_old}"
+        );
     }
 
     #[test]

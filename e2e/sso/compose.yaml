@@ -76,7 +76,7 @@ services:
     cpus: 0.1
 
   valkey:
-    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     mem_limit: 32m
     cpus: 0.1
 
@@ -98,9 +98,10 @@ services:
       GF_AUTH_JWT_EMAIL_CLAIM: email
       # Behind Google IAP this is https://www.gstatic.com/iap/verify/public_key-jwk, with the
       # backend service's audience; here the JWT is Dex's ID token for oauth2-proxy. Grafana takes
-      # only an https URL, and this backend fetch is the one place that skips the lab CA.
+      # only an https URL, and checks it against the lab CA: Go on Linux adds SSL_CERT_FILE to the
+      # system's roots.
       GF_AUTH_JWT_JWK_SET_URL: https://dex.lab.test/dex/keys
-      GF_AUTH_JWT_TLS_SKIP_VERIFY_INSECURE: "true"
+      SSL_CERT_FILE: /lab-ca/root.crt
       GF_AUTH_JWT_EXPECT_CLAIMS: '{"iss": "https://dex.lab.test/dex", "aud": "oauth2-proxy"}'
       GF_AUTH_JWT_AUTO_SIGN_UP: "true"
       GF_AUTH_JWT_ROLE_ATTRIBUTE_PATH: "'Editor'"
@@ -111,10 +112,37 @@ services:
         GF_NEWS_NEWS_FEED_ENABLED: "false"
         # No plugin downloads from grafana.com at startup: the bundled ones are all the lab uses.
         GF_PLUGINS_PREINSTALL_DISABLED: "true"
-    volumes: &grafana-provisioning
+    volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - lab-ca:/lab-ca:ro
+    depends_on:
+      lab-ca:
+        condition: service_completed_successfully
     mem_limit: 320m
     cpus: 0.4
+
+  # Copies the lab CA where grafana-iap's user can read it: only root may read it in Caddy's data.
+  # Caddy's own image, so the lab pulls nothing more.
+  lab-ca:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        root=/caddy/caddy/pki/authorities/local/root.crt
+        i=0
+        until [ -s "$$root" ]; do
+          i=$$((i + 1))
+          [ "$$i" -le 60 ] || { echo "Caddy never wrote the lab CA to $$root" >&2; exit 1; }
+          sleep 1
+        done
+        install -m 644 "$$root" /lab-ca/root.crt
+    volumes:
+      - caddy-data:/caddy:ro
+      - lab-ca:/lab-ca
+    depends_on: [caddy]
+    mem_limit: 32m
+    cpus: 0.1
 
   # Grafana (b): its own SSO login (generic OAuth against Dex), so the session is grafana_session,
   # under a sub path, so ssoxy must find its token rotation there.
@@ -139,7 +167,8 @@ services:
       # rotations within a run.
       GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES: "2"
       <<: *grafana-quiet
-    volumes: *grafana-provisioning
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
     mem_limit: 320m
     cpus: 0.4
 
@@ -166,3 +195,4 @@ services:
 
 volumes:
   caddy-data:
+  lab-ca:

@@ -29,7 +29,7 @@
           "type": "boolean"
         },
         "browser": {
-          "description": "The browser to read or drive, for the methods that take `--browser`.",
+          "description": "The browser `cookies` reads, `capture` drives, or whose extension `extension` asks.",
           "enum": [
             "chrome",
             "edge",
@@ -167,7 +167,7 @@
     },
     "Webtools": {
       "additionalProperties": false,
-      "description": "`ssoxy web`'s settings (docs/webtools.md).",
+      "description": "`ssoxy web`'s settings (https://ssoxy.felipecrs.com/web-tools/browsers/).",
       "properties": {
         "allow": {
           "description": "Hosts, besides those of the sites in the catalog, whose pages may load with your session: in your running browser, or with your cookies copied into ssoxy's own browser. `www.example.com` or `*.example.com`. Any other page loads without your session: a plain request with the `extension` method, else a private browser context with no cookies. `*` lets every host load with your session. A host is written as a URL writes it: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. `ssoxy web` refuses a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).",
@@ -210,7 +210,7 @@
       ]
     },
     "browser": {
-      "description": "The browser for the methods that take `--browser`, unless a site names its own.",
+      "description": "The browser for every site that doesn't name its own: the one `cookies` reads and `capture` drives, and the one whose extension `extension` asks when it runs in more than one.",
       "enum": [
         "chrome",
         "edge",
@@ -226,7 +226,7 @@
       ]
     },
     "method": {
-      "description": "How ssoxy reads your session for the sites without a `method` of their own, and for `web`: `extension` on Windows and `cookies` elsewhere when not set.",
+      "description": "How ssoxy reads your session for the sites without a `method` of their own, and for `web`: `extension` when not set.",
       "enum": [
         "cookies",
         "extension",

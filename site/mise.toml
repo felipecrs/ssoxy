@@ -1,0 +1,5 @@
+# The docs site's toolchain. `mise install node pnpm` here leaves out the Rust toolchain of the
+# repository's own mise.toml.
+[tools]
+node = "26.14.0"
+pnpm = "12.26.0"

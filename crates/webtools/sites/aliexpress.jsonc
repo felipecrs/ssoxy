@@ -1,4 +1,4 @@
-// A site definition for `ssoxy web`: docs/webtools.md#add-a-site has the format.
+// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web-tools/sites/ has the format.
 {
   // Alibaba's "baxia" slider, on a `punish` page.
   "challenges": { "captcha": { "paths": ["punish"], "html": ["baxia-dialog", "x5secdata", "nc_1_n1z"] } },

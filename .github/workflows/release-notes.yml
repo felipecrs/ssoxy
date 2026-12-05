@@ -1,0 +1,33 @@
+name: release-notes
+# Checks that a pull request's body has a "Release notes" section the release job can use (see
+# .github/pull_request_template.md), and tests the script that writes the notes. It runs when the
+# body is edited too, so it lives outside ci.yaml, and it is not part of required-checks-passed.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  release-notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release-notes
+      - name: Test the release notes script
+        run: bash .github/release-notes/test.sh
+      - name: Check the pull request's release notes
+        # Renovate writes its own bodies; the release lists its pull requests with the internal ones.
+        if: github.event.pull_request.user.type != 'Bot'
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          problems=$(jq -n --arg body "$BODY" '{body: $body}' | jq -r -f .github/release-notes/notes.jq)
+          [ -z "$problems" ] && exit 0
+          while IFS= read -r problem; do echo "::error title=Release notes::$problem"; done <<<"$problems"
+          exit 1

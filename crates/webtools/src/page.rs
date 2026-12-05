@@ -181,7 +181,7 @@ pub(crate) fn address(url: &Url, max: usize) -> String {
 }
 
 /// How pages that need the user look: hosts, paths, HTML and titles that mark a captcha, a
-/// sign-in or a consent page. Data, from the catalog's `challenges` (docs/webtools.md): a shared
+/// sign-in or a consent page. Data, from the catalog's `challenges` (https://ssoxy.felipecrs.com/web-tools/sites/#pages-that-need-you): a shared
 /// list in `challenges.jsonc`, and each site file's own.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
