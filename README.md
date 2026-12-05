@@ -380,10 +380,11 @@ from Google Hotels, and cashback rates from CompareMania. No API key, no sign-up
 It loads pages in your running browser through the ssoxy extension, or, with `method` set to
 `cookies` or `capture`, in its own headless browser seeded with your cookies; it never switches
 between the two. Sites that turn an automated browser away, such as Google, load only through the
-extension. ssoxy does not hide that its browser is automated and never solves a captcha: when one shows in your browser, the agent's host can ask
+extension. ssoxy's own browser drops the marks of automation and of headless mode from pages,
+their frames and their dedicated workers, and ssoxy never solves a captcha: when one shows in your browser, the agent's host can ask
 you to answer it in that tab, and otherwise the agent gets what happened and what to do. Each site is a few lines of JSON, and you
 can add your own or one someone shared with `ssoxy-webtools add`. See [docs/webtools.md](docs/webtools.md) and
-[ADR 0017](docs/adr/0017-web-tools.md).
+[ADR 0017](docs/adr/0017-web-tools.md) and [ADR 0026](docs/adr/0026-own-browser-looks-regular.md).
 
 ## Use it with a CLI
 
