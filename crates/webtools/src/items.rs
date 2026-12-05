@@ -109,7 +109,10 @@ pub enum Detail {
     /// What compares products: title, price, store, URL, rating, reviews, sponsored.
     #[default]
     Brief,
-    /// Also the seller, brand, units sold, shipping and installments.
+    /// Also the seller, brand, units sold, shipping and installments, as each store's results
+    /// show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official
+    /// store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and
+    /// installments; Google Shopping seller and installments.
     Full,
 }
 
