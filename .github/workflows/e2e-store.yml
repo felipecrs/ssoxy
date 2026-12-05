@@ -77,7 +77,7 @@ jobs:
                 { echo "::error::$setup doesn't match its sha256"; exit 1; }
               SETUP=$(cygpath -w "$dir/$setup") pwsh -NoProfile -Command '
                 $s = Get-AuthenticodeSignature $env:SETUP
-                $by = $s.SignerCertificate.GetNameInfo("SimpleName", $false)
+                $by = $s.SignerCertificate?.GetNameInfo("SimpleName", $false)
                 if ($s.Status -ne "Valid" -or $by -ne "Brave Software, Inc.") {
                   Write-Error "the installer is not signed by Brave: $($s.Status), $by"; exit 1
                 }'
