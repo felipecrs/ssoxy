@@ -1,8 +1,8 @@
 //! A minimal DevTools protocol (CDP) client: JSON commands to a browser that ssoxy starts, over a
-//! private pipe, or to a running browser, over the WebSocket it opens for approved clients.
+//! private pipe.
 //!
-//! [`browser`] adds the pieces both CDP methods share around the raw client: finding the
-//! executable and user data directory, the running endpoint, and the enterprise policy check.
+//! [`browser`] adds the pieces around the raw client: finding the executable and the enterprise
+//! policy check.
 mod browser;
 pub use browser::*;
 #[cfg(feature = "mux")]
@@ -11,7 +11,6 @@ pub mod mux;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -45,50 +44,23 @@ enum Event {
     Closed,
 }
 
-enum Transport {
-    /// Browser started with `--remote-debugging-pipe`: NUL-terminated JSON both ways.
-    Pipe {
-        tx: std::io::PipeWriter,
-        rx: mpsc::Receiver<Event>,
-    },
-    Ws(Box<tungstenite::WebSocket<TcpStream>>),
-}
-
+/// A browser started with `--remote-debugging-pipe`: NUL-terminated JSON both ways.
 pub struct Session {
-    t: Transport,
+    tx: std::io::PipeWriter,
+    rx: mpsc::Receiver<Event>,
     next_id: u64,
 }
 
 impl Session {
-    /// Connects to a running browser's DevTools WebSocket on 127.0.0.1. In approval mode the
-    /// browser holds the handshake until the user answers its dialog, so `approval` bounds it.
-    pub fn connect(port: u16, path: &str, approval: Duration) -> Result<Session, ConnectError> {
-        let stream =
-            TcpStream::connect(("127.0.0.1", port)).map_err(|_| ConnectError::NotListening)?;
-        stream
-            .set_read_timeout(Some(approval))
-            .map_err(|e| ConnectError::Refused(e.to_string()))?;
-        let (ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), stream)
-            .map_err(|e| ConnectError::Refused(e.to_string()))?;
-        Ok(Session {
-            t: Transport::Ws(Box::new(ws)),
-            next_id: 0,
-        })
-    }
-
     /// Sends one command and waits for its reply, skipping events and other replies.
     pub fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         self.next_id += 1;
         let id = self.next_id;
         let msg = json!({ "id": id, "method": method, "params": params }).to_string();
-        match &mut self.t {
-            Transport::Pipe { tx, .. } => {
-                tx.write_all(msg.as_bytes())
-                    .and_then(|_| tx.write_all(b"\0"))
-                    .map_err(|_| Stop::Closed)?;
-            }
-            Transport::Ws(ws) => ws.send(msg.into()).map_err(|_| Stop::Closed)?,
-        }
+        self.tx
+            .write_all(msg.as_bytes())
+            .and_then(|_| self.tx.write_all(b"\0"))
+            .map_err(|_| Stop::Closed)?;
         let deadline = Instant::now() + timeout;
         loop {
             let mut reply: Value = serde_json::from_str(&self.recv(deadline)?)
@@ -108,55 +80,15 @@ impl Session {
 
     fn recv(&mut self, deadline: Instant) -> Result<String> {
         let left = deadline.saturating_duration_since(Instant::now());
-        match &mut self.t {
-            Transport::Pipe { rx, .. } => match rx.recv_timeout(left) {
-                Ok(Event::Message(m)) => Ok(m),
-                Ok(Event::PolicyBlocked) => Err(Stop::PolicyBlocked.into()),
-                Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    Err(Stop::Closed.into())
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(Stop::TimedOut.into()),
-            },
-            Transport::Ws(ws) => loop {
-                // A zero timeout would mean "block forever" to the OS.
-                let left = deadline.saturating_duration_since(Instant::now());
-                ws.get_mut()
-                    .set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
-                match ws.read() {
-                    Ok(tungstenite::Message::Text(t)) => return Ok(t.to_string()),
-                    Ok(tungstenite::Message::Close(_)) => return Err(Stop::Closed.into()),
-                    Ok(_) => continue, // ping/pong/binary: tungstenite answers pings itself
-                    Err(tungstenite::Error::Io(e))
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        return Err(Stop::TimedOut.into());
-                    }
-                    Err(_) => return Err(Stop::Closed.into()),
-                }
-            },
+        match self.rx.recv_timeout(left) {
+            Ok(Event::Message(m)) => Ok(m),
+            Ok(Event::PolicyBlocked) => Err(Stop::PolicyBlocked.into()),
+            Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(Stop::Closed.into())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(Stop::TimedOut.into()),
         }
     }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // Ends the approved connection, which also removes the browser's "being controlled" bar.
-        if let Transport::Ws(ws) = &mut self.t {
-            let _ = ws.close(None);
-            let _ = ws.flush();
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ConnectError {
-    /// Nothing listens on the port: the browser is closed or remote debugging is off.
-    NotListening,
-    /// Something listens but did not complete the WebSocket handshake (denied or unanswered).
-    Refused(String),
 }
 
 /// Forwards each NUL-terminated message from the browser's pipe, then `Closed` once it ends. A
@@ -198,7 +130,8 @@ impl Browser {
         Ok(Browser {
             child: started.child,
             session: Session {
-                t: Transport::Pipe { tx: started.to, rx },
+                tx: started.to,
+                rx,
                 next_id: 0,
             },
             stderr: started.stderr,
