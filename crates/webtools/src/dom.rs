@@ -280,9 +280,10 @@ pub fn count(s: &str, how: Style) -> Option<u64> {
     Some((value * factor as f64).round() as u64)
 }
 
-/// A rating out of five: `4,8`, `4.5 de 5 estrelas`, `Avaliação: 4,8 de 5`.
+/// A rating out of five: `4,8`, `4.5 de 5 estrelas`, `Avaliação: 4,8 de 5`, to two decimals, as
+/// data written from a 32-bit float (`4.900000095367432`) means. 0 is no rating yet.
 pub fn rating(s: &str) -> Option<f64> {
-    number(s).filter(|r| (0.0..=5.0).contains(r))
+    (number(s).filter(|r| *r > 0.0 && *r <= 5.0)).map(|r| (r * 100.0).round() / 100.0)
 }
 
 /// The first decimal number in `s`, with a comma or a dot before the decimals: `2% de Cashback`
@@ -530,5 +531,8 @@ mod tests {
         assert_eq!(rating("4.8"), Some(4.8));
         assert_eq!(rating("Avaliação: 4,8 de 5"), Some(4.8));
         assert_eq!(rating("12"), None);
+        // A float32 as some stores' data has it, and 0 for no rating at all.
+        assert_eq!(rating("4.900000095367432"), Some(4.9));
+        assert_eq!(rating("0"), None);
     }
 }
