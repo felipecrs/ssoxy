@@ -31,10 +31,13 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 }
 ```
 
-`mise x` installs ssoxy on first use and runs it. With nothing else set, it uses the
-`browser` in [ssoxy's config file](../README.md#configuration) when that is Chromium-based,
-else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add
-`"--browser", "edge"` to pick one.
+`mise x` installs ssoxy on first use and runs it. By default the pages load in your running
+browser through the ssoxy extension, so set that up once with `ssoxy install --browser <name>`, as
+in [Set up the extension method](../README.md#set-up-the-extension-method); `--browser` doesn't
+apply there. With `"method": "cookies"` or `"capture"` in
+[ssoxy's config file](../README.md#configuration), ssoxy starts its own browser instead: the
+config's `browser` when that is Chromium-based, else the first of Chrome, Edge, Brave, Chromium and
+Vivaldi that is installed. Add `"--browser", "edge"` to pick one.
 
 The server tells the host which tool to use when in its `instructions`, and again in each tool's
 description, for hosts and proxies that don't pass the instructions on (mcpproxy's

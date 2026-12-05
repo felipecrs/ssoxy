@@ -896,9 +896,19 @@ pub fn expand(
                 // The top of the file sets it for the sites whose method takes it.
                 Some((name, _)) if own_keys.contains_key(flag) => {
                     let at = places.at(&["sites", name, flag]);
+                    let hint = match typed_method.or(settings.get("method").and_then(Value::as_str))
+                    {
+                        // Sites written when `cookies` was the default on macOS and Linux.
+                        None => format!(
+                            ". The default method is now extension (ADR 0027): set \"method\": \
+                             \"cookies\" on the site to keep reading the cookie store, or remove \
+                             \"{flag}\" to use the extension"
+                        ),
+                        Some(_) => String::new(),
+                    };
                     bail!(
                         "{file}: the site {name} has \"{flag}\"{at}, which the {m} method doesn't \
-                         take"
+                         take{hint}"
                     )
                 }
                 _ => continue,
@@ -2085,6 +2095,18 @@ mod tests {
         assert!(
             e.starts_with("config.jsonc: the site own has \"profile\" on line 4")
                 && e.ends_with("which the extension method doesn't take"),
+            "{e}"
+        );
+        // With no method anywhere, the error says the default changed and how to keep cookies.
+        let text = r#"{"sites": {"old": {"url": "https://d.test", "browser": "chrome"}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let e = super::expand("ssoxy", &cli(), strings(&["ssoxy", "run", "old"]), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("which the extension method doesn't take. The default method is now")
+                && e.contains("set \"method\": \"cookies\" on the site")
+                && e.ends_with("or remove \"browser\" to use the extension"),
             "{e}"
         );
     }

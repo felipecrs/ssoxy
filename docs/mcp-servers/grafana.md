@@ -65,9 +65,10 @@ token ssoxy refuses the call. See [ADR 0013](../adr/0013-proxy-authorization.md)
 
 ## Which method
 
-The cookies method is the one the lab verified, on Linux. Where it cannot read your browser's cookies
-(Chrome and Edge on Windows, see [Supported browsers](../../README.md#supported-browsers)), the
-extension method takes the same arguments; it was not tested with Grafana.
+The lab verified the cookies method, on Linux: add `"--method", "cookies", "--browser", "<name>"`
+to the configs above to run it that way. It can't read Chrome and Edge on Windows (see
+[Supported browsers](../../README.md#supported-browsers)). The configs use the extension method,
+the default, which was not tested with Grafana.
 
 ## The first 30 seconds after you log in
 
