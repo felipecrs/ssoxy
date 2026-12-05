@@ -277,6 +277,8 @@ async function read_(tabId, read, wait, watch) {
       await settle(tabId, read.ready ?? null, read.stop ?? [], watch, end - RUN_MS);
       const scrolls = Math.min(Number(read.scroll) || 0, SCROLLS);
       for (let i = 0; i < scrolls && !watch.escaped && Date.now() < end - 1000; i++) {
+        // A frozen tab never runs the scroll: stop here and fail on `frozen` below.
+        if ((await chrome.tabs.get(tabId)).frozen) break;
         try {
           await run(tabId, () => window.scrollBy(0, innerHeight * 2), [], left());
         } catch (e) {
@@ -371,7 +373,8 @@ function probe(ready, stop) {
       return want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w));
     }),
     complete: document.readyState === "complete",
-    // Guarded: a page may replace `window.performance`.
+    // This runs in the extension's isolated world, where the page can't replace `performance`;
+    // guarded anyway, as browser.rs is, which runs in the page's own world.
     arrived:
       document.readyState !== "loading" ||
       (globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseEnd ?? 0) > 0,
