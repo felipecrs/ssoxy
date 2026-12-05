@@ -284,8 +284,7 @@ impl ExtTab {
                 closed: false,
             }));
         });
-        rx.await
-            .context("the ssoxy extension's answer was lost")?
+        rx.await.context("the ssoxy extension's answer was lost")?
     }
 
     /// Ends the run; with `hand_over`, the page it shows stays open for the user.
