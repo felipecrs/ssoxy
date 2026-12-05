@@ -3592,26 +3592,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ssoxy-browser"
-version = "0.0.0-development"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "bytes",
- "clap",
- "futures-util",
- "http-body-util",
- "hyper",
- "serde_json",
- "ssoxy-cdp",
- "ssoxy-core",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "url",
-]
-
-[[package]]
 name = "ssoxy-capture"
 version = "0.0.0-development"
 dependencies = [
@@ -3634,15 +3614,11 @@ name = "ssoxy-cdp"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
- "futures-util",
  "libc",
  "serde_json",
  "ssoxy-core",
  "tempfile",
  "tokio",
- "tokio-tungstenite",
- "tungstenite",
- "url",
  "windows-sys 0.101.0",
 ]
 
@@ -3705,31 +3681,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "ssoxy-devtools"
-version = "0.0.0-development"
-dependencies = [
- "anyhow",
- "clap",
- "dirs",
- "serde_json",
- "ssoxy-cdp",
- "ssoxy-core",
- "tempfile",
- "url",
-]
-
-[[package]]
 name = "ssoxy-e2e"
 version = "0.0.0-development"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "serde_json",
- "ssoxy-cdp",
  "ssoxy-core",
- "ssoxy-ui",
  "tempfile",
- "tokio",
+ "tungstenite",
  "windows 0.101.0",
 ]
 
@@ -3758,18 +3718,11 @@ dependencies = [
  "anyhow",
  "arboard",
  "ashpd",
- "bytes",
- "clap",
  "enigo",
- "http-body-util",
- "hyper",
  "libc",
- "objc2-application-services",
  "objc2-core-foundation",
  "objc2-core-graphics",
- "serde_json",
  "ssoxy-core",
- "tempfile",
  "tokio",
  "url",
  "windows 0.101.0",
@@ -3782,33 +3735,33 @@ version = "0.0.0-development"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "bytes",
  "clap",
  "dom_query",
  "dom_smoothie",
  "futures-util",
  "htmd",
  "html5ever",
- "http-body-util",
- "hyper",
- "hyper-util",
  "jiff",
  "jsonc-parser",
+ "libc",
  "psl",
  "regex",
  "regex-automata",
+ "reqwest",
  "rmcp",
  "schemars",
  "serde",
  "serde_json",
+ "ssoxy-capture",
  "ssoxy-cdp",
+ "ssoxy-cookies",
  "ssoxy-core",
- "ssoxy-devtools",
  "ssoxy-extension",
  "tempfile",
  "tokio",
  "unicode-normalization",
  "url",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -4094,18 +4047,6 @@ checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
  "tokio",
-]
-
-[[package]]
-name = "tokio-tungstenite"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
-dependencies = [
- "futures-util",
- "log",
- "tokio",
- "tungstenite",
 ]
 
 [[package]]

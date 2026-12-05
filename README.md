@@ -16,12 +16,22 @@ nothing more. See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-ssoxy ships as one binary per method (see [Install](#install)). The cookie-database method,
-`ssoxy-cookies`, is the friendly default. Install it with [mise](https://mise.jdx.dev):
+ssoxy ships as one binary per method (see [Install](#install)). On macOS and Linux the default is
+`ssoxy-cookies`, which reads the browser's cookie store. On Windows it is `ssoxy-extension`, which
+gets the cookies through a browser extension, because ssoxy can't read the store of Chrome or Edge
+there (³ in [Supported browsers](#supported-browsers)). Install yours with
+[mise](https://mise.jdx.dev):
 
 ```sh
+# macOS and Linux
 mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies
+# Windows
+mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-extension
 ```
+
+On Windows, [set up the extension](#set-up-the-extension-method) once, then run `ssoxy-extension`
+wherever this page runs `ssoxy-cookies`, without `--browser`: it reads the browser the extension
+answers from.
 
 Name the site and the browser to read, then give the command after `--`. Two placeholders wire
 the command to ssoxy: `{url}` where it takes the site's URL, and `{token}` in the variable it
@@ -108,8 +118,7 @@ session. `.invalid` names don't resolve, so a command that skips its proxy fails
 and sends nothing, unless your resolver answers for them anyway: a search domain with a wildcard
 record, or a resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name over plain
 HTTP. A request there with `Sec-Fetch-Site` gets `403`, and one whose `User-Agent` names a browser
-counts as a page's: an expired session doesn't open the login page or read Chromium's cookies again,
-and `ssoxy-ui` sends it without your session. Tools that imitate a browser (got-scraping, impit,
+counts as a page's: an expired session doesn't open the login page or read Chromium's cookies again. Tools that imitate a browser (got-scraping, impit,
 yt-dlp, curl_cffi) can land in any of these, depending on the fingerprint they pick, so check what
 yours sends. The Argo CD MCP server, with its own token in `ARGOCD_API_TOKEN`:
 
@@ -169,11 +178,8 @@ after the login, which the dialog names:
 - `ssoxy-cookies` on Windows with a Chromium-based browser: quit the browser, since ssoxy can read
   its cookies only while it is closed (see [Supported browsers](#supported-browsers)). Firefox can
   stay open.
-- `ssoxy-devtools --devtools dedicated`: close the window ssoxy opened, since ssoxy can read that
-  profile only while nothing else has it open.
-- `ssoxy-capture` and `ssoxy-browser` stop instead of starting logged out where no dialog can show
-  (with `--ask never`, or with `CI` set): each read of `ssoxy-capture` takes the keyboard, and
-  `ssoxy-browser` stops when its tab lands on the login page.
+- `ssoxy-capture` stops instead of starting logged out where no dialog can show (with `--ask never`,
+  or with `CI` set), since each of its reads takes the keyboard.
 
 Without a dialog, ssoxy tells you in a [notification](#notifications) instead, and a later request
 picks the session up once you have logged in.
@@ -270,11 +276,7 @@ ssoxy sees your new login (right away when you click Continue in its dialog, oth
 you're signed out starts anyway, and lists its tools once you've signed in. It speaks MCP's
 Streamable HTTP transport, in the versions with sessions (2025-03-26 to 2025-11-25) and in stateless
 2026-07-28, and starts a new MCP session when the server drops one. It does not speak
-the deprecated HTTP+SSE transport. Every method has `mcp` except `ssoxy-ui`, which can only make GET
-requests. With `ssoxy-browser`, streamed answers such as progress notifications reach the host only
-when the call ends, and the server cannot send anything between calls. A server on a 2025 version
-that asks the host something during a call (sampling, elicitation, its roots) never gets the answer
-there, so the call fails after the browser's 5 minute limit. See
+the deprecated HTTP+SSE transport. Every method has `mcp`. See
 [ADR 0010](docs/adr/0010-remote-mcp-servers.md).
 
 ### Remote MCP servers over HTTP
@@ -299,7 +301,7 @@ Hosts stay signed in when `serve` restarts. MCPProxy can connect to `serve`
 released.
 <!-- TODO: say "MCPProxy can start `serve` for you" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
 
-`ssoxy-cookies` and `ssoxy-devtools` have `serve`. See
+`ssoxy-cookies` and `ssoxy-extension` have `serve`. See
 [ADR 0014](docs/adr/0014-serve-over-http.md).
 
 ### Dialogs
@@ -307,7 +309,7 @@ released.
 ssoxy asks in a native dialog before it does something on your screen, and guides you when you must
 sign in:
 
-- Before `ssoxy-ui` or `ssoxy-capture` takes the keyboard and mouse, it asks whether it may, naming
+- Before `ssoxy-capture` takes the keyboard and mouse, it asks whether it may, naming
   the site and the browser. "Not now" is the default button, and no answer within a minute counts as
   Not now. Then nothing touches the screen, and the request fails with a message that says so
   (`503`). For a minute after that, requests that need the screen fail the same way without asking
@@ -329,9 +331,9 @@ sign in:
   shows ssoxy's sign-in page, the host guides the sign-in for a tool call instead.
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
-to run a screen method unattended. They are off when `CI` is set, unless you pass `--ask always`, and
+to run `ssoxy-capture` unattended. They are off when `CI` is set, unless you pass `--ask always`, and
 where no dialog can show: no desktop session, or Linux without `zenity` or `kdialog`. ssoxy then
-does what it did before: a notification, and for the screen methods a 5-second heads-up before it
+does what it did before: a notification, and for `ssoxy-capture` a 5-second heads-up before it
 takes the keyboard. Windows shows a task dialog, macOS an alert through `osascript`, and Linux
 `zenity` or `kdialog`. They work with no terminal, as under an MCP host that runs in the background.
 See [ADR 0011](docs/adr/0011-dialogs.md).
@@ -343,9 +345,8 @@ to know something:
 
 - when you must act: it stopped (with the fix, such as logging in or quitting the browser), it
   found no session at start or your session expired and it opened the login page, re-reading your
-  session failed for another reason (with the fix, once a minute across all ssoxy processes), the
-  browser asks you to allow remote debugging, or `ssoxy-browser` lost the browser;
-- before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, when
+  session failed for another reason (with the fix, once a minute across all ssoxy processes);
+- before `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, when
   no [dialog](#dialogs) asked you, and after, with what it got (the site, and the cookie names for
   `ssoxy-capture`, never values).
 
@@ -355,7 +356,7 @@ they are off when `CI` is set, unless you pass `--notify always`. Windows shows 
 `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`), macOS as Script Editor (on macOS 15 and
 earlier, allow Script Editor to notify: run `display notification "ssoxy"` once in Script Editor),
 and Linux through your desktop's notification service. On macOS, dismiss a notification rather
-than click it while `ssoxy-ui` or `ssoxy-capture` runs: clicking opens Script Editor, and ssoxy
+than click it while `ssoxy-capture` runs: clicking opens Script Editor, and ssoxy
 stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
 
 ## Web tools for agents
@@ -376,10 +377,10 @@ from Google Hotels, and cashback rates from CompareMania. No API key, no sign-up
 }
 ```
 
-It loads pages in ssoxy's own profile of your browser, without a window, and in your running
-browser for sites that turn an automated browser away, such as Google, once you turn on remote
-debugging or allow the site in the ssoxy extension. ssoxy does not hide that its browser is
-automated and never solves a captcha: when one shows in your browser, the agent's host can ask
+It loads pages in your running browser through the ssoxy extension, or, with `method` set to
+`cookies` or `capture`, in its own headless browser seeded with your cookies; it never switches
+between the two. Sites that turn an automated browser away, such as Google, load only through the
+extension. ssoxy does not hide that its browser is automated and never solves a captcha: when one shows in your browser, the agent's host can ask
 you to answer it in that tab, and otherwise the agent gets what happened and what to do. Each site is a few lines of JSON, and you
 can add your own or one someone shared with `ssoxy-webtools add`. See [docs/webtools.md](docs/webtools.md) and
 [ADR 0017](docs/adr/0017-web-tools.md).
@@ -410,8 +411,8 @@ call in a terminal waits while ssoxy's [dialog](#dialogs) guides you, then carri
 tool gives up first (Vault after 60 seconds). The method must read your session without asking you:
 `ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (always with Firefox;
 with a Chromium-based browser, on Windows only while it is closed and on macOS only with Always
-Allow, see [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`.
-The others ask you or take the keyboard on every run, so they can't make shims.
+Allow, see [Supported browsers](#supported-browsers)). `ssoxy-capture` takes the keyboard on every
+run, so it can't make shims.
 
 - `shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
   removes one (the site stays). `shim sync` makes the shims the config file asks for and removes
@@ -455,7 +456,7 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 ```
 
 - A site's keys are the flags of the same name: `login-url` is `--login-url`, `env` holds one
-  `--env` per variable, and `profile`, `devtools` or `port` go to the commands that take them.
+  `--env` per variable, and `profile` or `port` go to the commands that take them.
   `run`, `mcp` and `cookies` take a site's name in place of its URL, and so does a shim.
 - `env` takes the placeholders `--env` takes: `{token}`, `{url}`, `{proxy}` and `{ca}`. Keep a tool's own
   token out of the file, which may end up in a public repository; the tool still reads it from its
@@ -505,14 +506,13 @@ sequenceDiagram
 
 ssoxy keeps the cookies in memory and reads the browser's store again only after an
 authentication failure, at most once every 3 seconds, counting the read at startup (once a
-minute for ssoxy-devtools and ssoxy-capture, whose reads pop a dialog or take over a window). A
+minute for ssoxy-capture, whose reads take over a window). A
 failure within that time skips the read: ssoxy retries only if the last read came after the
 request went out, and otherwise answers 401 and opens the login page. When that read is older
 than the request, the 401 says when ssoxy reads again, in its message and in `Retry-After`.
 
 How soon ssoxy sees a new login depends on where the method finds it. ssoxy-extension reads the
-browser's live cookies, and ssoxy-browser and ssoxy-ui send each request through the browser, so
-the next read or request after the login has it. ssoxy-cookies reads the cookie store on disk,
+browser's live cookies, so the next read after the login has it. ssoxy-cookies reads the cookie store on disk,
 where a Chromium-based browser writes a change
 [30 seconds later](https://github.com/chromium/chromium/blob/c34b04e4fd834e5abbfe57bd879315ea3d5e01e5/net/extras/sqlite/sqlite_persistent_cookie_store.cc#L1239-L1242)
 (at once only when 512 changes are waiting): in [the SSO lab](docs/e2e-tests.md#the-sso-lab), the
@@ -520,8 +520,8 @@ first call that worked came 24 to 30 seconds after the login. Firefox writes a p
 once, and a session-only one with its next session save, at most
 [15 seconds](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/modules/libpref/init/StaticPrefList.yaml#L2090-L2092)
 after the page load (see ⁴ under [Supported browsers](#supported-browsers)): in ssoxy's tests,
-that cookie was readable 12 to 15 seconds after the login. ssoxy-devtools and ssoxy-capture see
-it at their next read, up to a minute after the last one. The [`mcp`](#remote-mcp-servers) bridge
+that cookie was readable 12 to 15 seconds after the login. ssoxy-capture sees
+it at its next read, up to a minute after the last one. The [`mcp`](#remote-mcp-servers) bridge
 waits for the next read and sends the call again when that read is 3 seconds away or less, so with
 ssoxy-extension a login that finishes in those seconds works on the same call.
 
@@ -530,8 +530,8 @@ client that asked for JSON. A `403` that is not JSON may be a refused permission
 (Jenkins and oauth2-proxy answer a logged-out browser with a `403` page), so ssoxy reads the
 session again and retries once. If the `403` stays, ssoxy passes it on unchanged and opens no
 login page, but says where to log in in case you are logged out. A JSON `403`, a `404` or a `5xx`
-page always passes straight through. ssoxy-devtools and ssoxy-capture read the session at most
-once a minute, because each read costs you an Allow dialog, a browser start or the keyboard.
+page always passes straight through. ssoxy-capture reads the session at most once a minute,
+because each read takes the keyboard.
 Grafana's `401` with `session.token.rotate` is not an expiry either: the session is valid and
 Grafana wants its token rotated, so ssoxy rotates it the way Grafana's web page does and retries
 once (see [the Grafana recipe](docs/mcp-servers/grafana.md#session-token-rotation)).
@@ -539,8 +539,7 @@ once (see [the Grafana recipe](docs/mcp-servers/grafana.md#session-token-rotatio
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
 into local URLs. For `mcp` it sends no `Origin`, since MCP servers check it against DNS rebinding
-and refuse one they don't expect. `ssoxy-browser` can't leave it out: its requests are the tab's
-own `fetch` calls, and the browser adds the tab's origin. Writes also get the CSRF token the site's
+and refuse one they don't expect. Writes also get the CSRF token the site's
 own pages send: its `XSRF-TOKEN` or Django `csrftoken` cookie copied into `X-XSRF-TOKEN` or
 `X-CSRFToken`, and, after a `403`, Jenkins' crumb or TeamCity's `X-TC-CSRF-Token`, which ssoxy
 fetches with your session and then sends with every write (see
@@ -603,11 +602,11 @@ difference is who runs it and where the cookies go: here, nowhere off your machi
 
 Chromium-based browsers, and Firefox for `ssoxy-cookies`. ssoxy reads cookies with
 [`rookie-cookies`](https://github.com/teng-lin/rookie-cookies). The other methods drive the
-browser, through DevTools, an extension or its window, and take only the Chromium-based ones.
+browser, through an extension or its window, and take only the Chromium-based ones.
 
 | Browser  | Linux | macOS | Windows |
 |----------|:-----:|:-----:|:-------:|
-| Chrome   | yes   | yes¹  | only closed, `app-bound` build²³ |
+| Chrome   | yes   | yes¹  | no³     |
 | Edge     | yes   | yes¹  | no³     |
 | Brave    | yes   | yes¹  | only closed² |
 | Chromium | yes   | yes¹  | only closed² |
@@ -627,17 +626,7 @@ so use the site's "remember me" option if it has one.
 
 ³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption
 ("v20"). Reading them means injecting code into a browser to ask its elevation service for the
-key, which is what infostealers do, so the default build leaves that code out. For Chrome you can
-opt in with the `app-bound` feature. It needs no elevated terminal, but security software may flag
-it ([Company machines](docs/company-machines.md#app-bound-encryption) has what Microsoft Defender
-did with it). The feature lives only in `ssoxy-cookies`, so no other method's binary carries that
-code.
-
-```sh
-cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --features app-bound
-```
-
-Only Chrome has been tested with that build.
+key, which is what infostealers do, so ssoxy-cookies doesn't. Use `ssoxy-extension` for them.
 
 ⁴ Firefox keeps its cookies unencrypted, so ssoxy reads them with no key and no prompt, while
 Firefox runs, on every OS (see [SECURITY.md](SECURITY.md#firefox)). It reads the profile Firefox
@@ -662,36 +651,27 @@ containers or private windows, and a partitioned cookie only to the site it was 
   exist. <!-- TODO: link the rookie-cookies issue for ~/.config/mozilla/firefox and remove this
   limit once it is fixed and released. The issue is drafted, to be filed by the owner. -->
 
-The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
-runs on Windows, macOS and Linux (Wayland), and can drive any of the Chromium-based ones, though its
-end-to-end tests drive only Chrome, and Chromium on KDE. On macOS it needs the Accessibility permission for the app you run it from
-(your terminal, or the app that starts ssoxy-ui), and macOS asks for it the first time. That grant
-covers everything the app runs, not only ssoxy-ui. The shortcuts it sends (Cmd+L, Cmd+A, Cmd+C)
-need a keyboard layout with Latin letters; with a Russian, Greek or other non-Latin layout active,
-switch layouts first. In attach mode on macOS it types into whichever window of the browser has
-focus at each step, not a window fixed when the read starts, so keep the window you want read in
-front until the read ends. Switching to another window of the same browser mid-read moves the
-keystrokes there, and that window loads the page. The read is still checked against the requested
-URL, so it does not return another page's body.
+The table is about reading the cookie store. `ssoxy-capture` copies the session out of DevTools in
+the browser's window instead. It runs on Windows, macOS and Linux (Wayland), and can drive any of
+the Chromium-based ones, though its end-to-end tests drive only Chrome, and Chromium on KDE. On
+macOS it needs the Accessibility permission for the app you run it from (your terminal, or the app
+that starts ssoxy-capture), and macOS asks for it the first time. That grant covers everything the
+app runs, not only ssoxy-capture. The shortcuts it sends need a keyboard layout with Latin letters;
+with a Russian, Greek or other non-Latin layout active, switch layouts first.
 
-On Linux the screen method runs on Wayland desktops whose portal offers remote control: GNOME and
+On Linux `ssoxy-capture` runs on Wayland desktops whose portal offers remote control: GNOME and
 KDE Plasma, not Sway, Hyprland or other wlroots compositors, and not X11. It types through the
-desktop's RemoteDesktop portal, so the first read shows the desktop's own dialog: on GNOME turn on
-"Allow Remote Interaction" and choose Share, on KDE choose Approve. Both remember the choice by
-default, and later runs start without asking. It reads the browser's window title, address bar and
-page over the accessibility bus, never the clipboard, so launch mode starts the browser with
-accessibility on. Attach mode drives the browser you already run, which has to have started with
-accessibility on: start it with `ACCESSIBILITY_ENABLED=1` in its environment, or turn accessibility
-on for the session (on GNOME, `gsettings set org.gnome.desktop.interface toolkit-accessibility
-true`; on KDE Plasma and others, `busctl --user set-property org.a11y.Bus /org/a11y/bus
-org.a11y.Status IsEnabled b true`), then restart the browser. ssoxy refuses otherwise, before it
-asks for the keyboard. As on macOS, the keyboard layout needs Latin letters: on GNOME, with a
-Russian or other non-Latin layout active, switch layouts first (KDE is not tested). Before each
-burst of keys (Ctrl+L, the URL,
-Enter) it checks that the browser's window is the active one, and stops if it is not. A burst is
-sent whole, so if focus moves while the URL is being typed, the rest of the URL goes to the new
-window, but Enter is not pressed. `ssoxy-capture` works the same way on Linux, with its own
-dialog the first time, and reads the session from DevTools over the accessibility bus too. See
+desktop's RemoteDesktop portal, so the first capture shows the desktop's own dialog: on GNOME turn
+on "Allow Remote Interaction" and choose Share, on KDE choose Approve. Both remember the choice by
+default, and later runs start without asking. It reads DevTools over the accessibility bus, never
+the clipboard, so launch mode starts the browser with accessibility on. Attach mode drives the
+browser you already run, which has to have started with accessibility on: start it with
+`ACCESSIBILITY_ENABLED=1` in its environment, or turn accessibility on for the session (on GNOME,
+`gsettings set org.gnome.desktop.interface toolkit-accessibility true`; on KDE Plasma and others,
+`busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true`), then
+restart the browser. ssoxy refuses otherwise, before it asks for the keyboard. As on macOS, the
+keyboard layout needs Latin letters (KDE is not tested). Before each burst of keys it checks that
+the browser's window is the active one, and stops if it is not. See
 [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 When `ssoxy-cookies` finds no session, it lists every profile it checked and what went wrong
@@ -725,8 +705,8 @@ ssoxy is a gallery of methods for borrowing your browser's session, one per bina
 ships and runs on its own, so you install only the methods you want, and one method's code and
 dependencies never load inside another. That matters because the approaches differ in what they do
 on your machine, and your environment's security software may object to one while leaving the rest
-alone. `ssoxy-cookies` (read the browser's cookie store directly) is the friendly default; the six
-methods are listed [below](#methods).
+alone. `ssoxy-cookies` (read the browser's cookie store directly) is the default on macOS and
+Linux, and `ssoxy-extension` on Windows; the three methods are listed [below](#methods).
 
 [mise](https://mise.jdx.dev) (2026.9.16 or later) is the primary path, through its
 [packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html). Every release since
@@ -746,10 +726,7 @@ For several, list each one in a `mise.toml`:
 ```toml
 [tools]
 "packslip:github.com/felipecrs/ssoxy/ssoxy-cookies" = "latest"
-"packslip:github.com/felipecrs/ssoxy/ssoxy-devtools" = "latest"
-"packslip:github.com/felipecrs/ssoxy/ssoxy-browser" = "latest"
 "packslip:github.com/felipecrs/ssoxy/ssoxy-extension" = "latest"
-"packslip:github.com/felipecrs/ssoxy/ssoxy-ui" = "latest"
 "packslip:github.com/felipecrs/ssoxy/ssoxy-capture" = "latest"
 "packslip:github.com/felipecrs/ssoxy/ssoxy-webtools" = "latest"
 ```
@@ -793,24 +770,10 @@ Each method borrows the session a different way, with different trade-offs in re
 what it does on your machine, and each is its own binary and its own packslip project, so the name
 after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
 
-- `ssoxy-cookies` (default): read and decrypt the browser's own cookie store. The only method that
-  also reads Firefox.
-- `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
-- `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
-- `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
-- `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort and read the body
-  back from the page. GET only, reads small JSON bodies, and steals
-  keyboard focus while it runs (a [dialog](#dialogs) asks you first). On Windows and
-  macOS it passes the response through the clipboard. It clears the clipboard after every read, even
-  a failed one, and on Windows asks clipboard history (Win+V) to delete the copy, warning when it
-  cannot confirm that history kept none. A program watching the clipboard, Windows'
-  cloud clipboard, a macOS clipboard manager and
-  Universal Clipboard (to your other Apple devices) can still see or keep it; see
-  [SECURITY.md](SECURITY.md#the-clipboard-for-the-screen-methods). On Linux (Wayland: GNOME and KDE
-  Plasma) it reads the page over the accessibility bus instead, and the clipboard is never involved.
-  Verified end to end in a Windows VM, locally and on CI, on a hosted macOS runner, and in GNOME and
-  KDE Plasma containers; see [ADR 0006](docs/adr/0006-screen-automation.md) and
-  [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
+- `ssoxy-cookies` (default on macOS and Linux): read and decrypt the browser's own cookie store.
+  The only method that also reads Firefox.
+- `ssoxy-extension` (default on Windows): a browser extension and a small native helper hand the
+  cookies over.
 - `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
   DevTools (the page's request, copied as cURL or, on Linux, read from the Headers pane), then
   replay it for every method, not only GET. It gets `HttpOnly` cookies without reading the cookie
@@ -819,14 +782,17 @@ after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
   (GNOME and KDE Plasma). It drives DevTools with keystrokes and the accessibility tree, not the
   mouse, and takes the keyboard for a few seconds at start and on expiry, after a
   [dialog](#dialogs) asks you. On Windows and macOS the copied command passes through
-  the clipboard as the `ssoxy-ui` read does, with the same cleanup, and on Windows the capture
-  refuses to run while every copy is synced to the cloud clipboard. On Linux it reads the request's
+  the clipboard. ssoxy clears the clipboard after every capture, even a failed one, and on Windows
+  asks clipboard history (Win+V) to delete the copy, and refuses to run while every copy is synced
+  to the cloud clipboard. A program watching the clipboard or a macOS clipboard manager can still
+  see it; see [SECURITY.md](SECURITY.md#the-clipboard-for-ssoxy-capture). On Linux it reads the request's
   `Cookie` header from DevTools over the accessibility bus instead, and the clipboard is never
   involved; see [ADR 0007](docs/adr/0007-visible-cookie-capture.md) and [ADR
   0009](docs/adr/0009-wayland-screen-methods.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
-binaries and how a method plugs in.
+binaries and how a method plugs in, and [ADR 0025](docs/adr/0025-consolidate-the-methods.md) why
+these three are the ones left.
 
 ## Set up the extension method
 
@@ -938,7 +904,7 @@ The toolchain and tasks are in `mise.toml`:
 ```sh
 mise run check   # fmt, clippy and tests
 mise run build   # release binary
-mise run e2e     # screen-method end-to-end tests, in a Windows VM (macOS runs on CI)
+mise run e2e     # ssoxy-capture end-to-end tests, in a Windows VM (macOS runs on CI)
 mise run e2e:wayland gnome   # the same tests in a GNOME (or kde) Wayland desktop container
 mise run e2e:sso   # Grafana's MCP server through ssoxy-cookies, behind SSO, in Docker containers
 ```
@@ -948,17 +914,14 @@ launch a real browser on a throwaway profile to reach that server, so those test
 `SSOXY_REQUIRE_BROWSER` is set (CI sets it); `mise run check` starts no browser, and no test ever
 reads your real session.
 
-The screen methods (`ssoxy-ui` and `ssoxy-capture`) drive a real Chrome and inject keystrokes, so
-their end-to-end tests run apart from the rest: `mise run e2e` runs them in a disposable Windows VM,
-never against your own browser. A hosted Windows runner won't deliver the keystrokes to a launched
-window, so the live read runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles
-and lints the harness. All nine cases, four for `ssoxy-ui` and five for `ssoxy-capture`, pass there,
-locally and on the Ubuntu KVM runner. On macOS the same cases, plus a macOS-only attach case, run
-directly on a hosted macOS runner, a real Mac whose image already grants Accessibility to the runner,
-and pass there too. On Linux the same cases, plus four Linux-only ones (two attach cases for
-`ssoxy-ui`, two launch cases for `ssoxy-capture`), run in Wayland desktop containers, a headless
-GNOME Shell and linuxserver.io's KDE webtop, through Docker (in WSL on Windows) and on an Ubuntu
-runner, and pass on both. See [docs/e2e-tests.md](docs/e2e-tests.md).
+`ssoxy-capture` drives a real Chrome and injects keystrokes, so its end-to-end tests run apart from
+the rest: `mise run e2e` runs them in a disposable Windows VM, never against your own browser. A
+hosted Windows runner won't deliver the keystrokes to a launched window, so the Windows cases run in
+the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness. On
+macOS the same cases run directly on a hosted macOS runner, a real Mac whose image already grants
+Accessibility to the runner. On Linux they run, with two Linux-only ones, in Wayland desktop
+containers, a headless GNOME Shell and linuxserver.io's KDE webtop, through Docker (in WSL on
+Windows) and on an Ubuntu runner. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

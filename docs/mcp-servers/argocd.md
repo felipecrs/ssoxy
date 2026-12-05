@@ -110,13 +110,13 @@ For ssoxy, that means:
 - Turn on "Continue where you left off" (`chrome://settings/onStartup`). Without it, every browser
   restart logs you out of Argo CD. A running ssoxy keeps its copy of the session in memory, but once
   that session ends, logging in again is the only way back.
-- On Windows, `ssoxy-cookies` reads the cookie store only while the browser is closed, Chrome only
-  with the `app-bound` build, and Edge not at all (see
+- On Windows, `ssoxy-cookies` reads the cookie store only while the browser is closed, and Chrome
+  and Edge not at all (see
   [Supported browsers](../../README.md#supported-browsers)). Log in, wait 30 seconds, quit the
   browser, then start the MCP server. You can open the browser again afterwards: ssoxy already has
   the session. After each new login, quit the browser once more so ssoxy can read it.
-  `ssoxy-extension` and `ssoxy-devtools` take the same arguments and read a running browser, but they
-  haven't been tried against Argo CD.
+  `ssoxy-extension` takes the same arguments and reads a running browser, but it hasn't been tried
+  against Argo CD.
 
 ## When the session ends
 

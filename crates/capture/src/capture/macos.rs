@@ -766,7 +766,7 @@ fn bring_to_front(pid: i32) {
 }
 
 /// Whether app `pid` is frontmost, asked of the app itself (the system-wide focused app failed on
-/// the hosted runner; see `ssoxy-ui`'s macOS backend).
+/// the hosted runner).
 fn is_frontmost(pid: i32) -> bool {
     copy_attr(&app(pid), "AXFrontmost")
         .and_then(|v| v.downcast::<CFBoolean>().ok())

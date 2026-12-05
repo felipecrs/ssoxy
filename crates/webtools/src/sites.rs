@@ -63,12 +63,10 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
-    /// ssoxy's own profile while the site answers it, else the user's browser.
+    /// The browser ssoxy's config picks: the user's, through the extension, or ssoxy's own.
     #[default]
     Auto,
-    /// Always ssoxy's own profile.
-    Dedicated,
-    /// Always the user's own browser: the site turns automated browsers away.
+    /// Only the user's own browser: the site turns automated browsers away.
     User,
 }
 

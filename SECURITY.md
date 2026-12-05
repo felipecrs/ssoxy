@@ -158,7 +158,7 @@ Chromium 159 and Firefox 152, in `no-cors` and `cors` mode, from a page and a Wo
 site's own pages, served at `http://ssoxy.invalid` to a Firefox-based browser that doesn't bypass
 that name, can send another `User-Agent` with a same-origin fetch, and its `Referer` is its own, so
 ssoxy acts as for a command: it may open the login page, notify, read Chromium's cookies (which can
-ask for your keychain), or with `ssoxy-ui` use the screen. Bypassing `ssoxy.invalid`, as these docs
+ask for your keychain). Bypassing `ssoxy.invalid`, as these docs
 require, prevents it: the browser then can't load that origin at all. Apify's browser actors can't
 bypass it, and three of them can run Firefox: Playwright Scraper (`launcher: firefox`), Camoufox
 Scraper, and RAG Web Browser in its image. The Playwright `route` hook in docs/scrapers.md was
@@ -167,16 +167,11 @@ expected to cover Playwright Scraper on Firefox and Camoufox Scraper, but wasn't
 Browser takes no hooks. Any other request, the site's own pages' in the tunnel included, gets
 ssoxy's `401` and opens nothing, so another site's page can't make ssoxy open windows. A page's
 request, in the tunnel or at `http://ssoxy.invalid`, reads the session again only where a read shows
-nothing and starts nothing: Firefox's cookie database, the extension, `ssoxy-browser`'s live
-browser. Chromium's cookies are not read for it, since on macOS the read can ask for your login
+nothing and starts nothing: Firefox's cookie database or the extension. Chromium's cookies are not read for it, since on macOS the read can ask for your login
 password, on Linux to unlock the keyring, and on Windows it can start the browser; its `401` says to
 sign in and run the command again, which reads them, or to use a method that reads silently. Those
 reads come at most once every 10 seconds, and a `401` in between says when to retry (`Retry-After`),
-or repeats the error the last read met. Requests at the same moment share one read. `ssoxy-ui`
-drives the browser on your screen for every request, so only a command's request and a page the user
-opened use it; any other goes to the site without the session. `ssoxy-browser` does take a page's
-requests: its `fetch` opens no window or dialog, though it may open a background tab on the site in
-that browser and, once a run, notify that the browser needs a restart. A WebSocket inside the tunnel
+or repeats the error the last read met. Requests at the same moment share one read. A WebSocket inside the tunnel
 gets `501`, as at `{url}`.
 
 ssoxy dials a `CONNECT` to any other host directly, past the proxy that its own requests use
@@ -230,9 +225,8 @@ but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
   ([Angular](https://angular.dev/best-practices/security), SonarQube,
   Laravel) and Django's `csrftoken` into `X-CSRFToken`
   ([Django](https://docs.djangoproject.com/en/stable/howto/csrf/#using-csrf-protection-with-ajax)).
-  The cookie methods copy it from the cookies the request carries anyway. `ssoxy-browser` reads
-  it from `document.cookie` in the site's tab, which holds the cookies scoped to that tab's URL,
-  never `HttpOnly` ones. Neither replaces a header the command set itself.
+  ssoxy copies it from the cookies the request carries anyway, and never replaces a header the
+  command set itself.
 - A token tied to the session: when a write gets a `403`, ssoxy asks the site for Jenkins'
   crumb (`/crumbIssuer/api/json`,
   [Jenkins](https://www.jenkins.io/doc/book/security/csrf-protection/#working-with-scripted-clients))
@@ -262,7 +256,7 @@ without tokens.
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
   ([below](#the-extension-method)) and shims, the only files ssoxy writes are in the OS cache
   directory: a timestamp per site, used to open the login page once, and empty lock files, one per
-  site for its sign-in dialog and `screen.lock` for the screen methods. On Windows it also writes
+  site for its sign-in dialog and `screen.lock` for `ssoxy-capture`. On Windows it also writes
   the registry key that names its notifications,
   `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
 - `shim add` saves the `run` line as a site in the config file, `~/.config/ssoxy/config.jsonc`
@@ -288,37 +282,36 @@ without tokens.
 
 ### Taking the screen
 
-`ssoxy-ui` and `ssoxy-capture` type into your browser. Before they do, ssoxy asks in a dialog and
+`ssoxy-capture` types into your browser. Before it does, ssoxy asks in a dialog and
 goes ahead only on "Use the screen"; Not now, closing the dialog or no answer within a minute leaves
 the screen alone ([ADR 0011](docs/adr/0011-dialogs.md)). Not now is the default button, so a key
 pressed while the dialog appears does not agree to it. One ssoxy process drives the screen at a
 time, through a lock file in the OS cache directory. A program running as you can still answer the
-dialog, or take that lock and hold the screen methods back, as it could already type into your
+dialog, or take that lock and hold `ssoxy-capture` back, as it could already type into your
 browser itself. Where no dialog can show, or with `--ask never`, ssoxy takes the screen after a
 5-second notification, as before.
 
 While it types, ssoxy watches the keyboard and mouse so it can stop when you use them: a low-level
 keyboard and mouse hook on Windows, an event tap on macOS. It looks only at what kind of event came
 (a key or button pressed, a scroll, a move) and whether ssoxy sent it, never at which key, and keeps
-nothing. The watch starts with ssoxy's first key and ends with the read. On macOS the tap needs no
+nothing. The watch starts with ssoxy's first key and ends with the capture. On macOS the tap needs no
 permission beyond the Accessibility one ssoxy already uses to type.
 
-### The clipboard, for the screen methods
+### The clipboard, for `ssoxy-capture`
 
-On Windows and macOS, `ssoxy-ui` and `ssoxy-capture` read what the browser copies: `ssoxy-ui` the
-response body, `ssoxy-capture` DevTools' "Copy as cURL" command, which holds the session cookies.
+On Windows and macOS, `ssoxy-capture` reads what the browser copies: DevTools' "Copy as cURL"
+command, which holds the session cookies.
 The browser writes that copy, not ssoxy, so ssoxy cannot mark it the way a password manager marks a
-password. Chrome marks only password and incognito copies that way. On Linux neither uses the
-clipboard ([below](#the-screen-methods-on-linux-wayland)). What ssoxy does:
+password. Chrome marks only password and incognito copies that way. On Linux it doesn't use the
+clipboard ([below](#ssoxy-capture-on-linux-wayland)). What ssoxy does:
 
 - It reads the copy as soon as it lands and clears the clipboard right after, even when the read
   fails. Whatever you had copied before is gone.
 - On Windows it then asks clipboard history (Win+V) to delete that copy, if history is on.
   History reads the clipboard about a quarter of a second after it changes, sooner right after
   another change, so it often never sees ssoxy's copy, which ssoxy usually clears within a tenth
-  of a second. A copy ssoxy has to take again stays longer: a partial body up to about a third of
-  a second, and a DevTools command copied before its cookies showed about a second. ssoxy prints a
-  warning when it cannot confirm that history kept no copy: an entry history would not delete, a
+  of a second. A copy ssoxy has to take again stays longer: a DevTools command copied before its
+  cookies showed, about a second. ssoxy prints a warning when it cannot confirm that history kept no copy: an entry history would not delete, a
   new entry it cannot read or match to a copy (even one you copied yourself meanwhile, which it
   leaves alone), a failed request, or no answer. Measured on a Windows 11 desktop with a
   clipboard-only probe. The Windows end-to-end tests drive Chrome in a VM with history on: they
@@ -332,9 +325,6 @@ clipboard ([below](#the-screen-methods-on-linux-wayland)). What ssoxy does:
 What can still see the copy during the moment it sits on the clipboard:
 
 - Any program watching the clipboard, which is already running as you.
-- Windows cloud clipboard sync for `ssoxy-ui`'s response body, if you turned on automatic syncing.
-  Whether deleting the history entry also removes a copy already synced to your other devices is not
-  verified.
 - On macOS, Universal Clipboard (your nearby Apple devices) and clipboard managers or history. macOS
   offers no way to delete an entry from them afterwards.
 
@@ -358,10 +348,9 @@ calls the elevation service. That runs as the user, without elevation, but infos
 same and security products flag it: Microsoft Defender has quarantined the library's Python module
 ([rookie-cookies#82](https://github.com/teng-lin/rookie-cookies/pull/82)).
 
-ssoxy builds `rookie-cookies` without its `appbound` feature, so the release binaries do not
-contain that code at all. To opt in, build `ssoxy-cookies` with its `app-bound` feature
-(`cargo install ... --features app-bound`). ssoxy never asks `rookie-cookies` for its elevated
-fallback, which impersonates SYSTEM. What Microsoft Defender did with both builds is in
+ssoxy builds `rookie-cookies` without its `appbound` feature, so no ssoxy binary contains that code
+([ADR 0025](docs/adr/0025-consolidate-the-methods.md)). Use `ssoxy-extension` for those browsers.
+What Microsoft Defender did with the release build is in
 [company machines](docs/company-machines.md#app-bound-encryption).
 
 ## The extension method
@@ -518,29 +507,28 @@ Of the Apple-issued certificates, only Developer ID may sign software distribute
 App Store
 ([ADR 0001](docs/adr/0001-process-model.md#counterpoints-checked-before-deciding) has the terms).
 
-## The screen methods on Linux (Wayland)
+## `ssoxy-capture` on Linux (Wayland)
 
-`ssoxy-ui` and `ssoxy-capture` on Linux type through the desktop's RemoteDesktop portal and read
-the browser over the accessibility bus (AT-SPI). See
+`ssoxy-capture` on Linux types through the desktop's RemoteDesktop portal and reads the browser
+over the accessibility bus (AT-SPI). See
 [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 - The desktop asks before ssoxy may type, in its own dialog, and ssoxy asks for the keyboard only,
   never the pointer or the screen. ssoxy never answers or hides that dialog.
 - To skip the dialog on later runs, ssoxy keeps the portal's restore token in
-  `$XDG_STATE_HOME/ssoxy/ssoxy-ui.remote-desktop-token` and
   `$XDG_STATE_HOME/ssoxy/ssoxy-capture.remote-desktop-token` (by default under `~/.local/state`),
   readable by your user only. A program running as you that reads that file can start a keyboard
   session without the dialog, as the desktop's "remember" option intends. Delete the file to be
   asked again.
 - ssoxy checks over AT-SPI that the browser's window is the active window before every burst of
-  keys, and stops if it is not. A burst is sent whole: if focus moves while the URL is being typed,
-  the rest of it goes to the window that took the focus. Enter is a burst of its own, pressed only
-  once the address bar holds exactly the URL ssoxy typed.
-- Nothing goes through the clipboard on Linux: `ssoxy-ui` reads the page over AT-SPI, and
-  `ssoxy-capture` reads the request's `Cookie` header from DevTools' Headers pane over AT-SPI, so no
-  clipboard history or manager (such as KDE's Klipper, on by default) ever sees the body or the
-  session. While DevTools shows that header, any program of yours reading the browser over AT-SPI
-  could read it too, as it could read the page.
+  keys, and stops if it is not. Its keys are F12 (DevTools), Shift+F5 (reload), Down and Return in
+  the Network log, and the text "Show Network" in DevTools' command menu. A burst is sent whole: if
+  focus moves while "Show Network" is being typed, the rest of it goes to the window that took the
+  focus. Return is pressed only once the menu has that command selected.
+- Nothing goes through the clipboard on Linux: `ssoxy-capture` reads the request's `Cookie` header
+  from DevTools' Headers pane over AT-SPI, so no clipboard history or manager (such as KDE's
+  Klipper, on by default) ever sees the session. While DevTools shows that header, any program of
+  yours reading the browser over AT-SPI could read it too, as it could read the page.
 - Attach mode needs the browser to have started with accessibility on. On a desktop with
   accessibility on, any program of yours can read other applications' windows over AT-SPI, as a
   screen reader does; ssoxy does not turn it on for you. Launch mode turns it on for the browser it
@@ -673,27 +661,25 @@ tool calls, prompt and resource reads of a host that opens such pages with the h
 `ssoxy-sign-in`, which the proxy removes before the site; for those, ssoxy opens and notifies
 nothing.
 
-## ssoxy-webtools' sign-in page
+## ssoxy-webtools
 
-When a site shows ssoxy-webtools' own profile a sign-in, a captcha or a consent page while it
-serves an MCP host, the host may get a link to a page that ssoxy-webtools serves on
-`http://127.0.0.1:<port>/sign-in/<secret>`. Opening it shows ssoxy's profile in a window at that
-site ([ADR 0021](docs/adr/0021-sign-in-while-serving.md)). The page reads nothing and returns no
-data; the only thing a request can do is open that window. It does so only when:
+ssoxy-webtools loads pages either in the user's browser, through the extension, or in its own
+headless browser, as the config's `method` says, and never switches between them. Its own browser
+starts on a new, private temporary profile that ssoxy deletes when it exits, on Ctrl-C and on
+SIGTERM, and talks to ssoxy only over the DevTools pipe, so no other program can connect to it. A
+run that is killed can't delete its profile: the next run does, for any profile whose lock file no
+live process holds. ssoxy copies the user's cookies into it only for a host in its site catalog or
+in `webtools.allow`, or one the user let in for one call, and only after that host showed a
+sign-in page or, under `cookies`, answered 401 or 403. They go away with the profile; a host let in
+once has them deleted when its call ends, or the whole profile when that fails (else the call
+fails). ssoxy's own browser opens no window. Under `capture`,
+each copy is a capture: it asks for the user's screen and shows their browser with DevTools for a
+few seconds, as `ssoxy-capture` does.
 
-- `Host` is `127.0.0.1:<port>`, against DNS rebinding;
-- the connection comes from a program of the same user, checked as for `serve` (above);
-- the secret (256 random bits, compared in constant time) belongs to an elicitation under 10
-  minutes old that no request opened yet. A web page can't know it, so where the request comes
-  from (`Sec-Fetch-Site`) decides nothing: a host that runs in a browser can open the page.
-
-A refused request consumes nothing. The page has no script and no form, cannot be framed, and is
-not cached. A program of the same user that learns a secret can open the window once: a window of
-ssoxy's browser at a site that just asked for the user.
-
-When the user answers "Always allow" to ssoxy-webtools' question about a host outside its catalog,
-ssoxy writes that host into `webtools.allow`. Only the MCP host's form answers it: no tool argument
-can add a host.
+A page on any other host loads without the user's session: as a plain HTTP request under the
+extension, or in a private browser context with no cookies in ssoxy's own browser. When the user
+answers "Always allow" to ssoxy-webtools' question about such a host, ssoxy writes that host into
+`webtools.allow`. Only the MCP host's form answers it: no tool argument can add a host.
 
 ## Reporting a vulnerability
 

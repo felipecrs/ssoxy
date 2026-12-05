@@ -1,6 +1,7 @@
 # ADR 0006: Screen and UI automation to fetch through the browser
 
-Status: proposed (2026-11-28), revised (2026-11-30, 2026-12-01), then merged. It has shipped as the
+Status: superseded by ADR 0025 (2026-12-05), which dropped `ssoxy-ui`; its screen helpers stay in
+`crates/ui` for `ssoxy-capture`. Before that: proposed (2026-11-28), revised (2026-11-30, 2026-12-01), then merged. It has shipped as the
 experimental `ssoxy-ui` method binary, wired through core's Upstream seam (`ScreenUpstream`), since
 v0.1.0 on Windows, v0.1.1 on macOS and v0.3.0 on Linux (ADR 0009). The verdict changed twice on
 review: reading the cookie off the screen stays rejected; a method that never reads the cookie

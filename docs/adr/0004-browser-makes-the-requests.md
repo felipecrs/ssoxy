@@ -1,7 +1,8 @@
 # ADR 0004: Let the browser make the requests
 
 Status: proposed (2026-11-30), then merged. It has shipped as its own method binary,
-`ssoxy-browser`, since v0.1.0, reusing the shared DevTools client (`ssoxy-cdp`) from ADR 0003.
+`ssoxy-browser`, since v0.1.0, reusing the shared DevTools client (`ssoxy-cdp`) from ADR 0003. Superseded by ADR 0025
+(2026-12-05), which dropped the method.
 
 ## Context
 

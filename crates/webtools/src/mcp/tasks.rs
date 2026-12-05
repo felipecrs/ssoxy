@@ -265,25 +265,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_task_host_that_opens_urls_gets_the_window_and_no_32042() {
-        // 2026-07-28 has no `-32042`: the window opens at once, as for a host without URLs.
-        let server = Server::new(crate::tools::tests::walled_web());
-        let both = json!({ "form": {}, "url": {} });
-        let mut host = TestHost::current(server, host_with(both));
-        let shop = json!({
-            "name": "search_products",
-            "arguments": { "query": "ssd", "stores": ["mercadolivre"] },
-        });
-        let got = host.ask("tools/call", shop).await;
-        assert_eq!(got["isError"], true, "{got}");
-        let notice = got["structuredContent"]["notice"].as_str().unwrap();
-        assert!(
-            notice.starts_with("A window of ssoxy's browser is open"),
-            "{notice}"
-        );
-    }
-
-    #[tokio::test]
     async fn a_host_that_cancels_before_the_task_stops_the_call() {
         let server = Server::new(crate::tools::tests::stalled_web());
         let loading = crate::tools::tests::gate(&server.web);

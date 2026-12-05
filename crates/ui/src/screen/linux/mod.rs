@@ -1,19 +1,13 @@
-//! Linux implementation of the screen method, for Wayland desktops: type `view-source:<url>` into
-//! the address bar through the desktop's RemoteDesktop portal ([`input`]), and read everything back
-//! through the browser's accessibility tree ([`a11y`]): the window title to confirm the page, the
-//! address bar to check the typed URL before Enter, and the page text itself. See ADR 0009.
+//! Linux helpers for `ssoxy-capture`, on Wayland desktops: type into the browser through the
+//! desktop's RemoteDesktop portal ([`input`]), and find its window, address bar and page through
+//! the browser's accessibility tree ([`a11y`]). See ADR 0009.
 //!
 //! Wayland lets no program see another's windows or focus, so AT-SPI, the accessibility bus screen
 //! readers use, is how this knows that the browser window is the one in front (its frame is
-//! `active`) before every burst of keys, and where the keys went. Unlike Windows and macOS, nothing
-//! passes through the clipboard: the body is read from the view-source page's text, so no clipboard
-//! history or manager ever sees it, and the user's clipboard is left alone.
+//! `active`) before every burst of keys, and where the keys went.
 pub mod a11y;
 pub mod input;
 
-use crate::screen::{
-    Fetched, LEAVE_URL, Read, ScreenOptions, interpret, title_shows, view_source_url,
-};
 use a11y::{A11y, Node};
 use anyhow::{Context, Result, anyhow, bail};
 use input::Keyboard;
@@ -25,55 +19,6 @@ use url::Url;
 
 /// Poll interval while waiting for the page to load and its text to appear.
 const POLL: Duration = Duration::from_millis(300);
-
-/// Fetch `target` through the browser and return its validated body (or a logged-out signal).
-/// Called from a blocking thread of the proxy's tokio runtime, which the D-Bus connections run on.
-pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
-    tokio::runtime::Handle::current().block_on(fetch_async(target, opts))
-}
-
-async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
-    // AT-SPI first: once the portal session starts, every way out must close it.
-    let a11y = A11y::connect().await?;
-    // Attach mode can see no window of a browser that is not on the bus, so it says so before it
-    // asks the desktop for the keyboard.
-    if !opts.launch {
-        running_on_bus(&a11y, opts.browser).await?;
-    }
-    // Ask for the keyboard before looking at windows: the desktop's consent dialog takes the focus
-    // while it is up, and gives it back when it closes. The session lasts one read, so the
-    // desktop's indicator of remote control shows only while ssoxy is typing; the restore token
-    // keeps later sessions from asking again.
-    let keys = Keyboard::start().await?;
-    // The read's time starts once the user has answered the dialog.
-    let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
-
-    let mut child: Option<Child> = None;
-    let result = async {
-        let window = if opts.launch {
-            let c = child.insert(launch(opts.browser, opts.user_data_dir.as_deref())?);
-            Window::launched(&a11y, c, opts.browser, deadline).await?
-        } else {
-            Window::frontmost(&a11y, opts.browser).await?
-        };
-        let driver = Driver {
-            a11y: &a11y,
-            keys: &keys,
-            window,
-            deadline,
-        };
-        driver.drive_and_read(target, opts).await
-    }
-    .await;
-
-    keys.close().await;
-    // Launch mode cleans up the browser it opened; attach mode touches no window here.
-    if let Some(mut c) = child {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-    result
-}
 
 /// A browser window found on the accessibility bus: its application and its frame. `ssoxy-capture`
 /// drives its windows through this too.
@@ -179,60 +124,8 @@ pub struct Driver<'a> {
 }
 
 impl Driver<'_> {
-    async fn drive_and_read(&self, target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
-        let host = target.host_str().unwrap_or_default();
-        let timeout_secs = opts.timeout;
-        if !opts.launch {
-            self.leave_page(target).await?;
-        }
-        self.drive_address_bar(&view_source_url(target)).await?;
-
-        // No page-load event is visible from outside, so a title that holds steady across two
-        // reads is the heuristic for "the navigation finished", as on Windows and macOS.
-        let Some(settled) = self.wait_for_stable_title(target).await else {
-            bail!(
-                "{host}: {} did not show the page in its window title within {timeout_secs}s (the \
-                 title is {:?}). Is the browser window focused?",
-                opts.browser.name(),
-                self.title().await.unwrap_or_default()
-            );
-        };
-        if title_shows(target, &settled) != Some(true) {
-            return Ok(Fetched::LoggedOut);
-        }
-        match self.read_until_complete().await? {
-            Read::Body(body) => Ok(Fetched::Body(body)),
-            Read::LoggedOut => Ok(Fetched::LoggedOut),
-            Read::Incomplete => bail!(
-                "{host}: could not read a complete JSON body from {} within {timeout_secs}s. The \
-                 body may not be JSON.",
-                opts.browser.name()
-            ),
-        }
-    }
-
     pub async fn title(&self) -> Option<String> {
         self.a11y.name(&self.window.frame).await.ok()
-    }
-
-    /// Attach mode: when the tab shows a view-source page, move it to [`LEAVE_URL`] first, so the
-    /// page it showed cannot pass for the new one (see the Windows driver's `leave_page`).
-    async fn leave_page(&self, target: &Url) -> Result<()> {
-        let view_source = |t: &str| title_shows(target, t).is_some();
-        if self.title().await.is_some_and(|t| !view_source(&t)) {
-            return Ok(());
-        }
-        self.drive_address_bar(LEAVE_URL).await?;
-        while self.title().await.is_none_or(|t| view_source(&t)) {
-            if Instant::now() >= self.deadline {
-                bail!(
-                    "the browser did not leave the view-source page it showed in time for the read"
-                );
-            }
-            tokio::time::sleep(POLL).await;
-        }
-        tokio::time::sleep(POLL).await;
-        Ok(())
     }
 
     /// `Ctrl+L`, the URL, then Enter. The URL is typed only once `Ctrl+L` has focused the address
@@ -307,45 +200,6 @@ impl Driver<'_> {
                 );
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-
-    /// Poll the title until it shows a view-source page and holds steady across two reads, or time
-    /// runs out; then the last such title, so a redirect to a login page settles too.
-    async fn wait_for_stable_title(&self, target: &Url) -> Option<String> {
-        let mut prev: Option<String> = None;
-        loop {
-            let shown = self
-                .title()
-                .await
-                .filter(|t| title_shows(target, t).is_some());
-            if let Some(title) = shown {
-                if prev.as_deref() == Some(title.as_str()) {
-                    return Some(title);
-                }
-                prev = Some(title);
-            }
-            if Instant::now() >= self.deadline {
-                return prev;
-            }
-            tokio::time::sleep(POLL).await;
-        }
-    }
-
-    /// Read the view-source page's text until it is a complete body or a login page.
-    async fn read_until_complete(&self) -> Result<Read> {
-        loop {
-            let lines = source_lines(self.a11y, &self.window.frame, self.deadline).await;
-            if !lines.is_empty() {
-                match interpret(&lines.join("\n")) {
-                    Read::Incomplete => {}
-                    done => return Ok(done),
-                }
-            }
-            if Instant::now() >= self.deadline {
-                return Ok(Read::Incomplete);
-            }
-            tokio::time::sleep(POLL).await;
         }
     }
 }
@@ -464,34 +318,6 @@ async fn focused_entry(a11y: &A11y, frame: &Node) -> Option<Node> {
         stack.extend(children);
     }
     None
-}
-
-/// The source lines a view-source page under `frame` shows, in order: the text of its `line-content`
-/// cells. The line numbers sit in cells of their own and are left out. The walk starts at the page's
-/// document, not at the browser's own interface. A walk cut short by `deadline` returns the lines so
-/// far, which the JSON check then rejects as incomplete.
-async fn source_lines(a11y: &A11y, frame: &Node, deadline: Instant) -> Vec<String> {
-    let mut lines = Vec::new();
-    let Some((page, _)) = page_document(a11y, frame).await else {
-        return lines;
-    };
-    let mut stack = vec![page];
-    while Instant::now() < deadline {
-        let Some(node) = stack.pop() else { break };
-        let Ok(role) = a11y.role(&node).await else {
-            continue;
-        };
-        if role == a11y::ROLE_TABLE_CELL {
-            if a11y.class(&node).await.as_deref() == Some("line-content") {
-                lines.push(a11y.text(&node).await.unwrap_or_default());
-            }
-            continue;
-        }
-        let mut children = a11y.children(&node).await.unwrap_or_default();
-        children.reverse();
-        stack.extend(children);
-    }
-    lines
 }
 
 /// The web documents under `frame` (the page, and DevTools when docked), which sit a few levels down

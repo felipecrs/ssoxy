@@ -47,9 +47,6 @@ const CHILD: &str = "mcp-bridge";
 const URL_ENV: &str = "SSOXY_MCP_URL";
 /// The proxy's per-run token, which `run` puts here.
 const TOKEN_ENV: &str = "SSOXY_MCP_TOKEN";
-/// Set by a method whose upstream answers only once a response is complete (`ssoxy-browser`), so
-/// the bridge never opens the GET stream: there it would deliver nothing and hold a request open.
-pub const NO_STREAM_ENV: &str = "SSOXY_MCP_NO_STREAM";
 /// Where a 2026-07-28 request carries its protocol version.
 const META_VERSION: &str = "/params/_meta/io.modelcontextprotocol~1protocolVersion";
 /// How long a notification or response from the host may take to be accepted before the next
@@ -123,7 +120,6 @@ impl McpArgs {
                 ),
                 (TOKEN_ENV.to_owned(), "{token}".to_owned()),
             ],
-            removed_token_env: None,
             allow_anonymous: false, // the bridge sends the token on every request
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
@@ -410,10 +406,8 @@ impl Bridge {
         }
         match self.exchange(&raw, &msg, None).await {
             Ok(()) if msg["method"] == "notifications/initialized" => {
-                if std::env::var_os(NO_STREAM_ENV).is_none() {
-                    self.state().wants_stream = true;
-                    self.listen();
-                }
+                self.state().wants_stream = true;
+                self.listen();
             }
             Ok(()) => {}
             Err(e) => eprintln!("ssoxy: could not send {}: {}", what(&msg), summary(&e)),
@@ -1299,7 +1293,7 @@ mod tests {
         );
     }
 
-    /// A method that reads the session once a minute (ssoxy-devtools, ssoxy-capture) gets an
+    /// A method that reads the session once a minute (ssoxy-capture) gets an
     /// answer at once: the bridge waits for 3 seconds at most.
     #[tokio::test]
     async fn passes_a_long_wait_on_at_once() {

@@ -5,13 +5,13 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
 use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
+use ssoxy_core::cookie::{CookieSource, Found};
 use ssoxy_core::notify::Notify;
 use ssoxy_core::settings::{Config, Method, Paths};
-use ssoxy_webtools::browser::{Browser, Mode};
+use ssoxy_webtools::browser::{Browser, Via};
 use ssoxy_webtools::items::Detail;
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::mcp::{self, Server};
-use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::printable;
 use ssoxy_webtools::sites::{MAX_FILE, Sites};
 use ssoxy_webtools::tools::{Sort, Web, netted, netted_error};
@@ -132,35 +132,23 @@ enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Open ssoxy's own profile of the browser at URL in a window, to sign in to a site or pass
-    /// its check once. Close the window when done.
-    Login {
-        url: Url,
-        /// The browser whose ssoxy profile to open.
-        #[arg(long, value_enum)]
-        browser: Option<BrowserKind>,
-    },
 }
 
 #[derive(Args, Debug)]
 struct BrowserArgs {
-    /// The browser that loads the pages. Default: `browser` in the ssoxy config file when it is
-    /// Chromium-based, else the first of these that is installed.
+    /// ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods.
+    /// Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of
+    /// these that is installed. Under the `extension` method, pages load in the browser that
+    /// runs the extension.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
-    /// Which browsers load pages. `auto`: ssoxy's own profile, started without a window (sign in
-    /// with `ssoxy-webtools login`), and your running browser for sites that turn it away, once
-    /// you turn on remote debugging in it. `dedicated`: only ssoxy's profile. `running`: only
-    /// your browser. Your browser asks you to click Allow once per run.
-    #[arg(long, value_enum, default_value = "auto")]
-    devtools: Mode,
     /// When a captcha, sign-in or consent page stops a page in your own browser, bring its tab
     /// to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never
     /// answers one. Off: it only tells you, unless an MCP host asks you first.
     #[arg(long, env = "SSOXY_SHOW_CHALLENGES")]
     show_challenges: bool,
-    /// Desktop notifications, such as the one asking to click Allow for `--devtools running`.
-    /// `auto` turns them off when `CI` is set.
+    /// Desktop notifications, such as the one saying a page needs you. `auto` turns them off when
+    /// `CI` is set.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     notify: Notify,
 }
@@ -188,30 +176,12 @@ fn main() -> std::process::ExitCode {
 }
 
 fn dispatch(cli: Cli) -> Result<u8> {
-    if let Command::Login { url, browser } = &cli.command {
-        let kind = pick(*browser)?;
-        let dir = ssoxy_webtools::browser::profile_dir(kind)?;
-        ssoxy_devtools::login_at(kind, &dir, url).map_err(|e| held_by_server(e, &dir))?;
-        ssoxy_core::eprintln!("ssoxy: done. ssoxy-webtools uses this session from its next start.");
-        return Ok(0);
-    }
-    ssoxy_core::run::runtime()?.block_on(async_dispatch(cli.command))
-}
-
-/// `e`, from `login` on the profile at `dir`, naming the ssoxy-webtools that holds the profile when
-/// that is why it failed.
-fn held_by_server(e: anyhow::Error, dir: &std::path::Path) -> anyhow::Error {
-    match (
-        e.is::<ssoxy_devtools::ProfileInUse>(),
-        ssoxy_webtools::browser::holder(dir),
-    ) {
-        (true, Some(pid)) => anyhow::anyhow!(
-            "ssoxy-webtools is running (pid {pid}) and holds its profile: stop it in your MCP \
-             host, then run login again. While it runs, its tools open a window of this \
-             profile themselves when a site needs you."
-        ),
-        _ => e,
-    }
+    let rt = ssoxy_core::run::runtime()?;
+    let done = rt.block_on(async_dispatch(cli.command));
+    // The MCP server's read of stdin holds a thread until the host writes or closes it: waiting
+    // for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
+    rt.shutdown_background();
+    done
 }
 
 /// Adds `host` to `webtools.allow` in the config file, which keeps its comments and layout.
@@ -255,13 +225,57 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         | Command::Stay { out, .. }
         | Command::Site { out, .. }
         | Command::Cashback { out, .. } => &out.browser,
-        Command::Add { .. } | Command::Login { .. } => unreachable!("handled above"),
+        Command::Add { .. } => unreachable!("handled above"),
     };
     let (web, browser) = web(args)?;
-    let done = run(command, web).await;
-    // ssoxy's own browser quits and saves its profile, on success and on error alike.
+    // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
+    // deletes the profile it left (`browser::sweep`).
+    let done = tokio::select! {
+        done = run(command, web) => done,
+        code = stopped() => {
+            // A question still open, such as a capture's for the screen, closes as Not now.
+            ssoxy_core::ask::close();
+            Ok(code)
+        }
+    };
+    // ssoxy's own browser quits and its profile goes, with the user's cookies copied into it, on
+    // success and on error alike.
     browser.shutdown().await;
     done
+}
+
+/// Waits for Ctrl-C, on Unix a SIGTERM or SIGHUP, or on Windows its console closing, and returns
+/// the exit code for it. Never returns where none can be listened for.
+async fn stopped() -> u8 {
+    let ctrl_c = async {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => 130,
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let (Ok(mut term), Ok(mut hup)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) {
+            return tokio::select! {
+                code = ctrl_c => code,
+                _ = term.recv() => 143,
+                _ = hup.recv() => 129,
+            };
+        }
+    }
+    // Windows ends the process about five seconds after its console closes: time to clean up.
+    #[cfg(windows)]
+    if let Ok(mut close) = tokio::signal::windows::ctrl_close() {
+        return tokio::select! {
+            code = ctrl_c => code,
+            _ = close.recv() => 129,
+        };
+    }
+    ctrl_c.await
 }
 
 async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
@@ -364,7 +378,7 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             let got = web.cashback(&store).await?;
             print(&out, &got, got.markdown())
         }
-        Command::Add { .. } | Command::Login { .. } => unreachable!("handled before"),
+        Command::Add { .. } => unreachable!("handled before"),
     }
 }
 
@@ -461,25 +475,73 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
     ssoxy_webtools::browser::check_allow(&settings.allow)?;
-    let extension = config.method.map(|m| m.0) == Some(Method::Extension);
-    let browser = Browser::new(pick(b.browser)?, settings.lang, extension);
+    let kind = pick(b.browser, &config)?;
+    // One browser loads every page, the one the method names: never the other (ADR 0025).
+    let method = config.method.map_or(DEFAULT_METHOD, |m| m.0);
+    let (via, cookies): (Via, Option<Arc<dyn CookieSource>>) = match method {
+        Method::Extension => (Via::User, None),
+        Method::Cookies => {
+            let src = ssoxy_cookies::SourceArgs {
+                // Unread: each read names its own target.
+                target: Url::parse("about:blank")?,
+                browser: config.browser.map_or(AnyBrowser::Chromium(kind), |b| b.0),
+                profile: None,
+            };
+            (
+                Via::Own,
+                Some(Arc::new(ssoxy_cookies::RookieSource::new(src))),
+            )
+        }
+        Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
+    };
+    let browser = Browser::new(kind, settings.lang, via);
     let web = Web::new(
         browser.clone(),
-        b.devtools,
         Sites::load(&catalog(&paths))?,
-        Memory::load(paths.data.join("webtools").join("browsers.json")),
         &settings.allow,
     )
     .showing_challenges(b.show_challenges)
     .saving_allow(Arc::new(save_allow));
-    // With the extension method, ssoxy's profile can take the user's session on a site that
-    // shows it a sign-in wall, without asking them anything. The other methods either ask (a
-    // DevTools approval) or read the browser's cookie store, which only `ssoxy-cookies` links.
-    let web = match extension {
-        true => web.with_cookies(Arc::new(ssoxy_extension::ExtensionSource)),
-        false => web,
+    let web = match cookies {
+        Some(source) => web.with_cookies(source),
+        None => web,
     };
     Ok((web, browser))
+}
+
+/// The method without `method` in the config file: the extension on Windows, where Chrome and
+/// Edge keep their cookies from other programs, else the browser's cookie store.
+const DEFAULT_METHOD: Method = match cfg!(windows) {
+    true => Method::Extension,
+    false => Method::Cookies,
+};
+
+/// `ssoxy-capture` as the source of the user's cookies for any site: it copies the request for
+/// the page asked for out of DevTools in their browser, `kind`.
+struct Capture(BrowserKind);
+
+impl Capture {
+    fn at(&self, url: &Url) -> ssoxy_capture::CaptureSource {
+        let opts = ssoxy_capture::CaptureOptions {
+            browser: self.0,
+            capture_url: url.clone(),
+            timeout: 30,
+            launch: false,
+            user_data_dir: None,
+        };
+        ssoxy_capture::CaptureSource::new(opts, None)
+    }
+}
+
+impl CookieSource for Capture {
+    fn load(&self, target: &Url) -> Result<Found> {
+        self.at(target).load(target)
+    }
+
+    fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
+        self.at(&Url::parse("about:blank").expect("a valid URL"))
+            .sign_in()
+    }
 }
 
 /// `got` as `--json` asks: its JSON as [`netted`] cuts it, else `markdown`, which cuts each of
@@ -507,11 +569,10 @@ fn json_printable(json: &str) -> String {
 
 /// `--browser`, else the config file's `browser` when it is Chromium-based, else the first
 /// Chromium-based browser installed.
-fn pick(flag: Option<BrowserKind>) -> Result<BrowserKind> {
+fn pick(flag: Option<BrowserKind>, config: &Config) -> Result<BrowserKind> {
     if let Some(b) = flag {
         return Ok(b);
     }
-    let config = Config::load(&Paths::get()?.config)?;
     if let Some(choice) = config.browser
         && let AnyBrowser::Chromium(b) = choice.0
     {
@@ -535,40 +596,6 @@ mod tests {
     #[test]
     fn the_cli_is_well_formed() {
         Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn login_names_the_server_that_holds_the_profile() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("chrome-webtools");
-        let in_use = || {
-            anyhow::Error::from(ssoxy_devtools::ProfileInUse {
-                browser: BrowserKind::Chrome,
-                dir: dir.clone(),
-            })
-        };
-        // No server noted: Chrome's own reason stands.
-        let e = held_by_server(in_use(), &dir).to_string();
-        assert!(e.contains("another program holds this profile"), "{e}");
-        // A server that is gone, say killed, names nobody.
-        let pid_file = ssoxy_webtools::browser::pid_file(&dir);
-        std::fs::write(&pid_file, u32::MAX.to_string()).unwrap();
-        let e = held_by_server(in_use(), &dir).to_string();
-        assert!(e.contains("another program holds this profile"), "{e}");
-        let pid = std::process::id();
-        std::fs::write(&pid_file, pid.to_string()).unwrap();
-        let e = held_by_server(in_use(), &dir).to_string();
-        assert_eq!(
-            e,
-            format!(
-                "ssoxy-webtools is running (pid {pid}) and holds its profile: stop it in your \
-                 MCP host, then run login again. While it runs, its tools open a window of this \
-                 profile themselves when a site needs you."
-            )
-        );
-        // Another failure says what it is.
-        let other = held_by_server(anyhow::anyhow!("Chrome exited with 1"), &dir).to_string();
-        assert_eq!(other, "Chrome exited with 1");
     }
 
     #[test]
