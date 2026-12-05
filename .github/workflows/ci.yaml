@@ -688,12 +688,12 @@ jobs:
           version=$(jq -r .version "$manifest")
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             version=$(bash .github/extension-version.sh)
-            if [ "$version" = "${GITHUB_REF_NAME#v}" ]; then
+            # Publish unless v$version already has a release: this tag changed the extension (its
+            # release goes up after this job), or v$version failed before its release did. An API
+            # error also publishes, on purpose: the stores refuse a version they have, which only
+            # turns a store job red, while failing here would block the whole release.
+            if ! gh release view "v$version" > /dev/null 2>&1; then
               echo "changed=true" >> "$GITHUB_OUTPUT"
-            elif ! gh release view "v$version" > /dev/null 2>&1; then
-              # v$version failed before its release went up, so its stores never got this version.
-              echo "changed=true" >> "$GITHUB_OUTPUT"
-              echo "::notice title=Extension from v$version::The extension last changed in v$version, which has no release, so this release publishes it as $version."
             else
               echo "::notice title=Extension unchanged::The extension last changed in v$version, so this release skips the store jobs. If a store missed v$version, run its job again from that release."
             fi

@@ -9,15 +9,10 @@ if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
   exit 1
 fi
 commit=$(git log -1 --format=%H "${1:-HEAD}" -- crates/extension/extension)
-tag=$(git tag --contains "$commit" --sort=v:refname --list 'v*.*.*' | sed -n 1p)
+# Plain vX.Y.Z tags only: Chrome takes only integers, so a pre-release tag can't name a version.
+tag=$(git tag --contains "$commit" --sort=v:refname --list 'v*.*.*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p || true)
 if [ -z "$tag" ]; then
   echo "extension-version.sh: no release tag contains $commit, the latest change to the extension" >&2
   exit 1
 fi
-version=${tag#v}
-# Chrome takes 1 to 4 dot-separated integers, so a pre-release tag (v1.0.0-rc1) can't name it.
-if ! [[ $version =~ ^[0-9]+(\.[0-9]+){0,3}$ ]]; then
-  echo "extension-version.sh: $tag isn't a version the browser stores take (1 to 4 dot-separated integers)" >&2
-  exit 1
-fi
-echo "$version"
+echo "${tag#v}"

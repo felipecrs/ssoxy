@@ -24,9 +24,10 @@ every tag from v0.9.0 on, so they take the first version published this way.
 
 If a release fails before its GitHub release goes up, the next tag still computes the failed tag's
 version, since that tag contains the change. The `extension` job sees that the failed tag has no
-release and publishes the extension under its version anyway. Keep release tags plain `vX.Y.Z`:
-Chrome takes only integers, so a pre-release tag that is the first to contain an extension change
-fails the release.
+release and publishes the extension under its version anyway. The same happens when a second tag
+starts before the first one's release is up, and then the second run's store jobs go red on a
+version the stores already have. Only plain `vX.Y.Z` tags count: Chrome takes only integers, so
+the script skips pre-release tags.
 
 ## Extension IDs
 
