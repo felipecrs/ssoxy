@@ -91,6 +91,12 @@ request against Chrome headless on a fresh profile, both through `markdown::conv
 All 30 took 19 s as plain requests and 256 s headless. The "Let this host load with your session?"
 question still covers a host where the session would help.
 
+One catalog site loads that way too: Google Hotels (`search_stays`), the only one of the 12 whose
+results page is outside its host's `session_paths` (www.google.com's `/search`). Google answers a
+plain request with its results already in the page: `ssoxy-webtools stay "Belo Horizonte"` under
+the extension read 10 priced places from one plain request on 2026-12-05, with no captcha, as many
+as the site reads in a browser.
+
 This removes `crates/devtools`, the persistent profile and `login`, the sign-in window and its
 local page (ADR 0021, superseded), the per-site memory of which browser worked, and `--devtools`.
 `crates/cdp` keeps only the pipe to a browser ssoxy starts: no WebSocket client for a running

@@ -214,7 +214,7 @@ pub struct Load {
 }
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
-pub trait Browse: Send + Sync {
+pub trait Browse: Send + Sync + 'static {
     /// The browser every page loads in.
     fn via(&self) -> Via;
     /// Loads `url` as `load` says. A tab that isn't isolated never takes the session to a host
@@ -296,8 +296,12 @@ pub struct Browser {
     via: Via,
     /// `--lang` for ssoxy's own browser; the browser's own default without.
     lang: Option<String>,
-    /// ssoxy's own browser, once started, and what it tells sites it is ([`disguise`]).
+    /// ssoxy's own browser, once started, and what it tells sites it is ([`disguise`]). Held
+    /// while it starts, and while its profile goes.
     own: tokio::sync::Mutex<Option<(Arc<Mux>, Arc<Value>)>>,
+    /// Set by [`Browser::shutdown`]: a call still running, which nothing cancels, starts no
+    /// browser on a new profile that nothing would delete.
+    closed: AtomicBool,
     /// The throwaway profile it runs on: made at its first start, deleted at
     /// [`Browser::shutdown`]. It keeps the cookies copied into it across idle restarts.
     profile: Mutex<Option<Profile>>,
@@ -402,6 +406,7 @@ impl Browser {
             via,
             lang,
             own: Default::default(),
+            closed: Default::default(),
             profile: Default::default(),
             kept: Default::default(),
             tabs: Semaphore::new(TABS),
@@ -418,6 +423,7 @@ impl Browser {
     /// Ends the run: the tabs held for the user close, ssoxy's own browser quits, and its
     /// profile goes. The user's browser stays.
     pub async fn shutdown(&self) {
+        self.closed.store(true, Ordering::Relaxed);
         let held: Vec<Held> = lock(&self.held).drain().map(|(_, h)| h).collect();
         for h in held {
             close_held(h).await;
@@ -429,7 +435,12 @@ impl Browser {
     /// starts it on a new one. Whether the profile went: one that could not be cleared keeps its
     /// [`IN_USE`] file, unlocked, for a later run's [`sweep`].
     async fn drop_profile(&self) -> bool {
-        self.close_own(CLOSE).await;
+        // Held throughout, so the browser doesn't start again on the folder being cleared.
+        let mut own = self.own.lock().await;
+        if let Some((m, _)) = own.take() {
+            m.close(CLOSE).await;
+        }
+        // The session cookies kept from an idle quit go with the profile.
         lock(&self.kept).clear();
         let Some(Profile { dir, lock }) = lock(&self.profile).take() else {
             return true;
@@ -520,6 +531,9 @@ impl Browser {
     /// it quit. One it can't disguise is no browser: it quits, and the error says why.
     async fn own(&self) -> Result<(Arc<Mux>, Arc<Value>)> {
         let mut own = self.own.lock().await;
+        if self.closed.load(Ordering::Relaxed) {
+            bail!("ssoxy-webtools is stopping");
+        }
         if let Some(m) = own.as_ref().filter(|(m, _)| !m.is_closed()) {
             return Ok(m.clone());
         }
@@ -1529,6 +1543,30 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(crate) mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn forgetting_after_the_browser_quit_deletes_its_whole_profile() {
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        // It quit, idle, and the copied cookies wait in its profile for its next start.
+        let p = Profile::new().unwrap();
+        let dir = p.dir.path().to_owned();
+        std::fs::write(dir.join("Cookies"), "copied").unwrap();
+        *lock(&b.profile) = Some(p);
+        b.forget("intranet.example").await.unwrap();
+        assert!(!dir.exists());
+        assert!(b.profile_dir().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_call_still_running_after_shutdown_starts_no_browser() {
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        b.shutdown().await;
+        let e = b.own().await.err().unwrap();
+        assert_eq!(e.to_string(), "ssoxy-webtools is stopping");
+        assert!(b.profile_dir().is_none());
+    }
+
+    /// Only what a sweep sees once it is made. That it never saw the file unlocked, while it was
+    /// made, no test can catch in the moment between the two.
     #[test]
     fn each_target_takes_the_disguise_its_own_way() {
         let set = |kind: &str| override_for(kind).unwrap();
@@ -1688,7 +1726,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_new_profile_is_locked_once_its_lock_file_has_its_name() {
+    fn a_new_profile_holds_only_its_locked_lock_file() {
         let p = Profile::new().unwrap();
         let names: Vec<_> = std::fs::read_dir(p.dir.path())
             .unwrap()

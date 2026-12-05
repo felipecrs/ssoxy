@@ -287,6 +287,26 @@ enum Walled {
     CouldNot(String),
 }
 
+/// Deletes the session copied into ssoxy's browser for a host let in once, when the tool call that
+/// let it in is cancelled before it does so itself.
+struct ForgetOnDrop<B: Browse>(Option<(Arc<B>, String)>);
+
+impl<B: Browse> Drop for ForgetOnDrop<B> {
+    fn drop(&mut self) {
+        if let Some((browser, host)) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move {
+                if let Err(e) = browser.forget(&host).await {
+                    ssoxy_core::eprintln!(
+                        "ssoxy: could not delete the session copied for {host}: {e:#}"
+                    );
+                }
+            });
+        }
+    }
+}
+
 /// The user just let a host load with their session: for this tool call alone (`once`), or for
 /// the run, with the host in `webtools.allow`.
 #[derive(Debug)]
@@ -762,6 +782,9 @@ impl<B: Browse> Web<B> {
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
     ) -> Result<(T, Page)> {
         let mut granted = None;
+        // A host let in once keeps no session in ssoxy's browser past this call, even one
+        // cancelled midway.
+        let mut once = ForgetOnDrop(None);
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
@@ -770,18 +793,22 @@ impl<B: Browse> Web<B> {
             match got {
                 Err(e) if granted.is_none() && e.is::<Granted>() => {
                     granted = e.downcast::<Granted>().ok();
+                    if let Some(g) = granted.as_ref().filter(|g| g.once)
+                        && self.browser.via() == Via::Own
+                    {
+                        once.0 = Some((self.browser.clone(), g.host.clone()));
+                    }
                 }
                 got => break got,
             }
         };
-        // A host let in once keeps no session in ssoxy's browser past this call: the call fails
-        // rather than leave it there.
-        if let Some(Granted { host, once: true }) = granted
-            && self.browser.via() == Via::Own
-        {
-            (self.browser.forget(&host).await).with_context(|| {
+        // The call fails rather than leave the session there.
+        if let Some((_, host)) = &once.0 {
+            let forgot = self.browser.forget(host).await;
+            forgot.with_context(|| {
                 format!("ssoxy could not delete the session it copied for {host}")
             })?;
+            once.0 = None;
         }
         got
     }
@@ -2679,6 +2706,8 @@ pub(crate) mod tests {
         gate: Arc<tokio::sync::Mutex<()>>,
         /// Every load holds `gate` and never ends.
         stall: bool,
+        /// Every load in ssoxy's browser once cookies are in it never ends.
+        stall_seeded: bool,
     }
 
     impl Browse for Fake {
@@ -2691,6 +2720,9 @@ pub(crate) mod tests {
             tokio::task::yield_now().await;
             if self.stall {
                 let _loading = self.gate.lock().await;
+                std::future::pending::<()>().await;
+            }
+            if self.stall_seeded && *lock(&self.cookies) > 0 {
                 std::future::pending::<()>().await;
             }
             let host = url.host_str().unwrap_or_default();
@@ -3216,6 +3248,30 @@ pub(crate) mod tests {
             answered(Allow::Always, Some(failed)).await,
             ["intranet.example"]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_let_in_once_is_forgotten_when_its_call_is_cancelled() {
+        let fake = Fake {
+            pages: [(
+                "intranet.example",
+                Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
+            )]
+            .into(),
+            stall_seeded: true,
+            ..Fake::default()
+        };
+        let w = Arc::new(web_with(Via::Own, fake).with_cookies(Arc::new(Session)));
+        let once = Arc::new(Allower {
+            answer: Allow::Once,
+            asked: Mutex::default(),
+        }) as Arc<dyn Ask>;
+        let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
+        let cancelled = tokio::time::timeout(Duration::from_secs(60), ASK.scope(once, fetch));
+        assert!(cancelled.await.is_err());
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        tokio::task::yield_now().await;
+        assert_eq!(*lock(&w.browser.forgot), ["intranet.example"]);
     }
 
     /// An MCP host's user who answers whether a host may load with their session.

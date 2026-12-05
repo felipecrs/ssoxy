@@ -334,6 +334,34 @@ async fn the_session_stays_on_its_hosts() {
     browser.shutdown().await;
     assert!(!profile.exists(), "{} is still there", profile.display());
 
+    // Stopped while a call starts the browser: its profile goes too, and no other starts after.
+    let profiles = || -> Vec<std::path::PathBuf> {
+        let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+        all.filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("ssoxy-webtools-")
+        })
+        .map(|e| e.path())
+        .collect()
+    };
+    let before = profiles();
+    let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+    let starting = tokio::spawn({
+        let (browser, url) = (browser.clone(), lab.url("127.0.0.1", "/echo"));
+        async move { browser.open(&url, load(false, &["127.0.0.1"])).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    browser.shutdown().await;
+    let _ = starting.await;
+    let echo = lab.url("127.0.0.1", "/echo");
+    let late = browser.open(&echo, load(false, &["127.0.0.1"])).await;
+    assert!(late.is_err());
+    let left: Vec<_> = (profiles().into_iter())
+        .filter(|p| !before.contains(p))
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+
     // Under the extension, a page outside the session is a plain request: no browser, and no
     // cookie, though the lab set one for the host.
     let theirs = Browser::new(BrowserKind::Chrome, None, Via::User);

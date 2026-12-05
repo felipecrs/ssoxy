@@ -234,7 +234,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         done = run(command, web) => done,
         code = stopped() => {
             // A question still open, such as a capture's for the screen, closes as Not now.
-            drop(ssoxy_core::ask::CloseOnDrop);
+            ssoxy_core::ask::close();
             Ok(code)
         }
     };
@@ -244,8 +244,8 @@ async fn async_dispatch(command: Command) -> Result<u8> {
     done
 }
 
-/// Waits for Ctrl-C, or on Unix a SIGTERM or SIGHUP, and returns the exit code for it. Never
-/// returns where none can be listened for.
+/// Waits for Ctrl-C, on Unix a SIGTERM or SIGHUP, or on Windows its console closing, and returns
+/// the exit code for it. Never returns where none can be listened for.
 async fn stopped() -> u8 {
     let ctrl_c = async {
         match tokio::signal::ctrl_c().await {
@@ -266,6 +266,14 @@ async fn stopped() -> u8 {
                 _ = hup.recv() => 129,
             };
         }
+    }
+    // Windows ends the process about five seconds after its console closes: time to clean up.
+    #[cfg(windows)]
+    if let Ok(mut close) = tokio::signal::windows::ctrl_close() {
+        return tokio::select! {
+            code = ctrl_c => code,
+            _ = close.recv() => 129,
+        };
     }
     ctrl_c.await
 }
