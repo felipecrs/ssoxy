@@ -51,6 +51,10 @@ const CLOSE: Duration = Duration::from_secs(2);
 pub const SCROLLS: u8 = 10;
 /// How long a look at whether the extension and DevTools can be reached holds.
 const REACH_FOR: Duration = Duration::from_secs(5);
+/// How long ssoxy's sign-in window stays open for the user before ssoxy closes it.
+pub const SIGN_IN_WITHIN: Duration = Duration::from_secs(600);
+/// How often ssoxy looks at its sign-in window.
+const SIGN_IN_POLL: Duration = Duration::from_secs(1);
 
 /// Which browsers ssoxy-webtools may load pages in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -246,6 +250,14 @@ pub trait Browse: Send + Sync {
     fn peek(&self, tab: u64, how: Peek) -> impl Future<Output = Result<Page>> + Send;
     /// Closes the held tab `tab`, in the background.
     fn release(&self, tab: u64);
+    /// Shows ssoxy's own profile in a window at `url`, for the user to sign in or answer the
+    /// page `marks` name, and waits until they are done, close it, or [`SIGN_IN_WITHIN`] passes.
+    /// Pages for ssoxy's profile wait meanwhile; the next one loads without a window again.
+    fn sign_in(
+        &self,
+        url: &Url,
+        marks: Arc<Marks>,
+    ) -> impl Future<Output = Result<SignedIn>> + Send;
     /// What the agent should hear once in this run, such as a fallback profile in use: kept
     /// until an answer carries it, then taken.
     fn notice(&self) -> Option<String>;
@@ -261,6 +273,17 @@ pub enum Peek {
     Read(Url, Load),
     /// The page as it is now, wherever it is: no waiting, scrolling or going back.
     Snapshot,
+}
+
+/// How a sign-in window ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignedIn {
+    /// The page needed the user, then showed the site's own page: the site let ssoxy in.
+    Done,
+    /// The user closed the window, or its browser quit.
+    Closed,
+    /// [`SIGN_IN_WITHIN`] passed; ssoxy closed it.
+    TimedOut,
 }
 
 /// The held tab is no longer there: the user closed it, or the browser went away.
@@ -345,6 +368,9 @@ pub struct Browser {
     temp: Mutex<Option<tempfile::TempDir>>,
     /// See [`Browse::notice`].
     notice: Mutex<Option<String>>,
+    /// ssoxy's own profile: shared by its page loads, taken whole by a sign-in window, which
+    /// runs on the same profile in a browser with a window.
+    profile: tokio::sync::RwLock<()>,
     /// The last look at what can be reached, and when.
     reach: Mutex<Option<(Instant, Reach)>>,
 }
@@ -373,6 +399,7 @@ impl Browser {
             temp: Default::default(),
             notice: Default::default(),
             reach: Default::default(),
+            profile: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
@@ -520,7 +547,11 @@ impl Browser {
             }
             Via::Dedicated => {
                 let dir = profile_dir(kind)?;
-                match self.launch(&dir).await {
+                match self.launch(&dir, true).await {
+                    Ok(mux) => {
+                        hold_profile(&dir);
+                        Ok(mux)
+                    }
                     Err(e) if e.is::<InUse>() => {
                         // A fresh private folder (0700 on Unix), not a name another user could
                         // guess and create first.
@@ -528,7 +559,7 @@ impl Browser {
                             .prefix("ssoxy-webtools-")
                             .tempdir()
                             .context("creating a temporary profile")?;
-                        let mux = self.launch(temp.path()).await?;
+                        let mux = self.launch(temp.path(), true).await?;
                         *lock(&self.temp) = Some(temp);
                         *lock(&self.notice) = Some(format!(
                             "Another program holds ssoxy's own {} profile (another ssoxy-webtools, \
@@ -544,14 +575,18 @@ impl Browser {
         }
     }
 
-    /// Starts the browser on the profile `dir`, without a window, and checks that it answers.
-    async fn launch(&self, dir: &Path) -> Result<Mux> {
+    /// Starts the browser on the profile `dir`, without a window when `headless`, and checks
+    /// that it answers.
+    async fn launch(&self, dir: &Path, headless: bool) -> Result<Mux> {
         let name = self.kind.name();
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let exe = cdp::executable(self.kind)?;
         let lang = self.lang.as_ref().map(|l| format!("--lang={l}"));
         // As in `ssoxy-devtools`: restore session cookies, open no window.
-        let mut flags = vec!["--headless", "--restore-last-session"];
+        let mut flags = vec!["--restore-last-session"];
+        if headless {
+            flags.push("--headless");
+        }
         flags.extend(lang.as_deref());
         let mux = Mux::launch(&exe, dir, &flags)?;
         let Err(e) = mux
@@ -591,7 +626,61 @@ impl Browser {
     async fn close_dedicated(&self, within: Duration) {
         if let Some(m) = self.dedicated.lock().await.take() {
             m.close(within).await;
+            if lock(&self.temp).is_none() {
+                let _ = profile_dir(self.kind).map(|dir| let_go(&dir));
+            }
         }
+    }
+
+    /// ssoxy's own profile, for a page load in it: shared with other loads, never with a
+    /// sign-in window. A wait for one says what it waits for.
+    async fn profile(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        let what = format!(
+            "Waiting for the user to finish in ssoxy's {} window",
+            self.kind.name()
+        );
+        crate::tools::reporting(&what, Duration::from_secs(1), self.profile.read()).await
+    }
+
+    /// The window of [`Browse::sign_in`], on a browser of its own that ends with it.
+    async fn signing_in(&self, mux: &Arc<Mux>, url: &Url, marks: &Marks) -> Result<SignedIn> {
+        let tab = Tab::open(mux.clone(), Via::Dedicated, false).await?;
+        // The window's start page, and tabs the profile restored, go: only the site is left.
+        if let Ok(v) = mux
+            .call("Target.getTargets", json!({}), None, COMMAND)
+            .await
+        {
+            for t in v["targetInfos"].as_array().into_iter().flatten() {
+                if t["type"] == "page" && t["targetId"] != tab.target.as_str() {
+                    let params = json!({ "targetId": t["targetId"] });
+                    let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
+                }
+            }
+        }
+        tab.call("Page.navigate", json!({ "url": url.as_str() }))
+            .await?;
+        let _ = tab.front().await;
+        let deadline = Instant::now() + SIGN_IN_WITHIN;
+        let mut needed = false;
+        while Instant::now() < deadline {
+            tokio::time::sleep(SIGN_IN_POLL).await;
+            if mux.is_closed() || !tab.exists().await {
+                return Ok(SignedIn::Closed);
+            }
+            // A navigation in flight, as the user signs in: look again.
+            let Ok(look) = tab.check(marks).await else {
+                continue;
+            };
+            if marks.needs_user(&look) {
+                needed = true;
+            } else if needed
+                && look.url.host_str() == url.host_str()
+                && look.state.starts_with("complete")
+            {
+                return Ok(SignedIn::Done);
+            }
+        }
+        Ok(SignedIn::TimedOut)
     }
 
     /// Keeps `tab` for the user, as [`Page::held`].
@@ -647,6 +736,36 @@ pub fn profile_dir(kind: BrowserKind) -> Result<PathBuf> {
     Ok(dir.with_file_name(format!("{}-webtools", kind.id())))
 }
 
+/// The file naming the ssoxy-webtools process whose browser has ssoxy's profile at `dir` open,
+/// so `ssoxy-webtools login` can say which: Chrome's own lock names no process on Windows.
+pub fn pid_file(dir: &Path) -> PathBuf {
+    dir.with_extension("pid")
+}
+
+/// Notes that this process's browser has the profile at `dir` open.
+fn hold_profile(dir: &Path) {
+    let _ = std::fs::write(pid_file(dir), std::process::id().to_string());
+}
+
+/// Notes that this process's browser no longer has the profile at `dir` open.
+fn let_go(dir: &Path) {
+    let file = pid_file(dir);
+    if holder(dir) == Some(std::process::id()) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The running ssoxy-webtools process whose browser has the profile at `dir` open, if one does:
+/// a server killed before it let the profile go is no holder.
+pub fn holder(dir: &Path) -> Option<u32> {
+    let pid = std::fs::read_to_string(pid_file(dir))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    ssoxy_core::browser::running_as_us(pid).then_some(pid)
+}
+
 /// ssoxy's own profile is in use by another process.
 #[derive(Debug)]
 struct InUse;
@@ -663,6 +782,12 @@ impl Browser {
     /// [`Browse::open`] once: an [`Escaped`] error when the page left the session's hosts.
     async fn open_once(&self, url: &Url, load: &Load) -> Result<Page> {
         self.pace(url.host_str().unwrap_or_default()).await;
+        // The profile before a tab: loads waiting out a sign-in window must not hold the tabs
+        // that loads in the user's browser need.
+        let _profile = match load.via {
+            Via::Dedicated => Some(self.profile().await),
+            Via::User => None,
+        };
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
         let hold = load.hold && load.via == Via::User && !load.isolated;
@@ -791,6 +916,7 @@ impl Browse for Browser {
         if params.is_empty() {
             return Ok(());
         }
+        let _profile = self.profile().await;
         let mux = self.mux(Via::Dedicated).await?;
         mux.call(
             "Storage.setCookies",
@@ -863,6 +989,29 @@ impl Browse for Browser {
 
     fn notice(&self) -> Option<String> {
         lock(&self.notice).take()
+    }
+
+    async fn sign_in(&self, url: &Url, marks: Arc<Marks>) -> Result<SignedIn> {
+        let _own = self.profile.write().await;
+        self.close_dedicated(CLOSE).await;
+        let temp = lock(&self.temp).as_ref().map(|t| t.path().to_owned());
+        let dir = match temp.clone() {
+            Some(dir) => dir,
+            None => profile_dir(self.kind)?,
+        };
+        // Tests and CI open nothing on screen: the same browser, without its window.
+        let mux = Arc::new(self.launch(&dir, ssoxy_core::browser::no_open()).await?);
+        if temp.is_none() {
+            hold_profile(&dir);
+        }
+        let got = self.signing_in(&mux, url, &marks).await;
+        // It quits as the headless one does, so the profile keeps what the user did.
+        mux.close(CLOSE).await;
+        if temp.is_none() {
+            let_go(&dir);
+        }
+        *lock(&self.last_use) = Instant::now();
+        got
     }
 }
 
@@ -1397,6 +1546,27 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn loads_waiting_for_a_sign_in_window_leave_the_tabs_free() {
+        let b = Browser::new(BrowserKind::Chrome, None, false);
+        let window = b.profile.write().await;
+        // A host each, so pacing holds none of them back.
+        let waiting: Vec<_> = (1..=TABS + 1)
+            .map(|i| {
+                let (b, url) = (b.clone(), format!("http://127.0.0.{i}:9/"));
+                let url = Url::parse(&url).unwrap();
+                tokio::spawn(async move { b.open_once(&url, &Load::default()).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Every load in ssoxy's profile waits for the window, and none holds a tab meanwhile,
+        // so a load in the user's browser still gets one.
+        assert!(waiting.iter().all(|w| !w.is_finished()));
+        assert_eq!(b.tabs.available_permits(), TABS);
+        waiting.iter().for_each(|w| w.abort());
+        drop(window);
+    }
 
     #[tokio::test]
     async fn why_the_users_browser_is_out_of_reach_follows_the_method() {

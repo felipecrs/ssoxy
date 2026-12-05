@@ -3781,6 +3781,7 @@ version = "0.0.0-development"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "bytes",
  "clap",
  "dom_query",
  "dom_smoothie",
@@ -3788,6 +3789,9 @@ dependencies = [
  "getrandom 0.4.3",
  "htmd",
  "html5ever",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff",
  "jsonc-parser",
  "psl",

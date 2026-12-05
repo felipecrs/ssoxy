@@ -618,7 +618,7 @@ impl<B: Acts> Web<B> {
                     Ok(got)
                 };
                 let first = self
-                    .visit_as(&url, load.clone(), backend, &read, own.clone())
+                    .visit_as(&url, load.clone(), backend, &read, own.clone(), None)
                     .await?;
                 // Signed out in ssoxy's own profile: copy the origins' session from the user's
                 // browser, as a sign-in wall does for any page, and read once more.
@@ -630,7 +630,9 @@ impl<B: Acts> Web<B> {
                         seeded |= self.seed(o).await;
                     }
                     if seeded {
-                        return on_origins(self.visit_as(&url, load, backend, &read, own).await?);
+                        return on_origins(
+                            self.visit_as(&url, load, backend, &read, own, None).await?,
+                        );
                     }
                 }
                 on_origins(first)
@@ -829,6 +831,13 @@ pub(crate) mod tests {
     );
 
     impl Browse for Fake {
+        async fn sign_in(
+            &self,
+            _: &Url,
+            _: Arc<crate::page::Marks>,
+        ) -> Result<crate::browser::SignedIn> {
+            unreachable!()
+        }
         fn notice(&self) -> Option<String> {
             self.2.lock().unwrap().take()
         }
@@ -908,6 +917,13 @@ pub(crate) mod tests {
     pub(crate) struct Moves(&'static str, u16);
 
     impl Browse for Moves {
+        async fn sign_in(
+            &self,
+            _: &Url,
+            _: Arc<crate::page::Marks>,
+        ) -> Result<crate::browser::SignedIn> {
+            unreachable!()
+        }
         fn notice(&self) -> Option<String> {
             None
         }
@@ -1340,6 +1356,13 @@ pub(crate) mod tests {
     }
 
     impl Browse for SignsIn {
+        async fn sign_in(
+            &self,
+            _: &Url,
+            _: Arc<crate::page::Marks>,
+        ) -> Result<crate::browser::SignedIn> {
+            unreachable!()
+        }
         fn notice(&self) -> Option<String> {
             None
         }
@@ -1999,7 +2022,10 @@ pub(crate) mod tests {
             "https://store.epicgames.com/en-US/",
         ] {
             let u = Url::parse(o).unwrap();
-            assert!(!w.session.allows(u.host_str().unwrap()), "{o}");
+            assert!(
+                !w.session.lock().unwrap().allows(u.host_str().unwrap()),
+                "{o}"
+            );
             let _ = w
                 .visit(&u, Load::default(), Backend::Auto, |_| ((), Ok(true)))
                 .await;

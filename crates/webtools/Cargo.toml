@@ -25,7 +25,7 @@ ssoxy-devtools = { path = "../devtools" }
 ssoxy-extension = { path = "../extension" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "net"] }
 # Cancelling an action run: the MCP request's own token.
 tokio-util = "0.7.20"
 url = { version = "2.5.9", features = ["serde"] }
@@ -45,8 +45,9 @@ dom_smoothie = "0.20.0"
 htmd = "0.7.0"
 # Decodes click-tracking links that carry their target in base64url (Bing).
 base64 = "0.23.1"
-# Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
-jsonc-parser = { version = "0.34.2", features = ["serde"] }
+# Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns. `cst`
+# adds a host to `webtools.allow` in the config file without touching the rest of it.
+jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
 regex = "1.13.2"
 # Actions (ADR 0019): store dates (Epic's promotion ends) and the audit log's timestamps.
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
@@ -60,6 +61,12 @@ psl = "2.1.271"
 unicode-normalization = "0.1.26"
 # A private folder for the fallback profile.
 tempfile = "3.27.0"
+# The sign-in page an MCP host opens on 127.0.0.1 (src/signin.rs): already in the tree through
+# ssoxy-core, which serves its own pages with them.
+hyper = { version = "1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1.5"
+bytes = "1.12.2"
 
 [dev-dependencies]
 # A host for `run_action`'s confirmation tests, over an in-memory stream.

@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod memory;
 pub mod page;
 mod schema;
+pub mod signin;
 pub mod sites;
 pub mod tools;
 
