@@ -1054,9 +1054,14 @@ fn ml_page() -> String {
     fixture("mercadolivre-cupons.html")
 }
 
+/// The coupon whose title starts with `title` (its own and what it applies to).
 fn ml_item(title: &str) -> Item {
     let got = listed(&coupons(), ML_CUPONS, &ml_page());
-    got.items.into_iter().find(|i| i.title == title).unwrap()
+    let title = format!("{title} · ");
+    got.items
+        .into_iter()
+        .find(|i| i.title.starts_with(&title))
+        .unwrap()
 }
 
 /// The page once the card of the coupon `item` (its title, " · ", what it applies to) is active,
@@ -1105,13 +1110,23 @@ fn mercadolivre_lists_its_coupons_once_each() {
         seen,
         [
             (
-                "10% OFF Itens de construção · Em produtos selecionados",
+                "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+                 Limite de R$ 50",
                 "open"
             ),
-            ("5% OFF Seguidor · Em produtos de Loja Exemplo", "done"),
-            ("8% OFF INTERNACIONAL · Em produtos internacionais", "open"),
             (
-                "8% OFF INTERNACIONAL · Em eletrônicos internacionais",
+                "5% OFF Seguidor · Em produtos de Loja Exemplo · Compra mínima R$ 40 · Limite de \
+                 R$ 2",
+                "done"
+            ),
+            (
+                "8% OFF INTERNACIONAL · Em produtos internacionais · Compra mínima R$ 200 · \
+                 Limite de R$ 50",
+                "open"
+            ),
+            (
+                "8% OFF INTERNACIONAL · Em eletrônicos internacionais · Compra mínima R$ 200 · \
+                 Limite de R$ 50",
                 "open"
             ),
         ]
@@ -1120,7 +1135,8 @@ fn mercadolivre_lists_its_coupons_once_each() {
     // every subtitle line.
     assert_eq!(
         got.items[0].id,
-        "10% OFF Itens de construção · Em produtos selecionados · Compra mínimaR$200 · Limite de R$50"
+        "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · Limite \
+         de R$ 50"
     );
     assert!(got.items.iter().all(|i| i.id.starts_with(&i.title)));
     let out = ml_page().replace("nav-header-user-myml", "nav-header-guest");
@@ -1214,6 +1230,34 @@ async fn a_coupon_gone_from_the_page_is_not_clicked() {
     assert!(tab.clicks.is_empty());
 }
 
+/// Two cards that differ only in their limit are two coupons the user tells apart by their
+/// titles, with no "#2" on either.
+#[test]
+fn coupons_that_differ_in_their_limit_read_apart() {
+    let page = ml_page();
+    let start = page.find("<div class=\"coupon-card").unwrap();
+    let end = start + 1 + page[start + 1..].find("<div class=\"coupon-card").unwrap();
+    let card = &page[start..end];
+    let other = card.replacen(
+        "data-andes-money-amount-fraction=\"true\">50<",
+        "data-andes-money-amount-fraction=\"true\">100<",
+        1,
+    );
+    assert_ne!(other, card);
+    let page = format!("{}{other}{}", &page[..end], &page[end..]);
+    let got = listed(&coupons(), ML_CUPONS, &page);
+    let titles: Vec<&str> = got.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(
+        titles[..2],
+        [
+            "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+             Limite de R$ 50",
+            "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+             Limite de R$ 100"
+        ]
+    );
+}
+
 /// Two cards alike in every line are still two coupons: listed as two, the second as "#2", and
 /// each activated in its own card.
 #[tokio::test(start_paused = true)]
@@ -1227,8 +1271,10 @@ async fn coupons_alike_in_every_line_are_two() {
     assert_eq!(
         titles[..2],
         [
-            "10% OFF Itens de construção · Em produtos selecionados",
-            "10% OFF Itens de construção · Em produtos selecionados #2"
+            "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+             Limite de R$ 50",
+            "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+             Limite de R$ 50 #2"
         ]
     );
     assert_ne!(got.items[0].id, got.items[1].id);

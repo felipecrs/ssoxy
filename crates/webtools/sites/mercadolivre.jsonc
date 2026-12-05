@@ -60,8 +60,9 @@
           // inside its card. The cards carry no id, and two coupons can share a title ("8% OFF
           // INTERNACIONAL" on products and on electronics, 2026-12-04): a coupon is known by its
           // title and every subtitle line (what it applies to, its minimum purchase, its limit),
-          // all stable across states, and shown by its title and what it applies to. Cards alike
-          // in all of them are still different coupons (`distinct`): the second is "#2".
+          // all stable across states, and shown by all of them too, so two that differ only in
+          // their limit read apart. Cards alike in all of them are still different coupons
+          // (`distinct`): the second is "#2".
           "list": {
             "page": {
               "url": "https://www.mercadolivre.com.br/cupons",
@@ -73,7 +74,7 @@
                   "join": " · "
                 },
                 "title": {
-                  "css": ".title > span:first-child, .subtitles > .subtitle:first-child",
+                  "css": ".title > span:first-child, .subtitles > .subtitle",
                   "join": " · "
                 }
               },

@@ -404,8 +404,8 @@ in at a sign-in wall as for any read.
     it by itself at checkout. Cards carry no id, and two coupons can share a title ("8% OFF
     INTERNACIONAL" for products and for electronics), so a coupon is known by its title and
     every subtitle line (what it applies to, its minimum purchase, its limit, with `join`), and
-    shown by its title and what it applies to. Cards alike in all of them are still two coupons
-    (`distinct`). The page shows about 80 cards, most of them active already; the list keeps
+    shown by all of them, so two that differ only in their limit read apart. Cards alike in all
+    of them are still two coupons (`distinct`): the second reads "#2". The page shows about 80 cards, most of them active already; the list keeps
     50 open coupons, so any past those wait for a later run, within the daily limit like any
     action. Its aria-labels read "Aplicar cupom 20 reais OFF", so the purchase check takes an
     amount followed by "OFF" or "de desconto" as a discount, not a price.

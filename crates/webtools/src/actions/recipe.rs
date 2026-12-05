@@ -184,7 +184,8 @@ pub enum Field {
         #[serde(default)]
         strip: Option<String>,
         /// Read every element `css` matches, in page order, and join their values with this:
-        /// for an id no one element holds, like a coupon's title and what it applies to.
+        /// for an id no one element holds, like a coupon's title and what it applies to. Each
+        /// element's text has a space between its text nodes ("Compra mínima" "R$" "200").
         #[serde(default)]
         join: Option<String>,
     },

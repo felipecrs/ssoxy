@@ -271,6 +271,16 @@ pub fn one_line(s: &str) -> String {
     squash(&spaced)
 }
 
+/// `n`'s text with a space between its text nodes.
+fn spaced(n: &NodeRef) -> String {
+    let texts: Vec<_> = n
+        .descendants_it()
+        .filter(|d| d.is_text())
+        .map(|d| d.text().to_string())
+        .collect();
+    squash(&texts.join(" "))
+}
+
 fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
     let (css, attr, strip, join) = match f {
         Field::Text(css) => (Some(css.as_str()), None, None, None),
@@ -300,6 +310,8 @@ fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
                     v
                 }
             }
+            // Joined lines are often built of spans ("Compra mínima", "R$", "200"): spaced.
+            None if join.is_some() => spaced(n),
             None => squash(&n.text()),
         };
         let v = strip
