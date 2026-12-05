@@ -1,6 +1,7 @@
 # ADR 0017: Web tools for agents load pages in a real browser and don't hide that it is automated
 
-Status: proposed (2026-12-04)
+Status: proposed (2026-12-04). Which browser loads a page, the dedicated profile, `--devtools` and
+`login` are replaced by ADR 0025 (2026-12-05): two backends picked by the config, with no fallback.
 
 ## Context
 

@@ -1,12 +1,9 @@
 //! An async DevTools client that carries many commands at once: each reply goes to whoever sent
-//! its id, so concurrent callers (one per tab) share one connection. Over a running browser's
-//! WebSocket, where every connection costs the user an "Allow remote debugging?" click, or over
-//! the private pipe of a browser ssoxy starts. A tab's events go to whoever listens to its session
-//! ([`Mux::events`]), and the browser's own (no session) to every [`Mux::browser_events`]
-//! listener.
-use crate::{ConnectError, Stop, start};
+//! its id, so concurrent callers (one per tab) share one connection: the private pipe of a browser
+//! ssoxy starts. A tab's events go to whoever listens to its session ([`Mux::events`]), and the
+//! browser's own (no session) to every [`Mux::browser_events`] listener.
+use crate::{Stop, start};
 use anyhow::{Context, Result};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -16,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 /// A CDP error reply, kept typed so callers can tell a closed tab (-32001) from other failures.
 #[derive(Debug)]
@@ -57,49 +53,6 @@ pub struct Mux {
 }
 
 impl Mux {
-    /// Connects to a running browser's endpoint. In approval mode the browser holds the handshake
-    /// until the user answers its dialog, so `approval` bounds it.
-    pub async fn connect(port: u16, path: &str, approval: Duration) -> Result<Mux, ConnectError> {
-        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .map_err(|_| ConnectError::NotListening)?;
-        // Pages travel in one message.
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(512 << 20))
-            .max_frame_size(None);
-        let url = format!("ws://127.0.0.1:{port}{path}");
-        let handshake = tokio_tungstenite::client_async_with_config(url, stream, Some(config));
-        let (ws, _) = tokio::time::timeout(approval, handshake)
-            .await
-            .map_err(|_| ConnectError::Refused("no answer".into()))?
-            .map_err(|e| ConnectError::Refused(e.to_string()))?;
-        let (mut sink, mut stream) = ws.split();
-        let (out, mut queue) = mpsc::unbounded_channel::<String>();
-        tokio::spawn(async move {
-            while let Some(m) = queue.recv().await {
-                if sink.send(Message::text(m)).await.is_err() {
-                    return;
-                }
-            }
-            let _ = sink.close().await;
-        });
-        let mux = Mux::new(out, None);
-        let (pending, listeners, closed) = (
-            mux.pending.clone(),
-            mux.listeners.clone(),
-            mux.closed.clone(),
-        );
-        tokio::spawn(async move {
-            while let Some(Ok(msg)) = stream.next().await {
-                if let Message::Text(text) = msg {
-                    dispatch(&pending, &listeners, &text);
-                }
-            }
-            end(&pending, &listeners, &closed);
-        });
-        Ok(mux)
-    }
-
     /// Starts `exe` on the profile `dir` with the DevTools pipe as its only debugging channel: no
     /// port, so no other local process can reach a browser that holds the user's sessions.
     pub fn launch(exe: &Path, dir: &Path, extra: &[&str]) -> Result<Mux> {
@@ -254,9 +207,8 @@ impl Mux {
         lock(&self.listeners).sessions.remove(session);
     }
 
-    /// Asks a browser ssoxy started to quit, so it saves its profile (cookies included), and
-    /// waits up to `within` for it; a browser ssoxy only connected to stays open. Dropping the
-    /// `Mux` kills one still running.
+    /// Asks the browser to quit and waits up to `within` for it. Dropping the `Mux` kills one
+    /// still running.
     pub async fn close(&self, within: Duration) {
         let Some(child) = &self.child else { return };
         let _ = self.call("Browser.close", json!({}), None, within).await;

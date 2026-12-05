@@ -25,6 +25,9 @@ enum Command {
     /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
     /// its site attached to every request.
     Mcp(McpArgs),
+    /// Serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that connect to a
+    /// URL. Hosts sign in through ssoxy's own page, with your browser session for its site.
+    Serve(ssoxy_core::serve::ServeArgs),
     /// Print the names (never values) of the cookies the extension would send to TARGET.
     Cookies(CookiesCmd),
     /// Register the native messaging host a browser starts, and add the ssoxy extension to that
@@ -78,6 +81,9 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Mcp(mcp) => dispatch(Cli {
             command: Command::Run(mcp.into_run()?),
         }),
+        Command::Serve(args) => {
+            runtime()?.block_on(ssoxy_core::serve::serve(args, Arc::new(ExtensionSource)))
+        }
         Command::Install(args) => install(args),
         Command::Uninstall(args) => uninstall(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ssoxy, screen method (experimental): drive the browser's address bar and read the body back (off the clipboard on Windows and macOS, over AT-SPI on Linux), never touching the cookie store"
+description = "The screen helpers ssoxy-capture drives the browser with: keys, window focus, and the clipboard (Windows, macOS) or AT-SPI (Linux)"
 categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 
@@ -12,33 +12,13 @@ keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 name = "ssoxy_ui"
 path = "src/lib.rs"
 
-[[bin]]
-name = "ssoxy-ui"
-path = "src/main.rs"
-
 [dependencies]
 ssoxy-core = { path = "../core" }
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive", "env"] }
-tokio = { version = "1.54.1", features = ["rt"] }
-url = "2.5.9"
-# The seam exposes hyper types; a direct Upstream builds its responses with them.
-hyper = "1.13.0"
-http-body-util = "0.1.5"
-bytes = "1.12.2"
-# The screen read is validated as JSON before it is trusted.
-serde_json = "1.0.154"
 
-[dev-dependencies]
-ssoxy-core = { path = "../core", features = ["schema"] }
-tempfile = "3.27.0"
-
-# The screen method drives the address bar and reads the raw body back. On Windows:
-# `enigo` injects the keystrokes (built-in SendInput backend, so no X11 default feature), and
-# `arboard` reads the body off the clipboard after the browser's own select-all + copy. `windows`
-# foregrounds the launched browser window before typing, so the keystrokes land in it (enigo sends
-# to the foreground window), and reads the window's title, which carries the page's URL. No
-# screen-capture dependency: it reads the clipboard and the title, never pixels.
+# On Windows, `enigo` types into the address bar (built-in SendInput backend, so no X11 default
+# feature), `arboard` arms the clipboard sentinel, and `windows` finds and foregrounds the launched
+# browser window, so the keystrokes land in it (enigo sends to the foreground window).
 [target."cfg(windows)".dependencies]
 enigo = { version = "0.6.1", default-features = false }
 # Text clipboard only; the default image-data feature pulls the heavy `image` crate, unused here.
@@ -57,15 +37,11 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Registry",
 ] }
 
-# macOS mirrors Windows: `enigo` types (it needs the Accessibility grant and shows the system prompt
-# when it is missing), `arboard` reads the clipboard, and the Accessibility API (AXUIElement, from
-# `objc2-application-services`) reads the browser window's title and brings the launched browser to
-# the front. The title comes from AX rather than CGWindowListCopyWindowInfo, which since macOS 10.15
-# omits other apps' window titles without the Screen Recording grant this method avoids.
+# On macOS, `arboard` arms the clipboard sentinel and the event tap below stops a takeover. It tells
+# ssoxy's own keys apart by `enigo`'s marker, as on Windows.
 [target.'cfg(target_os = "macos")'.dependencies]
 enigo = { version = "0.6.1", default-features = false }
 arboard = { version = "3.7.0", default-features = false }
-objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFRunLoop", "CFMachPort", "CFDate"] }
 # The event tap that stops a takeover when the user types or clicks.
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
@@ -82,4 +58,6 @@ libc = "0.2.191"
 # TODO: drop "screencast" once https://github.com/bilelmoussaoui/ashpd/issues/514 is fixed and released
 ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
 zbus = { version = "6.6.0", default-features = false, features = ["tokio", "proxy"] }
+# The URL of the page document AT-SPI reports.
+url = "2.5.9"
 tokio = { version = "1.54.1", features = ["sync", "time"] }

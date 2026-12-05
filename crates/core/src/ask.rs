@@ -47,8 +47,14 @@ pub struct CloseOnDrop;
 
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
-        CLOSING.store(true, Ordering::Relaxed);
+        close();
     }
+}
+
+/// Closes the dialogs still open, within a fifth of a second, and shows no more: ssoxy is
+/// stopping, and their answers no longer matter.
+pub fn close() {
+    CLOSING.store(true, Ordering::Relaxed);
 }
 
 /// Whether ssoxy is stopping, so dialogs close and waits for the user end ([`CloseOnDrop`]).

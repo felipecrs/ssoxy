@@ -1,8 +1,8 @@
 name: e2e-windows-vm
-# Runs the screen-method live read end to end inside a disposable Windows VM (dockur/windows). The VM
-# gives a real Windows console session, where ssoxy-ui's injected keystrokes land; a hosted Windows
-# runner foregrounds the launched Chrome window but will not deliver keystrokes to it, so the read can
-# only be verified this way. See docs/e2e-tests.md.
+# Runs ssoxy-capture's live cases end to end inside a disposable Windows VM (dockur/windows). The VM
+# gives a real Windows console session, where ssoxy-capture's injected keystrokes land; a hosted
+# Windows runner foregrounds the launched Chrome window but will not deliver keystrokes to it, so the
+# capture can only be verified this way. See docs/e2e-tests.md.
 #
 # TODO: this relies on GitHub's hosted Linux runners exposing /dev/kvm, which is undocumented and
 # "experimental, at your own risk", and x64-only (arm64 and macOS runners have no KVM). If GitHub
@@ -31,12 +31,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --release --locked
+      - run: mise exec -- cargo build --package ssoxy-capture --release --locked
       - name: Build the tests and collect the binaries
         shell: bash
         run: |
           mkdir prebuilt
-          cp target/release/ssoxy-ui.exe target/release/ssoxy-capture.exe prebuilt/
+          cp target/release/ssoxy-capture.exe prebuilt/
           # Cargo's build directory layout isn't stable, so the test executable's path comes from its JSON messages.
           test=$(mise exec -- cargo test --package ssoxy-e2e --locked --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.target.name == "screen") | .executable // empty')
@@ -84,9 +84,8 @@ jobs:
         with:
           name: e2e-exes
           path: prebuilt
-      - name: Run the screen-method read in the VM
+      - name: Run the capture cases in the VM
         env:
-          SSOXY_E2E_UI_EXE: ${{ github.workspace }}/prebuilt/ssoxy-ui.exe
           SSOXY_E2E_CAPTURE_EXE: ${{ github.workspace }}/prebuilt/ssoxy-capture.exe
           SSOXY_E2E_TEST_EXE: ${{ github.workspace }}/prebuilt/e2e.exe
           # The disk lives on /mnt (tens of GB); dockur requires at least 32G for Windows 11, so leave

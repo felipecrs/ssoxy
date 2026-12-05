@@ -196,7 +196,7 @@ pub fn first_line(e: &anyhow::Error) -> String {
         .to_owned()
 }
 
-/// The running binary's name, such as `ssoxy-ui`.
+/// The running binary's name, such as `ssoxy-capture`.
 pub(crate) fn program() -> String {
     std::env::current_exe()
         .ok()

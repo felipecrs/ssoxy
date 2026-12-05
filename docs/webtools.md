@@ -61,37 +61,31 @@ a server named `ssoxy`). It doesn't pass completions on
 
 ## Which browser loads the pages
 
-There are two, and by default (`--devtools auto`) ssoxy picks one per site:
+The `method` in [ssoxy's config file](../README.md#configuration) picks one of two, and ssoxy never
+switches to the other ([ADR 0025](adr/0025-consolidate-the-methods.md#webtools-backends)):
 
-- **ssoxy's own profile** of your browser, started without a window on the first request and
-  closed after five idle minutes. It is ssoxy-webtools' alone (`ssoxy/profiles/<browser>-webtools`
-  in your local app data folder), apart from the one `ssoxy-devtools` uses; with
-  `SSOXY_USER_DATA_DIR` set, both tools use the one folder it names. Nothing shows on screen. It
-  is an automated browser and ssoxy does not hide that, so some sites (Google, DuckDuckGo) answer
-  it with a captcha.
-- **Your running browser**, your everyday profile, in background tabs that close once read.
-  Sites work here as they do for you. Two ways in, tried in this order:
-  - the [ssoxy browser extension](../README.md), for the sites you allowed in it: nothing to click;
-  - DevTools: turn on remote debugging once at `chrome://inspect/#remote-debugging` (`edge://`,
-    `brave://`, ...); then your browser asks you to click Allow once each time the server starts.
+- `extension` (the default on Windows): **your running browser**, through the
+  [ssoxy browser extension](../README.md), in background tabs that close once read. Sites work
+  here as they do for you. When the extension doesn't answer, the error says why (the browser is
+  closed, say), and nothing else loads the page.
+- `cookies` or `capture` (`cookies` is the default on macOS and Linux): **ssoxy's own browser**,
+  started without a window on the first request, on a new temporary profile that ssoxy deletes
+  when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
+  and closed after five idle minutes. Nothing shows on screen. It is an automated
+  browser and ssoxy does not hide that, so the sites marked `"browser": "user"` (Google,
+  DuckDuckGo, Google Shopping, Magazine Luiza, Casas Bahia) never load in it: searches leave them out and list each under
+  `skipped`, and an agent that names one gets a `browser_unreachable` error that says how to
+  switch to `extension`.
 
-A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping, Magazine Luiza, Casas
-Bahia) always loads in your browser. Any other site loads in ssoxy's profile first; if that one
-gets a captcha or a sign-in page, or fails, the same page loads in your browser, and ssoxy
-remembers it (in `webtools/browsers.json` under ssoxy's data folder) so the next request goes
-straight there. If such a site then fails in your browser or is turned away there, ssoxy's
-profile gets a try too. A site with no session to bring stays in ssoxy's profile: Google Hotels
-(www.google.com shares your session only with `/search`) reports a captcha as it is, and the page
-doesn't move to your browser.
-
-Only the sites in the catalog load with your session, in your browser or with your cookies copied
-into ssoxy's profile: each site's own host, or the hosts its `session` key lists, and on those
-only the paths its `session_paths` key lists when it has one (Google's, Bing's and Google
-Shopping's `/search`). Any other page loads in a private browser context with no cookies, like a
-private window, so a page an agent picks can't read what you see signed in. With
-`--devtools running`, and for a site marked `"browser": "user"`, that private context is in your
-browser when ssoxy reaches it over DevTools; otherwise it is in ssoxy's own, and the answer says
-so.
+Only the sites in the catalog load with your session: each site's own host, or the hosts its
+`session` key lists, and on those only the paths its `session_paths` key lists when it has one
+(Google's, Bing's and Google Shopping's `/search`). Any other page loads without your session,
+so a page an agent picks can't read what you see signed in: with `extension`, as a plain HTTP
+request that never touches your browser; with ssoxy's own browser, in a private context with no
+cookies, like a private window. The answer says which. Google Hotels is in the catalog, but
+www.google.com shares your session only with `/search`, so `search_stays` loads it without
+your session either way; Google answers a plain request with its results, and in ssoxy's own
+browser a captcha, which comes at times, is reported as it is.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site
@@ -100,14 +94,14 @@ without your session until its file says `"session_paths": ["/maps"]`.
 
 A site's own redirect links, such as Google's `/goto` results and Bing's `/ck/a`, could forward
 to any site, so they never load with your session: ssoxy goes straight to the target when the
-link carries it, and otherwise loads the link in a private context and lets the redirect follow
+link carries it, and otherwise loads the link without your session and lets the redirect follow
 there. Any other redirect or script navigation that leaves the site's hosts is stopped before
-the request goes out, and the target loads in a private context. The extension can't stop that
+the request goes out, and the target loads without your session. The extension can't stop that
 in time: your browser follows a redirect before the extension sees it. It watches the tab from
 the moment it opens and closes it unread as soon as it leaves the site's hosts, but by then the
 target of a redirect the site's definition doesn't list got the page request with your cookies
-for it, and possibly the first requests of its page. ssoxy then loads the page in a private
-context.
+for it, and possibly the first requests of its page. ssoxy then loads the page without your
+session.
 
 To let more hosts use your session, list them in ssoxy's config file:
 
@@ -123,65 +117,35 @@ To let more hosts use your session, list them in ssoxy's config file:
 }
 ```
 
-`"*"` lets every host load with your session and turns the private context off: any page an
-agent opens could then read what you see signed in. An agent can't change the list. When a host
-outside it sends ssoxy to a sign-in or consent page and your MCP host can ask you questions (form
-elicitation), ssoxy asks you whether that host may load with your session: **Allow once** (this
-tool call), **Always allow** (ssoxy adds it to `allow` in your config file, keeping its comments
-and layout, and uses it at once) or **No** (not asked again until ssoxy-webtools restarts). Only
-your answer in the host counts, never anything the agent passes. Other hosts tell the agent to ask
-you, and so does HTTP 401; a bare 403 from an API host doesn't.
-
-When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
-again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
-While it waits for you, a tool call tells an MCP host that asked for progress every ten seconds.
-The error says what keeps your browser away, by the method in your ssoxy config: with
-`extension`, why the extension doesn't answer (the browser is closed, say), never how to turn
-remote debugging on; with the others, how to turn it on or install the extension. A page that
-loads without your session in your browser opens in a private tab, which only DevTools opens:
-with `extension` and remote debugging off, the error names the site that needed it, and the
-agent goes elsewhere. Searches leave out the engines and stores that need your browser unless
-the agent names them, and list each one left out under `skipped` with the reason.
-
-When another ssoxy-webtools, or `ssoxy-webtools login`, already has ssoxy's profile open, ssoxy
-starts its browser on a temporary profile for this run, deletes it on exit, and
-says so once in a tool answer.
-
-`--devtools dedicated` uses only ssoxy's profile and `--devtools running` only your browser.
+`"*"` lets every host load with your session: any page an agent opens could then read what you
+see signed in. An agent can't change the list. When a host outside it sends ssoxy to a sign-in or
+consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
+that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
+adds it to `allow` in your config file, keeping its comments and layout, and uses it at once) or
+**No** (not asked again until ssoxy-webtools restarts). Only your answer in the host counts, never
+anything the agent passes. Other hosts tell the agent to ask you, and so does HTTP 401; a bare 403
+from an API host doesn't.
 
 ### Signed-in sites
 
 Some sites show their content only to a signed-in visitor: Mercado Livre sends every browser
-without its session to a sign-in page. If your ssoxy config uses the `extension` method, ssoxy
-copies your cookies for that site from your browser into its own profile the first time it hits
-the wall, and tries again. Otherwise the page loads in your browser, as above.
+without its session to a sign-in page. With `extension` your browser already has your session.
+ssoxy's own browser starts with none: when a site in the catalog (or in `webtools.allow`) shows
+it a sign-in page, ssoxy reads your cookies for that site's host from your browser, by your
+config's method, copies them into its browser and loads the page once more. With `cookies`, an
+HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so
+it never keeps a stale copy.
 
-When the wall, a captcha or a consent page is still there in ssoxy's own profile, the MCP server
-shows you that profile in a window at the page, for you to answer it
-([ADR 0021](adr/0021-sign-in-while-serving.md)):
+With `capture`, each read is a capture: ssoxy asks for your screen (in a dialog, or through your
+MCP host), then opens a window of your browser with DevTools for a few seconds, as
+`ssoxy-capture` does. So only a sign-in page starts one, never a bare 401 or 403, which a store
+also sends to turn bots away. Your MCP host shows the call waiting meanwhile.
 
-- An MCP host that opens links for servers (URL elicitation, MCP 2025-11-25) shows you a link to a
-  page that ssoxy serves on `127.0.0.1`. Opening it opens the window. Once you're through, the
-  host hears so and can run the tool call again.
-- Any other host: ssoxy opens the window at once, with a desktop notification, and the agent hears
-  that a window is open on your desktop.
-
-The window closes by itself once the site shows its own page again, or when you close it, and in
-10 minutes at the most. Pages for ssoxy's profile wait for it meanwhile, then load without a window
-again, on the same profile; pages in your own browser don't wait. One window shows at a time: a
-second site's opens once you're done with the first, and each message says which comes first. If
-you close a window that opened by itself without getting through, ssoxy opens none for that site
-for 10 minutes.
-
-Without an MCP server running, sign ssoxy's profile in by hand:
-
-```sh
-ssoxy-webtools login https://www.mercadolivre.com.br
-```
-
-It opens ssoxy-webtools' own profile in a window. Sign in, then close the window. A running
-ssoxy-webtools (an MCP server) holds that profile until 5 minutes after its last page, and `login`
-can't open it until then: it says which process holds it instead of opening a window.
+When the wall is still there, ssoxy opens no window: the answer tells you to sign in to the site
+in your own browser, and the next call copies your session from there. When your cookies can't be
+read (a locked keyring, a capture you declined), the answer says why instead. A host you let in
+for one call has its cookies deleted from ssoxy's browser when the call ends; if they can't be,
+ssoxy's browser quits and its whole profile goes, or else the call fails.
 
 ## When a site says no
 
@@ -197,10 +161,10 @@ of `search_products` and each action of `list_actions` has its own `error`.
 |-------|---------------|
 | `code` | What kind, to branch on: `captcha`, `sign_in`, `consent`, `rate_limited`, `http_status`, `unfinished`, `not_allowed`, `browser_unreachable`, `wrong_tool`, `invalid_input`, `not_found`, `unsupported` or `other`. |
 | `site` | The host that failed. |
-| `message` | What happened, in each browser that tried. |
+| `message` | What happened. |
 | `status` | The HTTP status, with `http_status`. |
 | `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish. |
-| `agent` | What the agent can do now, said once even when both browsers failed: usually another source to try, and for `wrong_tool` the exact call to make. |
+| `agent` | What the agent can do now: usually another source to try, and for `wrong_tool` the exact call to make. |
 | `user` | What to ask you, when only you can change the answer. |
 
 A page that found nothing is an error as well when it may not have finished loading:
@@ -247,16 +211,16 @@ included.
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
 
-As an MCP server, ssoxy-webtools writes one line on stderr for each browser a page tried: `loaded`,
+As an MCP server, ssoxy-webtools writes one line on stderr each time it loads a page: `loaded`,
 or the failure's code and message, such as `ssoxy-webtools: lista.mercadolivre.com.br in ssoxy's
-own profile: sign_in: …`. A page that falls back to your browser writes a line for each. Your MCP
+own browser: sign_in: …`. A page loaded again with your copied session writes a line for each. Your MCP
 host keeps them in the server's log: MCPProxy in `server-<name>.log` (`mcpproxy upstream logs
 <name>`), Claude Code in its MCP logs. The commands below don't write them.
 
 To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEBTOOLS_DUMP` to a folder. Each
 page that ends refused, or without what the tool looked for, is written there as it was read:
 `<time>-<n>-<host>.html` with its HTML, and a `.json` beside it with the URL, title, HTTP status,
-the browser that loaded it (`dedicated` or `user`), whether the site's reader found anything,
+the browser that loaded it (`own` or `user`), whether the site's reader found anything,
 the characters of main or article text the captcha test counted, and the refusal. A page from a
 signed-in session holds what that session shows you: keep the folder to yourself, and delete it
 when done.
@@ -302,19 +266,15 @@ reads like a purchase ("Buy", "Place order", "Rent HD R$ 14,90", "Pague com Pix"
 action is built in and its page's order total, as the recipe marks it, reads zero. A built-in
 action never pays. An action you added gets no such promise: the purchase check is a list of
 words and prices that a page can word around, so the action can click any button on its sites,
-including one that pays with a saved card. The confirmation of each run says so. When it's a
-captcha or a sign-in in your own browser, it waits for you there as for [a site that says
-no](#when-a-site-says-no), then carries on with the items you confirmed, if you left the tab
-on that site. Actions run in your own browser, where you are signed in, when ssoxy can drive it
-over DevTools, else in ssoxy's profile; `--devtools` and the site's `browser` key override
-that. In ssoxy's profile, a sign-in it meets tells you to run `ssoxy-webtools login <site>`.
-ssoxy connects to that browser before it asks you. Before each page load and click, and after
-each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder. Cancelling the
-tool call stops the run where it is and closes the tab; the stopped item counts toward the
-action's daily limit, and the ones not started don't.
+including one that pays with a saved card. The confirmation of each run says so.
 
-Méliuz's action runs only in your own browser: it activates cashback and opens the store in a
-tab there, which ssoxy leaves open for you. Finish your purchase in that tab.
+With the `cookies` or `capture` method, actions run in ssoxy's own browser, with your session
+copied in from your browser at a sign-in, as for any page; a captcha there stops the item. They
+don't run through the extension yet, so with the `extension` method, and on a site that loads
+only in your own browser (Epic, Méliuz), an action fails and says why. Before each page load and
+click, and after each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder.
+Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
+toward the action's daily limit, and the ones not started don't.
 
 From the shell, `run` asks you to type `yes`:
 
@@ -327,8 +287,7 @@ ssoxy-webtools actions run meliuz activate_cashback --param store=cupom-magazine
 
 `ssoxy-webtools actions check` reads every action that takes no params and sends a desktop
 notification when one has something new to do. It changes nothing. Run it from cron, Task
-Scheduler or your agent host's scheduled tasks. It reads in ssoxy's own profile only, so it
-never shows your browser's "Allow remote debugging?" dialog while you're away.
+Scheduler or your agent host's scheduled tasks.
 
 ## Add a site
 
@@ -392,7 +351,7 @@ A site file looks like this:
 | `items` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "path": "results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) matches just before the data, such as `app\.init\(`: the data (a `{` or `[`) follows the match, spaces aside, or a quoted string right after it holds the data as text from its first `{` or `[`. Each match reads one value, up to where its brackets close. Every match is tried, and a list with entries wins over an empty one; reading stops after 8 MB of script over every match on a page, and ssoxy then says the page was too long to read rather than that it found nothing. The data may be written as JavaScript: an unquoted key, a name or a number such as `200`, reads as that key, any other bare name (`undefined`, `NaN`, `-Infinity`, a variable) or `@12` reference reads as `null`, and `.5`, `5.` and `+1` read as numbers. Strings in single quotes, escapes JSON lacks (`\x41`, `\'`), hex numbers (`0x1F`), BigInts (`1n`), `5.e3`, `1_000`, `- Infinity` with a space, sums (`1+2`), calls such as `new Date()`, comments and trailing commas don't read, and one of them anywhere in the value leaves the page without its data. A number key keeps its spelling: `{1e3: 1}` reads as key `1e3`, where JavaScript has `1000`. Such data is in the page as soon as it loads, so it needs no `wait`, and a tab in the background reads it before drawing. A page without it, or without a list at `path`, may not have finished loading, and ssoxy says so; only an empty list there is an empty result. |
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. With `items` from a script's data, they read that data (paths from its top, such as `results.paging.total`); else the page's elements. A `shop`'s `related`, when it finds a value, says the store found nothing for the query: its products come marked `related`, and its `found` count leaves them out. A product whose title holds every word of the query (case and accents aside) is a match all the same. |
-| `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
+| `browser` | `user` for sites that turn automated browsers away: they load only through the extension. |
 | `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port or another spelling (capitals) is refused with the right form; so is an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`). Default: the `url`'s host. |
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |

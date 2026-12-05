@@ -56,11 +56,33 @@ pub trait Acts: Browse {
     fn unhold(&self, id: u64);
     /// Lets go of a held tab that is still one of the run's own, leaving it to
     /// [`Acts::close_tab`].
-    fn forget(&self, id: u64);
-    /// Connects to `via`, asking the user's leave to drive their browser when it is theirs.
+    fn forget_hold(&self, id: u64);
+    /// Starts or reaches the browser `via`, so that nothing is left to fail after the user's yes.
     fn ready(&self, via: Via) -> impl Future<Output = Result<()>> + Send;
-    /// Why ssoxy can't drive the user's browser over DevTools now, if it can't.
-    fn no_devtools(&self) -> Option<String>;
+}
+
+/// Why an action can't run in the user's browser: ssoxy drives only its own over DevTools.
+fn no_user_browser() -> anyhow::Error {
+    crate::failure::Failure::new(
+        crate::failure::Code::BrowserUnreachable,
+        "ssoxy can't run actions through the ssoxy extension yet, and it reaches your own \
+         browser only through the extension.",
+    )
+    .user(
+        "to run actions in ssoxy's own browser, with your session copied from yours, set \
+         `method` to `cookies` or `capture` in ssoxy's config file.",
+    )
+    .into()
+}
+
+impl Browser {
+    /// The browser an action's tab opens in: ssoxy's own.
+    async fn act_mux(&self, via: Via) -> Result<Arc<Mux>> {
+        match via {
+            Via::Own => self.own().await,
+            Via::User => Err(no_user_browser()),
+        }
+    }
 }
 
 impl Acts for Browser {
@@ -69,45 +91,31 @@ impl Acts for Browser {
     async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<CdpTab> {
         // Held until the action ends, so the idle close leaves ssoxy's own profile running.
         let permit = self.tabs.clone().acquire_owned().await?;
-        let mux = self.mux(via).await?;
-        CdpTab::open(mux, via, scope, self.paced.clone(), permit, challenge).await
+        let mux = self.act_mux(via).await?;
+        CdpTab::open(mux, scope, self.paced.clone(), permit, challenge).await
     }
 
     async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
         tab.close(hand_over).await;
     }
 
-    async fn hold(&self, tab: &CdpTab) -> Option<u64> {
-        if tab.via != Via::User {
-            return None;
-        }
-        // The user drives it now, wherever their answer takes them.
-        tab.own.unguard().await;
-        tab.page.unguard().await;
-        Some(self.hold_tab(tab.page()))
+    /// ssoxy's own browser has no window to show the user, so nothing is held.
+    async fn hold(&self, _: &CdpTab) -> Option<u64> {
+        None
     }
 
-    fn unhold(&self, id: u64) {
-        Browser::unhold(self, id);
-    }
+    fn unhold(&self, _: u64) {}
 
-    fn forget(&self, id: u64) {
-        Browser::forget(self, id);
-    }
+    fn forget_hold(&self, _: u64) {}
 
     async fn ready(&self, via: Via) -> Result<()> {
-        self.mux(via).await.map(drop)
-    }
-
-    fn no_devtools(&self) -> Option<String> {
-        Browser::no_devtools(self)
+        self.act_mux(via).await.map(drop)
     }
 }
 
 /// A tab an action runs in.
 pub struct CdpTab {
     mux: Arc<Mux>,
-    via: Via,
     /// The hosts its pages keep to.
     scope: Scope,
     /// The tab the action opened, which closes with it unless the user keeps it.
@@ -144,21 +152,19 @@ struct Frame {
 impl CdpTab {
     async fn open(
         mux: Arc<Mux>,
-        via: Via,
         scope: Scope,
         paced: Arc<Mutex<HashMap<String, Instant>>>,
         permit: OwnedSemaphorePermit,
         challenge: Vec<String>,
     ) -> Result<CdpTab> {
         // Never isolated: an action acts in the user's session, on its own origins.
-        let own = Tab::open(mux.clone(), via, false).await?;
+        let own = Tab::open(mux.clone(), false).await?;
         // For `Target.targetCreated`, to follow a tab a click opens.
         let discover = json!({ "discover": true });
         mux.call("Target.setDiscoverTargets", discover, None, COMMAND)
             .await?;
         Ok(CdpTab {
             mux,
-            via,
             scope,
             opened: vec![own.target.clone()],
             top: Doc {
@@ -279,9 +285,6 @@ impl CdpTab {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        if self.via == Via::User {
-            crate::browser::show_as_focused(&self.mux, &session).await?;
-        }
         self.page = Tab::borrowed(self.mux.clone(), new.clone(), session.clone());
         if !leaves {
             self.page.guard(&self.scope).await?;
@@ -561,7 +564,6 @@ impl crate::actions::run::Tab for CdpTab {
     async fn goto(&mut self, url: &Url) -> Result<Snapshot> {
         self.frame = None;
         let load = Load {
-            via: self.via,
             scope: self.scope.clone(),
             ..Load::default()
         };
@@ -909,16 +911,9 @@ mod tests {
             .unwrap();
         // The main origin's host only: `localhost` is the other site's.
         let scope = Scope::new(["127.0.0.1".to_owned()]);
-        let mut tab = CdpTab::open(
-            mux.clone(),
-            Via::Dedicated,
-            scope,
-            Default::default(),
-            permit,
-            vec![],
-        )
-        .await
-        .unwrap();
+        let mut tab = CdpTab::open(mux.clone(), scope, Default::default(), permit, vec![])
+            .await
+            .unwrap();
         let home = Url::parse(&format!("{MAIN}/")).unwrap();
         let origins = [home.clone(), Url::parse(&format!("{OTHER}/")).unwrap()];
         let at = |t| locate(t, &origins);
@@ -1218,60 +1213,6 @@ mod tests {
         mux.close(Duration::from_secs(5)).await;
     }
 
-    /// A click in a background tab of a headful browser, where a run in the user's own browser
-    /// clicks: Chrome hides that tab, so without focus emulation the click never reaches the page
-    /// and its animation frames never run. Headless tabs are never hidden, so this needs a real
-    /// display: Linux only, with `SSOXY_REQUIRE_HEADFUL` set, under Xvfb (`DISPLAY=:99`, no
-    /// `WAYLAND_DISPLAY`) so no window shows on anyone's desktop.
-    #[cfg(target_os = "linux")]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn clicks_land_in_a_background_tab() {
-        if std::env::var_os("SSOXY_REQUIRE_HEADFUL").is_none() {
-            eprintln!("skipping: set SSOXY_REQUIRE_HEADFUL=1 under Xvfb to run it");
-            return;
-        }
-        serve(18853).await;
-        let profile = tempfile::tempdir().unwrap();
-        let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
-        let mux = Arc::new(Mux::launch(&exe, profile.path(), &["--ozone-platform=x11"]).unwrap());
-        let permit = Arc::new(tokio::sync::Semaphore::new(1))
-            .acquire_owned()
-            .await
-            .unwrap();
-        let scope = Scope::new(["127.0.0.1".to_owned()]);
-        let mut tab = CdpTab::open(
-            mux.clone(),
-            Via::User,
-            scope,
-            Default::default(),
-            permit,
-            vec![],
-        )
-        .await
-        .unwrap();
-        let store = Url::parse("http://127.0.0.1:18853/raf").unwrap();
-        tab.goto(&store).await.unwrap();
-        let (get, origins) = (target("#get"), [store.clone()]);
-        let pass: Veto = &|_| None;
-        assert_eq!(
-            tab.click(&locate(&get, &origins), pass, false)
-                .await
-                .unwrap(),
-            None
-        );
-        let started = Instant::now();
-        let mut shown = false;
-        while !shown && started.elapsed() < Duration::from_secs(10) {
-            shown = tab.read().await.unwrap().html.contains("id=\"checkout\"");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(shown, "the click never mounted the checkout");
-        assert_eq!(tab.top_eval("document.visibilityState").await, "visible");
-        eprintln!("checkout shown {:?} after the click", started.elapsed());
-        tab.close(false).await;
-        mux.close(Duration::from_secs(5)).await;
-    }
-
     /// A recipe that enters a checkout frame as soon as its dialog shows, while the frame still
     /// shows its initial about:blank: the frame's page takes 2 s, as Epic's checkout did on the
     /// owner's run. The step waits for that page, and the run adds the game, in a real headless
@@ -1320,7 +1261,6 @@ mod tests {
             let scope = Scope::new(["127.0.0.1".to_owned()]);
             let mut tab = CdpTab::open(
                 mux.clone(),
-                Via::Dedicated,
                 scope,
                 Default::default(),
                 permit,
@@ -1338,7 +1278,6 @@ mod tests {
                 confirmed: crate::actions::log::Confirmed::Form,
                 host: None,
                 built_in: false,
-                login: None,
             };
             let item = crate::actions::list::Item::once(&recipe);
             let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
