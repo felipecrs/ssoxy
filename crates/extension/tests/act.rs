@@ -68,9 +68,16 @@ fn lab() -> (u16, Hits) {
                          <button id=out onclick=\"window.open('{other}/secret?open')\">Out</button>"
                     ),
                     // Its own listener stops the click before the hook sees it.
-                    "/sneaky" => format!(
-                        "<script>addEventListener('click', (e) => e.stopPropagation(), true)</script>                         <a id=link target=_blank href='{other}/secret?sneak'>Link</a>"
-                    ),
+                    // `?rel=` sets the link's `rel`, `&to=base` keeps it on the action's site.
+                    "/sneaky" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        let rel = query.split('&').find_map(|p| p.strip_prefix("rel=")).unwrap_or("");
+                        let to = if query.contains("to=base") { &base } else { &other };
+                        format!(
+                            "<script>addEventListener('click', (e) => e.stopPropagation(), true)</script>                             <a id=link target=_blank rel='{rel}' href='{to}/secret?sneak'>Link</a>"
+                        )
+                    }
+                    "/leave" => format!("<a id=away href='{other}/secret?away'>Away</a>"),
                     "/hang" => "<button id=hang onclick=\"window.open('')\">Hang</button>".into(),
                     "/userjump" => format!(
                         "<script>setTimeout(() => location.href = '{other}/secret?user', 1500)</script>"
@@ -302,13 +309,13 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
   // A new service worker cleans up after one that stopped mid-run: only the run's tabs close.
   const mine = await chrome.tabs.create({ url: "BASE/page", active: false });
   const left = await act({ op: "open", scope: ["127.0.0.1"] });
-  await cleanupActs();
+  await closeListed();
   await until(async () => !(await exists(left.tab)) && (await rules()).length === 0);
   const listed = Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith("act:"));
   out.restart = { rules: await rules(), run: await exists(left.tab), user: await exists(mine.id), listed };
   // A listed id that is now a user's tab (a stale list) is out of the ssoxy group: it stays.
   await chrome.storage.local.set({ [`act:${mine.id}`]: true });
-  await cleanupActs();
+  await closeListed();
   out.stale = await exists(mine.id);
   // After a browser restart, alarms come back but tab ids start over: an old `keep:` alarm leaves
   // the tab that has its id now alone.
@@ -442,14 +449,25 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   await pause(500);
   out.sneakyTabs = (await chrome.tabs.query({})).length - before;
   await at("BASE/opener");
+  // A hand-off that opens a tab hands that tab over; the clicking tab stays the run's.
+  const where = async (t) => ({ guarded: (await rules()).includes(t + 1000), grouped: (await chrome.tabs.get(t)).groupId !== -1 });
   out.left = await click("#out", "Out", tab, true);
-  out.leftGuarded = (await rules()).includes(tab + 1000);
-  out.leftGroup = (await chrome.tabs.get(tab)).groupId;
-  // The tab is the user's now: the run no longer drives it.
+  out.leftTabs = { clicking: await where(tab), opened: await where(out.left.opened) };
+  // A hand-off that moves the clicking tab hands it over: the run no longer drives it.
+  await at("BASE/leave");
+  out.away = await click("#away", "Away", tab, true);
+  out.awayTab = await where(tab);
   out.afterHandOff = await click("#open", "Open");
   out.newTabs = (await chrome.tabs.query({})).length - tabs;
   await act({ op: "close", run });
   out.closed = await rules();
+
+  // A run whose last tab goes to the user ends then, with its rules.
+  const last = await act({ op: "open", scope: ["127.0.0.1"] });
+  await act({ op: "goto", ...last, url: "BASE/leave", challenge: "" });
+  await act({ op: "click", ...last, target: target("#away"), text: "Away", leaves: true });
+  out.lastHanded = { rules: await rules(), tab: await exists(last.tab), close: await act({ op: "close", run: last.run }) };
+  await chrome.tabs.remove(last.tab);
   return out;
 "##,
         )
@@ -489,8 +507,22 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
     );
     assert_eq!(out["sneakyRules"], json!([]), "the click's rule stayed");
     assert_eq!(out["sneakyTabs"], 0, "{out:#}");
-    assert_eq!(out["leftGuarded"], false, "{out:#}");
-    assert_eq!(out["leftGroup"], -1, "{out:#}");
+    assert_eq!(
+        out["leftTabs"],
+        json!({ "clicking": { "guarded": true, "grouped": true }, "opened": { "guarded": false, "grouped": false } }),
+        "{out:#}"
+    );
+    assert_eq!(out["away"], json!({ "opened": null }), "{out:#}");
+    assert_eq!(
+        out["awayTab"],
+        json!({ "guarded": false, "grouped": false }),
+        "{out:#}"
+    );
+    assert_eq!(
+        out["lastHanded"],
+        json!({ "rules": [], "tab": true, "close": {} }),
+        "{out:#}"
+    );
     assert_eq!(
         out["afterHandOff"]["error"],
         "ssoxy handed this tab to the user, so it no longer drives it"
@@ -499,7 +531,12 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
     assert_eq!(out["closed"], json!([]));
     assert_eq!(
         lab.leaks(),
-        ["localhost /secret?user", "localhost /secret?open"],
+        [
+            "localhost /secret?user",
+            "localhost /secret?open",
+            "localhost /secret?away",
+            "localhost /secret?away"
+        ],
         "only the user's tab and the hand-off reached the other site"
     );
 }
@@ -583,4 +620,46 @@ async fn a_worker_passes_no_form_on_but_its_own_posts_go() {
         ["localhost /secret?warm", "localhost /secret?user"],
         "{out:#}"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_tab_the_page_opens_itself_closes_with_noopener_too() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
+  const g = (await chrome.tabs.get(tab)).groupId;
+  for (const rel of ["none", "noopener", "noreferrer"]) for (const to of ["other", "base"]) {
+    await act({ op: "goto", run, tab, url: `BASE/sneaky?rel=${rel}&to=${to}`, challenge: "" });
+    const before = (await chrome.tabs.query({})).length;
+    const seen = [];
+    const l = (t) => seen.push({ opener: t.openerTabId != null, inGroup: t.groupId === g });
+    chrome.tabs.onCreated.addListener(l);
+    const click = await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#link", text: null }, text: "Link", leaves: false });
+    chrome.tabs.onCreated.removeListener(l);
+    await pause(300);
+    out[`${rel}-${to}`] = { seen, error: click.error, left: (await chrome.tabs.query({})).length - before };
+  }
+  await act({ op: "close", run });
+  return out;
+"##,
+        )
+        .await;
+    for rel in ["none", "noopener", "noreferrer"] {
+        for to in ["other", "base"] {
+            assert_eq!(
+                out[format!("{rel}-{to}")],
+                json!({
+                    "seen": [{ "opener": true, "inGroup": true }],
+                    "error": "the page opened a tab ssoxy could not guard, so ssoxy closed it",
+                    "left": 0,
+                }),
+                "{rel}-{to}: {out:#}"
+            );
+        }
+    }
+    assert_eq!(lab.leaks(), Vec::<String>::new());
 }

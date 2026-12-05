@@ -79,16 +79,21 @@ the measurements allow:
 
 A hand-off click (`leaves`) is the run's one way to another site. It aims and checks the text
 first; the tab's rule goes right before the click is dispatched, and comes back if the click is
-refused or fails. Once the click lands, the tab is the user's: it leaves the run and the ssoxy
-group, has no rule, and every later step on it fails ("ssoxy handed this tab to the user"), but
-`close` with `keep`. A tab that click opens is handed over the same way. Every other tab of the
-run keeps its guards.
+refused or fails. When the click opens a tab, that tab is the user's and the clicking tab gets
+its rule back and stays the run's. When it opens none (it moved the clicking tab), the clicking
+tab is the user's. A tab handed to the user leaves the run and the ssoxy group, has no rule, and
+every later step on it fails ("ssoxy handed this tab to the user"), but `close`. A run whose last
+tab is handed over ends there, so its tab-less rule doesn't stay up to `idle_ms` and block the
+site's return from a 3-D Secure check; a `close` after that answers `{}`. Every other tab of the
+run keeps its guards (tested).
 
 A tab the page opens by itself during a click is told apart by the `onCreated` snapshot: its
 `openerTabId` is the clicking tab, a tab of the run, or (Chrome 158, for a background tab) the
-window's active tab, and it opens in the clicking tab's group. A tab the user adds to that group
-from the tab strip has no opener, and the tabs this extension makes (a run's, a page read's, the
-group's first tab) are recorded as they are created, so neither is closed (tested).
+window's active tab, and it opens in the clicking tab's group. A `rel=noopener` or `noreferrer`
+link's tab has that opener too, on the action's site or off it (measured, tested). A tab the
+user adds to that group from the tab strip has no opener, and the tabs this extension makes (a
+run's, a page read's, the group's first tab) are recorded as they are created, so neither is
+closed (tested).
 
 The hook goes after each click: the page gets its own `window.open` and `_blank` links back, so
 a page handed to the user works as the site meant (a sign-in or 3-D Secure popup).
@@ -97,18 +102,20 @@ A run ends, and its rules go, on `close`, after `idle_ms` without a step (6 minu
 past a 5-minute wait for the user), when its last tab closes, when the native host disconnects,
 and when the extension's service worker starts. Each run tab is listed in `storage.local` as
 `act:<tab id>`, which outlives the worker and an update, reload or disabling of the extension
-(`storage.session` doesn't). A new worker closes the tabs an old one left and clears every
-session rule. Tab ids start over when the browser does, so the list is cleared on
-`runtime.onStartup`, and a listed tab closes only while it is still in a group titled ssoxy, so a
-stale id never closes a user's tab. Tabs kept for the user to answer a captcha are listed in
+(`storage.session` doesn't). Every new worker clears every session rule. Tab ids start over
+when the browser does, so it closes tabs by the list only when the list is from this browser
+session: when an earlier worker of this session left a marker in `storage.session`, or when
+`runtime.onInstalled` says the extension was updated or reloaded. On `runtime.onStartup` (a
+browser start) it drops the list and closes nothing. Even then, a listed tab closes only while it
+is still in a group titled ssoxy. Tabs kept for the user to answer a captcha are listed in
 `storage.session` (`keep:<tab id>`), since their alarms can outlive a browser restart; after an
 update such a tab stays open for the user. The tabs close before the rules go, so no tab is left
 unguarded.
 
 `crates/extension/tests/act.rs` checks each end but a real worker, extension or browser restart:
-it calls the new worker's cleanup in a live worker with a run open and a user's tab beside it,
-again with the user's tab listed as a stale id, and checks that an old `keep:` alarm leaves a
-user's tab with that id alone.
+it closes the listed tabs in a live worker with a run open and a user's tab beside it, again with
+the user's tab listed as a stale id, and checks that an old `keep:` alarm leaves a user's tab with
+that id alone. Which of `onInstalled` and `onStartup` a new worker waits for isn't tested.
 
 Plain `declarativeNetRequest`, not `declarativeNetRequestWithHostAccess`: the latter acts only on
 hosts the extension has access to, so it can't block the host it needs to block (measured below).

@@ -30,32 +30,49 @@ const runs = new Map();
 // Each tab of a run is listed in storage.local as `act:<tab id>`, which outlives this service worker
 // and an update, reload or disabling of the extension. A worker that stopped mid-run leaves a list
 // of tabs nobody drives any more: the next one closes them, and drops every rule. Tab ids start
-// over when the browser does, so the list is cleared then, and a listed tab closes only while it
-// is still in an ssoxy group: never one of the user's.
+// over when the browser does, so a list from before a browser start is stale: then nothing is
+// closed by it. A listed tab closes only while it is still in an ssoxy group.
 const ACT = "act:";
 const track = (tab) => chrome.storage.local.set({ [ACT + tab]: true });
 const untrack = (tab) => chrome.storage.local.remove(ACT + tab);
 const listed = async () => Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith(ACT));
-async function cleanupActs() {
-  const left = await listed();
+// Closes the tabs `left` lists (all listed ones by default) that are still in an ssoxy group, and
+// unlists them.
+async function closeListed(left) {
+  left ??= await listed();
   const ours = async (id) => {
     const tab = await chrome.tabs.get(id).catch(() => null);
-    return tab && tab.groupId !== -1 && (await chrome.tabGroups.get(tab.groupId)).title === GROUP;
+    return tab && tab.groupId !== -1 && (await chrome.tabGroups.get(tab.groupId).catch(() => null))?.title === GROUP;
   };
   await Promise.all(left.map((k) => Number(k.slice(ACT.length))).map(async (id) => (await ours(id)) && closeTab(id)));
   await chrome.storage.local.remove(left);
+}
+// storage.session holds WORKER from the first worker of a browser session (or of this extension's
+// install, update or reload) on, so a worker without it doesn't know yet whether the list is from
+// this browser session: `onInstalled` (an update or reload: it is) or `onStartup` (a browser start:
+// it isn't) says, and until then the list waits in `unsure`.
+const WORKER = "worker";
+let unsure = [];
+const cleanup = (async () => {
   const old = await dnr.getSessionRules();
   await dnr.updateSessionRules({ removeRuleIds: old.map((r) => r.id) });
-}
-const cleanup = cleanupActs().catch(() => {});
-chrome.runtime.onStartup.addListener(async () => chrome.storage.local.remove(await listed()));
+  const again = WORKER in (await chrome.storage.session.get(WORKER));
+  await chrome.storage.session.set({ [WORKER]: true });
+  if (again) await closeListed();
+  else unsure = await listed();
+})().catch(() => {});
+chrome.runtime.onInstalled.addListener(
+  ({ reason }) => reason === "update" && cleanup.then(() => closeListed(unsure.splice(0))),
+);
+chrome.runtime.onStartup.addListener(() => cleanup.then(() => chrome.storage.local.remove(unsure.splice(0))));
 
 async function act(a) {
   await cleanup;
   try {
     if (a.op === "open") return await actOpen(a);
     const r = runs.get(a.run);
-    if (!r) return { error: "the action's tab is gone" };
+    // A run a hand-off ended (its last tab went to the user) has nothing left to close.
+    if (!r) return a.op === "close" ? {} : { error: "the action's tab is gone" };
     lease(a.run, r);
     if (a.op === "close") {
       await endRun(a.run, a.keep);
@@ -340,9 +357,6 @@ async function actClick(r, a) {
     }
     const v = await actAim(a, "click");
     if (v.why) return v;
-    unguarded = false;
-    // The hand-off landed: the tab is the user's from here, with no rule, out of the run and the group.
-    if (a.leaves) await handOff(r, a.tab);
     let got = { urls: [] };
     const start = Date.now();
     while (!got.urls.length && Date.now() < start + (got.empty ? ADDRESS_MS : OPENS_MS)) {
@@ -359,9 +373,20 @@ async function actClick(r, a) {
     if (native.length) return { error: "the page opened a tab ssoxy could not guard, so ssoxy closed it" };
     if (runs.get(a.run) !== r) return { error: "the action's tab is gone" };
     if (!got.urls.length) {
+      // A hand-off that moved this tab: it is the user's from here, with no rule, out of the run
+      // and the group.
+      if (a.leaves) {
+        unguarded = false;
+        await handOff(a.run, r, a.tab);
+      }
       // The click may have started a load in this tab: let it finish, as a new tab's would.
       if ((await chrome.tabs.get(a.tab)).status === "loading") await loaded(a.tab, null, LOAD_MS, true);
       return { opened: null };
+    }
+    // A hand-off that opens a tab hands that tab over, and this one stays the run's.
+    if (unguarded) {
+      await guardTab(a.tab, r);
+      unguarded = false;
     }
     // The page gave the address, so it is checked as any other: a web page, and unless the click
     // hands off, on the run's sites and allowed. One that isn't opens nothing.
@@ -396,11 +421,14 @@ async function actClick(r, a) {
   }
 }
 
-async function handOff(r, tab) {
+// Gives the user tab `tab` of run `id`. A run left with no tab ends, so its rules don't wait for
+// `idle_ms` (the tab-less rule would block the site's return from a 3-D Secure check).
+async function handOff(id, r, tab) {
   r.tabs.delete(tab);
   r.handed.add(tab);
   await untrack(tab);
   await edit(() => chrome.tabs.ungroup(tab)).catch(() => {});
+  if (r.tabs.size === 0) await endRun(id);
 }
 
 // Runs in the page's own world, before a click: `window.open` gives a stand-in window that hands

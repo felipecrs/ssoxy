@@ -51,15 +51,16 @@ name, directly or through the proxy server your system is configured with.
 
   The rules and the tabs go when the action ends. A page the action hands to you (the step that
   goes on to another site) leaves the ssoxy group and the action at once, without rules, and the
-  action does nothing more in it.
+  action does nothing more in it; when it was the action's last tab, the action ends then.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
 
 The extension keeps none of this. Its only storage is the numbers of the tabs it opened: those of
 an action in the extension's local storage, cleared when the browser starts, and those kept for
 you in the browser's session storage, with an alarm each; all go with the tab. After the
-extension restarts or updates, it closes the action tabs it left, and only while they are still
-in the ssoxy group, so never one of yours; the browser remembers which sites you
+extension restarts or updates, it closes the action tabs it left that are still in the ssoxy
+group. After the browser restarts, when tab numbers start over, it drops the list and closes
+nothing; the browser remembers which sites you
 allowed, and you can remove them from the same popup or from the browser's extension settings.
 It has no content scripts that run on their own: it runs a script only in a tab it opened to read
 an allowed page, and makes no network requests besides loading that page and the search
