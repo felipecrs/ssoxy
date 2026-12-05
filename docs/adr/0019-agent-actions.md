@@ -270,10 +270,11 @@ random id. Then it asks the user:
    or older than 10 minutes asks again.
 3. **ssoxy's native dialog** (ADR 0011) when the host can't elicit, with "Not now" as the default
    button, as for a screen takeover.
-4. Otherwise the tool refuses (`isError`) and says that the user has to confirm: in the host's
-   form once it allows elicitation (for MCPProxy, `client_features: ["elicitation"]`), in
-   ssoxy's dialog, or by running the action themselves (`ssoxy-webtools actions run <site>
-   <action>`, which asks in the terminal). The refusal names no command for the agent to run.
+4. Otherwise the tool refuses (`isError`, code `unsupported`) and says in the failure's `user`
+   that the user has to confirm: in the host's form once it allows elicitation (for MCPProxy,
+   `client_features: ["elicitation"]`), in ssoxy's dialog, or by running the action themselves
+   (`ssoxy-webtools actions run <site> <action>`, which asks in the terminal). The refusal names
+   no command for the agent to run.
 
 There is no `confirm` argument: anything the model can set, a prompt injection can set too. An
 answer of decline, cancel or no time changes nothing, and the tool says so. The agent can't

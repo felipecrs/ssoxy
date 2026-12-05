@@ -12,9 +12,10 @@ use crate::actions::recipe::{Action, List};
 use crate::actions::run::{self, Outcome, Tab};
 use crate::actions::{Acted, CancellationToken, Job};
 use crate::browser::{Gone, Load, Mode, Peek, Scope, Via};
+use crate::failure::{Code, Failure};
 use crate::page::Page;
 use crate::sites::{Backend, Site};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -65,7 +66,7 @@ pub struct ActionView {
     pub signed_in: Option<bool>,
     /// Why the list couldn't be read.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub error: Option<Failure>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -154,13 +155,13 @@ impl<B: Acts> Web<B> {
             let mut v = view(s, id, a);
             if a.list.is_some() {
                 match a.check_params(params) {
-                    Err(e) => v.error = Some(format!("{e:#}")),
+                    Err(e) => v.error = Some(Failure::new(Code::InvalidInput, format!("{e:#}"))),
                     Ok(()) => match self.items(s, a, params).await {
                         Ok(got) => {
                             v.items = Some(got.items);
                             v.signed_in = got.signed_in;
                         }
-                        Err(e) => v.error = Some(format!("{e:#}")),
+                        Err(e) => v.error = Some(Failure::of(&e)),
                     },
                 }
             }
@@ -169,7 +170,8 @@ impl<B: Acts> Web<B> {
         if let Some(want) = action
             && actions.is_empty()
         {
-            bail!("{} has no action `{want}`: use {}", s.name, action_ids(s));
+            let no = format!("{} has no action `{want}`: use {}", s.name, action_ids(s));
+            return Err(Failure::new(Code::InvalidInput, no).into());
         }
         Ok(Actions {
             actions,
@@ -199,10 +201,12 @@ impl<B: Acts> Web<B> {
         ids: &[String],
     ) -> Result<Plan> {
         let s = self.action_site(site)?;
-        let a = s.actions.get(action).with_context(|| {
-            format!("{} has no action `{action}`: use {}", s.name, action_ids(s))
-        })?;
-        a.check_params(params)?;
+        let Some(a) = s.actions.get(action) else {
+            let no = format!("{} has no action `{action}`: use {}", s.name, action_ids(s));
+            return Err(Failure::new(Code::InvalidInput, no).into());
+        };
+        a.check_params(params)
+            .map_err(|e| Failure::new(Code::InvalidInput, format!("{e:#}")))?;
         let items = match &a.list {
             None => vec![Item::once(a)],
             Some(_) => {
@@ -212,7 +216,7 @@ impl<B: Acts> Web<B> {
         };
         let via = self.ready_via(s).await?;
         if a.hands_off() && via != Via::User {
-            bail!(
+            let why = format!(
                 "{}'s `{action}` hands you on to another site to carry on there, in a tab of your \
                  own browser, and ssoxy can't drive your browser now ({}). Nothing was done.",
                 s.name,
@@ -224,6 +228,7 @@ impl<B: Acts> Web<B> {
                         .unwrap_or_else(|| "it didn't connect".into()),
                 }
             );
+            return Err(Failure::new(Code::BrowserUnreachable, why).into());
         }
         Ok(Plan {
             site: s.id.clone(),
@@ -480,9 +485,10 @@ impl<B: Acts> Web<B> {
         self.sites
             .with_actions()
             .find(|s| s.id == id)
-            .with_context(|| {
+            .ok_or_else(|| {
                 let all: Vec<&str> = self.sites.with_actions().map(|s| s.id.as_str()).collect();
-                format!("no site with actions `{id}`: use {}", all.join(", "))
+                let no = format!("no site with actions `{id}`: use {}", all.join(", "));
+                Failure::new(Code::InvalidInput, no).into()
             })
     }
 
@@ -574,7 +580,9 @@ impl<B: Acts> Web<B> {
                 let on_origins = |(got, page): (Listed, Page)| {
                     if sign_in_page(&page) {
                         let login = (backend == Backend::Dedicated).then(|| login(action));
-                        bail!("{}", run::sign_in(&site.name, &page.url, login.as_deref()));
+                        let why = run::sign_in(&site.name, &page.url, login.as_deref());
+                        let host = page.url.host_str().unwrap_or_default();
+                        return Err(Failure::new(Code::SignIn, why).site(host).into());
                     }
                     ensure!(
                         action.allows(&page.url),
@@ -691,13 +699,14 @@ fn pick(listed: Vec<Item>, ids: &[String]) -> Result<Vec<Item>> {
                 .iter()
                 .map(|i| format!("{} ({})", i.title, i.state))
                 .collect();
-            bail!(
+            let why = format!(
                 "nothing to do right now{}",
                 match states.is_empty() {
                     true => ": the list is empty".to_owned(),
                     false => format!(": {}", states.join(", ")),
                 }
             );
+            return Err(Failure::new(Code::NotFound, why).into());
         }
         return Ok(open);
     }
@@ -707,15 +716,24 @@ fn pick(listed: Vec<Item>, ids: &[String]) -> Result<Vec<Item>> {
             let mut named = listed.iter().filter(|i| &i.id == id);
             match (named.next(), named.next()) {
                 // Two ids cut alike: running either could be the wrong one.
-                (Some(_), Some(_)) => {
-                    bail!("`{id}` names more than one item in the list, so nothing was run")
-                }
+                (Some(_), Some(_)) => Err(Failure::new(
+                    Code::Other,
+                    format!("`{id}` names more than one item in the list, so nothing was run"),
+                )),
                 (Some(i), None) if i.is_open() => Ok(i.clone()),
-                (Some(i), None) => bail!("`{id}` ({}) is {}, not open", i.title, i.state),
-                (None, _) => bail!("`{id}` is not in the list now: call list_actions again"),
+                (Some(i), None) => Err(Failure::new(
+                    Code::InvalidInput,
+                    format!("`{id}` ({}) is {}, not open", i.title, i.state),
+                )),
+                (None, _) => Err(Failure::new(
+                    Code::NotFound,
+                    format!("`{id}` is not in the list now"),
+                )
+                .agent("Call `list_actions` again.")),
             }
         })
-        .collect()
+        .collect::<Result<_, Failure>>()
+        .map_err(Into::into)
 }
 
 /// Asks in ssoxy's own dialog (ADR 0011), for hosts and terminals that can't ask: all the items
@@ -782,6 +800,7 @@ pub(crate) mod tests {
     use crate::browser::{Browse, Peek};
     use crate::memory::Memory;
     use crate::sites::Sites;
+    use anyhow::bail;
     use ssoxy_core::cookie::Cookie;
     use std::sync::Arc;
     use url::Url;
@@ -927,7 +946,7 @@ pub(crate) mod tests {
         let got = away.list_actions("shop", None, &none).await.unwrap();
         let a = &got.actions[0];
         assert!(a.items.is_none(), "{:?}", a.items);
-        let error = a.error.as_deref().unwrap_or_default();
+        let error = a.error.as_ref().map_or("", |f| f.message.as_str());
         assert!(
             error.contains("moved to https://elsewhere.test/promo"),
             "{error}"
@@ -993,7 +1012,9 @@ pub(crate) mod tests {
                 &[],
             );
             let got = w.list_actions("shop", None, &none).await.unwrap();
-            let error = got.actions[0].error.as_deref().unwrap_or_default();
+            let error = got.actions[0].error.as_ref().unwrap();
+            assert_eq!(error.code, Code::SignIn);
+            let error = error.message.as_str();
             assert!(
                 error.starts_with("Shop wants you to sign in") && error.contains(how),
                 "{mode:?}: {error}"
@@ -1018,7 +1039,7 @@ pub(crate) mod tests {
             &[],
         );
         let got = w.list_actions("meliuz", None, &store("cupom-x")).await;
-        let error = got.unwrap().actions[0].error.clone().unwrap_or_default();
+        let error = got.unwrap().actions[0].error.clone().unwrap().message;
         assert_eq!(
             error,
             "Méliuz has no page at https://www.meliuz.com.br/desconto/cupom-x (HTTP 404), so \
@@ -1150,7 +1171,8 @@ pub(crate) mod tests {
             .list_actions("meliuz", None, &BTreeMap::new())
             .await
             .unwrap();
-        assert!(got.actions[0].error.as_deref().unwrap().contains("store"));
+        let error = &got.actions[0].error.as_ref().unwrap().message;
+        assert!(error.contains("store"));
         assert!(
             magalu
                 .list_actions("nowhere", None, &BTreeMap::new())

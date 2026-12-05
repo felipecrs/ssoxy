@@ -673,6 +673,8 @@ mod tests {
         assert!(described("search").contains("use `search_products`"));
         assert!(described("search_site").contains("`mercadolivre`"));
         assert!(described("fetch").contains("`products` gives"));
+        assert!(described("list_actions").contains("with `run_action`"));
+        assert!(described("run_action").contains("from `list_actions`"));
         let fetch = tools.iter().find(|t| t.name == "fetch").unwrap();
         assert_eq!(fetch.input_schema["properties"]["max_length"]["minimum"], 1);
         let shop = tools.iter().find(|t| t.name == "search_products").unwrap();
