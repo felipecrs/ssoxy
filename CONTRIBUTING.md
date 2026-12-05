@@ -74,14 +74,13 @@ CI runs on every pull request. Master's ruleset requires one check, `required-ch
 passes only when every job the pull request ran did. The end-to-end suites run only when the
 pull request changes what they test (the `changes` job in `.github/workflows/ci.yaml`).
 
-When a change to `crates/extension/extension` ships, bump `version` in its `manifest.json`: the
-stores refuse a version they already have, and CI fails a pull request that changes the files
-without it.
+Leave the extension's `version` in `manifest.json` at `0.0.1`. A release gives it the version of
+the tag that last changed `crates/extension/extension`.
 
 ## Releases
 
 A maintainer pushes a `vX.Y.Z` tag on a master commit whose CI run passed. The release workflow
 builds every target, signs a [packslip](https://packslip.dev) for mise, attaches build-provenance
 attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store and Edge Add-ons when
-its version changed. [docs/web-store.md](docs/web-store.md) has the store listings and how
+the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how
 publishing works.

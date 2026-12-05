@@ -41,4 +41,5 @@ build, test and release details for everyone.
   only `.exe` files by name.
 - When you change behavior, update the page that describes it in the same pull request. The CLI
   reference updates from the code's doc comments.
-- Bump `version` in `crates/extension/extension/manifest.json` when the extension's files change.
+- Leave `version` in `crates/extension/extension/manifest.json` at `0.0.1`: a release gives the
+  extension its version from the tag (`docs/web-store.md`).
