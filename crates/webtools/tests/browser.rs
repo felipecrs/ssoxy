@@ -267,7 +267,7 @@ async fn the_session_stays_on_its_hosts() {
         std::env::set_var("SSOXY_ENDPOINT", profile.path().join("none.sock"));
     }
     let lab = Lab::start();
-    let browser = Browser::new(BrowserKind::Chrome, None);
+    let browser = Browser::new(BrowserKind::Chrome, None, false);
 
     // Denying the "Allow remote debugging?" dialog stands: two loads at once ask once, and
     // neither asks again.
@@ -283,7 +283,7 @@ async fn the_session_stays_on_its_hosts() {
     assert_eq!(tries.load(Ordering::SeqCst), 1);
     assert!(
         browser
-            .unreachable()
+            .unreachable(false)
             .await
             .unwrap()
             .contains("won't ask again")
@@ -443,7 +443,7 @@ async fn the_session_stays_on_its_hosts() {
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     std::fs::copy(&port_file, profile.path().join("DevToolsActivePort")).unwrap();
-    let user = Browser::new(BrowserKind::Chrome, None);
+    let user = Browser::new(BrowserKind::Chrome, None, false);
     let web = Web::new(
         user.clone(),
         Mode::Running,
