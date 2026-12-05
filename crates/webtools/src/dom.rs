@@ -4,18 +4,31 @@ use std::collections::BTreeMap;
 
 /// The element's text with runs of whitespace (non-breaking spaces too) collapsed to one space.
 pub fn text(node: &NodeRef) -> String {
-    squash(&node.text())
+    squash(&shown(node).concat())
 }
 
 /// The element's text nodes joined by spaces, so words in separate blocks stay apart:
 /// `<div>18 de dez.</div><div>Chega antes</div>` is "18 de dez. Chega antes", not "dez.Chega".
 pub fn words(node: &NodeRef) -> String {
-    let parts: Vec<String> = node
-        .descendants_it()
-        .filter(|n| n.is_text())
+    squash(&shown(node).join(" "))
+}
+
+/// The element's text nodes, without those of a script or style inside it: a
+/// script's data next to "Em estoque" is no part of what the page shows.
+fn shown(node: &NodeRef) -> Vec<String> {
+    let hidden = |n: &NodeRef| {
+        n.parent().is_some_and(|p| {
+            p.id != node.id
+                && matches!(
+                    p.node_name().as_deref(),
+                    Some("script" | "style" | "noscript")
+                )
+        })
+    };
+    (node.descendants_it())
+        .filter(|n| n.is_text() && !hidden(n))
         .map(|n| n.text().to_string())
-        .collect();
-    squash(&parts.join(" "))
+        .collect()
 }
 
 pub fn squash(s: &str) -> String {
@@ -518,5 +531,8 @@ mod tests {
         assert_eq!(rating("4.8"), Some(4.8));
         assert_eq!(rating("Avaliação: 4,8 de 5"), Some(4.8));
         assert_eq!(rating("12"), None);
+        // A float32 as some stores' data has it, and 0 for no rating at all.
+        assert_eq!(rating("4.900000095367432"), Some(4.9));
+        assert_eq!(rating("0"), None);
     }
 }

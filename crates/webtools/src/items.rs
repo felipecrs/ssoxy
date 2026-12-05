@@ -158,8 +158,8 @@ pub enum Detail {
     /// Also the seller, brand, units sold, shipping and installments, as each store's results
     /// show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official
     /// store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and
-    /// installments; KaBuM! seller, brand, free shipping and installments; Google Shopping seller
-    /// and installments.
+    /// installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller,
+    /// brand and installments; Casas Bahia installments; Google Shopping seller and installments.
     Full,
 }
 
@@ -540,9 +540,13 @@ mod tests {
             (offer.price, offer.list_price, offer.original_price),
             (Some(1199.99), Some(1411.75), Some(1529.4))
         );
-        // One price by PIX and by card alike.
-        assert_eq!((got[3].price, got[3].list_price), (Some(1299.99), None));
-        assert_eq!(got[3].original_price, Some(1399.99));
+        // An offer for signed-in shoppers only (its flag set by hand): the product's own prices,
+        // one by PIX and by card alike.
+        let own = &got[3];
+        assert_eq!(
+            (own.price, own.list_price, own.original_price),
+            (Some(1399.99), None, None)
+        );
     }
 
     #[test]
@@ -567,10 +571,7 @@ mod tests {
         assert_eq!(ad.seller.as_deref(), Some("Webcontinental"));
         assert_eq!(ad.brand.as_deref(), Some("Gallant"));
         assert_eq!((ad.rating, ad.reviews), (Some(4.89), Some(64)));
-        assert_eq!(
-            ad.installments.as_deref(),
-            Some("10x de R$ 71.18 sem juros")
-        );
+        assert_eq!(ad.installments.as_deref(), Some("10x sem juros"));
         assert!(!got[1].sponsored);
         assert_eq!(got[1].seller.as_deref(), Some("Magalu"));
         let sale = &got[2];
@@ -804,7 +805,12 @@ mod tests {
         let p = &got[0];
         assert!(p.title.starts_with("ADATA Legend 710"), "{}", p.title);
         assert_eq!(p.url, "https://www.amazon.com.br/dp/B09YRY5MDC");
-        assert_eq!(p.price, Some(1347.5));
+        // "à vista no Pix", with the card price (12 installments) struck through: no sale.
+        assert_eq!((p.price, p.list_price), (Some(1347.5), Some(1418.42)));
+        assert_eq!(p.original_price, None);
+        let pix = got.iter().filter(|p| p.list_price.is_some()).count();
+        let was = got.iter().filter(|p| p.original_price.is_some()).count();
+        assert_eq!((pix, was), (11, 0), "{got:#?}");
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.rating, Some(4.7));
         // As an MCP client gets it: rmcp serializes through `serde_json::to_value`.
@@ -846,6 +852,13 @@ mod tests {
             .find(|p| p.title.contains("Kingston NV3"))
             .unwrap();
         assert_eq!(kingston.price, Some(1274.15));
+        // A bundle deal's card links to the deal: the item it shows instead.
+        assert!(
+            got.iter().all(|p| !p.url.contains("BundleDeals")),
+            "{got:#?}"
+        );
+        let bundle = "https://www.aliexpress.com/item/1005007129568085.html";
+        assert!(got.iter().any(|p| p.url == bundle), "{got:#?}");
     }
 
     #[test]

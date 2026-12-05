@@ -136,7 +136,8 @@ pub struct SiteArgs {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct CashbackArgs {
-    /// The store, by the name people know it, as the cashback site writes it.
+    /// The store: its id in the catalog (`mercadolivre`), or its name as the cashback site
+    /// writes it ("Magazine Luiza").
     pub store: String,
 }
 

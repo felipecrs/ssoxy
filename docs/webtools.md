@@ -9,7 +9,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
 | `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org, or a store's product page as its site definition reads it), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. On the results host of a `search_products` store or a `search` engine, or its domain (`mercadolivre.com.br`), the error names that tool's call instead; the site's other hosts, such as its help pages, are searched as any other site. |
-| `search_products` | Mercado Livre, Amazon Brazil, AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `price` is the lowest a buyer can pay, the PIX price where the store shows one, with the card price as `list_price`; `sort: price` sorts by it. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller, brand and installments; Casas Bahia installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `price` is the lowest a buyer can pay: where Amazon, KaBuM!, Magazine Luiza or Casas Bahia sell for less by PIX, that price, with the card price as `list_price`; `sort: price` sorts by it. `original_price` is a price before a sale, never the card price. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller, brand and installments; Casas Bahia installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
 | `search_stays` | Hotels and other places to stay in a `place` from `checkin` to `checkout` (`yyyy-mm-dd`), from Google Hotels, ten per site (`per_site`, those with a price first): name, a night's `price`, the `total`, provider, stars, rating, reviews, and `sponsored` for ads. `sort: price` puts the cheapest night first. Google Hotels can't be told how many guests: it prices for 2 adults, and when the agent names `adults` the site's answer says so in its `caveats`, as it does when the site priced other nights than asked. An ad comes without a price, which on Google isn't for the dates asked, and links to Google's page of the hotel rather than the ad click; an ad for a place the results also list is that place. [ADR 0024](adr/0024-stays.md) has the measurements. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 
@@ -50,7 +50,7 @@ config):
 
 | Prompt | Arguments | What it asks the agent to do |
 |--------|-----------|------------------------------|
-| `compare-prices` | `product`, and optionally `stores` (store ids, separated by commas) | Search the stores by price with full detail, leave out other products and repeated listings, check the cashback of the three cheapest stores, and answer with a table. |
+| `compare-prices` | `product`, and optionally `stores` (store ids, separated by commas) | Search the stores by price with full detail, leave out other products and repeated listings, open each store's cheapest offer to check its price, check the cashback of the three cheapest stores, and answer with a table. |
 
 Hosts that complete prompt arguments get the catalog's store ids for `stores`, your own stores
 included. MCPProxy passes prompts on only with `"aggregate_upstream_prompts": true` in its
@@ -74,11 +74,12 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
   - DevTools: turn on remote debugging once at `chrome://inspect/#remote-debugging` (`edge://`,
     `brave://`, ...); then your browser asks you to click Allow once each time the server starts.
 
-A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping, Magazine Luiza, Casas Bahia) always loads in your
-browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in
-page, or fails, the same page loads in your browser, and ssoxy remembers it (in
-`webtools/browsers.json` under ssoxy's data folder) so the next request goes straight there. If
-such a site then fails in your browser or is turned away there, ssoxy's profile gets a try too.
+A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping, Magazine Luiza, Casas
+Bahia) always loads in your browser. Any other site loads in ssoxy's profile first; if that one
+gets a captcha or a sign-in page, or fails, the same page loads in your browser, and ssoxy
+remembers it (in `webtools/browsers.json` under ssoxy's data folder) so the next request goes
+straight there. If such a site then fails in your browser or is turned away there, ssoxy's
+profile gets a try too.
 
 Only the sites in the catalog load with your session, in your browser or with your cookies copied
 into ssoxy's profile: each site's own host, or the hosts its `session` key lists, and on those
@@ -183,7 +184,7 @@ can't open it until then: it says which process holds it instead of opening a wi
 
 ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
 you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
-that says which, and what to do: try another engine or store, wait, or ask you to sign in.
+that says which, and what to do: try another source, wait, or ask you to sign in.
 
 Every failure is the same object, in `structuredContent` (each tool's output schema describes
 it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
@@ -328,6 +329,7 @@ A site file looks like this:
 | `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
+| `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
@@ -345,13 +347,16 @@ listing, unsponsored, where the ad was.
 A store that shows two prices now, one paid at once by PIX and one by card or in installments,
 gets both: `price` reads the lower (the PIX price) and `list_price` the other. When a definition
 reads them the other way round, the lower one is still the `price`, and that is the one
-`search_products` sorts by. `original_price` is the struck-through price before a discount.
+`search_products` sorts by. `original_price` is the struck-through price before a discount; one
+at or below the card price is the card price itself (Amazon strikes it through beside a PIX
+price), and is left out.
 
-A `price`, `list_price` or `original_price` text may hold more than one amount: the first one wins, read next to
-its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). With a number
-on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99). When the price is another,
-pick it with `matches`. A space ends a number unless the site sets `thousands`: then `1 099,00 €` is
-1.099,00, and so is a count right before a price (`Kit 2 199,00 €` reads 2.199,00).
+A `price`, `list_price` or `original_price` text may hold more than one amount: the first one
+wins, read next to its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is
+2,49). With a number on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99).
+When the price is another, pick it with `matches`. A space ends a number unless the site sets
+`thousands`: then `1 099,00 €` is 1.099,00, and so is a count right before a price
+(`Kit 2 199,00 €` reads 2.199,00).
 
 A field is a CSS selector under the result (`.` is the result itself), a path on JSON items
 (`offers.price`), an object with the keys below, or a list of these, where the first that finds a
@@ -369,7 +374,7 @@ value wins.
 | `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
 | `strip_params` | For URLs: drop these query parameters, such as `["srsltid"]`, and keep the rest. |
-| `prefix` | Text put before the value once `matches` has cut it, such as a site's address before an id. |
+| `prefix`, `suffix` | Text put before and after the value once `matches` has cut it, such as a site's address before an id and `.html` after it. |
 
 ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's
 braces), a bad regular expression or an empty mark is an error that names the site.

@@ -783,6 +783,12 @@ impl<B: Browse> Web<B> {
                 }
             })
             .await?;
+        // A site that failed to serve the page shows no results: that failure is the answer.
+        if items.is_empty()
+            && let Some(f) = server_error(&page, url)
+        {
+            return Err(f.into());
+        }
         Ok((items, about, page.url))
     }
 
@@ -880,6 +886,8 @@ impl<B: Browse> Web<B> {
         let mut needs_user = None;
         // Why the user's browser was out of reach, when it was.
         let mut unreachable = None;
+        // The last browser that failed to load the page with a known cause.
+        let mut broke = None;
         while let Some(via) = plan.pop_front() {
             if via == Via::User
                 && let Some(why) = self.browser.unreachable(isolated).await
@@ -915,8 +923,13 @@ impl<B: Browse> Web<B> {
             let mut page = match opened {
                 Ok(page) => page,
                 Err(e) => {
-                    trace(host, via, &Failure::of(&e));
-                    failed.push((via, format!("{e:#}")));
+                    let f = Failure::of(&e);
+                    trace(host, via, &f);
+                    failed.push((via, f.message.clone()));
+                    // What to do about it, when it says: the user's browser out of reach.
+                    if f.code != Code::Other {
+                        broke = Some(f);
+                    }
                     continue;
                 }
             };
@@ -1034,8 +1047,10 @@ impl<B: Browse> Web<B> {
                 .join(" "),
         };
         // What to do about it, said once: the last refusal's.
+        let broken = refused.is_none() && broke.is_some();
         let mut f = match &refused {
             Some(e) => Failure::from(e),
+            None if let Some(f) = broke => f,
             // Only the user's browser could load it: what they can change is the answer.
             None if let Some(why) = &unreachable
                 && failed.iter().all(|(via, _)| *via == Via::User) =>
@@ -1051,7 +1066,7 @@ impl<B: Browse> Web<B> {
             }
             None => Failure::new(Code::Other, ""),
         };
-        if f.code != Code::BrowserUnreachable {
+        if f.code != Code::BrowserUnreachable || broken {
             f.message = text;
         }
         f.site = Some(host.to_owned());
@@ -1077,7 +1092,8 @@ impl<B: Browse> Web<B> {
                     }
                 }
                 // Only where the user's session could change the answer: a sign-in or consent
-                // page, or a 401. A bare 403 from an API host stays one with their session.
+                // page, a 401, or a bot check, which a browser with its session usually passes.
+                // A bare 403 from an API host stays one with their session.
                 _ if isolated => {
                     f.message += &format!(
                         " {host} is not a site in ssoxy's catalog, so it loads in a private \
@@ -1088,6 +1104,7 @@ impl<B: Browse> Web<B> {
                         Some(
                             Refusal::SignIn { .. }
                                 | Refusal::Consent { .. }
+                                | Refusal::Challenge { .. }
                                 | Refusal::Denied { status: 401, .. }
                         )
                     );
@@ -1493,29 +1510,24 @@ impl<B: Browse> Web<B> {
             let f = Failure::new(
                 Code::Unsupported,
                 format!("{short} is a PDF, which ssoxy-webtools cannot read yet"),
-            );
+            )
+            .agent("Read it with a tool that reads PDFs, or use another source.");
             return Err(f.site(host).into());
         };
-        let gone = |what: String, agent: String, retry_after_s| Failure {
-            status: Some(page.status),
-            retry_after_s,
-            ..Failure::new(Code::HttpStatus, what)
+        if matches!(page.status, 404 | 410) {
+            let f = Failure {
+                status: Some(page.status),
+                ..Failure::new(
+                    Code::HttpStatus,
+                    format!("{short} does not exist (HTTP {})", page.status),
+                )
                 .site(host.clone())
-                .agent(agent)
-        };
-        match page.status {
-            404 | 410 => {
-                let what = format!("{short} does not exist (HTTP {})", page.status);
-                let agent = "Check the URL, or `search` for the page.".into();
-                return Err(gone(what, agent, None).into());
-            }
-            500..=599 => {
-                let what = format!("{short} failed on the site's side (HTTP {})", page.status);
-                let wait = crate::failure::RATE_LIMIT_WAIT_S;
-                let agent = format!("Try again in {wait} seconds, or use another source.");
-                return Err(gone(what, agent, Some(wait)).into());
-            }
-            _ => {}
+                .agent("Check the URL, or `search` for the page.")
+            };
+            return Err(f.into());
+        }
+        if let Some(f) = server_error(&page, url) {
+            return Err(f.into());
         }
         let (products, listed) = sites::described(&page);
         // A store's product page that says nothing in schema.org, read with its definition.
@@ -1834,6 +1846,11 @@ impl<B: Browse> Web<B> {
                 Some(why) => format!("no cashback site can be read now: {why}"),
                 None => "no cashback site is defined".into(),
             })?;
+            // A store's id in the catalog, as the cashback site names it, or else as the
+            // catalog does; any other text is the name.
+            let id = store.trim().to_lowercase();
+            let shop = self.sites.get(Kind::Shop, &id).ok().map(|s| &s.name);
+            let store = (source.stores.get(&id).or(shop)).map_or(store, String::as_str);
             let url = source.url(store, 1)?;
             let (items, mut about, at) = self.read(source, &url, store).await?;
             let offers = items::offers(items);
@@ -1893,6 +1910,28 @@ impl Searched {
         }
         noted(out, &self.notice)
     }
+}
+
+/// `page`, loaded for `url`, when the site failed to serve it (HTTP 5xx): an `http_status`
+/// failure that says when to try again.
+fn server_error(page: &Page, url: &Url) -> Option<Failure> {
+    let wait = crate::failure::RATE_LIMIT_WAIT_S;
+    (500..=599).contains(&page.status).then(|| Failure {
+        status: Some(page.status),
+        retry_after_s: Some(wait),
+        ..Failure::new(
+            Code::HttpStatus,
+            format!(
+                "{} failed on the site's side (HTTP {})",
+                crate::page::short(url.as_str()),
+                page.status
+            ),
+        )
+        .site(page.host())
+        .agent(format!(
+            "Try again in {wait} seconds, or use another source."
+        ))
+    })
 }
 
 /// Whether [`trace`] writes to stderr: in `mcp`, where the host keeps stderr as the server's log,
@@ -2697,6 +2736,9 @@ pub(crate) mod tests {
         private_unreachable: Option<String>,
         /// The user's browser fails to load anything.
         broken: bool,
+        /// The user's browser fails with this, as when neither the extension nor DevTools can
+        /// read the page.
+        fails_with: Option<Failure>,
         /// What ssoxy's profile shows once the user's cookies are in it.
         seeded: HashMap<&'static str, Page>,
         /// How many cookies were copied into ssoxy's profile.
@@ -2737,6 +2779,9 @@ pub(crate) mod tests {
             }
             if self.broken && load.via == Via::User {
                 bail!("the user's browser crashed");
+            }
+            if let Some(f) = self.fails_with.clone().filter(|_| load.via == Via::User) {
+                return Err(f.into());
             }
             let theirs = match load.via {
                 Via::User => self.theirs.get(host),
@@ -3881,6 +3926,63 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_pdf_says_what_to_do() {
+        let mut pdf = Page::from_html("https://example.org/manual.pdf", "");
+        pdf.content_type = "application/pdf".into();
+        let w = web(vec![("example.org", pdf)]);
+        let got = w.fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100);
+        let f = Failure::of(&got.await.err().unwrap());
+        assert_eq!(f.code, Code::Unsupported);
+        assert!(f.agent.unwrap().contains("another source"));
+    }
+
+    #[tokio::test]
+    async fn cashback_takes_a_store_id_and_passes_a_site_failure_on() {
+        let url = "https://www.comparemania.com.br/cashback-mercado-livre";
+        let w = web(vec![(url, fixture("comparemania.html", url))]);
+        let got = w.cashback("mercadolivre").await.unwrap();
+        assert_eq!(
+            (got.url.as_str(), got.store.as_str()),
+            (url, "Mercado Livre")
+        );
+        assert!(!got.offers.is_empty());
+        assert_eq!(w.cashback("Mercado Livre").await.unwrap().url, url);
+        // "Amazon.com.br" in the catalog, "Amazon" there.
+        let amazon = "https://www.comparemania.com.br/cashback-amazon";
+        let w = web(vec![(amazon, fixture("comparemania.html", amazon))]);
+        assert_eq!(w.cashback("amazon").await.unwrap().url, amazon);
+        // CompareMania down, as on 2026-12-05: its error page is no "no cashback".
+        let mut down = fixture("comparemania-500.html", url);
+        down.status = 500;
+        let w = web(vec![("www.comparemania.com.br", down)]);
+        let f = Failure::of(&w.cashback("amazon").await.err().unwrap());
+        assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
+        assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
+        assert!(f.message.contains("cashback-amazon"), "{f}");
+    }
+
+    #[tokio::test]
+    async fn a_users_browser_that_reads_nothing_keeps_its_code() {
+        let f = Failure::new(Code::BrowserUnreachable, "not allowed in the extension")
+            .agent("Ask the user (see `user`), or use another source.")
+            .user("allow html.duckduckgo.com in the ssoxy extension");
+        let fake = Fake {
+            fails_with: Some(f),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        let e = w.search("ssd", Some("duckduckgo"), 1).await.err().unwrap();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::BrowserUnreachable, "{f}");
+        assert!(f.user.unwrap().contains("ssoxy extension"));
+        assert!(
+            f.message.contains("not allowed in the extension"),
+            "{}",
+            f.message
+        );
+    }
+
+    #[tokio::test]
     async fn a_status_past_599_is_no_server_error() {
         // LinkedIn answers 999 to visitors it doesn't trust.
         let text = "Some words a page holds. ".repeat(100);
@@ -3908,6 +4010,25 @@ pub(crate) mod tests {
         };
         let line = products_markdown(&[p], 1);
         assert!(line.contains("seller Loja · brand CLAMPER"), "{line}");
+    }
+
+    #[test]
+    fn product_lines_give_the_card_price_beside_the_price() {
+        let p = Product {
+            title: "T".into(),
+            store: "kabum".into(),
+            url: "https://s.test/p".into(),
+            price: Some(1149.99),
+            list_price: Some(1352.93),
+            original_price: Some(1499.0),
+            currency: Some("BRL".into()),
+            ..Product::default()
+        };
+        let line = products_markdown(&[p], 1);
+        assert!(
+            line.contains(": BRL 1149.99 (list 1352.93) (was 1499.00) · kabum"),
+            "{line}"
+        );
     }
 
     #[tokio::test]
@@ -5180,6 +5301,32 @@ pub(crate) mod tests {
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!(f.code, Code::SignIn);
         assert!(f.user.unwrap().contains("`webtools.allow`"));
+        // A bot check: a browser with the user's session usually passes it.
+        let page = Page {
+            title: "Just a moment...".into(),
+            ..Page::from_html("https://www.reclameaqui.com.br/empresa/x/", "")
+        };
+        let fake = Fake {
+            pages: [("www.reclameaqui.com.br", page)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let e = w.fetch(
+            "https://www.reclameaqui.com.br/empresa/x/",
+            Extract::Auto,
+            0,
+            100,
+        );
+        let f = Failure::of(&e.await.err().unwrap());
+        assert_eq!(f.code, Code::Captcha);
+        assert!(
+            f.user
+                .as_deref()
+                .unwrap_or_default()
+                .contains("`webtools.allow`"),
+            "{f:?}"
+        );
+        assert!(!f.agent.unwrap().contains("engine"));
     }
 
     #[tokio::test]

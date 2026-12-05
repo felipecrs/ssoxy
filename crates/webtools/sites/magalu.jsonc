@@ -17,8 +17,12 @@
         "title": "title",
         "id": "id",
         "url": { "template": "https://www.magazineluiza.com.br{path}" },
-        // The PIX price ("no Pix"), and the card price.
-        "price": "offers.bestPrice.totalAmount",
+        // The PIX price ("no Pix"), and the card price. A best price by any other means isn't
+        // for every buyer: the card price then.
+        "price": [
+          { "template": "{offers.bestPrice.totalAmount} {offers.bestPrice.paymentMethodId}", "matches": "^(\\S+) pix$" },
+          "offers.price"
+        ],
         "list_price": "offers.price",
         // The struck-through price: the card price when there is none.
         "original_price": "offers.listPrice",
@@ -26,9 +30,9 @@
         "brand": "brand.label",
         "rating": "reviewRating",
         "reviews": "reviewCount",
-        "installments": {
-          "template": "{offers.bestInstallmentPlan.installment}x de R$ {offers.bestInstallmentPlan.installmentAmount} {offers.bestInstallmentPlan.paymentMethodDescription}"
-        },
+        // "10x sem juros": its data has each installment only as a bare number (71.18), and a
+        // rule can't write it as money. They add up to the card price.
+        "installments": { "template": "{offers.bestInstallmentPlan.installment}x {offers.bestInstallmentPlan.paymentMethodDescription}" },
         "sponsored": "ads.sponsored"
       }
     }
