@@ -1,0 +1,665 @@
+//! Actions through the extension (extension/act.js) in a real browser: the guard keeps a run's
+//! tabs on its sites, its rules go when the run ends however it ends, and clicks land, refuse
+//! what changed, and open new tabs guarded (docs/adr/0022-extension-actions.md). It needs Chrome
+//! and runs only when `SSOXY_REQUIRE_BROWSER` is set (as it is in CI). The browser runs headless
+//! on a throwaway profile, and the extension names a native host that doesn't exist, so no host
+//! starts: the tests call `act` in the extension's service worker, as the host's messages would.
+use serde_json::{Value, json};
+use ssoxy_cdp as cdp;
+use ssoxy_cdp::mux::Mux;
+use ssoxy_core::config::BrowserKind;
+use ssoxy_extension::{EXTENSION_ID, HOST_NAME};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(90);
+
+/// Every request the lab answered, as `host path`.
+type Hits = Arc<Mutex<Vec<String>>>;
+
+/// Pages on 127.0.0.1 and b.test (sites the user allowed) and localhost (one they didn't), all
+/// served here.
+fn lab() -> (u16, Hits) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Hits::default();
+    let log = hits.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap_or_default();
+                let (mut line, mut host) = (String::new(), String::new());
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    if line.to_ascii_lowercase().starts_with("host:") {
+                        host = line[5..].trim().split(':').next().unwrap_or("").to_owned();
+                    }
+                    line.clear();
+                }
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                log.lock().unwrap().push(format!("{host} {path}"));
+                let other = format!("http://localhost:{port}");
+                let b = format!("http://b.test:{port}");
+                let base = format!("http://127.0.0.1:{port}");
+                let mut status = "200 OK";
+                let mut kind = "text/html";
+                let mut extra = String::new();
+                let body = match path.split('?').next().unwrap() {
+                    "/away" => {
+                        status = "302 Found";
+                        extra = format!("Location: {other}/secret?redirect\r\n");
+                        String::new()
+                    }
+                    "/jump" => format!("<script>location.href = '{other}/secret?jump'</script>"),
+                    "/form" => format!(
+                        "<form method=post action='{other}/secret?post'><button id=go>Go</button></form>"
+                    ),
+                    "/page" => "<main>page</main><button id=b onclick=\"this.textContent='Clicked'\">Add</button>".into(),
+                    "/covered" => "<button id=b>Add</button><div style='position:fixed;inset:0' id=cover></div>".into(),
+                    "/opener" => format!(
+                        "<button id=open onclick=\"window.open('{base}/page?new')\">Open</button>\
+                         <button id=later onclick=\"const w = window.open(''); setTimeout(() => w.location.href = '{base}/page?later', 100)\">Later</button>\
+                         <a id=link target=_blank href='{base}/page?link'>Link</a>\
+                         <button id=out onclick=\"window.open('{other}/secret?open')\">Out</button>"
+                    ),
+                    // Its own listener stops the click before the hook sees it.
+                    // `?rel=` sets the link's `rel`, `&to=base` keeps it on the action's site.
+                    "/sneaky" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        let rel = query.split('&').find_map(|p| p.strip_prefix("rel=")).unwrap_or("");
+                        let to = if query.contains("to=base") { &base } else { &other };
+                        format!(
+                            "<script>addEventListener('click', (e) => e.stopPropagation(), true)</script>                             <a id=link target=_blank rel='{rel}' href='{to}/secret?sneak'>Link</a>"
+                        )
+                    }
+                    "/leave" => format!("<a id=away href='{other}/secret?away'>Away</a>"),
+                    "/hang" => "<button id=hang onclick=\"window.open('')\">Hang</button>".into(),
+                    "/userjump" => format!(
+                        "<script>setTimeout(() => location.href = '{other}/secret?user', 1500)</script>"
+                    ),
+                    // The other site's worker passes navigations on with its own fetch, and POSTs
+                    // when its page asks, as a background sync would.
+                    "/swgo" => "<script>navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)\
+                                .then((g) => g.active.postMessage(location.search.slice(3)))</script>".into(),
+                    "/sw.js" => {
+                        kind = "text/javascript";
+                        "self.addEventListener('install', () => self.skipWaiting());\
+                         self.addEventListener('activate', (e) => e.waitUntil(clients.claim()));\
+                         self.addEventListener('fetch', (e) => e.request.mode === 'navigate' && e.respondWith(fetch(e.request)));\
+                         self.addEventListener('message', (e) => e.waitUntil(fetch('/secret?' + e.data, { method: 'POST', body: 'x' })));"
+                            .into()
+                    }
+                    // Whether the other site's `/secret?<query>` was reached yet.
+                    "/seen" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        let want = format!("localhost /secret?{query}");
+                        (if log.lock().unwrap().contains(&want) { "yes" } else { "no" }).into()
+                    }
+                    "/frameout" => format!("<iframe id=f src='{other}/inner'></iframe>"),
+                    "/frame" => format!("<main>outer</main><iframe id=f src='{b}/inner' style='width:300px;height:200px'></iframe>"),
+                    "/inner" => "<button id=c onclick=\"this.textContent='Placed'\">Place</button>".into(),
+                    _ => "<main>other</main>".into(),
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nConnection: close\r\n{extra}\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = (&conn).write_all(reply.as_bytes());
+            });
+        }
+    });
+    (port, hits)
+}
+
+struct Lab {
+    mux: Mux,
+    session: String,
+    port: u16,
+    hits: Hits,
+    _home: tempfile::TempDir,
+}
+
+/// The browser with the extension loaded and a session on its service worker. `None` when the
+/// test should skip.
+async fn start() -> Option<Lab> {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return None;
+    }
+    let exe = cdp::executable(BrowserKind::Chrome).unwrap_or_else(|e| panic!("{e:#}"));
+    let home = tempfile::tempdir().unwrap();
+    let extension = home.path().join("extension");
+    std::fs::create_dir(&extension).unwrap();
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in std::fs::read_dir(crate_dir.join("extension")).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), extension.join(file.file_name())).unwrap();
+    }
+    // A host that doesn't exist, so the browser starts none, not even one the user registered.
+    let background = std::fs::read_to_string(extension.join("background.js")).unwrap();
+    std::fs::write(
+        extension.join("background.js"),
+        background.replace(HOST_NAME, "io.example.none"),
+    )
+    .unwrap();
+    // The user allowed 127.0.0.1 and b.test in the popup; an unpacked extension gets the host
+    // permissions its manifest requires without a prompt.
+    let manifest = std::fs::read_to_string(extension.join("manifest.json")).unwrap();
+    let mut manifest: Value = serde_json::from_str(&manifest).unwrap();
+    manifest["host_permissions"] = json!(["http://127.0.0.1/*", "http://b.test/*"]);
+    std::fs::write(extension.join("manifest.json"), manifest.to_string()).unwrap();
+
+    let (port, hits) = lab();
+    let flags = [
+        "--headless",
+        "--enable-unsafe-extension-debugging",
+        "--host-resolver-rules=MAP b.test 127.0.0.1",
+    ];
+    let mux = Mux::launch(&exe, &home.path().join("profile"), &flags).unwrap();
+    let params = json!({ "path": extension });
+    let loaded = mux
+        .call("Extensions.loadUnpacked", params, None, WAIT)
+        .await;
+    assert_eq!(loaded.unwrap()["id"], EXTENSION_ID, "the key fixes the ID");
+
+    let mut worker = None;
+    for _ in 0..50 {
+        let targets = mux.call("Target.getTargets", json!({}), None, WAIT);
+        worker = targets.await.unwrap()["targetInfos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| {
+                t["type"] == "service_worker" && t["url"].as_str().unwrap().contains(EXTENSION_ID)
+            })
+            .map(|t| t["targetId"].clone());
+        if worker.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let attach = json!({ "targetId": worker.expect("the service worker"), "flatten": true });
+    let attached = mux.call("Target.attachToTarget", attach, None, WAIT);
+    let session = attached.await.unwrap()["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The worker's target shows up before its script has run. Until then it has no `chrome`, and
+    // an awaited evaluate that throws crashes the worker (`Inspector.targetCrashed`, Chrome 158),
+    // so wait for the script with plain evaluates, which don't.
+    let probe = json!({ "expression": "typeof act === 'function'", "returnByValue": true });
+    let mut ready = false;
+    for _ in 0..50 {
+        let r = mux.call("Runtime.evaluate", probe.clone(), Some(&session), WAIT);
+        ready = r.await.unwrap()["result"]["value"] == true;
+        if ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ready, "the service worker's script never ran");
+    Some(Lab {
+        mux,
+        session,
+        port,
+        hits,
+        _home: home,
+    })
+}
+
+impl Lab {
+    /// Runs `scenario` in the service worker, after `COMMON`, and returns what it returns.
+    async fn run(&self, scenario: &str) -> Value {
+        let code = format!("(async () => {{ {COMMON}\n{scenario} }})()")
+            .replace("BASE", &format!("http://127.0.0.1:{}", self.port))
+            .replace("BTEST", &format!("http://b.test:{}", self.port))
+            .replace("OTHER", &format!("http://localhost:{}", self.port));
+        let params = json!({ "expression": code, "awaitPromise": true, "returnByValue": true });
+        let r = self
+            .mux
+            .call("Runtime.evaluate", params, Some(&self.session), WAIT)
+            .await
+            .unwrap_or_else(|e| panic!("the scenario didn't answer: {e:#}"));
+        let out = r["result"]["value"].clone();
+        assert!(
+            out.is_object() && r.get("exceptionDetails").is_none(),
+            "the scenario failed: {r}"
+        );
+        out
+    }
+
+    /// The requests that reached the other site's `/secret`.
+    fn leaks(&self) -> Vec<String> {
+        let hits = self.hits.lock().unwrap();
+        hits.iter()
+            .filter(|h| h.starts_with("localhost /secret"))
+            .cloned()
+            .collect()
+    }
+}
+
+const COMMON: &str = r#"
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const rules = async () => (await chrome.declarativeNetRequest.getSessionRules()).map((r) => r.id).sort((a, b) => a - b);
+  const exists = (tab) => chrome.tabs.get(tab).then(() => true, () => false);
+  const html = (p) => p.page?.html ?? "";
+  // Waits up to 10 s for `f()` to be true.
+  const until = async (f) => {
+    for (const end = Date.now() + 10000; Date.now() < end && !(await f()); ) await pause(100);
+  };
+"#;
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
+  const at = (url) => act({ op: "goto", run, tab, url, challenge: "" });
+  out.open = await rules();
+  out.tabless = (await chrome.declarativeNetRequest.getSessionRules()).find((r) => r.id === 1)?.condition;
+  out.page = html(await at("BASE/page")).includes("<main>page</main>");
+  out.redirect = (await at("BASE/away")).page;
+  await at("BASE/jump");
+  await pause(1500);
+  out.jump = (await act({ op: "read", run, tab, challenge: "" })).page;
+  await at("BASE/form");
+  await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#go", text: null }, text: "Go", leaves: false });
+  await pause(1000);
+  out.post = (await act({ op: "read", run, tab, challenge: "" })).page;
+  out.notAllowed = await at("OTHER/page");
+  out.offScope = await at("BTEST/page");
+  out.afterErrors = await rules();
+  out.close = await act({ op: "close", run });
+  out.closed = { rules: await rules(), tab: await exists(tab) };
+  out.gone = await act({ op: "read", run, tab, challenge: "" });
+
+  // Idle: the client went away without closing.
+  const idle = await act({ op: "open", scope: ["127.0.0.1"], idle_ms: 500 });
+  await until(async () => !(await exists(idle.tab)) && (await rules()).length === 0);
+  out.idle = { rules: await rules(), tab: await exists(idle.tab), goto: await act({ op: "goto", ...idle, url: "BASE/page" }) };
+
+  // The user closed the run's tab.
+  const user = await act({ op: "open", scope: ["127.0.0.1"] });
+  await chrome.tabs.remove(user.tab);
+  await until(async () => (await rules()).length === 0);
+  out.userClosed = await rules();
+
+  // The host disconnected.
+  const host = await act({ op: "open", scope: ["127.0.0.1"] });
+  await endAll();
+  out.hostGone = { rules: await rules(), tab: await exists(host.tab) };
+
+  // Handed to the user.
+  const kept = await act({ op: "open", scope: ["127.0.0.1"] });
+  await act({ op: "goto", ...kept, url: "BASE/page" });
+  await act({ op: "close", run: kept.run, keep: kept.tab });
+  out.kept = { rules: await rules(), tab: await exists(kept.tab), grouped: (await chrome.tabs.get(kept.tab)).groupId };
+  await chrome.tabs.remove(kept.tab);
+
+  // A new service worker cleans up after one that stopped mid-run: only the run's tabs close.
+  const mine = await chrome.tabs.create({ url: "BASE/page", active: false });
+  const left = await act({ op: "open", scope: ["127.0.0.1"] });
+  await closeListed();
+  await until(async () => !(await exists(left.tab)) && (await rules()).length === 0);
+  const listed = Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith("act:"));
+  out.restart = { rules: await rules(), run: await exists(left.tab), user: await exists(mine.id), listed };
+  // A listed id that is now a user's tab (a stale list) is out of the ssoxy group: it stays.
+  await chrome.storage.local.set({ [`act:${mine.id}`]: true });
+  await closeListed();
+  out.stale = await exists(mine.id);
+  // After a browser restart, alarms come back but tab ids start over: an old `keep:` alarm leaves
+  // the tab that has its id now alone.
+  await chrome.alarms.create(`keep:${mine.id}`, { when: Date.now() + 100 });
+  await pause(1500);
+  out.oldAlarm = await exists(mine.id);
+  await chrome.tabs.remove(mine.id);
+  return out;
+"##,
+        )
+        .await;
+    let blocked = json!({ "blocked": true, "url": null, "html": "", "challenges": [] });
+    assert_eq!(out["open"].as_array().unwrap().len(), 2, "{out:#}");
+    assert_eq!(out["open"][0], 1, "{out:#}");
+    assert_eq!(
+        out["tabless"]["requestMethods"],
+        json!(["post", "put", "patch", "delete"])
+    );
+    assert_eq!(out["tabless"]["initiatorDomains"], json!(["127.0.0.1"]));
+    assert_eq!(
+        out["tabless"]["excludedRequestDomains"],
+        json!(["127.0.0.1"])
+    );
+    assert_eq!(out["page"], true, "{out:#}");
+    assert_eq!(out["redirect"], blocked, "{out:#}");
+    assert_eq!(out["jump"], blocked, "{out:#}");
+    assert_eq!(out["post"], blocked, "{out:#}");
+    assert!(
+        out["notAllowed"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not allowed"),
+        "{out:#}"
+    );
+    assert!(
+        out["offScope"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not one of the action's sites"),
+        "{out:#}"
+    );
+    assert_eq!(out["afterErrors"], out["open"], "errors leave the run open");
+    assert_eq!(out["close"], json!({}));
+    assert_eq!(out["closed"], json!({ "rules": [], "tab": false }));
+    assert_eq!(out["gone"]["error"], "the action's tab is gone");
+    assert_eq!(out["idle"]["rules"], json!([]));
+    assert_eq!(out["idle"]["tab"], false);
+    assert_eq!(out["idle"]["goto"]["error"], "the action's tab is gone");
+    assert_eq!(out["userClosed"], json!([]));
+    assert_eq!(out["hostGone"], json!({ "rules": [], "tab": false }));
+    assert_eq!(
+        out["kept"],
+        json!({ "rules": [], "tab": true, "grouped": -1 })
+    );
+    assert_eq!(
+        out["restart"],
+        json!({ "rules": [], "run": false, "user": true, "listed": [] })
+    );
+    assert_eq!(out["oldAlarm"], true, "an old alarm closed the user's tab");
+    assert_eq!(out["stale"], true, "a stale list closed the user's tab");
+    assert_eq!(
+        lab.leaks(),
+        Vec::<String>::new(),
+        "a load left the run's sites"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
+  const at = (url) => act({ op: "goto", run, tab, url, challenge: "" });
+  const target = (css) => ({ origins: ["BASE"], css, text: null });
+  const click = (css, text, t = tab, leaves = false) => act({ op: "click", run, tab: t, target: target(css), text, leaves });
+  await at("BASE/page");
+  out.aim = await act({ op: "aim", run, tab, target: target("#b") });
+  out.changed = await click("#b", "Remove");
+  out.click = await click("#b", "Add");
+  // The hook is gone: the page has its own `window.open` back.
+  const own = () => String(window.open).includes("[native code]") && !Object.keys(window).some((k) => k.startsWith("ssoxy"));
+  out.unhooked = (await chrome.scripting.executeScript({ target: { tabId: tab }, world: "MAIN", func: own }))[0].result;
+  out.clicked = html(await act({ op: "read", run, tab, challenge: "" })).includes("Clicked");
+  out.count = await act({ op: "aim", run, tab, target: target("main, button") });
+  out.origin = await act({ op: "aim", run, tab, target: { ...target("#b"), origins: ["https://example.com"] } });
+  await at("BASE/covered");
+  out.covered = await click("#b", "Add");
+  // A hand-off that doesn't click leaves the tab guarded.
+  out.coveredLeaves = await click("#b", "Add", tab, true);
+  out.coveredGuarded = (await rules()).includes(tab + 1000);
+  await at("BASE/jump");
+  await pause(1500);
+  out.afterRefused = (await act({ op: "read", run, tab, challenge: "" })).page;
+  // The user's own tab moves to another site while a click waits: it isn't blocked.
+  await at("BASE/hang");
+  const user = await chrome.tabs.create({ url: "BASE/userjump", active: false });
+  const hanging = click("#hang", "Hang");
+  // A tab the user adds to the group from the tab strip during the click is theirs: it stays.
+  await pause(500);
+  const g = (await chrome.tabs.get(tab)).groupId;
+  const info = (await chrome.tabs.query({ groupId: g })).find((t) => t.url.endsWith("/group.html"));
+  // Between two of the group's tabs, so it is in the group as it opens.
+  const fromInfo = await chrome.tabs.create({ url: "BASE/page", index: info.index + 1, active: false });
+  out.fromInfoGrouped = (await chrome.tabs.get(fromInfo.id)).groupId === g;
+  out.hang = await hanging;
+  out.fromInfo = await exists(fromInfo.id);
+  await chrome.tabs.remove(fromInfo.id);
+  // Its jump came 1.5 s after it loaded, while the click waited 5 s for an address.
+  await pause(500);
+  await chrome.tabs.remove(user.id);
+  await at("BASE/opener");
+  for (const [id, text] of [["open", "Open"], ["later", "Later"], ["link", "Link"]]) {
+    const c = await click(`#${id}`, text);
+    if (!c.opened) {
+      out[id] = c;
+      continue;
+    }
+    const page = (await act({ op: "read", run, tab: c.opened, challenge: "" })).page;
+    out[id] = { url: page?.url ?? c, guarded: (await rules()).includes(c.opened + 1000), group: (await chrome.tabs.get(c.opened)).groupId !== -1 };
+  }
+  out.out = await click("#out", "Out");
+  const tabs = (await chrome.tabs.query({})).length;
+  await at("BASE/sneaky");
+  const before = (await chrome.tabs.query({})).length;
+  out.sneaky = await click("#link", "Link");
+  out.sneakyRules = (await rules()).filter((id) => id > 1 && id < 1000);
+  await pause(500);
+  out.sneakyTabs = (await chrome.tabs.query({})).length - before;
+  await at("BASE/opener");
+  // A hand-off that opens a tab hands that tab over; the clicking tab stays the run's.
+  const where = async (t) => ({ guarded: (await rules()).includes(t + 1000), grouped: (await chrome.tabs.get(t)).groupId !== -1 });
+  out.left = await click("#out", "Out", tab, true);
+  out.leftTabs = { clicking: await where(tab), opened: await where(out.left.opened) };
+  // A hand-off that moves the clicking tab hands it over: the run no longer drives it.
+  await at("BASE/leave");
+  out.away = await click("#away", "Away", tab, true);
+  out.awayTab = await where(tab);
+  out.afterHandOff = await click("#open", "Open");
+  out.newTabs = (await chrome.tabs.query({})).length - tabs;
+  await act({ op: "close", run });
+  out.closed = await rules();
+
+  // A run whose last tab goes to the user ends then, with its rules.
+  const last = await act({ op: "open", scope: ["127.0.0.1"] });
+  await act({ op: "goto", ...last, url: "BASE/leave", challenge: "" });
+  await act({ op: "click", ...last, target: target("#away"), text: "Away", leaves: true });
+  out.lastHanded = { rules: await rules(), tab: await exists(last.tab), close: await act({ op: "close", run: last.run }) };
+  await chrome.tabs.remove(last.tab);
+  return out;
+"##,
+        )
+        .await;
+    let base = format!("http://127.0.0.1:{}", lab.port);
+    assert_eq!(out["aim"]["text"], "Add", "{out:#}");
+    assert_eq!(out["changed"], json!({ "why": "changed", "text": "Add" }));
+    assert_eq!(out["click"], json!({ "opened": null }), "{out:#}");
+    assert_eq!(out["clicked"], true, "{out:#}");
+    assert_eq!(out["unhooked"], true, "{out:#}");
+    assert_eq!(out["count"], json!({ "why": "count", "n": 2 }), "{out:#}");
+    assert_eq!(out["origin"]["why"], "origin", "{out:#}");
+    assert_eq!(
+        out["covered"],
+        json!({ "why": "covered", "by": "div#cover" })
+    );
+    assert_eq!(out["coveredLeaves"], out["covered"]);
+    assert_eq!(out["coveredGuarded"], true, "{out:#}");
+    assert_eq!(out["afterRefused"]["blocked"], true, "{out:#}");
+    assert_eq!(out["hang"], json!({ "opened": null }), "{out:#}");
+    assert_eq!(out["fromInfoGrouped"], true, "{out:#}");
+    assert_eq!(out["fromInfo"], true, "{out:#}");
+    for (id, query) in [("open", "new"), ("later", "later"), ("link", "link")] {
+        assert_eq!(
+            out[id],
+            json!({ "url": format!("{base}/page?{query}"), "guarded": true, "group": true }),
+            "{id}: {out:#}"
+        );
+    }
+    assert_eq!(
+        out["out"],
+        json!({ "opened": null, "blocked": true, "url": format!("http://localhost:{}/secret?open", lab.port) })
+    );
+    assert_eq!(
+        out["sneaky"]["error"], "the page opened a tab ssoxy could not guard, so ssoxy closed it",
+        "{out:#}"
+    );
+    assert_eq!(out["sneakyRules"], json!([]), "the click's rule stayed");
+    assert_eq!(out["sneakyTabs"], 0, "{out:#}");
+    assert_eq!(
+        out["leftTabs"],
+        json!({ "clicking": { "guarded": true, "grouped": true }, "opened": { "guarded": false, "grouped": false } }),
+        "{out:#}"
+    );
+    assert_eq!(out["away"], json!({ "opened": null }), "{out:#}");
+    assert_eq!(
+        out["awayTab"],
+        json!({ "guarded": false, "grouped": false }),
+        "{out:#}"
+    );
+    assert_eq!(
+        out["lastHanded"],
+        json!({ "rules": [], "tab": true, "close": {} }),
+        "{out:#}"
+    );
+    assert_eq!(
+        out["afterHandOff"]["error"],
+        "ssoxy handed this tab to the user, so it no longer drives it"
+    );
+    assert_eq!(out["newTabs"], 1, "{out:#}");
+    assert_eq!(out["closed"], json!([]));
+    assert_eq!(
+        lab.leaks(),
+        [
+            "localhost /secret?user",
+            "localhost /secret?open",
+            "localhost /secret?away",
+            "localhost /secret?away"
+        ],
+        "only the user's tab and the hand-off reached the other site"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_click_lands_in_a_frame_from_another_site() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  const { run, tab } = await act({ op: "open", scope: ["127.0.0.1", "b.test"] });
+  await act({ op: "goto", run, tab, url: "BASE/frame", challenge: "" });
+  const { frame } = await act({ op: "frame", run, tab, css: "#f" });
+  out.frame = typeof frame;
+  out.notFrame = await act({ op: "frame", run, tab, css: "main" });
+  const read = await act({ op: "read", run, tab, frame, challenge: "" });
+  out.read = [read.page.url, read.page.html.includes("Place"), read.page.top.html.includes("outer")];
+  const target = { origins: ["BASE", "BTEST"], css: "#c", text: null };
+  const at = { run, tab, frame, frame_css: "#f", target };
+  out.aim = await act({ op: "aim", ...at });
+  out.click = await act({ op: "click", ...at, text: "Place", leaves: false });
+  out.placed = (await act({ op: "read", run, tab, frame, challenge: "" })).page.html.includes("Placed");
+  await act({ op: "goto", run, tab, url: "BASE/frameout", challenge: "" });
+  out.notAllowed = await act({ op: "frame", run, tab, css: "#f" });
+  await act({ op: "close", run });
+  return out;
+"##,
+        )
+        .await;
+    assert_eq!(out["frame"], "number", "{out:#}");
+    assert_eq!(out["notFrame"]["error"], "`main` is not a frame", "{out:#}");
+    assert_eq!(
+        out["read"],
+        json!([format!("http://b.test:{}/inner", lab.port), true, true]),
+        "{out:#}"
+    );
+    assert_eq!(out["aim"]["text"], "Place", "{out:#}");
+    assert_eq!(out["click"], json!({ "opened": null }), "{out:#}");
+    assert_eq!(out["placed"], true, "{out:#}");
+    assert!(
+        out["notAllowed"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("a site the user didn't allow"),
+        "{out:#}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_worker_passes_no_form_on_but_its_own_posts_go() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  // The user browsed the other site before: its worker is installed.
+  const seen = (m) => until(async () => (await (await fetch(`BASE/seen?${m}`)).text()) === "yes");
+  const warm = await chrome.tabs.create({ url: "OTHER/swgo?m=warm", active: false });
+  await seen("warm");
+  await chrome.tabs.remove(warm.id);
+  const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
+  await act({ op: "goto", run, tab, url: "BASE/form", challenge: "" });
+  await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#go", text: null }, text: "Go", leaves: false });
+  await pause(1500);
+  out.post = (await act({ op: "read", run, tab, challenge: "" })).page.blocked ?? false;
+  // The user's own tab on that site, while the run is open: its worker's POST goes through.
+  const user = await chrome.tabs.create({ url: "OTHER/swgo?m=user", active: false });
+  await seen("user");
+  await chrome.tabs.remove(user.id);
+  await act({ op: "close", run });
+  return out;
+"##,
+        )
+        .await;
+    assert_eq!(out["post"], true, "{out:#}");
+    assert_eq!(
+        lab.leaks(),
+        ["localhost /secret?warm", "localhost /secret?user"],
+        "{out:#}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_tab_the_page_opens_itself_closes_with_noopener_too() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
+  const g = (await chrome.tabs.get(tab)).groupId;
+  for (const rel of ["none", "noopener", "noreferrer"]) for (const to of ["other", "base"]) {
+    await act({ op: "goto", run, tab, url: `BASE/sneaky?rel=${rel}&to=${to}`, challenge: "" });
+    const before = (await chrome.tabs.query({})).length;
+    const seen = [];
+    const l = (t) => seen.push({ opener: t.openerTabId != null, inGroup: t.groupId === g });
+    chrome.tabs.onCreated.addListener(l);
+    const click = await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#link", text: null }, text: "Link", leaves: false });
+    chrome.tabs.onCreated.removeListener(l);
+    await pause(300);
+    out[`${rel}-${to}`] = { seen, error: click.error, left: (await chrome.tabs.query({})).length - before };
+  }
+  await act({ op: "close", run });
+  return out;
+"##,
+        )
+        .await;
+    for rel in ["none", "noopener", "noreferrer"] {
+        for to in ["other", "base"] {
+            assert_eq!(
+                out[format!("{rel}-{to}")],
+                json!({
+                    "seen": [{ "opener": true, "inGroup": true }],
+                    "error": "the page opened a tab ssoxy could not guard, so ssoxy closed it",
+                    "left": 0,
+                }),
+                "{rel}-{to}: {out:#}"
+            );
+        }
+    }
+    assert_eq!(lab.leaks(), Vec::<String>::new());
+}

@@ -18,12 +18,14 @@ use std::path::{Path, PathBuf};
 pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
 
 /// The extension, built into the binary so a release needs nothing else.
-const EXTENSION_FILES: [(&str, &[u8]); 8] = [
+const EXTENSION_FILES: [(&str, &[u8]); 10] = [
     ("manifest.json", MANIFEST.as_bytes()),
     (
         "background.js",
         include_bytes!("../extension/background.js"),
     ),
+    ("act.js", include_bytes!("../extension/act.js")),
+    ("group.html", include_bytes!("../extension/group.html")),
     ("popup.html", include_bytes!("../extension/popup.html")),
     ("popup.js", include_bytes!("../extension/popup.js")),
     ("icon-16.png", include_bytes!("../extension/icon-16.png")),
@@ -740,6 +742,33 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// act.js and background.js share one global scope, where the later of two functions with
+    /// one name replaces the other without a word.
+    #[test]
+    fn act_js_names_nothing_background_js_names() {
+        let names = |code: &str| -> std::collections::HashSet<String> {
+            let kinds = ["async function ", "function ", "const ", "let ", "class "];
+            code.lines()
+                .filter_map(|l| kinds.iter().find_map(|k| l.strip_prefix(k)))
+                .filter_map(|rest| {
+                    rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next()
+                })
+                .map(str::to_owned)
+                .collect()
+        };
+        let file = |n: &str| {
+            let (_, code) = EXTENSION_FILES.iter().find(|(f, _)| *f == n).unwrap();
+            std::str::from_utf8(code).unwrap()
+        };
+        let act = names(file("act.js"));
+        assert!(act.contains("act"), "{act:?}");
+        let background = names(file("background.js"));
+        assert!(file("background.js").contains(r#"importScripts("act.js")"#));
+        let shared: Vec<_> = act.intersection(&background).collect();
+        assert!(shared.is_empty(), "both name {shared:?}");
+    }
 
     #[test]
     fn embeds_an_extension_whose_manifest_names_its_files() {
