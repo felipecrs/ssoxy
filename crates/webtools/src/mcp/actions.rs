@@ -205,7 +205,8 @@ impl<B: Acts + 'static> Server<B> {
                 .map_err(|e| {
                     let why =
                         format!("the user's answer never came back ({e}), so nothing was done");
-                    Failure::new(Code::Other, why)
+                    Failure::new(Code::Unfinished, why)
+                        .agent("Call `run_action` again to ask the user once more.")
                 })?;
             let peer = Some(ctx.peer.clone());
             let stop = ctx.ct.clone();

@@ -29,9 +29,10 @@ pub struct Failure {
 
 /// What kind of failure, to branch on: `captcha`, `sign_in` or `consent` (a page that needs the
 /// user), `rate_limited`, `http_status` (in `status`), `unfinished` (the page didn't finish
-/// loading), `not_allowed` (ssoxy won't load it), `browser_unreachable` (the user's browser),
-/// `wrong_tool` (`agent` names the call), `invalid_input` (`message` says which), `not_found`,
-/// `unsupported` (ssoxy can't read it) or `other`.
+/// loading, or the user's answer to a confirmation never came), `not_allowed` (ssoxy won't load
+/// it), `browser_unreachable` (the user's browser), `wrong_tool` (`agent` names the call),
+/// `invalid_input` (`message` says which), `not_found`, `unsupported` (ssoxy can't read it) or
+/// `other`.
 // The variants carry no doc comments: schemars would list them as `oneOf` choices, whose
 // descriptions `mcp::lean` drops, and this doc says it all in one place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]

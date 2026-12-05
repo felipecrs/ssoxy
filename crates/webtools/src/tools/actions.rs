@@ -731,7 +731,7 @@ fn pick(listed: Vec<Item>, ids: &[String]) -> Result<Vec<Item>> {
             match (named.next(), named.next()) {
                 // Two ids cut alike: running either could be the wrong one.
                 (Some(_), Some(_)) => Err(Failure::new(
-                    Code::Other,
+                    Code::InvalidInput,
                     format!("`{id}` names more than one item in the list, so nothing was run"),
                 )),
                 (Some(i), None) if i.is_open() => Ok(i.clone()),
