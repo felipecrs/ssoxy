@@ -1396,6 +1396,53 @@ fn recipes_cant_leave_their_origins_or_run_script() {
     bad["actions"]["save_search"]["steps"][1] = serde_json::json!({ "frame": "iframe:only-text" });
     let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
     assert!(err.ends_with("browsers don't support"), "{err}");
+    // Each place a selector goes: refused where the browser runs it, taken where only ssoxy's
+    // reader does.
+    let base = serde_json::json!({ "name": "Shop", "actions": { "claim": {
+        "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+        "list": { "page": { "url": "https://shop.test/", "each": "li", "ready": "li",
+            "fields": { "id": { "css": "a", "attr": "href" }, "title": "a" },
+            "states": { "done": ".owned" } } },
+        "steps": [{ "goto": "{url}" }, { "expect": { "shown": "p" } }] } } });
+    let css = "b:only-text";
+    let places = [
+        ("/zero", serde_json::json!(css), true),
+        ("/challenge", serde_json::json!([css]), true),
+        ("/list/page/ready", serde_json::json!(css), true),
+        (
+            "/needs_you",
+            serde_json::json!([{ "css": css, "why": "Do it" }]),
+            false,
+        ),
+        ("/payment", serde_json::json!([css]), false),
+        ("/signed_in", serde_json::json!(css), false),
+        ("/signed_out", serde_json::json!(css), false),
+        ("/list/page/states/done", serde_json::json!(css), false),
+        (
+            "/steps/1",
+            serde_json::json!({ "stop_if": { "css": css, "outcome": "done", "why": "Done" } }),
+            false,
+        ),
+    ];
+    for (at, value, refused) in places {
+        let mut site = base.clone();
+        let action = &mut site["actions"]["claim"];
+        match at.rsplit_once('/') {
+            Some(("", key)) => action[key] = value,
+            Some(("/steps", "1")) => action["steps"].as_array_mut().unwrap().insert(1, value),
+            Some((parent, key)) => action.pointer_mut(parent).unwrap()[key] = value,
+            None => unreachable!(),
+        }
+        let got = parse("shop", &site.to_string());
+        match refused {
+            true => {
+                let err = format!("{:#}", got.err().unwrap());
+                assert!(err.contains("browsers don't support"), "{at}: {err}");
+            }
+            false => assert!(got.is_ok(), "{at}: {:#}", got.err().unwrap()),
+        }
+    }
+
     // What ssoxy only reads, with dom_query, may use them: a list's items and fields, and what
     // a step waits for or expects.
     let shop = parse(
