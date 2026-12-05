@@ -4,7 +4,7 @@
 # (https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/run-jobs-in-a-container#defining-the-container-image):
 # GHCR, and lscr.io, which redirects there through Scarf's gateway, answered CI's pulls with 429 Too
 # Many Requests.
-FROM docker.io/linuxserver/webtop:ubuntu-kde@sha256:1dd3d2fc15058638b869abfcf7afab2e8f96be171abdca2131e847995fc7dfe3
+FROM docker.io/linuxserver/webtop:ubuntu-kde@sha256:fa32e4299a2018a21cc574e4881a693a37a1bd4a3ddfcb80a4f89af9ec0dc9ec
 # The tests drive the image's own Chromium (xtradeb's build): Google Chrome 158 aborts at start on
 # this Plasma, as its Qt 6 shim cannot load Qt 6.10's Wayland platform plugin.
 # TODO: drive Google Chrome here too once its Qt 6 abort is fixed; the Chromium issue is not filed
