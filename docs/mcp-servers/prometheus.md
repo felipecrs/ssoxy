@@ -10,7 +10,7 @@ ssoxy when Prometheus sits behind a login proxy such as
     "prometheus": {
       "command": "ssoxy",
       "args": [
-        "run", "https://prometheus.example.org", "--mcp", "--browser", "chrome", "--env", "PROMETHEUS_TOKEN={token}",
+        "run", "https://prometheus.example.org", "--mcp", "--env", "PROMETHEUS_TOKEN={token}",
         "--env", "PROMETHEUS_URL={url}", "--env", "PROMETHEUS_DISABLE_LINKS=true", "--",
         "mise", "x", "uv", "pypi:prometheus-mcp-server", "--", "prometheus-mcp-server"
       ]

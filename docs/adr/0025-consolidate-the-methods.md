@@ -3,7 +3,9 @@
 Status: accepted (2026-12-05). Supersedes ADR 0003 (`ssoxy-devtools`), ADR 0004 (`ssoxy-browser`),
 ADR 0006 (`ssoxy-ui`) and ADR 0021 (ssoxy-webtools' sign-in window). Amended the same day to put the
 three methods and the web tools in one `ssoxy` binary, which supersedes ADR 0005 (see
-[One binary](#one-binary)). The sections before it name the binaries as they were then.
+[One binary](#one-binary)). The sections before it name the binaries as they were then. Its
+per-OS default method is superseded by [ADR 0027](0027-extension-by-default.md) (2026-12-05):
+`extension` on every OS.
 
 ## Context
 

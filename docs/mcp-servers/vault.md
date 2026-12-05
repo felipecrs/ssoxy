@@ -22,7 +22,7 @@ with `X-Vault-` in `VAULT_HEADERS`, and the CLI and `vault-mcp-server` then fail
     "vault": {
       "command": "ssoxy",
       "args": [
-        "run", "https://vault.example.com", "--mcp", "--browser", "chrome",
+        "run", "https://vault.example.com", "--mcp",
         "--env", "VAULT_ADDR={url}",
         "--env", "VAULT_HEADERS={\"Authorization\":\"Bearer {token}\"}", "--",
         "mise", "x", "http:vault-mcp-server[url=https://releases.hashicorp.com/vault-mcp-server/{{version}}/vault-mcp-server_{{version}}_{{os(macos='darwin')}}_{{arch(x64='amd64')}}.zip]@0.2.0", "--",
@@ -48,7 +48,7 @@ its KV tools reads `sys/mounts` first, so the token's policy needs `read` on `sy
 The `vault` CLI works the same way:
 
 ```sh
-ssoxy run https://vault.example.com --browser chrome --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault kv get secret/app
+ssoxy run https://vault.example.com --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault kv get secret/app
 ```
 
 The line runs as it is in sh, bash, zsh, fish and PowerShell 7.3 or later. The single quotes keep
@@ -74,7 +74,7 @@ mcp` connects to it as to any [remote MCP server](../../README.md#remote-mcp-ser
   "mcpServers": {
     "vault": {
       "command": "ssoxy",
-      "args": ["mcp", "https://vault-mcp.example.com/mcp", "--browser", "chrome"]
+      "args": ["mcp", "https://vault-mcp.example.com/mcp"]
     }
   }
 }

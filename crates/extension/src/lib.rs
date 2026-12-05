@@ -354,9 +354,12 @@ fn not_connected(e: io::Error) -> anyhow::Error {
             .collect();
         return anyhow::anyhow!(
             "the ssoxy native messaging host is not installed. Run `ssoxy install \
-             --browser <{}>` once, add the extension to the browser as it says, then try again \
-             ({e})",
-            browsers.join("|")
+             --browser <{}>` once, add the extension to the browser as it says (it is at {}), \
+             then try again. To read the browser's cookie store instead, pass `--method cookies \
+             --browser <name>`, or set \"method\": \"cookies\" and a \"browser\" in the config \
+             file; Firefox works only that way ({e})",
+            browsers.join("|"),
+            store::Store::ChromeWebStore.page()
         );
     }
     let gone: Vec<_> = registered
