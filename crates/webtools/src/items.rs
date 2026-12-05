@@ -428,7 +428,7 @@ mod tests {
             "https://www.kabum.com.br/busca/ssd-nvme-1tb",
             "ssd nvme 1tb",
         );
-        assert_eq!(got.len(), 5, "{got:#?}");
+        assert_eq!(got.len(), 6, "{got:#?}");
         let p = &got[0];
         assert_eq!(
             p.url,
@@ -454,11 +454,15 @@ mod tests {
         );
         // An offer for signed-in shoppers only (its flag set by hand): the product's own prices,
         // one by PIX and by card alike.
-        let own = &got[3];
-        assert_eq!(
-            (own.price, own.list_price, own.original_price),
-            (Some(1399.99), None, None)
-        );
+        // And one for Prime members only (also by hand).
+        for own in [&got[3], &got[5]] {
+            assert_eq!(
+                (own.price, own.list_price, own.original_price),
+                (Some(1399.99), None, None),
+                "{}",
+                own.title
+            );
+        }
     }
 
     #[test]
@@ -470,7 +474,7 @@ mod tests {
             "air fryer",
         );
         // An ad listed again further down is one product, where the ad was.
-        assert_eq!(got.len(), 5, "{got:#?}");
+        assert_eq!(got.len(), 6, "{got:#?}");
         let ad = &got[0];
         assert!(ad.sponsored);
         assert_eq!(
@@ -494,6 +498,8 @@ mod tests {
         assert_eq!(got[3].rating, None);
         // One price by PIX and by card alike.
         assert_eq!((got[4].price, got[4].list_price), (Some(559.19), None));
+        // A best price by Magalu's own card (set by hand) isn't the PIX price.
+        assert_eq!((got[5].price, got[5].list_price), (Some(559.19), None));
     }
 
     #[test]
@@ -504,14 +510,18 @@ mod tests {
             "https://www.casasbahia.com.br/air-fryer/b",
             "air fryer",
         );
+        // The first ad's product is also listed further down (by hand): one product, where the
+        // ad was, unsponsored.
         assert_eq!(got.len(), 5, "{got:#?}");
-        // An ad whose card shows one price for PIX and card alike.
+        // Its card shows one price for PIX and card alike.
         let ad = &got[0];
-        assert!(ad.sponsored);
+        assert!(!ad.sponsored);
+        assert!(!ad.url.contains("idLojista"), "{}", ad.url);
         assert_eq!(
             ad.title,
             "Fritadeira Air Fryer Britânia Bfr46Pi 4,6L Analógico 1500W"
         );
+        assert!(got[1].sponsored);
         assert!(ad.url.starts_with("https://www.casasbahia.com.br/fritadeira-air-fryer-britania-bfr46pi-46l-analogico-1500w/p/1558876004"), "{}", ad.url);
         assert_eq!((ad.price, ad.list_price), (Some(531.0), None));
         assert_eq!(ad.original_price, Some(1065.15));
