@@ -703,6 +703,22 @@ pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_browser_that_quits_without_a_window_is_reported_at_once() {
+        let mut quits = std::process::Command::new("cmd")
+            .args(["/d", "/c", "exit 0"])
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("start cmd");
+        let started = Instant::now();
+        let err = focus_launched_window(&mut quits, "example.com", 30)
+            .expect_err("no window to drive")
+            .to_string();
+        assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+        assert!(err.contains("exited (exit code: 0)"), "{err}");
+        assert!(err.contains("it had no window"), "{err}");
+    }
+
     /// [`sweep`] over entries given as (text, whether deleting it works): what it leaves, the texts
     /// it deleted, and the entries (by index) it asked to delete.
     fn sweep_of(
