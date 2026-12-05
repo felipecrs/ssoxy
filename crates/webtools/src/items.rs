@@ -399,6 +399,42 @@ mod tests {
     }
 
     #[test]
+    fn mercadolivre_ads_go_to_their_listing_however_they_name_it() {
+        let card = |id: &str, params: &str| {
+            format!(
+                r#"{{"polycard": {{"metadata": {{"id": "{id}", "url": "click1.mercadolivre.com.br/count", "signal": {{"ads": true}}, "url_params": "{params}"}}, "components": [{{"type": "title", "title": {{"text": "Ad {id}"}}}}]}}}}"#
+            )
+        };
+        let cards = [
+            card("MLB1", "?a=1&pdp_filters=item_id%3AMLB1"),
+            card("MLB2", "?a=2&pdp_filters=item_id:MLB2"),
+            card("MLB3", "?a=3"),
+        ];
+        let data = format!(
+            r#"{{"optimizedResponse": {{"results": [{}]}}}}"#,
+            cards.join(",")
+        );
+        let html = format!(
+            "<script>_n.ctx.s[\"nr\"].q({})</script>",
+            serde_json::to_string(&format!("0:{data}")).unwrap()
+        );
+        let sites = Sites::built_in().unwrap();
+        let ml = sites.get(Kind::Shop, "mercadolivre").unwrap();
+        let page = Page::from_html("https://lista.mercadolivre.com.br/x", &html);
+        let (got, _) = products(ml.read(&page, "x").unwrap().0, "mercadolivre", ml.style());
+        let urls: Vec<&str> = got.iter().map(|p| p.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://produto.mercadolivre.com.br/MLB-1",
+                "https://produto.mercadolivre.com.br/MLB-2",
+                // No listing named: the click counter, with the query that tells the ad apart.
+                "https://click1.mercadolivre.com.br/count?a=3",
+            ]
+        );
+    }
+
+    #[test]
     fn mercadolivre_sign_in_wall_has_no_results_data() {
         let url = "https://www.mercadolivre.com.br/gz/account-verification?go=x";
         let html = std::fs::read_to_string(format!(
