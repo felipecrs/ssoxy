@@ -9,7 +9,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
 | `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org, or a store's product page as its site definition reads it), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. On the results host of a `search_products` store or a `search` engine, or its domain (`mercadolivre.com.br`), the error names that tool's call instead; the site's other hosts, such as its help pages, are searched as any other site. |
-| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `price` is the lowest a buyer can pay: where Amazon, KaBuM!, Magazine Luiza or Casas Bahia sell for less by PIX, that price, with the card price as `list_price`; `sort: price` sorts by it. `original_price` is a price before a sale, never the card price. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller, brand and installments; Casas Bahia installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 
 A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_site` lists 10 results or products per `page`. It finds the site's results page that holds them by what each page before it held, which it remembers until ten minutes pass without a call using it (for up to 500 pages), and says where they stand (`Results 11–20 of 48 or more`). So a later `page` usually loads only its own site page, or none when it is among the 16 pages ssoxy keeps whole for ten minutes after reading them. A page that came back empty is read again next time. Calls that need the same page at once share one load and its result, even an error, and each waiting call tells the MCP host every ten seconds that it waits. One call reads at most five site pages it knows nothing of yet; past them it asks for the same `page` again, and the next call reads on. Results past the 100 it keeps of a site page aren't counted, and the answer says how many there were. When a site has no `paging`, or its OpenSearch template no `{startPage}`, ssoxy can't turn its pages: the tools say so, and say there are no more results past its first page instead of showing it again.
@@ -72,11 +72,12 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
   - DevTools: turn on remote debugging once at `chrome://inspect/#remote-debugging` (`edge://`,
     `brave://`, ...); then your browser asks you to click Allow once each time the server starts.
 
-A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping) always loads in your
-browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in
-page, or fails, the same page loads in your browser, and ssoxy remembers it (in
-`webtools/browsers.json` under ssoxy's data folder) so the next request goes straight there. If
-such a site then fails in your browser or is turned away there, ssoxy's profile gets a try too.
+A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping, Magazine Luiza, Casas
+Bahia) always loads in your browser. Any other site loads in ssoxy's profile first; if that one
+gets a captcha or a sign-in page, or fails, the same page loads in your browser, and ssoxy
+remembers it (in `webtools/browsers.json` under ssoxy's data folder) so the next request goes
+straight there. If such a site then fails in your browser or is turned away there, ssoxy's
+profile gets a try too.
 
 Only the sites in the catalog load with your session, in your browser or with your cookies copied
 into ssoxy's profile: each site's own host, or the hosts its `session` key lists, and on those
@@ -290,10 +291,10 @@ A site file looks like this:
 {
   "sites": [
     {
-      "id": "kabum",
-      "name": "KaBuM!",
+      "id": "mystore",
+      "name": "My Store",
       "kind": "shop",
-      "url": "https://www.kabum.com.br/busca/{query:slug}",
+      "url": "https://www.mystore.example/busca/{query:slug}",
       // Products the page describes with schema.org; fields default to the usual ones.
       "items": { "schema": "Product" }
     },
@@ -337,7 +338,7 @@ A site file looks like this:
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
-come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`,
+come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price`, `currency`,
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
 `sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from `page`. A
 price of 0 is no price: an unavailable listing shows that, so the product comes without one. `id`
@@ -345,11 +346,19 @@ is the store's own id for a listing, which the results leave out: products with 
 else URL) are one, and an ad for a listing the results also show on their own becomes that
 listing, unsponsored, where the ad was.
 
-A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
-its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). With a number
-on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99). When the price is another,
-pick it with `matches`. A space ends a number unless the site sets `thousands`: then `1 099,00 €` is
-1.099,00, and so is a count right before a price (`Kit 2 199,00 €` reads 2.199,00).
+A store that shows two prices now, one paid at once by PIX and one by card or in installments,
+gets both: `price` reads the lower (the PIX price) and `list_price` the other. When a definition
+reads them the other way round, the lower one is still the `price`, and that is the one
+`search_products` sorts by. `original_price` is the struck-through price before a discount; one
+at or below the card price is the card price itself (Amazon strikes it through beside a PIX
+price), and is left out.
+
+A `price`, `list_price` or `original_price` text may hold more than one amount: the first one
+wins, read next to its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is
+2,49). With a number on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99).
+When the price is another, pick it with `matches`. A space ends a number unless the site sets
+`thousands`: then `1 099,00 €` is 1.099,00, and so is a count right before a price
+(`Kit 2 199,00 €` reads 2.199,00).
 
 A field is a CSS selector under the result (`.` is the result itself), a path on JSON items
 (`offers.price`), an object with the keys below, or a list of these, where the first that finds a

@@ -2221,6 +2221,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(price) = p.price {
             let cur = net(p.currency.as_deref().unwrap_or(""));
             let mut f = format!("{cur} {price:.2}");
+            if let Some(list) = p.list_price {
+                f += &format!(" (list {list:.2})");
+            }
             if let Some(was) = p.original_price {
                 f += &format!(" (was {was:.2})");
             }
@@ -4031,6 +4034,25 @@ pub(crate) mod tests {
         assert!(line.contains("seller Loja · brand CLAMPER"), "{line}");
     }
 
+    #[test]
+    fn product_lines_give_the_card_price_beside_the_price() {
+        let p = Product {
+            title: "T".into(),
+            store: "kabum".into(),
+            url: "https://s.test/p".into(),
+            price: Some(1149.99),
+            list_price: Some(1352.93),
+            original_price: Some(1499.0),
+            currency: Some("BRL".into()),
+            ..Product::default()
+        };
+        let line = products_markdown(&[p], 1);
+        assert!(
+            line.contains(": BRL 1149.99 (list 1352.93) (was 1499.00) · kabum"),
+            "{line}"
+        );
+    }
+
     #[tokio::test]
     async fn a_store_product_page_without_schema_org_is_read_by_its_definition() {
         let html = std::fs::read_to_string(concat!(
@@ -4212,12 +4234,9 @@ pub(crate) mod tests {
         // Left out unless named, and said so, and then never loaded in ssoxy's profile.
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        assert_eq!(
-            got.skipped,
-            [format!(
-                "google_shopping: it needs the user's browser. {OFF}"
-            )]
-        );
+        let skipped = ["magalu", "casasbahia", "google_shopping"]
+            .map(|s| format!("{s}: it needs the user's browser. {OFF}"));
+        assert_eq!(got.skipped, skipped);
         let gs = ["google_shopping".to_owned()];
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         assert!(got.failed());
@@ -4543,8 +4562,8 @@ pub(crate) mod tests {
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
         // Named, it is tried.
         assert!(w.search("x", Some("google"), 1).await.is_err());
-        // Bing, three stores, then Google.
-        assert_eq!(loads(&w).len(), 5);
+        // Bing, four stores, then Google.
+        assert_eq!(loads(&w).len(), 6);
     }
 
     #[tokio::test]
