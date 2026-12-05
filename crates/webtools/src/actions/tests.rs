@@ -175,6 +175,33 @@ fn a_page_title_stays_one_line() {
     }
 }
 
+/// An entered frame that moves off the origins to a sign-in path, which is waited for, and
+/// shows a card form or a payment provider's frame: a payment, never waited for.
+#[test]
+fn card_fields_off_the_origins_stop_as_a_payment() {
+    let epic = claim("epic");
+    let top = snap("https://store.epicgames.com/p/x", "<p>Store</p>");
+    for html in [
+        r#"<input autocomplete="cc-number">"#,
+        r#"<iframe src="https://js.stripe.com/v3/elements"></iframe>"#,
+    ] {
+        let frame = Snapshot {
+            top: Some(Box::new(top.clone())),
+            ..snap("https://accounts.example/login", html)
+        };
+        assert!(
+            matches!(guard::check(&epic, &frame), Some(Halt::Payment(_))),
+            "{html}"
+        );
+    }
+    // Without them, the same frame is a sign-in.
+    let frame = Snapshot {
+        top: Some(Box::new(top)),
+        ..snap("https://accounts.example/login", "<form></form>")
+    };
+    assert_eq!(guard::check(&epic, &frame), Some(Halt::SignIn));
+}
+
 /// A list that goes on and on reads as at most [`list::MAX_ITEMS`] items.
 #[test]
 fn a_list_read_has_a_cap() {

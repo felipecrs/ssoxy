@@ -374,26 +374,16 @@ fn where_it_is(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt
 }
 
 /// Signs of money: a payment provider's page or frame, a card field, the recipe's `payment`,
-/// a total that isn't zero. Off the origins only the address is read.
+/// a total that isn't zero. Off the origins, only the provider's page or frame and card fields.
 fn paying(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt, String)> {
     let at = short(&page.url);
     if payment_host(&page.url) {
         let host = page.url.host_str().unwrap_or_default();
         return Some((Halt::Payment(format!("a payment page ({host})")), at));
     }
-    if !action.allows(&page.url) {
-        return None;
-    }
+    // Card fields and a payment provider's frame stop the run on any page, the origins' or not:
+    // they only ever stop it, and a sign-in page with a card form must not be waited on.
     let src = |n: &dom_query::NodeRef| n.attr("src").and_then(|s| page.url.join(&s).ok());
-    for css in &action.payment {
-        if let Some(n) = doc.select(css).nodes().first() {
-            let seen = match src(n).as_ref().and_then(|u| u.host_str()) {
-                Some(h) => format!("a payment form ({h})"),
-                None => "a payment form".into(),
-            };
-            return Some((Halt::Payment(seen), format!("`{css}` on {at}")));
-        }
-    }
     if doc.select(CARD_FIELDS).exists() {
         return Some((Halt::Payment("a card field".into()), format!("on {at}")));
     }
@@ -402,6 +392,19 @@ fn paying(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt, Str
             let host = u.host_str().unwrap_or_default();
             let seen = format!("a payment form ({host})");
             return Some((Halt::Payment(seen), format!("on {at}")));
+        }
+    }
+    // The recipe's own selectors are for its own sites.
+    if !action.allows(&page.url) {
+        return None;
+    }
+    for css in &action.payment {
+        if let Some(n) = doc.select(css).nodes().first() {
+            let seen = match src(n).as_ref().and_then(|u| u.host_str()) {
+                Some(h) => format!("a payment form ({h})"),
+                None => "a payment form".into(),
+            };
+            return Some((Halt::Payment(seen), format!("`{css}` on {at}")));
         }
     }
     if let Some(z) = &action.zero
