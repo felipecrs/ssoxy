@@ -50,7 +50,7 @@ regex = "1.13.2"
 # `matches`, built with bounds the regex crate doesn't offer: the features regex itself uses.
 regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa-backtrack", "hybrid"] }
 # The Public Suffix List, compiled in: `session` never names one (`*.com.br`).
-psl = "2.1.271"
+psl = "2.1.272"
 # Accents off for `{query:ascii-slug}`.
 unicode-normalization = "0.1.26"
 # The throwaway profile of ssoxy's own browser.
