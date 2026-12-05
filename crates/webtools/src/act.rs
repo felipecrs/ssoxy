@@ -63,17 +63,24 @@ pub trait Acts: Browse {
     fn ready(&self, via: Via) -> impl Future<Output = Result<()>> + Send;
     /// Why ssoxy can't drive the user's browser over DevTools now, if it can't.
     fn no_devtools(&self) -> Option<String>;
+    /// Whether actions in the user's browser run through the extension: then one that can't
+    /// reach it fails, and never moves to ssoxy's own profile.
+    fn through_extension(&self) -> bool {
+        false
+    }
 }
 
-/// The tab of a [`Browser`]'s run: over DevTools, or through the extension when the config's
-/// method is the extension ([`Browser::act_through`]).
+/// The tab of a [`Browser`]'s run: over DevTools, or through the extension for a run in the
+/// user's browser when the config's method is the extension ([`Browser::act_through`]). ssoxy's
+/// own profile is always driven over DevTools.
 pub enum ActTab {
     Cdp(Box<CdpTab>),
     Extension(extension::ExtTab),
 }
 
 impl Browser {
-    /// Runs every action through the extension's act host from now on, never over DevTools.
+    /// Runs every action in the user's browser through the extension's act host from now on,
+    /// never over DevTools.
     pub fn act_through(&self, host: Arc<dyn extension::ActHost>) {
         let _ = self.act_host.set(host);
     }
@@ -83,7 +90,7 @@ impl Acts for Browser {
     type Tab = ActTab;
 
     async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<ActTab> {
-        if let Some(host) = self.act_host.get() {
+        if let Some(host) = self.act_host.get().filter(|_| via == Via::User) {
             let paced = self.paced.clone();
             let tab = extension::ExtTab::open(host.clone(), &scope, challenge, paced).await?;
             return Ok(ActTab::Extension(tab));
@@ -104,7 +111,8 @@ impl Acts for Browser {
 
     async fn hold(&self, tab: &ActTab) -> Option<u64> {
         // TODO: wait for the user in an extension run's tab once the act protocol can bring it
-        // to the front and look at it (asked of #113): until then the item stops at `needs_you`.
+        // to the front and read it while the user works there, which ADR 0022's protocol has no op
+        // for yet: until then the item stops at `needs_you`.
         let ActTab::Cdp(tab) = tab else {
             return None;
         };
@@ -126,10 +134,14 @@ impl Acts for Browser {
     }
 
     async fn ready(&self, via: Via) -> Result<()> {
-        if self.act_host.get().is_some() {
+        if via == Via::User && self.act_host.get().is_some() {
             return tokio::task::spawn_blocking(ssoxy_extension::reachable).await?;
         }
         self.mux(via).await.map(drop)
+    }
+
+    fn through_extension(&self) -> bool {
+        self.act_host.get().is_some()
     }
 
     fn no_devtools(&self) -> Option<String> {
@@ -174,6 +186,13 @@ impl crate::actions::run::Tab for ActTab {
         match self {
             ActTab::Cdp(t) => t.url().await,
             ActTab::Extension(t) => t.url().await,
+        }
+    }
+
+    fn handed(&self) -> bool {
+        match self {
+            ActTab::Cdp(t) => t.handed(),
+            ActTab::Extension(t) => t.handed(),
         }
     }
 

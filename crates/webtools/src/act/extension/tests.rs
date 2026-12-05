@@ -264,7 +264,70 @@ async fn the_extensions_error_is_the_error() {
         .unwrap();
     let url = Url::parse(SHOP).unwrap();
     let e = tab.goto(&url).await.err().unwrap();
-    assert_eq!(e.to_string(), "the action's tab is gone");
+    assert_eq!(
+        e.to_string(),
+        "the action's tab in your browser is gone: it was closed, or the action sat idle for 6 \
+         minutes. Nothing more was done"
+    );
+    // The native host's own words come first; other errors stay as they are.
+    let handed = anyhow::anyhow!(
+        "the ssoxy browser extension could not act: ssoxy handed this tab to the user, so it no \
+         longer drives it"
+    );
+    assert!(
+        ended(handed)
+            .to_string()
+            .starts_with("the action's page was handed to you")
+    );
+    let other = anyhow::anyhow!("shop.test did not load");
+    assert_eq!(ended(other).to_string(), "shop.test did not load");
+}
+
+/// A recipe whose last click hands the user to the store.
+fn hand_off() -> crate::actions::recipe::Action {
+    recipe(json!([
+        { "goto": SHOP },
+        { "click": { "css": "a", "text": "go to the store" } },
+        { "expect": "away" },
+    ]))
+}
+
+#[tokio::test]
+async fn a_hand_off_is_done_once_its_click_lands() {
+    let host = Fake::new(|op| match op["op"].as_str().unwrap() {
+        "goto" | "read" => page("<a href='https://store.test/'>Go to the store</a>"),
+        "aim" => json!({ "x": 1, "y": 1, "text": "Go to the store", "totals": [] }),
+        // The tab it opened is the user's: the extension refuses every op on it but `close`.
+        "url" => json!({ "error": "ssoxy handed this tab to the user, so it no longer drives it" }),
+        _ => shop(op),
+    });
+    let out = run(host.clone(), &hand_off()).await;
+    let Outcome::Done { detail } = &out else {
+        panic!("{out:?}");
+    };
+    assert!(detail.starts_with("handed off:"), "{detail}");
+    assert_eq!(
+        host.ops(),
+        ["open", "goto", "read", "aim", "click", "close"]
+    );
+    assert_eq!(host.sent("click")["leaves"], true);
+}
+
+#[tokio::test]
+async fn a_tab_the_page_opens_off_the_sites_fails_the_click() {
+    let host = Fake::new(|op| match op["op"].as_str().unwrap() {
+        "click" => json!({ "opened": null, "blocked": true, "url": "https://pay.test/card" }),
+        _ => shop(op),
+    });
+    let out = run(host.clone(), &claim()).await;
+    let Outcome::Failed { why } = &out else {
+        panic!("{out:?}");
+    };
+    assert!(why.contains("tried to open https://pay.test/card"), "{why}");
+    assert_eq!(
+        host.ops(),
+        ["open", "goto", "read", "aim", "click", "close"]
+    );
 }
 
 #[tokio::test]
@@ -283,4 +346,253 @@ async fn the_browser_acts_through_the_extension_once_given_its_host() {
     assert!(matches!(tab, ActTab::Extension(_)));
     b.close_tab(tab, false).await;
     assert_eq!(host.ops(), ["open", "close"]);
+}
+
+/// The ssoxy extension in a headless Chrome on a throwaway profile, as
+/// crates/extension/tests/act.rs loads it: each op goes to `act` in its service worker, as the
+/// native host's messages would. It names a host that doesn't exist, so no host starts.
+struct Lab {
+    mux: ssoxy_cdp::mux::Mux,
+    session: String,
+    _home: tempfile::TempDir,
+}
+
+impl ActHost for Lab {
+    fn act(&self, op: Value) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>> {
+        Box::pin(async move {
+            let expression = format!("act({op})");
+            let params =
+                json!({ "expression": expression, "awaitPromise": true, "returnByValue": true });
+            let r = self
+                .mux
+                .call("Runtime.evaluate", params, Some(&self.session), LAB_WAIT);
+            Ok(r.await?["result"]["value"].clone())
+        })
+    }
+}
+
+const LAB_WAIT: Duration = Duration::from_secs(90);
+
+impl Lab {
+    async fn start() -> Lab {
+        use ssoxy_extension::{EXTENSION_ID, HOST_NAME};
+        let home = tempfile::tempdir().unwrap();
+        let ext = home.path().join("extension");
+        std::fs::create_dir(&ext).unwrap();
+        let source =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../extension/extension");
+        for file in std::fs::read_dir(source).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), ext.join(file.file_name())).unwrap();
+        }
+        let background = std::fs::read_to_string(ext.join("background.js")).unwrap();
+        let background = background.replace(HOST_NAME, "io.example.none");
+        std::fs::write(ext.join("background.js"), background).unwrap();
+        // The user allowed 127.0.0.1 in the popup, and not localhost: the other site.
+        let manifest = std::fs::read_to_string(ext.join("manifest.json")).unwrap();
+        let mut manifest: Value = serde_json::from_str(&manifest).unwrap();
+        manifest["host_permissions"] = json!(["http://127.0.0.1/*"]);
+        std::fs::write(ext.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let exe = ssoxy_cdp::executable(ssoxy_core::config::BrowserKind::Chrome).unwrap();
+        let flags = ["--headless", "--enable-unsafe-extension-debugging"];
+        let mux = ssoxy_cdp::mux::Mux::launch(&exe, &home.path().join("profile"), &flags).unwrap();
+        let loaded = mux.call(
+            "Extensions.loadUnpacked",
+            json!({ "path": ext }),
+            None,
+            LAB_WAIT,
+        );
+        assert_eq!(loaded.await.unwrap()["id"], EXTENSION_ID);
+        let mut worker = None;
+        for _ in 0..50 {
+            let targets = mux.call("Target.getTargets", json!({}), None, LAB_WAIT);
+            worker = (targets.await.unwrap()["targetInfos"]
+                .as_array()
+                .unwrap()
+                .iter())
+            .find(|t| {
+                t["type"] == "service_worker" && t["url"].as_str().unwrap().contains(EXTENSION_ID)
+            })
+            .map(|t| t["targetId"].clone());
+            if worker.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let attach = json!({ "targetId": worker.expect("the service worker"), "flatten": true });
+        let attached = mux.call("Target.attachToTarget", attach, None, LAB_WAIT);
+        let session = attached.await.unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // Plain evaluates until the worker's script has run: an awaited one that throws before
+        // then crashes the worker (crates/extension/tests/act.rs).
+        let probe = json!({ "expression": "typeof act === 'function'", "returnByValue": true });
+        for _ in 0..50 {
+            let r = mux.call("Runtime.evaluate", probe.clone(), Some(&session), LAB_WAIT);
+            if r.await.unwrap()["result"]["value"] == true {
+                return Lab {
+                    mux,
+                    session,
+                    _home: home,
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the service worker's script never ran");
+    }
+}
+
+/// Pages on 127.0.0.1 (the action's site, allowed in the extension) and localhost (another
+/// site) at the port it gives; every path asked of either goes into `hits`.
+async fn lab_site(hits: Arc<Mutex<Vec<String>>>) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let other = format!("http://localhost:{port}");
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let (hits, other) = (hits.clone(), other.clone());
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split(' ').nth(1).unwrap_or("/").to_owned();
+                hits.lock().unwrap().push(path.clone());
+                let body = match path.as_str() {
+                    "/" => format!(
+                        "<button id=b onclick=\"this.textContent='Added'\">Add</button>\
+                         <a id=hand href='{other}/next'>Go to the store</a>\
+                         <button id=out onclick=\"window.open('{other}/secret?open')\">Out</button>"
+                    ),
+                    "/covered" => "<button id=b>Add</button>\
+                        <div id=veil style='position:fixed;inset:0'></div>"
+                        .into(),
+                    _ => "<h1>Next</h1>".into(),
+                };
+                let head = match path.as_str() {
+                    "/away" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {other}/secret?redirect\r\n\
+                         Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    _ => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                };
+                let _ = c.write_all(head.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+/// The runner through the real extension (act.js): a click lands, a redirect off the sites
+/// and a tab the page opens elsewhere are stopped, a covered element is refused, a hand-off
+/// leaves the page to the user, and an ended run says so. Runs only with
+/// `SSOXY_REQUIRE_BROWSER` set, as the other real-browser tests do.
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_through_the_real_extension() {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return;
+    }
+    let hits: Arc<Mutex<Vec<String>>> = Arc::default();
+    let port = lab_site(hits.clone()).await;
+    let lab = Arc::new(Lab::start().await);
+    let base = format!("http://127.0.0.1:{port}");
+    let recipe = |steps: Value| -> crate::actions::recipe::Action {
+        serde_json::from_value(json!({
+            "title": "Claim",
+            "effect": "Adds the game",
+            "origins": [base],
+            "limits": { "pace_ms": 1000 },
+            "steps": steps,
+        }))
+        .unwrap()
+    };
+    let go = |path: &str| json!({ "goto": format!("{base}{path}") });
+    let run = async |steps: Value| {
+        let scope = Scope::new(["127.0.0.1".to_owned()]);
+        let mut tab = ExtTab::open(lab.clone(), &scope, vec![], Arc::default())
+            .await
+            .unwrap();
+        let (recipe, params) = (recipe(steps), Default::default());
+        let job = crate::actions::Job {
+            site: "lab",
+            name: "Lab",
+            action: "claim",
+            recipe: &recipe,
+            params: &params,
+            confirmed: crate::actions::log::Confirmed::Form,
+            host: None,
+            built_in: false,
+            login: None,
+        };
+        let item = crate::actions::list::Item::once(&recipe);
+        let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
+        tab.close(false).await;
+        out
+    };
+    let leaked = || {
+        let hits = hits.lock().unwrap();
+        hits.iter()
+            .filter(|h| h.starts_with("/secret"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    let added = json!({ "expect": { "shown": { "css": "#b", "text": "added" } } });
+    let out = run(json!([go("/"), { "click": { "css": "#b" } }, added])).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+
+    let out = run(json!([go("/away"), { "click": "#b" }])).await;
+    let Outcome::NeedsYou { why, .. } = &out else {
+        panic!("{out:?}");
+    };
+    assert!(
+        why.contains("off this action's sites") || why.contains("doesn't act on"),
+        "{why}"
+    );
+
+    let out = run(json!([go("/"), { "click": "#out" }, added])).await;
+    let Outcome::Failed { why } = &out else {
+        panic!("{out:?}");
+    };
+    assert!(why.contains("tried to open"), "{why}");
+
+    let out = run(json!([go("/covered"), { "click": "#b" }, added])).await;
+    let Outcome::NeedsYou { why, .. } = &out else {
+        panic!("{out:?}");
+    };
+    assert!(why.contains("#veil"), "{why}");
+    assert_eq!(leaked(), Vec::<String>::new());
+
+    let hand =
+        json!([go("/"), { "click": { "css": "#hand", "text": "store" } }, { "expect": "away" }]);
+    let out = run(hand).await;
+    let Outcome::Done { detail } = &out else {
+        panic!("{out:?}");
+    };
+    assert!(detail.starts_with("handed off:"), "{detail}");
+    // The user's tab reached the store.
+    for _ in 0..50 {
+        if hits.lock().unwrap().iter().any(|h| h == "/next") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(hits.lock().unwrap().iter().any(|h| h == "/next"));
+
+    // A run that ended under the client: its tab closed, or `idle_ms` passed.
+    let scope = Scope::new(["127.0.0.1".to_owned()]);
+    let mut tab = ExtTab::open(lab.clone(), &scope, vec![], Arc::default())
+        .await
+        .unwrap();
+    let close = json!({ "op": "close", "run": tab.run });
+    assert_eq!(lab.act(close).await.unwrap(), json!({}));
+    let e = tab.goto(&Url::parse(&base).unwrap()).await.err().unwrap();
+    assert!(e.to_string().contains("is gone: it was closed"), "{e}");
 }

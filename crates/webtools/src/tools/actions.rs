@@ -505,13 +505,16 @@ impl<B: Acts> Web<B> {
     }
 
     /// [`Web::action_via`], connected: in `auto`, a user's browser that won't connect (the user
-    /// said no to DevTools) leaves the action to ssoxy's own profile.
+    /// said no to DevTools) leaves the action to ssoxy's own profile. Through the extension it
+    /// fails instead: the config picked that backend.
     async fn ready_via(&self, site: &Site) -> Result<Via> {
         let via = self.action_via(site);
         match self.browser.ready(via).await {
             Ok(()) => Ok(via),
             Err(_)
-                if via == Via::User && (self.mode, site.browser) == (Mode::Auto, Backend::Auto) =>
+                if via == Via::User
+                    && (self.mode, site.browser) == (Mode::Auto, Backend::Auto)
+                    && !self.browser.through_extension() =>
             {
                 self.browser.ready(Via::Dedicated).await?;
                 Ok(Via::Dedicated)

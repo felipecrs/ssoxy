@@ -331,15 +331,18 @@ A `frame` step attaches to the iframe's own target when it is cross-site and wor
 world of the frame when it isn't. A click that opens a tab moves the run to that tab, so
 Méliuz's hand-off to the store is followed.
 
-With the extension as the config's method, actions run through the extension instead, never over
-DevTools: its act protocol (ADR 0022) opens each run's tabs in ssoxy's tab group, guards them
-with `declarativeNetRequest` rules, and reads and aims with the same scripts in its isolated
-world. ssoxy still paces, judges every page with the guards above and vets what a click would
-activate, and the extension clicks only if that text still reads the same. Its clicks aren't
-trusted input, and an address the guard stopped on a host the user never allowed is hidden from
-it: the run says the page moved off the action's sites. A run there can't wait for the user
-yet, so a captcha or a sign-in stops the item. The config picks one backend; a run never falls
-back from one to the other.
+With the extension as the config's method, actions in the user's browser run through the
+extension instead, never over DevTools: its act protocol (ADR 0022) opens each run's tabs in
+ssoxy's tab group, guards them with `declarativeNetRequest` rules, and reads and aims with the
+same scripts in its isolated world. ssoxy's own profile is still driven over DevTools. ssoxy
+still paces, judges every page with the guards above and vets what a click would activate, and
+the extension clicks only if that text still reads the same. Its clicks aren't trusted input,
+and an address the guard stopped on a host the user never allowed is hidden from it: the run
+says the page moved off the action's sites. A tab the page tries to open off the sites opens
+nothing, and the item fails. A hand-off is done once its click lands: the extension gives that
+page to the user and reads it no more. A run there can't wait for the user yet, so a captcha or
+a sign-in stops the item. The config picks one backend: when the extension can't be reached,
+the action fails rather than moving to ssoxy's own profile.
 
 ### Pace, limits and log
 

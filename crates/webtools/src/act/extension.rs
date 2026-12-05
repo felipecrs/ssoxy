@@ -5,6 +5,7 @@
 //!
 //! What this side still does, as for DevTools: pacing, the guards over every snapshot, and the
 //! veto over the text a click would activate, which the extension checks again as it clicks.
+//! A hand-off click gives its page to the user as it lands: the run reads it no more.
 use super::{args, refused};
 use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::run::{Aimed, Locate, Veto};
@@ -19,13 +20,22 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 /// The extension's native host, which carries one act op to the extension and its answer back:
-/// `ssoxy_extension::act` in use, a scripted fake in tests.
-// TODO: implement it over `ssoxy_extension::act` once https://github.com/felipecrs/ssoxy/pull/113
-// is merged, and give it to `Browser::act_through` when the config's method is the extension.
+/// [`NativeHost`] in use, a scripted fake or the headless lab in tests.
 pub trait ActHost: Send + Sync {
     /// Sends `op` (a [`wire::Op`]) and gives the extension's answer: the op's object, or
     /// `{"error": "…"}`.
     fn act(&self, op: Value) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>>;
+}
+
+/// The ssoxy extension in the user's running browser, through its native host.
+pub struct NativeHost;
+
+impl ActHost for NativeHost {
+    fn act(&self, op: Value) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>> {
+        Box::pin(
+            async move { tokio::task::spawn_blocking(move || ssoxy_extension::act(&op)).await? },
+        )
+    }
 }
 
 /// The act protocol as the extension speaks it, in one place: every op sent and every answer
@@ -130,10 +140,22 @@ pub mod wire {
         pub frame: u64,
     }
 
+    /// `blocked`: the page tried to open `url`, off the run's sites, and nothing opened.
     #[derive(Deserialize)]
     pub struct Clicked {
         pub opened: Option<u64>,
+        #[serde(default)]
+        pub blocked: bool,
+        pub url: Option<String>,
     }
+
+    /// How an op on a run that has ended fails: its last tab closed, or it sat `idle_ms`
+    /// without an op.
+    pub const GONE: &str = "the action's tab is gone";
+    /// How an op on a tab a hand-off gave the user fails.
+    pub const HANDED: &str = "ssoxy handed this tab to the user";
+    /// How long a run lives without an op, when `open` doesn't say: act.js `IDLE_MS`.
+    pub const IDLE_MIN: u64 = 6;
 }
 
 /// A run's tab in the user's browser, driven through the extension.
@@ -147,16 +169,41 @@ pub struct ExtTab {
     /// What counts as a captcha while it shows: [`guard::CHALLENGE`] and the site's own.
     challenge: String,
     paced: Arc<Mutex<HashMap<String, Instant>>>,
+    /// A hand-off click landed: the page is the user's, and the run reads it no more.
+    handed: bool,
 }
 
 /// Sends `op` and reads its answer as `T`; an `error` answer is the error, as the extension
-/// says it.
+/// says it, but for a run that ended under it, which says why that can happen.
 async fn send<T: DeserializeOwned>(host: &dyn ActHost, op: &wire::Op<'_>) -> Result<T> {
-    let v = host.act(serde_json::to_value(op)?).await?;
+    let v = match host.act(serde_json::to_value(op)?).await {
+        Ok(v) => v,
+        Err(e) => return Err(ended(e)),
+    };
     if let Some(e) = v.get("error") {
-        bail!("{}", e.as_str().unwrap_or("the ssoxy extension failed"));
+        let e = anyhow::anyhow!("{}", e.as_str().unwrap_or("the ssoxy extension failed"));
+        return Err(ended(e));
     }
     serde_json::from_value(v).context("the ssoxy extension sent a malformed answer")
+}
+
+/// `e`, or what to tell the user when it says the run ended: the native host puts its own words
+/// before the extension's.
+fn ended(e: anyhow::Error) -> anyhow::Error {
+    let said = e.to_string();
+    if said.contains(wire::GONE) {
+        return anyhow::anyhow!(
+            "the action's tab in your browser is gone: it was closed, or the action sat idle for \
+             {} minutes. Nothing more was done",
+            wire::IDLE_MIN
+        );
+    }
+    if said.contains(wire::HANDED) {
+        return anyhow::anyhow!(
+            "the action's page was handed to you in your browser, so ssoxy no longer drives it"
+        );
+    }
+    e
 }
 
 /// The page's address; [`guard::UNSEEN`] when the extension can't see it.
@@ -199,6 +246,7 @@ impl ExtTab {
             frame: None,
             challenge: challenge.collect::<Vec<_>>().join(", "),
             paced,
+            handed: false,
         })
     }
 
@@ -294,6 +342,10 @@ impl crate::actions::run::Tab for ExtTab {
         )
     }
 
+    fn handed(&self) -> bool {
+        self.handed
+    }
+
     async fn click(
         &mut self,
         at: &Locate<'_>,
@@ -336,11 +388,19 @@ impl crate::actions::run::Tab for ExtTab {
         }
         let clicked: wire::Clicked =
             serde_json::from_value(v).context("the ssoxy extension sent a malformed answer")?;
+        if clicked.blocked {
+            let to = (clicked.url.as_deref())
+                .and_then(|u| Url::parse(u).ok())
+                .map_or("another site".into(), |u| guard::short(&u));
+            bail!("the page tried to open {to}, off this action's sites, so ssoxy opened nothing");
+        }
         // A tab the click opened is the run's page from then on, as with DevTools.
         if let Some(tab) = clicked.opened {
             self.tab = tab;
             self.frame = None;
         }
+        // A hand-off's page, the tab it opened or this one, is the user's from here.
+        self.handed = leaves;
         Ok(None)
     }
 }

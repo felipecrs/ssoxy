@@ -740,6 +740,9 @@ fn web(b: &BrowserArgs, mode: Mode) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_webtools::browser::check_allow(&settings.allow)?;
     let extension = config.method.map(|m| m.0) == Some(Method::Extension);
     let browser = Browser::new(pick(b.browser)?, settings.lang, extension);
+    if extension {
+        browser.act_through(Arc::new(ssoxy_webtools::act::extension::NativeHost));
+    }
     let web = Web::new(
         browser.clone(),
         mode,

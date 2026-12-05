@@ -52,6 +52,11 @@ pub trait Tab: Send {
     fn read(&mut self) -> impl Future<Output = Result<Snapshot>> + Send;
     /// The address of the page the tab shows now, without reading the page.
     fn url(&mut self) -> impl Future<Output = Result<Url>> + Send;
+    /// Whether the last click already handed its page to the user, who has it from then on:
+    /// the extension's hand-off does, and the tab reads that page no more.
+    fn handed(&self) -> bool {
+        false
+    }
     /// Clicks the element `at` locates with real input events at its centre, after scrolling it
     /// into view, unless `veto` refuses the text of what the click activates, or something else
     /// covers it there. Fails when the element isn't the only one, or the page left the
@@ -296,6 +301,14 @@ async fn steps<T: Tab>(
                     Expect::Gone(t) => Want::Gone(t),
                     Expect::Away => Want::Away,
                 };
+                // The extension's hand-off is done as the click lands: the page is the user's.
+                if matches!(e, Expect::Away) && tab.handed() {
+                    return Ok(Outcome::Done {
+                        detail: "handed off: the next site is open in a tab of your browser; \
+                                 finish there, in that tab"
+                            .into(),
+                    });
+                }
                 match until(action, item, tab, want).await? {
                     // The hand-off: the user carries on in that tab, which ssoxy leaves open.
                     Wait::Held if matches!(e, Expect::Away) => {
