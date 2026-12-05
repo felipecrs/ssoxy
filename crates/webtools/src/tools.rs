@@ -1985,6 +1985,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(price) = p.price {
             let cur = net(p.currency.as_deref().unwrap_or(""));
             let mut f = format!("{cur} {price:.2}");
+            if let Some(list) = p.list_price {
+                f += &format!(" (list {list:.2})");
+            }
             if let Some(was) = p.original_price {
                 f += &format!(" (was {was:.2})");
             }
@@ -4015,8 +4018,8 @@ pub(crate) mod tests {
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
         // Named, it is tried.
         assert!(w.search("x", Some("google"), 1).await.is_err());
-        // Bing, three stores, then Google.
-        assert_eq!(loads(&w).len(), 5);
+        // Bing, four stores, then Google.
+        assert_eq!(loads(&w).len(), 6);
     }
 
     #[tokio::test]

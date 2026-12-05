@@ -61,9 +61,14 @@ pub struct Hit {
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Product {
     pub title: String,
-    /// The price now, in `currency`. Absent when the store shows none, never 0.
+    /// The lowest price a buyer can pay now, in `currency`: with a cash discount (PIX) when the
+    /// store shows one. Absent when the store shows none, never 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
+    /// The price without that discount, by card or in installments, when the store shows one
+    /// above `price`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_price: Option<f64>,
     /// Whether it can be bought now, as the store says: schema.org's `OutOfStock`, `InStock`,
     /// or the store's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,7 +120,8 @@ pub enum Detail {
     /// Also the seller, brand, units sold, shipping and installments, as each store's results
     /// show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official
     /// store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and
-    /// installments; Google Shopping seller and installments.
+    /// installments; KaBuM! seller, brand, free shipping and installments; Google Shopping seller
+    /// and installments.
     Full,
 }
 
@@ -212,11 +218,23 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
             .and_then(|t| dom::money(t, how))
             .filter(|p| p.0 > 0.0)
     };
-    let price = money("price");
-    let original_price = money("original_price").map(|p| p.0);
+    let (mut price, mut list) = (money("price"), money("list_price"));
+    // `price` is the lower of the two: a definition may read the card price first.
+    if list
+        .as_ref()
+        .is_some_and(|l| price.as_ref().is_none_or(|p| l.0 < p.0))
+    {
+        std::mem::swap(&mut price, &mut list);
+    }
+    let list_price = (list.map(|l| l.0)).filter(|l| price.as_ref().is_some_and(|p| *l > p.0));
+    // A price before a discount is above what the buyer pays by card too.
+    let above = list_price.or(price.as_ref().map(|p| p.0));
+    let original_price =
+        (money("original_price").map(|p| p.0)).filter(|o| above.is_none_or(|a| *o > a));
     Some(Product {
         title,
         price: price.as_ref().map(|p| p.0),
+        list_price,
         currency: i
             .remove("currency")
             .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
@@ -400,6 +418,43 @@ mod tests {
         // An official store's card names the seller after the brand.
         assert_eq!(discounted.brand.as_deref(), Some("CLAMPER"));
         assert_eq!(discounted.seller.as_deref(), Some("Loja Exemplo"));
+    }
+
+    #[test]
+    fn kabum() {
+        let got = shop(
+            "kabum",
+            "kabum.html",
+            "https://www.kabum.com.br/busca/ssd-nvme-1tb",
+            "ssd nvme 1tb",
+        );
+        assert_eq!(got.len(), 5, "{got:#?}");
+        let p = &got[0];
+        assert_eq!(
+            p.url,
+            "https://www.kabum.com.br/produto/621162/ssd-kingston-nv3-1-tb-m-2-2280-pcie-4-0-x4-nvme-leitura-6000-mb-s-gravacao-4000-mb-s-azul-snv3s-1000g"
+        );
+        // By PIX, and by card in 10 installments.
+        assert_eq!((p.price, p.list_price), (Some(1149.99), Some(1352.93)));
+        assert_eq!(p.original_price, None);
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.seller.as_deref(), Some("KaBuM!"));
+        assert_eq!(p.brand.as_deref(), Some("Kingston"));
+        assert_eq!((p.rating, p.reviews), (Some(5.0), Some(2248)));
+        assert_eq!(p.installments.as_deref(), Some("10x de R$ 135,29"));
+        assert_eq!(got[1].seller.as_deref(), Some("TERABYTE"));
+        assert_eq!(got[1].rating, Some(4.9));
+        assert_eq!(p.shipping, None);
+        assert_eq!(got[2].shipping.as_deref(), Some("Frete grátis"));
+        // A flash offer: the prices its card shows, under the one struck through.
+        let offer = &got[4];
+        assert_eq!(
+            (offer.price, offer.list_price, offer.original_price),
+            (Some(1199.99), Some(1411.75), Some(1529.4))
+        );
+        // One price by PIX and by card alike.
+        assert_eq!((got[3].price, got[3].list_price), (Some(1299.99), None));
+        assert_eq!(got[3].original_price, Some(1399.99));
     }
 
     #[test]
@@ -703,5 +758,45 @@ mod tests {
         let p = &products(items, "s", Default::default()).0[0];
         assert_eq!(p.price, None);
         assert_eq!(p.availability.as_deref(), Some("OutOfStock"));
+    }
+
+    #[test]
+    fn the_lower_of_two_prices_is_the_price() {
+        let prices = |price: &str, list: &str, was: &str| {
+            let item = Item::from_iter(
+                [
+                    ("title", "T"),
+                    ("url", "https://s.example/p"),
+                    ("price", price),
+                    ("list_price", list),
+                    ("original_price", was),
+                ]
+                .into_iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, v)| (k.into(), v.into())),
+            );
+            let p = &products(vec![item], "s", Default::default()).0[0];
+            (p.price, p.list_price, p.original_price)
+        };
+        let (pix, card) = (Some(189.99), Some(241.05));
+        assert_eq!(prices("R$ 189,99", "R$ 241,05", ""), (pix, card, None));
+        // Read the other way round.
+        assert_eq!(prices("R$ 241,05", "R$ 189,99", ""), (pix, card, None));
+        assert_eq!(prices("", "R$ 241,05", ""), (Some(241.05), None, None));
+        assert_eq!(
+            prices("R$ 241,05", "R$ 241,05", ""),
+            (Some(241.05), None, None)
+        );
+        // Struck through above the price by card, or at it: no discount but PIX's.
+        let was = Some(299.0);
+        assert_eq!(prices("R$ 189,99", "R$ 241,05", "R$ 299"), (pix, card, was));
+        assert_eq!(
+            prices("R$ 189,99", "R$ 241,05", "R$ 241,05"),
+            (pix, card, None)
+        );
+        assert_eq!(
+            prices("R$ 189,99", "", "R$ 241,05"),
+            (pix, None, Some(241.05))
+        );
     }
 }
