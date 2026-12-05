@@ -31,7 +31,9 @@ struct Lab {
 
 impl Lab {
     /// `/set` sets `secret=<host>`, `/echo` shows the request's cookies, `/redir?to=` redirects,
-    /// `/slow` never answers, and `/flip` is a captcha (by its HTML) that moves on by itself.
+    /// `/slow` never answers, `/flip` is a captcha (by its HTML) that moves on by itself,
+    /// `/stream` sends its second result 2 s after its first, and `/stall` sends its shell and
+    /// its results 5 s later.
     fn start() -> Lab {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -131,6 +133,29 @@ fn answer(mut conn: TcpStream, seen: &Seen, slow_closed: &AtomicUsize) {
              <form id=\"challenge-form\">Checking your browser</form>",
         ),
         "/flip" => page("", "<title>flip</title><main>past the check</main>"),
+        "/stream" => {
+            // No length: the page ends when the connection does.
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
+            let first = format!(
+                "{head}<title>stream</title><main><h3>first</h3>{}",
+                " ".repeat(4096)
+            );
+            let _ = conn.write_all(first.as_bytes()).and_then(|()| conn.flush());
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = conn.write_all(b"<h3>second</h3></main>");
+            return;
+        }
+        "/stall" => {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
+            let shell = format!(
+                "{head}<title>stall</title><main>Search bar{}",
+                " ".repeat(4096)
+            );
+            let _ = conn.write_all(shell.as_bytes()).and_then(|()| conn.flush());
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = conn.write_all(b"<h3>result</h3></main>");
+            return;
+        }
         "/slow" => {
             // Wait for the browser to give up on the request: it hangs up.
             let _ = conn.set_read_timeout(Some(Duration::from_secs(60)));
@@ -333,6 +358,27 @@ async fn the_session_stays_on_its_hosts() {
     assert_eq!(Url::parse(&got.url).unwrap().host_str(), Some("localhost"));
     assert_eq!(lab.sent("127.0.0.1", "/redir?via=listed"), [""]);
     assert_eq!(lab.sent("localhost", "/echo?via=listed"), [""]);
+
+    // A page that streams in is read once it is parsed, not when its first result matches.
+    let page = browser
+        .open(
+            &lab.url("127.0.0.1", "/stream"),
+            load(Via::Dedicated, false, &["127.0.0.1"]),
+        )
+        .await
+        .unwrap();
+    assert!(page.html.contains("<h3>second</h3>"), "{}", page.html);
+
+    // A shell whose results come 5 s later, its text still meanwhile, waits for them.
+    let stall = Load {
+        ready: Some("h3".into()),
+        ..load(Via::Dedicated, false, &["127.0.0.1"])
+    };
+    let page = browser
+        .open(&lab.url("127.0.0.1", "/stall"), stall)
+        .await
+        .unwrap();
+    assert!(page.html.contains("<h3>result</h3>"), "{}", page.html);
 
     // A load given up on closes its tab: the browser hangs up on the request.
     let slow = lab.url("127.0.0.1", "/slow");

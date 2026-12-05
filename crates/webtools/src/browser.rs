@@ -51,9 +51,6 @@ const CLOSE: Duration = Duration::from_secs(2);
 pub const SCROLLS: u8 = 10;
 /// How long a look at whether the extension and DevTools can be reached holds.
 const REACH_FOR: Duration = Duration::from_secs(5);
-/// Chromium's exit code when another process holds the profile
-/// (chrome/common/chrome_result_codes.h, `RESULT_CODE_PROFILE_IN_USE`).
-const PROFILE_IN_USE: i32 = 21;
 
 /// Which browsers ssoxy-webtools may load pages in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -588,7 +585,7 @@ impl Browser {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if code == Some(PROFILE_IN_USE) {
+        if code == Some(cdp::PROFILE_IN_USE) {
             return Err(InUse.into());
         }
         Err(anyhow!(
@@ -1230,12 +1227,15 @@ impl Tab {
         Ok(page_from(&v, url))
     }
 
-    /// Waits until the page has its content: `load.ready` matches, or, without one, the page's
-    /// text stops growing once it has loaded, or for 3 s while it still loads. A loaded page
-    /// whose text has not changed for 3 s is read even when `load.ready` never matched (a
-    /// redirect, an empty result): what it waits for is not coming. A page at a path the marks
-    /// name (a captcha, a sign-in) is read at once. Gives up after [`LOAD`] and reads what is
-    /// there; the extractor then says what is missing.
+    /// Waits until the page has its content: `load.ready` matches once the page is parsed, or,
+    /// without one, the page's text stops growing once it has loaded, or for 3 s while it still
+    /// loads but all its HTML is in. A loaded page whose text has not changed for 3 s is read
+    /// even when `load.ready` never matched (a redirect, an empty result): what it waits for is
+    /// not coming. A page that never leaves loading (a script that never loads holds its parser)
+    /// is read after 3 s of still text, or at [`LOAD`] if its text keeps changing; one whose HTML
+    /// is still arriving waits for the rest, up to [`LOAD`]. A page at a path the marks name (a
+    /// captcha, a sign-in) is read at once. Gives up after [`LOAD`] and reads what is there; the
+    /// extractor then says what is missing.
     async fn settle(&self, load: &Load) -> Result<()> {
         let ready = load.ready.as_ref().map_or("false".to_owned(), |s| {
             format!("!!document.querySelector({s:?})")
@@ -1244,7 +1244,8 @@ impl Tab {
         let at = crate::page::AT_PATH_JS;
         let probe = format!(
             "[document.readyState, document.body?.innerText.length ?? 0, {ready}, \
-             {at}({stops}, location.pathname), document.contentType]"
+             {at}({stops}, location.pathname), document.contentType, \
+             (globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseEnd ?? 0) > 0]"
         );
         let enough = if load.ready.is_some() { 8 } else { 1 };
         let deadline = Instant::now() + LOAD;
@@ -1258,10 +1259,16 @@ impl Tab {
             let len = v[1].as_u64().filter(|&l| l > 0);
             // A PDF or an image has no DOM to wait for.
             let html = v[4].as_str().is_none_or(|t| t.contains("html"));
-            if v[2] == true || v[3] == true || !html {
+            // The probe runs between parser tasks: on a page that still streams in, `ready` can
+            // match its first result, and a read then would get half the page.
+            let ready = v[2] == true && v[0] != "loading";
+            if ready || v[3] == true || !html {
                 return Ok(());
             }
-            stable = if len.is_some() && len == last_len {
+            // Text stands still while the server holds the rest of the HTML back (a shell flushed
+            // before its results): it counts once all of it is in.
+            let arrived = v[0] != "loading" || v[5] == true;
+            stable = if arrived && len.is_some() && len == last_len {
                 stable + 1
             } else {
                 0

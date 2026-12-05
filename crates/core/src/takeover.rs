@@ -28,10 +28,11 @@ static GRANTED: AtomicBool = AtomicBool::new(false);
 /// The screen, held: no other ssoxy process takes it until this drops.
 pub struct Screen(#[cfg_attr(not(test), expect(dead_code))] Option<File>);
 
-/// Waits for any other ssoxy process to finish with the screen, and holds it. Without a cache
-/// directory to lock in, it goes ahead unlocked, as ssoxy did before it locked.
-pub fn lock() -> anyhow::Result<Screen> {
-    let Some(dir) = crate::expiry::login::cache_base(None) else {
+/// Waits for any other ssoxy process to finish with the screen, and holds it. The lock is in `dir`
+/// (`--state-dir`) if given, else in the cache directory; without one, it goes ahead unlocked, as
+/// ssoxy did before it locked.
+pub fn lock(dir: Option<&Path>) -> anyhow::Result<Screen> {
+    let Some(dir) = crate::expiry::login::cache_base(dir) else {
         return Ok(Screen(None));
     };
     let _ = std::fs::create_dir_all(&dir);

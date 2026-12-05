@@ -26,6 +26,7 @@ use ssoxy_core::expiry::login::SignIn;
 use ssoxy_core::takeover::{self, Interrupted};
 use ssoxy_core::{ask, notify};
 use ssoxy_ui::screen::hands;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use url::Url;
@@ -33,14 +34,17 @@ use url::Url;
 /// The visible capture as a core [`CookieSource`]: each load drives the browser once.
 pub struct CaptureSource {
     opts: CaptureOptions,
+    /// Where the screen lock is: `--state-dir`, or the cache dir.
+    state_dir: Option<PathBuf>,
     /// Whether a capture has run: the first one is ssoxy starting, when it reads at start.
     captured: AtomicBool,
 }
 
 impl CaptureSource {
-    pub fn new(opts: CaptureOptions) -> Self {
+    pub fn new(opts: CaptureOptions, state_dir: Option<PathBuf>) -> Self {
         Self {
             opts,
+            state_dir,
             captured: AtomicBool::new(false),
         }
     }
@@ -54,7 +58,7 @@ impl CookieSource for CaptureSource {
         // One ssoxy process on the screen at a time, and only once the user agreed. A Not now
         // reaches core as `Declined`: the request that needed a session fails, and the next one
         // asks again a minute on.
-        let _screen = takeover::lock()?;
+        let _screen = takeover::lock(self.state_dir.as_deref())?;
         let what = format!("copy your {site} session");
         takeover::consent(
             &what,
