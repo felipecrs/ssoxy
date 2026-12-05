@@ -4,7 +4,7 @@ use crate::page::{address, cut, line};
 use crate::sites::Item;
 use crate::tools::{TITLE_MAX, URL_MAX};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use url::Url;
 
 /// The most results, products or offers read from one page: a page can list thousands.
@@ -79,6 +79,9 @@ pub struct Product {
     /// Who sells it, when the store names a seller or, for Google Shopping, the merchant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seller: Option<String>,
+    /// The maker, when the store names one apart from the seller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
     pub url: String,
     /// Out of 5.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,7 +109,10 @@ pub enum Detail {
     /// What compares products: title, price, store, URL, rating, reviews, sponsored.
     #[default]
     Brief,
-    /// Also the seller, units sold, shipping and installments.
+    /// Also the seller, brand, units sold, shipping and installments, as each store's results
+    /// show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official
+    /// store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and
+    /// installments; Google Shopping seller and installments.
     Full,
 }
 
@@ -114,6 +120,7 @@ impl Product {
     /// Keeps only what [`Detail::Brief`] returns.
     pub fn brief(&mut self) {
         self.seller = None;
+        self.brand = None;
         self.sold = None;
         self.shipping = None;
         self.installments = None;
@@ -158,53 +165,76 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
     (out, seen.len())
 }
 
-/// The first [`ITEMS_MAX`] products with a title and a URL, each URL once, priced as `how`
-/// says the store writes money, and how many there are in all.
+/// The first [`ITEMS_MAX`] products with a title and a URL, each once, priced as `how` says the
+/// store writes money, and how many there are in all. Products with the same `id`, or else URL,
+/// are one: an ad for a product the results also list on their own becomes that listing, where
+/// the ad was.
 pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
     let mut out: Vec<Product> = Vec::new();
-    let mut seen = HashSet::new();
+    // Where each product is in `out`; `None` past the first ITEMS_MAX.
+    let mut seen: HashMap<String, Option<usize>> = HashMap::new();
     for i in items {
         let Some(url) = listed(&i) else { continue };
-        if !seen.insert(url) || out.len() == ITEMS_MAX {
+        let key = i.get("id").cloned().unwrap_or(url);
+        let at = match seen.get(&key) {
+            Some(Some(at)) if out[*at].sponsored && !i.contains_key("sponsored") => Some(*at),
+            Some(_) => continue,
+            None if out.len() == ITEMS_MAX => {
+                seen.insert(key, None);
+                continue;
+            }
+            None => None,
+        };
+        let Some(p) = product(i, store, how) else {
             continue;
+        };
+        match at {
+            Some(at) => out[at] = p,
+            None => {
+                seen.insert(key, Some(out.len()));
+                out.push(p);
+            }
         }
-        let mut i = capped(i);
-        let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
-            continue;
-        };
-        // A price of 0 is a listing that shows none, as an unavailable one does.
-        let money = |k: &str| {
-            i.get(k)
-                .and_then(|t| dom::money(t, how))
-                .filter(|p| p.0 > 0.0)
-        };
-        let price = money("price");
-        let original_price = money("original_price").map(|p| p.0);
-        out.push(Product {
-            title,
-            price: price.as_ref().map(|p| p.0),
-            currency: i
-                .remove("currency")
-                .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
-            original_price,
-            // schema.org's own URL for it, as its short name.
-            availability: i.remove("availability").map(|a| {
-                (a.trim_start_matches("https://schema.org/"))
-                    .trim_start_matches("http://schema.org/")
-                    .to_owned()
-            }),
-            store: store.to_owned(),
-            seller: i.remove("seller"),
-            url,
-            rating: i.get("rating").and_then(|t| dom::rating(t)),
-            reviews: i.get("reviews").and_then(|t| dom::count(t, how)),
-            sold: i.get("sold").and_then(|t| dom::count(t, how)),
-            shipping: i.remove("shipping"),
-            installments: i.remove("installments"),
-            sponsored: i.contains_key("sponsored"),
-        });
     }
     (out, seen.len())
+}
+
+/// `i` as a product, when it has a title and a URL.
+fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
+    let mut i = capped(i);
+    let (title, url) = (i.remove("title")?, i.remove("url")?);
+    // A price of 0 is a listing that shows none, as an unavailable one does.
+    let money = |k: &str| {
+        i.get(k)
+            .and_then(|t| dom::money(t, how))
+            .filter(|p| p.0 > 0.0)
+    };
+    let price = money("price");
+    let original_price = money("original_price").map(|p| p.0);
+    Some(Product {
+        title,
+        price: price.as_ref().map(|p| p.0),
+        currency: i
+            .remove("currency")
+            .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
+        original_price,
+        // schema.org's own URL for it, as its short name.
+        availability: i.remove("availability").map(|a| {
+            (a.trim_start_matches("https://schema.org/"))
+                .trim_start_matches("http://schema.org/")
+                .to_owned()
+        }),
+        store: store.to_owned(),
+        seller: i.remove("seller"),
+        brand: i.remove("brand"),
+        url,
+        rating: i.get("rating").and_then(|t| dom::rating(t)),
+        reviews: i.get("reviews").and_then(|t| dom::count(t, how)),
+        sold: i.get("sold").and_then(|t| dom::count(t, how)),
+        shipping: i.remove("shipping"),
+        installments: i.remove("installments"),
+        sponsored: i.contains_key("sponsored"),
+    })
 }
 
 /// Offers with a program and a rate, best first within each kind, at most [`ITEMS_MAX`]. A rate
@@ -335,12 +365,17 @@ mod tests {
         assert_eq!(got.len(), 4, "{got:#?}");
         let ad = &got[0];
         assert!(ad.sponsored);
-        assert_eq!(ad.seller.as_deref(), Some("CLAMPER"));
+        // The card's label is the brand, and names no seller.
+        assert_eq!(ad.brand.as_deref(), Some("CLAMPER"));
+        assert_eq!(ad.seller, None);
         assert_eq!(ad.rating, Some(5.0));
         assert_eq!(ad.sold, Some(500));
-        // Each ad through the click counter, told apart by its query.
-        assert!(ad.url.ends_with("/count?a=x1"), "{}", ad.url);
-        assert!(got[1].url.ends_with("/count?a=x2"), "{}", got[1].url);
+        // The listing, not the click counter.
+        assert_eq!(ad.url, "https://produto.mercadolivre.com.br/MLB-3656361935");
+        // The second ad's listing is also a result of its own: one product, where the ad was.
+        let also = &got[1];
+        assert!(!also.sponsored);
+        assert!(also.url.ends_with("/up/MLBU2222222222"), "{}", also.url);
         let p = &got[2];
         assert_eq!(p.title, "Kit 3 Dps Compact 175v 20ka 0,8kv Azul Embrastec");
         assert_eq!(
@@ -349,7 +384,7 @@ mod tests {
         );
         assert_eq!(p.price, Some(92.0));
         assert_eq!(p.currency.as_deref(), Some("BRL"));
-        assert_eq!(p.seller.as_deref(), Some("EMBRASTEC"));
+        assert_eq!(p.brand.as_deref(), Some("EMBRASTEC"));
         assert_eq!(p.shipping.as_deref(), Some("Grátis"));
         assert!(!p.sponsored);
         let discounted = &got[3];
@@ -358,6 +393,9 @@ mod tests {
             discounted.original_price.unwrap(),
         );
         assert!(now < was, "{now} {was}");
+        // An official store's card names the seller after the brand.
+        assert_eq!(discounted.brand.as_deref(), Some("CLAMPER"));
+        assert_eq!(discounted.seller.as_deref(), Some("Loja Exemplo"));
     }
 
     #[test]
