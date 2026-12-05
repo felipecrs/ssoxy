@@ -122,8 +122,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   a list of them), `click`, `frame` (act inside an iframe whose `src` is on the origins, such as
   Epic's checkout dialog, once the frame's own page has replaced its initial about:blank, which
   the guard reads as off the origins like any other address; a frame that goes back to
-  about:blank later is gone, for `expect: gone`, like one taken out of the page; a `srcdoc` frame has no `src`, so
-  the step refuses it),
+  about:blank later is gone, for `expect: gone`, like one taken out of the page; a `srcdoc`
+  frame shows its `srcdoc`, never its `src`, so the step refuses it: at once without a `src`,
+  after the wait with one),
   `stop_if` (a known outcome, such as "already in your library") and `expect` (what success
   looks like, which every action must have). `expect` is `shown`, `gone`, or `away`: the tab
   rests on a web page off the action's origins (an http or https URL with a host, the same on
