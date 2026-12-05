@@ -412,7 +412,12 @@ fn refused(v: &Value, at: &Locate<'_>) -> Result<Option<Halt>> {
 
 /// The page or frame as it is: `{url, html}`, with what each open shadow root holds appended as a
 /// `div` of its own, so the guards see it too. A closed shadow root can't be read.
-const READ: &str = r#"(a) => {
+const READ: &str = r#"async (a) => {
+    // A document just committed has no root element until its parser makes one: a frame read
+    // as its page arrives. Not loaded yet, so wait for it, up to 5 s.
+    for (let i = 0; !document.documentElement && i < 100; i++) {
+        await new Promise(r => setTimeout(r, 50));
+    }
     const shadows = [], roots = [document];
     const walk = root => {
         for (const e of root.querySelectorAll('*')) {
@@ -446,7 +451,7 @@ const READ: &str = r#"(a) => {
         .filter(shown).map(what);
     return {
         url: location.href,
-        html: document.documentElement.outerHTML + shadows.join(''),
+        html: (document.documentElement?.outerHTML ?? '') + shadows.join(''),
         challenges,
     };
 }"#;
@@ -1047,6 +1052,15 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let err = tab.read().await.unwrap_err().to_string();
         assert!(err.contains("did not load"), "{err}");
+
+        // A document without its root element yet, as a frame's is while its page arrives, is
+        // read once the root is there.
+        tab.goto(&home).await.unwrap();
+        let rootless = "const root = document.documentElement; document.removeChild(root); \
+                        setTimeout(() => document.appendChild(root), 300)";
+        tab.top_eval(rootless).await;
+        let now = tab.read().await.unwrap();
+        assert!(now.html.contains("id=\"broken\""), "{}", now.html);
         tab.goto(&home).await.unwrap();
         assert_eq!(tab.click(&at(&hand), pass, true).await.unwrap(), None);
         // The hand-off: the other site's page really loads.
