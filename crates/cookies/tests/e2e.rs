@@ -1480,23 +1480,9 @@ fn bg_and_fg_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    // PROBE (temporary): the command per PROBE_VARIANT.
-    let variant = std::env::var("PROBE_VARIANT").unwrap_or_default();
-    let command = match variant.as_str() {
-        "diag" => format!(
-            r#"trap 'echo GOT-INT; trap - INT; kill -INT $$' INT; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
-        ),
-        "busy" => format!(
-            r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do :; done"#
-        ),
-        "perl" => r#"exec perl -e '$|=1; $SIG{CONT}=sub{print "CONTINUED
-"}; print "READY
-"; select(undef,undef,undef,0.1) while 1'"#
-            .to_owned(),
-        _ => format!(
-            r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
-        ),
-    };
+    let command = format!(
+        r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
+    );
     let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", &command]));
     let script = format!(
         r#"{ssoxy}; echo "STOPPED $?"; bg; sleep 1; echo "STILL IN THE BACKGROUND"; sleep 1; fg"#
