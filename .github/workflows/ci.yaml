@@ -406,16 +406,16 @@ jobs:
   # Each suite can still be started on its own with `gh workflow run <file> --ref <branch>`.
   #
   # On a pull request the screen-method suites (VM, macOS, Wayland) leave out core, except the three
-  # files that drive the methods on screen (takeover.rs: one method at a time, after the user agreed;
-  # ask.rs: that dialog; browser.rs: finding and launching the browser). They keep Cargo.lock, since
-  # Renovate merges lock file maintenance on its own. A push to master runs every suite for what it
-  # tests that changed since the last master commit whose run passed, the rest of core included, and
-  # for the build setup they all share (mise.toml, the root Cargo.toml, .mbx.toml,
-  # .cargo/config.toml). So a change that breaks a suite fails master's run right after the merge,
-  # and the suite runs again on each push until one passes. The trade-off: the VM suite takes ~21 minutes, longer than any
-  # other check, and on a pull request that changed only other core code it held every review round
-  # 5 to 10 minutes after ci had finished. e2e-sso keeps core on pull requests: it tests core's proxy
-  # itself and finishes before ci.
+  # files that drive the methods on screen (takeover.rs: one method at a time, after the user
+  # agreed; ask.rs: that dialog; browser.rs: finding and launching the browser). They keep
+  # Cargo.lock, since Renovate merges lock file maintenance on its own. A push to master runs every
+  # suite for what it tests that changed since the last master commit whose run passed, the rest of
+  # core included, and for the build setup they all share (mise.toml, the root Cargo.toml,
+  # .mbx.toml, .cargo/config.toml). So a change that breaks a suite fails master's run right after
+  # the merge, and the suite runs again on each push until one passes. The trade-off: the VM suite
+  # takes ~21 minutes, longer than any other check, and on a pull request that changed only other
+  # core code it held every review round 5 to 10 minutes after ci had finished. e2e-sso keeps core
+  # on pull requests: it tests core's proxy itself and finishes before ci.
   changes:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
@@ -458,10 +458,8 @@ jobs:
             fi
             core='crates/core/|Cargo\.lock$'
             # The toolchain and e2e tasks, the release profile, mbx's settings and the xtask alias:
-            # every suite builds with them.
-            if grep -qE '^(mise\.toml|Cargo\.toml|\.mbx\.toml|\.cargo/config\.toml)$' <<< "$changed"; then
-              setup=true
-            fi
+            # every suite builds with them, so a change to one counts as a change to every file.
+            if grep -qE '^(mise\.toml|Cargo\.toml|\.mbx\.toml|\.cargo/config\.toml)$' <<< "$changed"; then changed=$(git ls-files); fi
           else
             changed=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^ HEAD)
             # Cargo.lock too: Renovate merges lock file maintenance on its own.
@@ -469,8 +467,8 @@ jobs:
           fi
           # The screen methods' suites leave the SSO lab out.
           screen=$(grep -v '^e2e/sso/' <<< "$changed" || true)
-          # Whether a path on stdin matches the extended regex $2, or the build setup changed.
-          pick() { if [ "${setup-}" = true ] || grep -qE "$2"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"; }
+          # Whether a path on stdin matches the extended regex $2.
+          pick() { if grep -qE "$2"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"; }
           pick windows-vm "^($core|crates/(ui|capture)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
           pick macos "^($core|crates/(ui|capture)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
           pick wayland "^($core|crates/(ui|capture)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"

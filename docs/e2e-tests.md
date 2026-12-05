@@ -12,8 +12,8 @@ through `ssoxy-cookies` against real apps behind single sign-on. One test with i
 of the normal suite: `crates/extension/tests/store.rs` has Chrome, Edge, Brave and Chromium add a
 public extension from their stores, as `ssoxy-extension install` does, and remove it again. It
 changes what the user's own browsers add, so it runs only in CI, in the e2e-store workflow on
-Linux, macOS and Windows runners: weekly, and from ci.yaml for pull requests that change the store
-code.
+Linux, macOS and Windows runners: weekly, and from ci.yaml for pull requests and master pushes that
+change the store code.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
@@ -316,15 +316,15 @@ mise run e2e:sso -- sso-rotation-browser-closed    # only the named scenarios, s
 SSOXY_LAB_BROWSER=firefox mise run e2e:sso         # logged in with Firefox, read with --browser firefox
 ```
 
-On Windows the task builds `ssoxy-cookies` for Linux in WSL, with the same target directory as
-[the Wayland cases](#linux-wayland), and drives Docker in WSL; on Linux it does both directly. It
-builds it against the build host's glibc, so that glibc must be no newer than the client's (Debian
-trixie, 2.41). It starts the lab, runs the client container, and takes the lab down with its volumes
+On Windows the task builds `ssoxy-cookies` for Linux in WSL, with the same target directory as [the
+Wayland cases](#linux-wayland), and drives Docker in WSL; on Linux it does both directly. It builds
+it against the build host's glibc, so that glibc must be no newer than the client's (Debian trixie,
+2.41). It starts the lab, runs the client container, and takes the lab down with its volumes
 afterwards, even when a scenario fails. Runs share the lab, so a second run refuses to start while
 one is running. When one fails, it first saves every container's log to
 `target/e2e-sso-logs/lab.log`, which CI uploads. CI runs the default scenarios in the e2e-sso
-workflow on an Ubuntu runner, which ci.yaml calls for pull requests that touch core,
-`ssoxy-cookies`, the lab or the xtask, and the Grafanas' again with Firefox.
+workflow on an Ubuntu runner, which ci.yaml calls for pull requests and master pushes that touch
+core, `ssoxy-cookies`, the lab or the xtask, and the Grafanas' again with Firefox.
 
 Nothing is published on the host. Every `*.lab.test` name resolves only inside the lab's network, to
 Caddy, which serves TLS from its internal CA. The client trusts that CA the way a user's machine
