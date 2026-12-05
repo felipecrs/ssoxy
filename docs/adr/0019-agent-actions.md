@@ -122,8 +122,10 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
 - **`steps`** run once per item, with six kinds: `goto`, `wait` (for a target, or for any of
   a list of them), `click`, `frame` (act inside an iframe whose `src` is on the origins, such as
   Epic's checkout dialog, once the frame's own page has replaced its initial about:blank, which
-  the guard reads as off the origins like any other address; a `srcdoc` frame has no `src`, so
-  the step refuses it),
+  the guard reads as off the origins like any other address; a frame that goes back to
+  about:blank later is gone, for `expect: gone`, like one taken out of the page; a `srcdoc`
+  frame shows its `srcdoc`, never its `src`, so the step refuses it: at once without a `src`,
+  after the wait with one),
   `stop_if` (a known outcome, such as "already in your library") and `expect` (what success
   looks like, which every action must have). `expect` is `shown`, `gone`, or `away`: the tab
   rests on a web page off the action's origins (an http or https URL with a host, the same on
@@ -189,7 +191,8 @@ when it finds any of these, and the item comes back as `needs_you`:
 
 - **Payments.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree, Checkout.com,
   Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe from one; a card
-  field (`autocomplete="cc-*"`, card number or CVV names); or a recipe's `zero` total that reads
+  field (`autocomplete="cc-*"`, card number or CVV names); what the recipe names in `payment`,
+  the site's own payment form (Epic's payment frame); or a recipe's `zero` total that reads
   anything but zero. Before each click ssoxy reads what the click activates (the button or link
   around the spot it hits, the control a label is for, across open shadow roots) with its text,
   image alt text, `aria-label`, `aria-labelledby` and labels, and refuses the click when that
@@ -222,8 +225,8 @@ when it finds any of these, and the item comes back as `needs_you`:
   terms checkbox;
 - something else on top of the element a click would land on, such as a dialog.
 
-Inside a frame, ssoxy checks the top page too: captchas, `needs_you`, payment pages and fields
-and the origins on both, and the sign-in marks on the top page.
+Inside a frame, ssoxy checks the top page too: captchas, `needs_you`, `payment`, payment pages
+and fields and the origins on both, and the sign-in marks on the top page.
 
 There is no page-wide "a password field means sign-in" check. Méliuz keeps a hidden sign-up form
 with a password field on every page, signed in or not, so that check would stop every run.
@@ -383,8 +386,8 @@ in at a sign-in wall as for any read.
     (measured above), so its entry says `"browser": "user"`. For a free game its checkout, a
     frame of the store's own in a dialog, says "This is free" and offers "Add to library", which
     reads as no purchase; a checkout that asks to pay has no such button, so the run stops there,
-    with only "Get" clicked, and one that holds Epic's payment frame is the user's to check. It
-    then checks the library.
+    with only "Get" clicked, and one that holds Epic's payment frame (its `payment`) stops at
+    once, never waited for. It then checks the library.
   - **Mercado Livre**: activate the coupons on its `/cupons` page, each in its own card
     (`in_item`). Only a card's "Aplicar cupom" button is clicked, never "Conferir" (an active
     coupon's products), "Inserir código" or a store's follow button, and a coupon counts as

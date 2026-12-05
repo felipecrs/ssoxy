@@ -582,6 +582,10 @@ struct FakeTab {
     challenges: Option<Vec<String>>,
     /// How many reads of a frame just entered still show its initial about:blank.
     blank_reads: usize,
+    /// What the top page turns into after this many more reads: a page still rendering.
+    later: Option<(usize, String)>,
+    /// A click inside a frame sends the frame to about:blank.
+    blanks_frame: bool,
 }
 
 impl FakeTab {
@@ -601,6 +605,8 @@ impl FakeTab {
             paced: Default::default(),
             challenges: None,
             blank_reads: 0,
+            later: None,
+            blanks_frame: false,
         }
     }
 
@@ -684,6 +690,13 @@ impl Tab for FakeTab {
         Ok(())
     }
     async fn read(&mut self) -> Result<Snapshot> {
+        match self.later.take() {
+            Some((0, html)) => {
+                self.pages.insert(self.url.to_string(), html);
+            }
+            Some((n, html)) => self.later = Some((n - 1, html)),
+            None => {}
+        }
         let top = self.top();
         if self.frame.is_some() && self.blank_reads > 0 {
             self.blank_reads -= 1;
@@ -717,8 +730,11 @@ impl Tab for FakeTab {
         let key = self.url.to_string();
         let page = self.pages.get(&key).cloned().unwrap_or_default();
         self.pages.insert(key, (self.on_click)(&page));
-        if let Some((_, h)) = &mut self.frame {
+        if let Some((u, h)) = &mut self.frame {
             *h = (self.on_frame_click)(h);
+            if self.blanks_frame {
+                (*u, *h) = (Url::parse("about:blank")?, String::new());
+            }
         }
         if let Some(to) = self.redirect {
             self.url = Url::parse(to)?;
@@ -1316,6 +1332,22 @@ async fn epic_waits_for_the_checkout_frame_to_load() {
     assert_eq!(tab.blank_reads, 0);
 }
 
+/// A checkout frame that goes to about:blank once the game is added, instead of being taken out
+/// of the page, is gone all the same: the claim is done, not stopped as off the store.
+#[tokio::test(start_paused = true)]
+async fn epic_takes_a_checkout_gone_blank_as_gone() {
+    let mut tab = epic_tab();
+    tab.blanks_frame = true;
+    // The dialog stays in the page; the sidebar says "In Library".
+    tab.on_click = |p| match p.contains(EPIC_DIALOG) {
+        false => epic_clicked(p),
+        true => p.replace("<span>Get</span>", "<span>In Library</span>"),
+    };
+    let out = run_epic(&mut tab).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert_eq!(tab.clicks.len(), 2, "Get, then Add to library");
+}
+
 /// A checkout with Epic's payment frame in it asks to pay, whatever its button says: the user's
 /// call, with only "Get" clicked.
 #[tokio::test(start_paused = true)]
@@ -1329,10 +1361,33 @@ async fn epic_hands_over_a_checkout_that_asks_for_payment() {
         .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
     let out = run_epic(&mut tab).await;
     assert!(
-        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("payment")),
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("a payment form (payment-website-pci.ol.epicgames.com)") && why.contains("before paying")),
         "{out:?}"
     );
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+}
+
+/// The sidebar's button shows before its text: the run waits for any of the texts it reads,
+/// here "In Library", and doesn't take the button's empty first look for a missing "Get".
+#[tokio::test(start_paused = true)]
+async fn epic_waits_for_the_buttons_text() {
+    let mut tab = epic_tab();
+    let page = tab.pages[EPIC_PAGE].clone();
+    tab.pages.insert(
+        EPIC_PAGE.into(),
+        page.replace("<span>Get</span>", "<span></span>"),
+    );
+    tab.later = Some((
+        3,
+        page.replace("<span>Get</span>", "<span>In Library</span>"),
+    ));
+    match run_epic(&mut tab).await {
+        Outcome::Done { detail } => {
+            assert!(detail.contains("already in your Epic library"), "{detail}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(tab.clicks.is_empty());
 }
 
 /// Talon's security check, shown: the user's to answer, nothing clicked.
@@ -1582,6 +1637,19 @@ fn recipes_cant_leave_their_origins_or_run_script() {
         let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
         assert!(err.contains("browsers don't support"), "{css}: {err}");
     }
+    // A list's items and fields are only read, by dom_query, which knows them.
+    let shop = parse(
+        "shop",
+        r##"{"name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li:has-text('Free')",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a:only-text"}}},
+            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
+    )
+    .unwrap();
+    let html = "<li><a href='/g/1'>Free</a></li><li><a href='/g/2'>R$ 9</a></li>";
+    let got = listed(&shop.actions["claim"], "https://shop.test/", html);
+    assert_eq!(got.items.len(), 1);
     let mut away_first = search.clone();
     away_first["actions"]["save_search"]["steps"][0] = serde_json::json!({ "expect": "away" });
     assert!(parse("shop", &away_first.to_string()).is_err());

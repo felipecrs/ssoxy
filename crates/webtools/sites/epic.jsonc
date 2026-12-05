@@ -40,14 +40,11 @@
             {
               "css": "input#agree",
               "why": "Epic asks you to accept an end user license agreement: read and accept it in your browser"
-            },
-            // Epic's payment form, in a frame of its payment host: a checkout that asks to pay,
-            // whatever its button says.
-            {
-              "css": "iframe[src*='payment-website-pci']",
-              "why": "Epic asks for payment for this game: check its checkout in your browser"
             }
           ],
+          // Epic's payment form, in a frame of its payment host: a checkout that asks to pay,
+          // whatever its button says.
+          "payment": ["iframe[src*='payment-website-pci']"],
           "list": {
             "json": {
               "url": "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions?locale=en-US",

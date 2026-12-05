@@ -52,6 +52,11 @@ pub struct Action {
     /// hidden, until it needs it. A page read without a browser to judge that counts none.
     #[serde(default)]
     pub challenge: Vec<String>,
+    /// The site's own payment form or page, as selectors, for what the built-in signs of
+    /// payment miss: a match stops the item there, with nothing more clicked, and is never
+    /// waited for.
+    #[serde(default)]
+    pub payment: Vec<String>,
     /// The order total, which must read zero: any other amount halts. In a built-in recipe, a
     /// button that reads like a purchase ("Place order", "Comprar") is clicked only while it
     /// shows zero; a recipe the user added never clicks one.
@@ -420,10 +425,17 @@ impl Action {
             );
             dom_query::Matcher::new(css)
                 .map_err(|e| anyhow::anyhow!("{what}: {css:?} is not a selector ({e:?})"))?;
-            // ssoxy reads pages with dom_query but clicks with the browser's querySelector,
-            // which rejects these.
+            // ssoxy reads pages with dom_query but waits and clicks with the browser's
+            // querySelector, which rejects these. A list's items and fields are only read.
+            // shortcut: a substring check, which escapes get past and a quoted value trips, both
+            // failing safe; dom_query keeps its parsed selector private, so walking it needs a
+            // second parser.
             let lower = css.to_ascii_lowercase();
-            if let Some(p) = DOM_QUERY_ONLY.iter().find(|p| lower.contains(*p)) {
+            let read_only = matches!(what, "list.each" | "list.fields");
+            if let Some(p) = DOM_QUERY_ONLY
+                .iter()
+                .find(|p| !read_only && lower.contains(*p))
+            {
                 bail!("{what}: {css:?} uses `{p}`, which browsers don't support; use `text`");
             }
         }
@@ -446,6 +458,7 @@ impl Action {
                 .map(|w| ("needs_you", w.target.css.as_str())),
         );
         all.extend(self.challenge.iter().map(|c| ("challenge", c.as_str())));
+        all.extend(self.payment.iter().map(|c| ("payment", c.as_str())));
         if let Some(List::Page(p)) = &self.list {
             all.extend(p.ready.iter().map(|r| ("list.ready", r.as_str())));
             all.push(("list.each", &p.each));
