@@ -34,8 +34,8 @@ server's process id into `<profile>.pid` beside the profile folder, and removes 
 browser quits. `ssoxy-devtools`' `login_at` reports exit 21 as a typed `ProfileInUse` error. With
 that error and a pid in the file, `ssoxy-webtools login` says: "ssoxy-webtools is running (pid N)
 and holds its profile: stop it in your MCP host, then run login again", and that the server's own
-tools open a window of the profile when a site needs the user. Without a pid, Chrome's reason
-stands.
+tools open a window of the profile when a site needs the user. Without a pid, or with the pid of
+a process that is gone (a server killed before it let the profile go), Chrome's reason stands.
 
 ### The server opens its own window
 
@@ -66,7 +66,10 @@ The window opens the page the call asked for, not the sign-in page the site sent
 own redirect leads the user there and back, and a sign-in URL can carry one-time tokens.
 
 One window per site at a time: a second request for an open one joins it, and its end completes
-every elicitation that waits on it.
+every elicitation that waits on it. Windows at two sites take turns, since each needs the whole
+profile: the second opens once the first ends, and the agent, the user and the page hear which
+window comes first. One tool call offers one window, for the first such page it met; a call that
+met two sites gets the second's on its retry.
 
 ### When a window is offered
 
@@ -99,9 +102,11 @@ works there.
   desktop at <site>: ask them to sign in there … then call this tool again", its `user` says
   "sign in at <site> in the window of ssoxy's browser that just opened on your desktop", and it
   drops `retry_after_s`: the window is the way now. A product search where every store failed still
-  answers with each store's failure, and that text goes into its `notice`. If the user closes such
-  a window without getting through, ssoxy opens none for that site for 10 minutes and says so: an
-  agent that retries in a loop must not keep opening windows the user closed.
+  answers with each store's failure: the failures at that site get the same `agent` and `user`,
+  and its `notice` says it too. If the user closes such a window without getting through, ssoxy
+  opens none for that site for 10 minutes, and the agent hears how long that lasts and to use
+  another source or have the user sign in in their own browser: an agent that retries in a loop
+  must not keep opening windows the user closed.
 
 The 2026-07-28 shape (`InputRequiredResult`) is not implemented: the rmcp release in use (3.12.1)
 negotiates 2025-11-25 over stdio with today's hosts, and the draft removed the notification this
@@ -114,21 +119,20 @@ The page lives on `127.0.0.1`, on a port the OS picks when the first elicitation
 by the MCP server process itself. A request opens the window only if all of these hold:
 
 - `Host` is `127.0.0.1:<port>`: a DNS-rebinding page reaches the port under its own name.
-- `Sec-Fetch-Site`, when the browser sends it, is `none` (opened from outside the browser, as a
-  host does) or `same-origin`. A link or script on another site sends `cross-site` or `same-site`.
 - The other end of the connection is a program of the user who runs the server
-  (`ssoxy_core::serve::peer::same_user`, as `serve` checks): every local user can reach
-  127.0.0.1, and on Linux they can read the URL off the browser's command line.
-- The path holds the elicitation's secret: 128 random bits, compared in constant time, and
-  different from its `elicitationId`.
+  (`ssoxy_core::serve::peer::same_user`, as `serve` checks, off the async threads): every local
+  user can reach 127.0.0.1, and on Linux they can read the URL off the browser's command line.
+- The path holds the elicitation's secret: 256 random bits (core's `random_secret`), compared in
+  constant time, and different from its `elicitationId`.
 - The secret is younger than 10 minutes and unused: it opens one window, once. Opening it again
   shows that the window was opened.
 
 A refused request opens nothing and consumes nothing. Every page is static text: no script, no
 form, `Content-Security-Policy: default-src 'none'`, `frame-ancestors 'none'`, `no-store`,
 `Referrer-Policy: no-referrer`. A GET opens the window, without a button: the host already asked
-the user before opening the URL (the spec makes clients get consent first), and the secret,
-`Sec-Fetch-Site` and owner checks keep everything else out. A program of the same user can still
+the user before opening the URL (the spec makes clients get consent first), and the secret and
+owner checks keep everything else out. `Sec-Fetch-Site` decides nothing: a host that runs in a
+browser, as MCP Inspector does, sends `cross-site`, and a web page can't know the secret. A program of the same user can still
 open a page it learned the secret of: it gets a window of ssoxy's browser at a site that asked for
 the user a moment ago, nothing it couldn't do by starting the browser itself.
 
@@ -187,10 +191,14 @@ without form elicitation the error still tells the agent to ask the user, who ed
 Unit and in-process tests (no browser): the server's error leaves out `login` and the CLI's keeps
 it; a page in a private context or the user's browser gets no window; a window lets the next call
 in; the three answers to the allow question, and that "No" isn't asked twice; the MCP server over
-an in-memory stdio as a host with URL elicitation (`-32042`, the page refusing `cross-site`, another
-`Host` and a guessed secret without opening a window, one window for two visits, the completion
-notification with the same id, a retry that gets in) and as a host without it (a window at once,
-the error says it is open).
+an in-memory stdio as a host with URL elicitation (`-32042`; the page refusing another `Host`, a
+guessed secret and an expired one (410) without opening a window; a host in a browser opening it;
+one window for two visits, and for two elicitations, each of which hears it end; a retry that gets
+in) and as a host without it (a window at once, each store's failure and the notice saying it is
+open). The desk: no second window at a site for 10 minutes after the user closed one, a window at a
+second site saying it waits for the first, and a peer that isn't the user's refused. Loads waiting
+for a window hold no tab, so the user's browser keeps its tabs (that test fails with the old order).
+`login` names a running server only.
 
 Real headless Chrome (`crates/webtools/tests/browser.rs`, run in CI with `SSOXY_REQUIRE_BROWSER`):
 the window on the server's own profile ends once a lab sign-in page lets it through, a load started

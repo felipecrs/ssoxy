@@ -314,6 +314,23 @@ pub(crate) fn no_open_parser() -> clap::builder::FalseyValueParser {
 #[cfg(windows)]
 pub(crate) use shell::same_user;
 
+/// Whether process `pid` is running, as this process's user.
+pub fn running_as_us(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        same_user(pid)
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 sends nothing; it only checks that `pid` exists and is ours.
+        libc::pid_t::try_from(pid).is_ok_and(|p| unsafe { libc::kill(p, 0) } == 0)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        false
+    }
+}
+
 /// Starting a program through Explorer.
 #[cfg(windows)]
 mod shell {

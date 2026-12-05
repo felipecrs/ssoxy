@@ -734,14 +734,15 @@ fn let_go(dir: &Path) {
     }
 }
 
-/// The ssoxy-webtools process whose browser had the profile at `dir` open last, if one did and
-/// hasn't let it go.
+/// The running ssoxy-webtools process whose browser has the profile at `dir` open, if one does:
+/// a server killed before it let the profile go is no holder.
 pub fn holder(dir: &Path) -> Option<u32> {
-    std::fs::read_to_string(pid_file(dir))
+    let pid = std::fs::read_to_string(pid_file(dir))
         .ok()?
         .trim()
         .parse()
-        .ok()
+        .ok()?;
+    ssoxy_core::browser::running_as_us(pid).then_some(pid)
 }
 
 /// ssoxy's own profile is in use by another process.
@@ -760,6 +761,12 @@ impl Browser {
     /// [`Browse::open`] once: an [`Escaped`] error when the page left the session's hosts.
     async fn open_once(&self, url: &Url, load: &Load) -> Result<Page> {
         self.pace(url.host_str().unwrap_or_default()).await;
+        // The profile before a tab: loads waiting out a sign-in window must not hold the tabs
+        // that loads in the user's browser need.
+        let _profile = match load.via {
+            Via::Dedicated => Some(self.profile().await),
+            Via::User => None,
+        };
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
         let hold = load.hold && load.via == Via::User && !load.isolated;
@@ -777,10 +784,6 @@ impl Browser {
                 }
             }
         }
-        let _profile = match load.via {
-            Via::Dedicated => Some(self.profile().await),
-            Via::User => None,
-        };
         let mux = self.mux(load.via).await?;
         let tab = Tab::open(mux, load.via, load.isolated).await?;
         let page = tab.load(url, load).await;
@@ -1451,6 +1454,26 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn loads_waiting_for_a_sign_in_window_leave_the_tabs_free() {
+        let b = Browser::new(BrowserKind::Chrome, None, false);
+        let window = b.profile.write().await;
+        let url = Url::parse("http://127.0.0.1:9/").unwrap();
+        let waiting: Vec<_> = (0..TABS + 1)
+            .map(|_| {
+                let (b, url) = (b.clone(), url.clone());
+                tokio::spawn(async move { b.open_once(&url, &Load::default()).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Every load in ssoxy's profile waits for the window, and none holds a tab meanwhile,
+        // so a load in the user's browser still gets one.
+        assert!(waiting.iter().all(|w| !w.is_finished()));
+        assert_eq!(b.tabs.available_permits(), TABS);
+        waiting.iter().for_each(|w| w.abort());
+        drop(window);
+    }
 
     #[tokio::test]
     async fn why_the_users_browser_is_out_of_reach_follows_the_method() {

@@ -3785,7 +3785,6 @@ dependencies = [
  "dom_query",
  "dom_smoothie",
  "futures-util",
- "getrandom 0.4.3",
  "htmd",
  "html5ever",
  "http-body-util",

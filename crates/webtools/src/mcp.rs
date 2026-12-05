@@ -239,16 +239,66 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     };
     let (got, needs) = crate::tools::needing_user(call).await;
     let failed = got.as_ref().map_or(true, &failed);
+    // shortcut: one window per call, for its first page that needed the user; a call that met
+    // two such sites gets the second's on its retry.
     let Some(needs) = needs.into_iter().next() else {
         return Ok(answer(got, failed, None));
     };
+    let site = needs.site.clone();
     if !failed {
-        return Ok(answer(got, false, Some((alone(&needs), None))));
+        let agent = alone(&needs);
+        return Ok(answer(
+            got,
+            false,
+            Some(Help {
+                site,
+                agent,
+                user: None,
+            }),
+        ));
     }
     if modes.contains(&ElicitationMode::Url) {
         return Err(desk.ask(needs, cx.peer).await);
     }
-    Ok(answer(got, true, Some(desk.open_now(needs))))
+    let (agent, user) = desk.open_now(needs);
+    Ok(answer(got, true, Some(Help { site, agent, user })))
+}
+
+/// What to do about a page of `site` in ssoxy's profile that needed the user, and what to ask
+/// them.
+struct Help {
+    site: String,
+    agent: String,
+    user: Option<String>,
+}
+
+impl Help {
+    /// `f`, a failure at the site, with this help in place of its own advice: the window is the
+    /// way now, so no waiting out the site either.
+    fn apply(&self, f: &mut Failure) {
+        (f.agent, f.user, f.retry_after_s) = (Some(self.agent.clone()), self.user.clone(), None);
+    }
+
+    /// The same in every failure at the site within `json`, as each store's in a product search.
+    fn apply_within(&self, json: &mut Value) {
+        match json {
+            Value::Object(o) => {
+                if let Some(Value::Object(e)) = o.get_mut("error")
+                    && e.get("site").and_then(Value::as_str) == Some(&self.site)
+                {
+                    e.insert("agent".into(), self.agent.clone().into());
+                    match &self.user {
+                        Some(user) => e.insert("user".into(), user.clone().into()),
+                        None => e.remove("user"),
+                    };
+                    e.remove("retry_after_s");
+                }
+                o.values_mut().for_each(|v| self.apply_within(v));
+            }
+            Value::Array(a) => a.iter_mut().for_each(|v| self.apply_within(v)),
+            _ => {}
+        }
+    }
 }
 
 /// What the agent hears about `needs` when the call has an answer all the same.
@@ -262,17 +312,19 @@ fn alone(needs: &NeedsUser) -> String {
 
 /// What a tool answers for `got`: its JSON as [`crate::tools::netted`] cuts it, or its
 /// `{"error": Failure}`, cut too; the tool's `output_schema` describes both. Flagged as an error
-/// when it `failed`. `more` is what to do about a page that needed the user, and what to ask
-/// them: added to the notice of an answer, or, for an error, in place of the failure's own
-/// advice.
+/// when it `failed`. `more` is what to do about a page that needed the user: added to the notice
+/// of an answer, and, when it failed, in place of the advice of its failures at that site.
 fn answer<T: serde::Serialize>(
     got: anyhow::Result<T>,
     failed: bool,
-    more: Option<(String, Option<String>)>,
+    more: Option<Help>,
 ) -> CallToolResult {
     let mut got = match got.and_then(|got| crate::tools::netted(&got)) {
         Ok(mut got) => {
-            if let (Some((agent, user)), Some(json)) = (more, got.as_object_mut()) {
+            if let Some(help) = more.as_ref().filter(|_| failed) {
+                help.apply_within(&mut got);
+            }
+            if let (Some(Help { agent, user, .. }), Some(json)) = (more, got.as_object_mut()) {
                 let more = match user {
                     Some(user) => format!("{agent} Ask the user: {user}"),
                     None => agent,
@@ -287,9 +339,8 @@ fn answer<T: serde::Serialize>(
         }
         Err(e) => {
             let mut f = Failure::of(&e);
-            if let Some((agent, user)) = more {
-                // The window is the way now: no waiting out the site.
-                (f.agent, f.user, f.retry_after_s) = (Some(agent), user, None);
+            if let Some(help) = more {
+                help.apply(&mut f);
             }
             let f = serde_json::json!({ "error": f });
             CallToolResult::structured_error(crate::tools::netted(&f).unwrap_or(f))
@@ -787,53 +838,91 @@ mod tests {
     #[tokio::test]
     async fn a_host_that_opens_urls_signs_the_user_in_through_ssoxys_page() {
         let server = Server::new(crate::tools::tests::walled_web());
-        let web = server.web.clone();
+        let (web, desk) = (server.web.clone(), server.desk.clone());
+        let gate = crate::tools::tests::gate(&web);
         let mut host = TestHost::start(server, serde_json::json!({ "url": {} })).await;
-        let refused = host.shop(1).await;
-        assert_eq!(refused["error"]["code"], -32042, "{refused}");
-        let asked = &refused["error"]["data"]["elicitations"][0];
-        assert_eq!(asked["mode"], "url");
-        let id = asked["elicitationId"].as_str().unwrap().to_owned();
-        let page = url::Url::parse(asked["url"].as_str().unwrap()).unwrap();
-        assert_eq!(page.host_str(), Some("127.0.0.1"));
-        let (port, path) = (page.port().unwrap(), page.path().to_owned());
+        let ask = async |host: &mut TestHost, call| {
+            let refused = host.shop(call).await;
+            assert_eq!(refused["error"]["code"], -32042, "{refused}");
+            let elicitation = &refused["error"]["data"]["elicitations"][0];
+            assert_eq!(elicitation["mode"], "url");
+            let page = url::Url::parse(elicitation["url"].as_str().unwrap()).unwrap();
+            assert_eq!(page.host_str(), Some("127.0.0.1"));
+            let id = elicitation["elicitationId"].as_str().unwrap().to_owned();
+            (id, page.port().unwrap(), page.path().to_owned())
+        };
+        // An elicitation that runs out of time.
+        let (_, port, path) = ask(&mut host, 1).await;
+        desk.age(crate::browser::SIGN_IN_WITHIN);
         let host_header = format!("Host: 127.0.0.1:{port}\r\n");
-        // Nothing but the host's own visit opens the window: not another site's page, not a
-        // page under another name (DNS rebinding), not a guess.
-        let cross = format!("{host_header}Sec-Fetch-Site: cross-site\r\n");
-        assert_eq!(get(port, &path, &cross).await.0, 403);
-        assert_eq!(
-            get(port, &path, &format!("Host: evil.example:{port}\r\n"))
-                .await
-                .0,
-            400
-        );
-        let guess = format!("/sign-in/{}", "0".repeat(32));
+        // Nothing but a visit with an elicitation's secret opens the window: not a page under
+        // another name (DNS rebinding), not a guess, not a page that ran out of time.
+        let rebound = format!("Host: evil.example:{port}\r\n");
+        assert_eq!(get(port, &path, &rebound).await.0, 400);
+        let guess = format!("/sign-in/{}", "0".repeat(64));
         assert_eq!(get(port, &guess, &host_header).await.0, 404);
+        assert_eq!(get(port, &path, &host_header).await.0, 410);
         assert!(crate::tools::tests::windows(&web).is_empty());
-        // The host's visit opens it, once.
-        let opened = format!("{host_header}Sec-Fetch-Site: none\r\n");
-        let (status, body) = get(port, &path, &opened).await;
+        // A fresh one: a host in a browser opens it, which says cross-site.
+        let (id, _, fresh) = ask(&mut host, 2).await;
+        let held = gate.lock().await;
+        let browser_host = format!("{host_header}Sec-Fetch-Site: cross-site\r\n");
+        let (status, body) = get(port, &fresh, &browser_host).await;
         assert_eq!(status, 200, "{body}");
         assert!(
             body.contains("ssoxy opened that browser in a window"),
             "{body}"
         );
+        let (status, body) = get(port, &fresh, &host_header).await;
+        assert_eq!(status, 200);
+        assert!(body.contains("already opened"), "{body}");
+        drop(held);
         let done = host
             .hear(|v| v["method"] == "notifications/elicitation/complete")
             .await;
         assert_eq!(done["params"]["elicitationId"], id.as_str());
-        let (status, body) = get(port, &path, &host_header).await;
-        assert_eq!(status, 200);
-        assert!(body.contains("already opened"), "{body}");
         assert_eq!(crate::tools::tests::windows(&web).len(), 1);
         // The retry gets in.
-        let answer = host.shop(2).await;
+        let answer = host.shop(3).await;
         assert_eq!(answer["result"]["isError"], false, "{answer}");
         assert_eq!(
             answer["result"]["structuredContent"]["stores"][0]["found"],
             4
         );
+    }
+
+    #[tokio::test]
+    async fn every_elicitation_for_a_site_hears_when_its_one_window_ends() {
+        let server = Server::new(crate::tools::tests::walled_web());
+        let web = server.web.clone();
+        let gate = crate::tools::tests::gate(&web);
+        let mut host = TestHost::start(server, serde_json::json!({ "url": {} })).await;
+        let mut asked = Vec::new();
+        for call in [1, 2] {
+            let refused = host.shop(call).await;
+            let elicitation = &refused["error"]["data"]["elicitations"][0];
+            let page = url::Url::parse(elicitation["url"].as_str().unwrap()).unwrap();
+            let id = elicitation["elicitationId"].as_str().unwrap().to_owned();
+            asked.push((id, page.port().unwrap(), page.path().to_owned()));
+        }
+        let held = gate.lock().await;
+        for (_, port, path) in &asked {
+            let (status, body) = get(*port, path, &format!("Host: 127.0.0.1:{port}\r\n")).await;
+            assert_eq!(status, 200, "{body}");
+        }
+        drop(held);
+        let mut heard = Vec::new();
+        for _ in &asked {
+            let done = host
+                .hear(|v| v["method"] == "notifications/elicitation/complete")
+                .await;
+            heard.push(done["params"]["elicitationId"].as_str().unwrap().to_owned());
+        }
+        heard.sort();
+        let mut ids: Vec<_> = asked.into_iter().map(|(id, ..)| id).collect();
+        ids.sort();
+        assert_eq!(heard, ids);
+        assert_eq!(crate::tools::tests::windows(&web).len(), 1);
     }
 
     #[tokio::test]
@@ -858,6 +947,15 @@ mod tests {
         );
         let error = &result["structuredContent"]["stores"][0]["error"];
         assert_eq!(error["code"], "sign_in", "{error}");
+        // The store's failure says what the notice says.
+        let user = error["user"].as_str().unwrap_or_default();
+        assert!(user.contains("in the window of ssoxy's browser"), "{error}");
+        assert!(
+            error["agent"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("A window")
+        );
         assert!(
             !error.to_string().contains("ssoxy-webtools login"),
             "{error}"

@@ -682,11 +682,10 @@ site ([ADR 0021](docs/adr/0021-sign-in-while-serving.md)). The page reads nothin
 data; the only thing a request can do is open that window. It does so only when:
 
 - `Host` is `127.0.0.1:<port>`, against DNS rebinding;
-- `Sec-Fetch-Site`, when sent, is `none` or `same-origin`, so a link or script on a web page
-  can't open it;
 - the connection comes from a program of the same user, checked as for `serve` (above);
-- the secret (128 random bits, compared in constant time) belongs to an elicitation under 10
-  minutes old that no request opened yet.
+- the secret (256 random bits, compared in constant time) belongs to an elicitation under 10
+  minutes old that no request opened yet. A web page can't know it, so where the request comes
+  from (`Sec-Fetch-Site`) decides nothing: a host that runs in a browser can open the page.
 
 A refused request consumes nothing. The page has no script and no form, cannot be framed, and is
 not cached. A program of the same user that learns a secret can open the window once: a window of

@@ -179,7 +179,9 @@ fn held_by_server(e: anyhow::Error, dir: &std::path::Path) -> anyhow::Error {
         ssoxy_webtools::browser::holder(dir),
     ) {
         (true, Some(pid)) => anyhow::anyhow!(
-            "ssoxy-webtools is running (pid {pid}) and holds its profile: stop it in your MCP              host, then run login again. While it runs, its tools open a window of this profile              themselves when a site needs you."
+            "ssoxy-webtools is running (pid {pid}) and holds its profile: stop it in your MCP \
+             host, then run login again. While it runs, its tools open a window of this \
+             profile themselves when a site needs you."
         ),
         _ => e,
     }
@@ -490,11 +492,21 @@ mod tests {
         // No server noted: Chrome's own reason stands.
         let e = held_by_server(in_use(), &dir).to_string();
         assert!(e.contains("another program holds this profile"), "{e}");
-        std::fs::write(ssoxy_webtools::browser::pid_file(&dir), "4242").unwrap();
+        // A server that is gone, say killed, names nobody.
+        let pid_file = ssoxy_webtools::browser::pid_file(&dir);
+        std::fs::write(&pid_file, u32::MAX.to_string()).unwrap();
         let e = held_by_server(in_use(), &dir).to_string();
-        assert!(
-            e.starts_with("ssoxy-webtools is running (pid 4242) and holds its profile"),
-            "{e}"
+        assert!(e.contains("another program holds this profile"), "{e}");
+        let pid = std::process::id();
+        std::fs::write(&pid_file, pid.to_string()).unwrap();
+        let e = held_by_server(in_use(), &dir).to_string();
+        assert_eq!(
+            e,
+            format!(
+                "ssoxy-webtools is running (pid {pid}) and holds its profile: stop it in your \
+                 MCP host, then run login again. While it runs, its tools open a window of this \
+                 profile themselves when a site needs you."
+            )
         );
         // Another failure says what it is.
         let other = held_by_server(anyhow::anyhow!("Chrome exited with 1"), &dir).to_string();

@@ -58,12 +58,6 @@ fn net(field: &str) -> String {
     crate::page::cut(field, NET)
 }
 
-/// `error` as a tool answers it, `{"error": Failure}`, cut as [`netted`] cuts any result.
-pub fn netted_failure(error: &anyhow::Error) -> serde_json::Value {
-    let failed = serde_json::json!({ "error": Failure::of(error) });
-    netted(&failed).unwrap_or(failed)
-}
-
 /// `error` as the command line prints it: its [`Failure`] as text, cut to [`NET`] characters.
 pub fn netted_error(error: &anyhow::Error) -> String {
     crate::page::cut(&Failure::of(error).to_string(), NET)
@@ -1188,19 +1182,21 @@ impl<B: Browse> Web<B> {
                 ))
             }
             Allow::Once => Err(Granted(host.to_owned()).into()),
-            Allow::Always => match self.save_allow.as_ref().map(|save| save(host)) {
-                Some(Ok(())) => {
-                    self.grant(host);
-                    Err(Granted(host.to_owned()).into())
-                }
-                Some(Err(e)) => {
-                    note(format!(
+            Allow::Always => {
+                let Some(save) = self.save_allow.clone() else {
+                    return Some(Err(Granted(host.to_owned()).into()));
+                };
+                // The config file and its lock: off the async threads.
+                let owned = host.to_owned();
+                let saved = tokio::task::spawn_blocking(move || save(&owned)).await;
+                match saved.unwrap_or_else(|e| Err(e.into())) {
+                    Ok(()) => self.grant(host),
+                    Err(e) => note(format!(
                         "ssoxy could not add {host} to `webtools.allow`: {e:#}"
-                    ));
-                    Err(Granted(host.to_owned()).into())
+                    )),
                 }
-                None => Err(Granted(host.to_owned()).into()),
-            },
+                Err(Granted(host.to_owned()).into())
+            }
         })
     }
 
@@ -2710,6 +2706,8 @@ pub(crate) mod tests {
         /// The pages ssoxy's sign-in window opened at, and whether the user got through.
         windows: Mutex<Vec<String>>,
         signed_in: Mutex<bool>,
+        /// Held by a test, a window stays open until it lets go.
+        gate: Arc<tokio::sync::Mutex<()>>,
     }
 
     impl Browse for Fake {
@@ -2821,6 +2819,7 @@ pub(crate) mod tests {
         /// The user signs in when the window has a page for it.
         async fn sign_in(&self, url: &Url, _marks: Arc<Marks>) -> Result<SignedIn> {
             lock(&self.windows).push(url.to_string());
+            let _open = self.gate.lock().await;
             let done = self.signed.contains_key(url.host_str().unwrap_or_default());
             *lock(&self.signed_in) |= done;
             Ok(if done {
@@ -3120,6 +3119,11 @@ pub(crate) mod tests {
     /// The pages ssoxy's sign-in window opened at.
     pub(crate) fn windows(w: &Web<Fake>) -> Vec<String> {
         lock(&w.browser.windows).clone()
+    }
+
+    /// What keeps the fake's sign-in windows open while a test holds it.
+    pub(crate) fn gate(w: &Web<Fake>) -> Arc<tokio::sync::Mutex<()>> {
+        w.browser.gate.clone()
     }
 
     fn walled() -> Fake {

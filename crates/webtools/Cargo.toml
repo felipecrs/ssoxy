@@ -61,7 +61,6 @@ hyper = { version = "1.13.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
-getrandom = "0.4.3"
 
 [dev-dependencies]
 # A paused clock, for the five-minute wait for the user.

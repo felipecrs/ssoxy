@@ -146,7 +146,9 @@ Content-Length: 0
         .to_owned(),
         "/login" => page(
             "",
-            "<title>Sign in</title><p>Sign in</p><script>setTimeout(() => {              document.cookie = 'signed=1; path=/; max-age=600'; location = '/gate' }, 3000)             </script>",
+            "<title>Sign in</title><p>Sign in</p><script>setTimeout(() => { \
+             document.cookie = 'signed=1; path=/; max-age=600'; location = '/gate' }, 3000)\
+             </script>",
         ),
         // A page that replaces `window.performance`, where ssoxy reads the answer's status.
         "/noperf" => page(

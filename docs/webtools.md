@@ -163,8 +163,10 @@ shows you that profile in a window at the page, for you to answer it
 
 The window closes by itself once the site shows its own page again, or when you close it, and in
 10 minutes at the most. Pages for ssoxy's profile wait for it meanwhile, then load without a window
-again, on the same profile. If you close a window that opened by itself without getting through,
-ssoxy opens none for that site for 10 minutes.
+again, on the same profile; pages in your own browser don't wait. One window shows at a time: a
+second site's opens once you're done with the first, and each message says which comes first. If
+you close a window that opened by itself without getting through, ssoxy opens none for that site
+for 10 minutes.
 
 Without an MCP server running, sign ssoxy's profile in by hand:
 
