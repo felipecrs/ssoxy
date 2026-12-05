@@ -673,6 +673,28 @@ tool calls, prompt and resource reads of a host that opens such pages with the h
 `ssoxy-sign-in`, which the proxy removes before the site; for those, ssoxy opens and notifies
 nothing.
 
+## ssoxy-webtools' sign-in page
+
+When a site shows ssoxy-webtools' own profile a sign-in, a captcha or a consent page while it
+serves an MCP host, the host may get a link to a page that ssoxy-webtools serves on
+`http://127.0.0.1:<port>/sign-in/<secret>`. Opening it shows ssoxy's profile in a window at that
+site ([ADR 0021](docs/adr/0021-sign-in-while-serving.md)). The page reads nothing and returns no
+data; the only thing a request can do is open that window. It does so only when:
+
+- `Host` is `127.0.0.1:<port>`, against DNS rebinding;
+- the connection comes from a program of the same user, checked as for `serve` (above);
+- the secret (256 random bits, compared in constant time) belongs to an elicitation under 10
+  minutes old that no request opened yet. A web page can't know it, so where the request comes
+  from (`Sec-Fetch-Site`) decides nothing: a host that runs in a browser can open the page.
+
+A refused request consumes nothing. The page has no script and no form, cannot be framed, and is
+not cached. A program of the same user that learns a secret can open the window once: a window of
+ssoxy's browser at a site that just asked for the user.
+
+When the user answers "Always allow" to ssoxy-webtools' question about a host outside its catalog,
+ssoxy writes that host into `webtools.allow`. Only the MCP host's form answers it: no tool argument
+can add a host.
+
 ## Reporting a vulnerability
 
 Open a private security advisory on the GitHub repository. There is no bug bounty.

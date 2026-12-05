@@ -675,7 +675,7 @@ fn token_ok(authorization: Option<&str>, secret: &str) -> bool {
 }
 
 /// Constant-time comparison, so another local user cannot time their way to the secret.
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())

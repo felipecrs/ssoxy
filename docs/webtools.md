@@ -41,6 +41,22 @@ description, for hosts and proxies that don't pass the instructions on (mcpproxy
 holds across starts, with an icon for the server and each tool
 ([SEP-973](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/973)).
 
+### Prompts
+
+The server also offers a prompt, a ready-made request you pick in your MCP host. Claude Code lists
+it as the slash command `/mcp__web__compare-prices` (`web` being the server's name in your
+config):
+
+| Prompt | Arguments | What it asks the agent to do |
+|--------|-----------|------------------------------|
+| `compare-prices` | `product`, and optionally `stores` (store ids, separated by commas) | Search the stores by price with full detail, leave out other products and repeated listings, check the cashback of the three cheapest stores, and answer with a table. |
+
+Hosts that complete prompt arguments get the catalog's store ids for `stores`, your own stores
+included. MCPProxy passes prompts on only with `"aggregate_upstream_prompts": true` in its
+config, as `<server>__compare-prices` (in Claude Code, `/mcp__mcpproxy__ssoxy__compare-prices` for
+a server named `ssoxy`). It doesn't pass completions on
+([smart-mcp-proxy/mcpproxy-go#1970](https://github.com/smart-mcp-proxy/mcpproxy-go/issues/1970)).
+
 ## Which browser loads the pages
 
 There are two, and by default (`--devtools auto`) ssoxy picks one per site:
@@ -103,9 +119,13 @@ To let more hosts use your session, list them in ssoxy's config file:
 ```
 
 `"*"` lets every host load with your session and turns the private context off: any page an
-agent opens could then read what you see signed in. An agent that hits a host outside the list
-is told to ask you only when your session could change the answer (a sign-in or consent page, or
-HTTP 401), not on a bare 403 from an API host; it can't change the list itself.
+agent opens could then read what you see signed in. An agent can't change the list. When a host
+outside it sends ssoxy to a sign-in or consent page and your MCP host can ask you questions (form
+elicitation), ssoxy asks you whether that host may load with your session: **Allow once** (this
+tool call), **Always allow** (ssoxy adds it to `allow` in your config file, keeping its comments
+and layout, and uses it at once) or **No** (not asked again until ssoxy-webtools restarts). Only
+your answer in the host counts, never anything the agent passes. Other hosts tell the agent to ask
+you, and so does HTTP 401; a bare 403 from an API host doesn't.
 
 When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
 again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
@@ -129,16 +149,34 @@ says so once in a tool answer.
 Some sites show their content only to a signed-in visitor: Mercado Livre sends every browser
 without its session to a sign-in page. If your ssoxy config uses the `extension` method, ssoxy
 copies your cookies for that site from your browser into its own profile the first time it hits
-the wall, and tries again. Otherwise the page loads in your browser, as above. To sign ssoxy's
-profile in by hand instead:
+the wall, and tries again. Otherwise the page loads in your browser, as above.
+
+When the wall, a captcha or a consent page is still there in ssoxy's own profile, the MCP server
+shows you that profile in a window at the page, for you to answer it
+([ADR 0021](adr/0021-sign-in-while-serving.md)):
+
+- An MCP host that opens links for servers (URL elicitation, MCP 2025-11-25) shows you a link to a
+  page that ssoxy serves on `127.0.0.1`. Opening it opens the window. Once you're through, the
+  host hears so and can run the tool call again.
+- Any other host: ssoxy opens the window at once, with a desktop notification, and the agent hears
+  that a window is open on your desktop.
+
+The window closes by itself once the site shows its own page again, or when you close it, and in
+10 minutes at the most. Pages for ssoxy's profile wait for it meanwhile, then load without a window
+again, on the same profile; pages in your own browser don't wait. One window shows at a time: a
+second site's opens once you're done with the first, and each message says which comes first. If
+you close a window that opened by itself without getting through, ssoxy opens none for that site
+for 10 minutes.
+
+Without an MCP server running, sign ssoxy's profile in by hand:
 
 ```sh
 ssoxy-webtools login https://www.mercadolivre.com.br
 ```
 
 It opens ssoxy-webtools' own profile in a window. Sign in, then close the window. A running
-ssoxy-webtools (an MCP server) keeps that profile open until 5 minutes after its last page, and
-`login` can't open it until then: it says so instead of opening a window.
+ssoxy-webtools (an MCP server) holds that profile until 5 minutes after its last page, and `login`
+can't open it until then: it says which process holds it instead of opening a window.
 
 ## When a site says no
 
@@ -195,6 +233,12 @@ the tab closes.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
+
+As an MCP server, ssoxy-webtools writes one line on stderr for each browser a page tried: `loaded`,
+or the failure's code and message, such as `ssoxy-webtools: lista.mercadolivre.com.br in ssoxy's
+own profile: sign_in: …`. A page that falls back to your browser writes a line for each. Your MCP
+host keeps them in the server's log: MCPProxy in `server-<name>.log` (`mcpproxy upstream logs
+<name>`), Claude Code in its MCP logs. The commands below don't write them.
 
 To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEBTOOLS_DUMP` to a folder. Each
 page that ends refused, or without what the tool looked for, is written there as it was read:
@@ -273,7 +317,7 @@ A site file looks like this:
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
 | `items` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "path": "results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) matches just before the data, such as `app\.init\(`: the data (a `{` or `[`) follows the match, spaces aside, or a quoted string right after it holds the data as text from its first `{` or `[`. Each match reads one value, up to where its brackets close. Every match is tried, and a list with entries wins over an empty one; reading stops after 8 MB of script over every match on a page, and ssoxy then says the page was too long to read rather than that it found nothing. The data may be written as JavaScript: an unquoted key, a name or a number such as `200`, reads as that key, any other bare name (`undefined`, `NaN`, `-Infinity`, a variable) or `@12` reference reads as `null`, and `.5`, `5.` and `+1` read as numbers. Strings in single quotes, escapes JSON lacks (`\x41`, `\'`), hex numbers (`0x1F`), BigInts (`1n`), `5.e3`, `1_000`, `- Infinity` with a space, sums (`1+2`), calls such as `new Date()`, comments and trailing commas don't read, and one of them anywhere in the value leaves the page without its data. A number key keeps its spelling: `{1e3: 1}` reads as key `1e3`, where JavaScript has `1000`. Such data is in the page as soon as it loads, so it needs no `wait`, and a tab in the background reads it before drawing. A page without it, or without a list at `path`, may not have finished loading, and ssoxy says so; only an empty list there is an empty result. |
 | `fields` | How to read each field of a result (below). |
-| `page` | Fields of the whole page, such as the store a cashback page is about. |
+| `page` | Fields of the whole page, such as the store a cashback page is about. With `items` from a script's data, they read that data (paths from its top, such as `results.paging.total`); else the page's elements. A `shop`'s `related`, when it finds a value, says the store found nothing for the query: its products come marked `related`, and its `found` count leaves them out. A product whose title holds every word of the query (case and accents aside) is a match all the same. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
 | `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port or another spelling (capitals) is refused with the right form; so is an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`). Default: the `url`'s host. |
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |

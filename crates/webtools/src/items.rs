@@ -100,6 +100,9 @@ pub struct Product {
     /// A paid placement.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sponsored: bool,
+    /// Not a match: the store found nothing for the query and shows other products.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub related: bool,
 }
 
 /// How much of each product to return.
@@ -234,6 +237,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         shipping: i.remove("shipping"),
         installments: i.remove("installments"),
         sponsored: i.contains_key("sponsored"),
+        related: i.contains_key("related"),
     })
 }
 
@@ -396,6 +400,115 @@ mod tests {
         // An official store's card names the seller after the brand.
         assert_eq!(discounted.brand.as_deref(), Some("CLAMPER"));
         assert_eq!(discounted.seller.as_deref(), Some("Loja Exemplo"));
+    }
+
+    #[test]
+    fn mercadolivre_ads_go_to_their_listing_however_they_name_it() {
+        let card = |id: &str, url: &str, params: &str| {
+            format!(
+                r#"{{"polycard": {{"metadata": {{"id": "{id}", "url": "{url}", "url_params": "{params}"}}, "components": [{{"type": "title", "title": {{"text": "Card {id}"}}}}]}}}}"#
+            )
+        };
+        let ad = "click1.mercadolivre.com.br/count";
+        let cards = [
+            card("MLB1", ad, "?a=1&pdp_filters=item_id%3AMLB1"),
+            card("MLB2", ad, "?a=2&pdp_filters=item_id:MLB2"),
+            card("MLB3", ad, "?a=3"),
+            card("MLB4", ad, "?a=4&pdp_filters=category:MLB5672,item_id:MLB4"),
+            card(
+                "MLB5",
+                "www.mercadolivre.com.br/x/up/MLBU5",
+                "?attributes=COLOR",
+            ),
+        ];
+        let data = format!(
+            r#"{{"optimizedResponse": {{"results": [{}]}}}}"#,
+            cards.join(",")
+        );
+        let html = format!(
+            "<script>_n.ctx.s[\"nr\"].q({})</script>",
+            serde_json::to_string(&format!("0:{data}")).unwrap()
+        );
+        let sites = Sites::built_in().unwrap();
+        let ml = sites.get(Kind::Shop, "mercadolivre").unwrap();
+        let page = Page::from_html("https://lista.mercadolivre.com.br/x", &html);
+        let (got, _) = products(ml.read(&page, "x").unwrap().0, "mercadolivre", ml.style());
+        let urls: Vec<&str> = got.iter().map(|p| p.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://produto.mercadolivre.com.br/MLB-1",
+                "https://produto.mercadolivre.com.br/MLB-2",
+                // No listing named: the click counter, with the query that tells the ad apart.
+                "https://click1.mercadolivre.com.br/count?a=3",
+                "https://produto.mercadolivre.com.br/MLB-4",
+                // Not an ad: its own address, without the query.
+                "https://www.mercadolivre.com.br/x/up/MLBU5",
+            ]
+        );
+    }
+
+    #[test]
+    fn mercadolivre_marks_what_it_shows_for_no_match_as_related() {
+        // Its results state with `titles`, on a page of `pages` pages: 0 when nothing, or little,
+        // matches the query.
+        let search = |pages: u32, query: &str, titles: &[&str]| {
+            let cards: Vec<String> = (titles.iter().enumerate())
+                .map(|(i, t)| {
+                    format!(
+                        r#"{{"polycard": {{"metadata": {{"id": "MLB{i}", "url": "www.mercadolivre.com.br/x/up/MLBU{i}"}}, "components": [{{"type": "title", "title": {{"text": "{t}"}}}}]}}}}"#
+                    )
+                })
+                .collect();
+            let data = format!(
+                r#"{{"optimizedResponse": {{"results": [{}], "pagination": {{"page_count": {pages}, "first_page": {}, "selected_page": {}}}}}}}"#,
+                cards.join(","),
+                pages.min(1),
+                pages.min(1)
+            );
+            let html = format!(
+                "<script>_n.ctx.s[\"nr\"].q({})</script>",
+                serde_json::to_string(&format!("0:{data}")).unwrap()
+            );
+            let sites = Sites::built_in().unwrap();
+            let ml = sites.get(Kind::Shop, "mercadolivre").unwrap();
+            let page = Page::from_html("https://lista.mercadolivre.com.br/x", &html);
+            let got = products(ml.read(&page, query).unwrap().0, "mercadolivre", ml.style()).0;
+            got.iter().map(|p| p.related).collect::<Vec<_>>()
+        };
+        // Nothing matches: every product is another.
+        assert_eq!(search(0, "qwxz 9183", &["Bastidor de bordado"]), [true]);
+        // One matches, among others: its title holds every word of the query, in any case,
+        // with or without accents.
+        let few = [
+            "Bastidor de bordado",
+            "Matriz AB1234 para bordado",
+            "Linha de bordar",
+        ];
+        assert_eq!(search(0, "ab1234", &few), [true, false, true]);
+        assert_eq!(
+            search(
+                0,
+                "matriz sinalizacao",
+                &["Matriz Sinalização", "Matriz de bordar"]
+            ),
+            [false, true]
+        );
+        // A word inside a longer one is not that word.
+        assert_eq!(search(0, "ab1234", &["Matriz AB12345"]), [true]);
+        // A query of no words matches no title.
+        assert_eq!(search(0, "???", &["Matriz AB1234"]), [true]);
+        // A page of results, however few, is all matches.
+        assert_eq!(search(1, "ab1234", &["Bastidor de bordado"]), [false]);
+        assert_eq!(search(4, "ab1234", &["Bastidor de bordado"]), [false]);
+        // A page that says nothing of its pages is a match.
+        let plain = shop(
+            "mercadolivre",
+            "mercadolivre.html",
+            "https://lista.mercadolivre.com.br/dps-175v-sinalizacao-remota",
+            "dps 175v sinalizacao remota",
+        );
+        assert!(plain.iter().all(|p| !p.related));
     }
 
     #[test]

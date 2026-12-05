@@ -1,6 +1,6 @@
 //! The tools, shared by the MCP server and the command line: each loads pages through a
 //! [`Browse`], reads them with a site's definition, and says why when a site refused.
-use crate::browser::{Browse, Gone, Load, Mode, Peek, Scope, Via};
+use crate::browser::{Browse, Gone, Load, Mode, Peek, Scope, SignedIn, Via};
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
@@ -56,12 +56,6 @@ pub fn netted<T: Serialize>(result: &T) -> Result<serde_json::Value> {
 /// field the Markdown the commands print shows.
 fn net(field: &str) -> String {
     crate::page::cut(field, NET)
-}
-
-/// `error` as a tool answers it, `{"error": Failure}`, cut as [`netted`] cuts any result.
-pub fn netted_failure(error: &anyhow::Error) -> serde_json::Value {
-    let failed = serde_json::json!({ "error": Failure::of(error) });
-    netted(&failed).unwrap_or(failed)
 }
 
 /// `error` as the command line prints it: its [`Failure`] as text, cut to [`NET`] characters.
@@ -247,6 +241,39 @@ pub trait Ask: Send + Sync {
     /// Shows the user `text` about a page that needs them, in a tab ssoxy brought to the front;
     /// whether they agreed to answer it.
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+    /// Asks the user whether `host`'s pages may load with their session (`webtools.allow`), as
+    /// `text` explains. Only the user answers this: never an argument the agent passed.
+    fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
+        let _ = text;
+        Box::pin(async { Allow::No })
+    }
+}
+
+/// The user's answer to [`Ask::allow`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allow {
+    /// For this tool call.
+    Once,
+    /// Written into `webtools.allow` in the config file.
+    Always,
+    No,
+}
+
+/// Saves a host into `webtools.allow` in the config file: [`Web::saving_allow`].
+pub type SaveAllow = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+
+/// A page in ssoxy's own profile that the user can answer in a window of it (a sign-in, a
+/// captcha, a consent page), which kept a tool call from its answer.
+#[derive(Clone, Debug)]
+pub struct NeedsUser {
+    /// The host, as messages name it.
+    pub site: String,
+    /// The page the call asked for, to open in the window.
+    pub url: Url,
+    /// What it showed: [`Refusal::what`].
+    pub what: &'static str,
+    /// A stable name for it: `sign_in`, `captcha` or `consent`.
+    pub code: &'static str,
 }
 
 /// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
@@ -260,7 +287,35 @@ tokio::task_local! {
     pub static PROGRESS: Progress;
     /// What the running tool call's answer should tell the agent once: see [`note`].
     static NOTICES: std::cell::RefCell<Vec<String>>;
+    /// Where pages that need the user in ssoxy's own profile go, when the caller can open a
+    /// window for them (the MCP server): see [`needing_user`]. Without it, the error says to run
+    /// `ssoxy-webtools login`.
+    static NEEDS_USER: std::cell::RefCell<Vec<NeedsUser>>;
 }
+
+/// Runs `call`, and the pages in ssoxy's own profile that needed the user while it ran: the
+/// MCP server opens a window for them. Their errors then leave out `ssoxy-webtools login`, which
+/// can't open the profile while the server holds it.
+pub async fn needing_user<T>(call: impl Future<Output = T>) -> (T, Vec<NeedsUser>) {
+    NEEDS_USER
+        .scope(Default::default(), async {
+            let got = call.await;
+            (got, NEEDS_USER.with(|n| n.take()))
+        })
+        .await
+}
+
+/// The grant for this tool call alone: hosts the user let load with their session once.
+#[derive(Debug)]
+struct Granted(String);
+
+impl std::fmt::Display for Granted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the user let {} load with their session", self.0)
+    }
+}
+
+impl std::error::Error for Granted {}
 
 /// Adds `text` to the running tool call's answer, as a note for the agent: a fallback it should
 /// know about. Outside a tool call, nowhere.
@@ -306,8 +361,12 @@ pub struct Web<B> {
     /// The catalog's marks of pages that need the user.
     marks: Arc<Marks>,
     /// Hosts whose pages may load with the user's session: the catalog's, and the config's
-    /// `webtools.allow`.
-    session: Scope,
+    /// `webtools.allow`, those the user added while this runs included.
+    session: Mutex<Scope>,
+    /// Writes a host the user always allows into the config file.
+    save_allow: Option<SaveAllow>,
+    /// Hosts the user said no to, this run: not asked again.
+    not_allowed: Mutex<HashSet<String>>,
     /// The sites that needed the user's browser.
     memory: Memory,
     /// Where the user's own cookies come from, to sign ssoxy's profile in to a site.
@@ -437,6 +496,8 @@ pub struct StoreAnswer {
     pub store: String,
     /// The results page searched.
     pub url: String,
+    /// How many of its products match the query: none when it found nothing and shows
+    /// `related` products instead.
     pub found: usize,
     /// The store's results page listed more than `per_store`: these are its first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -515,7 +576,9 @@ impl<B: Browse> Web<B> {
             mode,
             marks: Arc::new(sites.marks().clone()),
             sites,
-            session,
+            session: Mutex::new(session),
+            save_allow: None,
+            not_allowed: Mutex::default(),
             memory,
             cookies: None,
             seeded: Mutex::default(),
@@ -535,6 +598,19 @@ impl<B: Browse> Web<B> {
     pub fn with_cookies(mut self, source: Arc<dyn CookieSource>) -> Self {
         self.cookies = Some(source);
         self
+    }
+
+    /// Lets the user answer "Always" when asked whether a host may load with their session: `save`
+    /// writes it into the config file. Without it, they can allow it only once.
+    pub fn saving_allow(mut self, save: SaveAllow) -> Self {
+        self.save_allow = Some(save);
+        self
+    }
+
+    /// Shows ssoxy's own profile in a window at the page `needs`, for the user to answer, until
+    /// they are done or close it.
+    pub async fn sign_in(&self, needs: &NeedsUser) -> Result<SignedIn> {
+        self.browser.sign_in(&needs.url, self.marks.clone()).await
     }
 
     /// Brings a captcha, sign-in or consent page that the user's own browser showed to the
@@ -683,10 +759,11 @@ impl<B: Browse> Web<B> {
         }
     }
 
-    /// Whether pages of `host` may load with the user's session: in their browser, or with
-    /// their cookies copied into ssoxy's profile.
-    fn session(&self, host: &str) -> bool {
-        self.session.allows(host)
+    /// Adds `host` to the hosts that load with the user's session, for the rest of this run.
+    fn grant(&self, host: &str) {
+        let mut session = lock(&self.session);
+        let patterns = session.patterns().iter().cloned();
+        *session = Scope::new(patterns.chain([host.to_owned()]));
     }
 
     /// Loads `url` for `site` and reads its results, its page fields, and where it ended up; a
@@ -718,6 +795,30 @@ impl<B: Browse> Web<B> {
         load: Load,
         backend: Backend,
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
+    ) -> Result<(T, Page)> {
+        let mut once = None;
+        loop {
+            let got = self
+                .visit_with(given, load.clone(), backend, &read, once.as_deref())
+                .await;
+            match got {
+                Err(e) if once.is_none() && e.is::<Granted>() => {
+                    once = e.downcast::<Granted>().ok().map(|g| g.0);
+                }
+                got => return got,
+            }
+        }
+    }
+
+    /// [`Web::visit`], with `once` also loading with the user's session for this call. A
+    /// [`Granted`] error when the user just let the host load with their session.
+    async fn visit_with<T>(
+        &self,
+        given: &Url,
+        load: Load,
+        backend: Backend,
+        read: &impl Fn(&Page) -> (T, Result<bool, Refusal>),
+        once: Option<&str>,
     ) -> Result<(T, Page)> {
         // Every page any tool loads comes through here: a site definition's, a search
         // template's, a link an agent passes.
@@ -751,13 +852,20 @@ impl<B: Browse> Web<B> {
         // A host outside the catalog and `webtools.allow` never sees the user's session: its
         // tab gets a browser context of its own, without the profile's cookies. Nor does a
         // catalog host's page outside its `session_paths`.
-        let catalog = self.session(host);
+        let scope = {
+            let session = lock(&self.session).clone();
+            match once {
+                Some(host) => Scope::new(session.patterns().iter().cloned().chain([host.into()])),
+                None => session,
+            }
+        };
+        let catalog = scope.allows(host);
         let isolated = redirect || !catalog || !self.sites.session_path(url);
         let load = Load {
             hold: true,
             marks: self.marks.clone(),
             isolated,
-            scope: self.session.clone(),
+            scope,
             ..load
         };
         let mut plan: VecDeque<Via> = self.plan(host, backend, !isolated).await.into();
@@ -765,6 +873,8 @@ impl<B: Browse> Web<B> {
         // about it, which the last refusal says once.
         let mut failed: Vec<(Via, String)> = Vec::new();
         let mut refused = None;
+        // A page in ssoxy's own profile that the user could answer in a window of it.
+        let mut needs_user = None;
         // Why the user's browser was out of reach, when it was.
         let mut unreachable = None;
         while let Some(via) = plan.pop_front() {
@@ -772,6 +882,11 @@ impl<B: Browse> Web<B> {
                 && let Some(why) = self.browser.unreachable(isolated).await
             {
                 unreachable = Some(why.clone());
+                trace(
+                    host,
+                    via,
+                    &Failure::new(Code::BrowserUnreachable, "can't reach it"),
+                );
                 let first = match failed.is_empty() {
                     true => format!("{host} turns automated browsers away. "),
                     false => String::new(),
@@ -797,6 +912,7 @@ impl<B: Browse> Web<B> {
             let mut page = match opened {
                 Ok(page) => page,
                 Err(e) => {
+                    trace(host, via, &Failure::of(&e));
                     failed.push((via, format!("{e:#}")));
                     continue;
                 }
@@ -831,6 +947,10 @@ impl<B: Browse> Web<B> {
             }
             if found != Ok(true) || verdict.is_err() {
                 dump(&page, via, found == Ok(true), &verdict);
+            }
+            match &verdict {
+                Ok(()) => trace_loaded(host, via),
+                Err(e) => trace(host, via, &Failure::from(e)),
             }
             match verdict {
                 Ok(()) => {
@@ -871,6 +991,9 @@ impl<B: Browse> Web<B> {
                     // to it.
                     if !switches(&e) {
                         plan.clear();
+                    }
+                    if via == Via::Dedicated && !isolated && e.page().is_some() {
+                        needs_user = Some(e.clone());
                     }
                     self.tell_user(url, &e);
                     let text = Failure::from(&e).message;
@@ -965,6 +1088,14 @@ impl<B: Browse> Web<B> {
                                 | Refusal::Denied { status: 401, .. }
                         )
                     );
+                    if session_helps
+                        && let Some(answer) = self.ask_allow(host, refused.as_ref()).await
+                    {
+                        f.message += &answer?;
+                        f.user = None;
+                        f.agent = Some("Use another source.".into());
+                        return Err(f.into());
+                    }
                     f.user = session_helps.then(|| {
                         format!(
                             "should ssoxy load {host} with your browser session? If so, add it \
@@ -990,7 +1121,85 @@ impl<B: Browse> Web<B> {
                 _ => {}
             }
         }
+        if let Some(e) = needs_user {
+            let code = match &e {
+                Refusal::SignIn { .. } => "sign_in",
+                Refusal::Consent { .. } => "consent",
+                _ => "captcha",
+            };
+            let needs = NeedsUser {
+                site: host.to_owned(),
+                url: url.clone(),
+                what: e.what(),
+                code,
+            };
+            // From the command line, nothing holds ssoxy's profile but `login` itself.
+            if NEEDS_USER.try_with(|n| n.borrow_mut().push(needs)).is_err() {
+                let login = format!(
+                    "run `ssoxy-webtools login {}` to answer {} in ssoxy's own profile.",
+                    url.origin().ascii_serialization(),
+                    e.what()
+                );
+                f.user = Some(match f.user.take() {
+                    Some(u) => format!("{u} Or {login}"),
+                    None => login,
+                });
+            }
+        }
         Err(f.into())
+    }
+
+    /// Asks the user, through the MCP host, whether `host` may load with their session, when a
+    /// sign-in or consent page (`refused`) says it might help and they weren't asked yet. `None`
+    /// when not asked; else the hint for their answer, or [`Granted`] to load it again.
+    async fn ask_allow(&self, host: &str, refused: Option<&Refusal>) -> Option<Result<String>> {
+        if !matches!(
+            refused,
+            Some(Refusal::SignIn { .. } | Refusal::Consent { .. })
+        ) {
+            return None;
+        }
+        let ask = ASK.try_with(Arc::clone).ok()?;
+        if lock(&self.not_allowed).contains(host) {
+            return Some(Ok(format!(
+                " The user chose not to let {host} load with their session."
+            )));
+        }
+        let always = match self.save_allow.is_some() {
+            true => "Always writes it into `webtools.allow` in ssoxy's config file. ",
+            false => "",
+        };
+        let text = format!(
+            "{host} showed {} to ssoxy, which loads it without your session because it is \
+             not in ssoxy's site catalog. Let {host} load with your signed-in session, in your \
+             browser or with your cookies copied into ssoxy's browser? {always}Say no unless you \
+             trust {host} with your session.",
+            refused.map_or("a sign-in page", Refusal::what)
+        );
+        Some(match ask.allow(&text).await {
+            Allow::No => {
+                lock(&self.not_allowed).insert(host.to_owned());
+                Ok(format!(
+                    " The user chose not to let {host} load with their session."
+                ))
+            }
+            Allow::Once => Err(Granted(host.to_owned()).into()),
+            Allow::Always => {
+                let Some(save) = self.save_allow.clone() else {
+                    return Some(Err(Granted(host.to_owned()).into()));
+                };
+                // The config file and its lock: off the async threads.
+                let owned = host.to_owned();
+                let saved = tokio::task::spawn_blocking(move || save(&owned)).await;
+                match saved.unwrap_or_else(|e| Err(e.into())) {
+                    Ok(()) => self.grant(host),
+                    Err(e) => note(format!(
+                        "ssoxy could not add {host} to `webtools.allow`: {e:#}"
+                    )),
+                }
+                Err(Granted(host.to_owned()).into())
+            }
+        })
     }
 
     /// The page in the held tab `tab` once the user has answered it (`e`: a captcha, a sign-in,
@@ -1586,6 +1795,8 @@ impl<B: Browse> Web<B> {
                     // `total` counts past the ITEMS_MAX kept, so a cap at it shows too.
                     Ok((mut found, total)) => {
                         let truncated = total > per_store;
+                        // A store's matches before the other products it shows, kept in order.
+                        found.sort_by_key(|p| p.related);
                         found.truncate(per_store);
                         (found, truncated, None)
                     }
@@ -1594,7 +1805,7 @@ impl<B: Browse> Web<B> {
                 stores.push(StoreAnswer {
                     store: s.id.clone(),
                     url: url.into(),
-                    found: found.len(),
+                    found: found.iter().filter(|p| !p.related).count(),
                     truncated,
                     pages_read: u32::from(error.is_none()),
                     error,
@@ -1679,6 +1890,42 @@ impl Searched {
         }
         noted(out, &self.notice)
     }
+}
+
+/// Whether [`trace`] writes to stderr: in `mcp`, where the host keeps stderr as the server's log,
+/// and not in the commands, whose stderr is the user's terminal.
+pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
+/// log messages for stderr, which MCP hosts keep in the server's log (ADR 0020). A failure gives
+/// its code and message, on one line of at most 300 characters: page text can't add lines.
+fn trace(host: &str, via: Via, failed: &Failure) {
+    let code = serde_json::to_value(failed.code).unwrap_or_default();
+    let what = format!("{}: {}", code.as_str().unwrap_or("other"), failed.message);
+    trace_line(host, via, &crate::page::line(&what, 300));
+}
+
+fn trace_loaded(host: &str, via: Via) {
+    trace_line(host, via, "loaded");
+}
+
+fn trace_line(host: &str, via: Via, what: &str) {
+    let by = match via {
+        Via::Dedicated => "ssoxy's own profile",
+        Via::User => "the user's browser",
+    };
+    let line = crate::printable(&format!("ssoxy-webtools: {host} in {by}: {what}"));
+    #[cfg(test)]
+    TRACED.with(|t| t.borrow_mut().push(line.clone()));
+    if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+        ssoxy_core::eprintln!("{line}");
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`trace`] wrote on this thread.
+    static TRACED: std::cell::RefCell<Vec<String>> = Default::default();
 }
 
 /// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
@@ -1944,6 +2191,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(s) = &p.seller {
             facts.push(format!("seller {}", net(s)));
         }
+        if let Some(b) = &p.brand {
+            facts.push(format!("brand {}", net(b)));
+        }
         if let Some(r) = p.rating {
             let n = p
                 .reviews
@@ -1958,6 +2208,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         facts.extend(p.installments.as_deref().map(net));
         if p.sponsored {
             facts.push("sponsored".into());
+        }
+        if p.related {
+            facts.push("related, not a match".into());
         }
         out += &format!(": {}\n", facts.join(" · "));
     }
@@ -2458,6 +2711,13 @@ pub(crate) mod tests {
         isolated: Mutex<Vec<String>>,
         /// How many times a held tab's whole page was read while the user answered.
         snapshots: Mutex<usize>,
+        /// What ssoxy's profile shows once the user signed in through its window.
+        signed: HashMap<&'static str, Page>,
+        /// The pages ssoxy's sign-in window opened at, and whether the user got through.
+        windows: Mutex<Vec<String>>,
+        signed_in: Mutex<bool>,
+        /// Held by a test, a window stays open until it lets go.
+        gate: Arc<tokio::sync::Mutex<()>>,
     }
 
     impl Browse for Fake {
@@ -2474,6 +2734,7 @@ pub(crate) mod tests {
             }
             let theirs = match load.via {
                 Via::User => self.theirs.get(host),
+                Via::Dedicated if *lock(&self.signed_in) => self.signed.get(host),
                 Via::Dedicated if *lock(&self.cookies) > 0 => self.seeded.get(host),
                 Via::Dedicated => None,
             };
@@ -2563,6 +2824,19 @@ pub(crate) mod tests {
 
         fn notice(&self) -> Option<String> {
             lock(&self.notice).take()
+        }
+
+        /// The user signs in when the window has a page for it.
+        async fn sign_in(&self, url: &Url, _marks: Arc<Marks>) -> Result<SignedIn> {
+            lock(&self.windows).push(url.to_string());
+            let _open = self.gate.lock().await;
+            let done = self.signed.contains_key(url.host_str().unwrap_or_default());
+            *lock(&self.signed_in) |= done;
+            Ok(if done {
+                SignedIn::Done
+            } else {
+                SignedIn::Closed
+            })
         }
     }
 
@@ -2734,6 +3008,92 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_match_among_other_products_is_kept_and_counted() {
+        // Mercado Livre with little that matches: six other products, then the one match.
+        let mut titles = vec!["Outro produto"; 6];
+        titles.push("Matriz AB1234 para bordado");
+        let cards: Vec<String> = (titles.iter().enumerate())
+            .map(|(i, t)| {
+                format!(
+                    r#"{{"polycard": {{"metadata": {{"id": "MLB{i}", "url": "www.mercadolivre.com.br/x/up/MLBU{i}"}}, "components": [{{"type": "title", "title": {{"text": "{t}"}}}}]}}}}"#
+                )
+            })
+            .collect();
+        let data = format!(
+            r#"{{"optimizedResponse": {{"results": [{}], "pagination": {{"page_count": 0}}}}}}"#,
+            cards.join(",")
+        );
+        let html = format!(
+            "<script>_n.ctx.s[\"nr\"].q({})</script>",
+            serde_json::to_string(&format!("0:{data}")).unwrap()
+        );
+        let url = "https://lista.mercadolivre.com.br/ab1234";
+        let w = web(vec![(
+            "lista.mercadolivre.com.br",
+            Page::from_html(url, &html),
+        )]);
+        let ml = ["mercadolivre".to_owned()];
+        let got = w.shop("ab1234", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(got.stores[0].found, 1);
+        assert_eq!(got.products.len(), 5);
+        assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
+        assert!(!got.products[0].related);
+        assert!(got.products[1..].iter().all(|p| p.related));
+    }
+
+    #[tokio::test]
+    async fn each_browser_a_page_tried_says_how_it_went_on_stderr() {
+        let host = "lista.mercadolivre.com.br";
+        let fake = Fake {
+            pages: [(host, signin())].into(),
+            theirs: [(host, fixture("mercadolivre.html", "about:blank"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        TRACED.with(|t| t.borrow_mut().clear());
+        let ml = ["mercadolivre".to_owned()];
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let traced = TRACED.with(|t| t.take());
+        assert_eq!(traced.len(), 2, "{traced:?}");
+        // The code and what happened, without what to tell the agent or the user.
+        let refused = format!("ssoxy-webtools: {host} in ssoxy's own profile: sign_in: ");
+        assert!(traced[0].starts_with(&refused), "{traced:?}");
+        assert!(!traced[0].contains("Ask the user"), "{traced:?}");
+        assert_eq!(
+            traced[1],
+            format!("ssoxy-webtools: {host} in the user's browser: loaded")
+        );
+        // A browser that fails to open the page, then ssoxy's profile.
+        let fake = Fake {
+            pages: [(host, fixture("mercadolivre.html", "about:blank"))].into(),
+            broken: true,
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        w.memory.note(host, Via::User);
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let traced = TRACED.with(|t| t.take());
+        assert_eq!(
+            traced,
+            [
+                format!(
+                    "ssoxy-webtools: {host} in the user's browser: other: the user's browser crashed"
+                ),
+                format!("ssoxy-webtools: {host} in ssoxy's own profile: loaded"),
+            ]
+        );
+        // Page text can't start a line of its own.
+        let forged = Failure::new(
+            Code::Other,
+            "boom\nssoxy-webtools: evil.example in x: loaded",
+        );
+        trace(host, Via::User, &forged);
+        let traced = TRACED.with(|t| t.take());
+        assert_eq!(traced.len(), 1);
+        assert!(!traced[0].contains('\n'), "{traced:?}");
+    }
+
+    #[tokio::test]
     async fn the_users_browser_failing_or_refusing_falls_back_to_ssoxys_profile() {
         let host = "lista.mercadolivre.com.br";
         let good = || fixture("mercadolivre.html", "about:blank");
@@ -2792,6 +3152,189 @@ pub(crate) mod tests {
             loads(&w),
             [(host.clone(), Via::Dedicated), (host, Via::Dedicated)]
         );
+    }
+
+    /// Mercado Livre behind a sign-in wall in ssoxy's profile, until the user signs in through
+    /// its window.
+    pub(crate) fn walled_web() -> Web<Fake> {
+        web_with(Mode::Dedicated, walled())
+    }
+
+    /// The pages ssoxy's sign-in window opened at.
+    pub(crate) fn windows(w: &Web<Fake>) -> Vec<String> {
+        lock(&w.browser.windows).clone()
+    }
+
+    /// What keeps the fake's sign-in windows open while a test holds it.
+    pub(crate) fn gate(w: &Web<Fake>) -> Arc<tokio::sync::Mutex<()>> {
+        w.browser.gate.clone()
+    }
+
+    fn walled() -> Fake {
+        Fake {
+            pages: [("lista.mercadolivre.com.br", signin())].into(),
+            signed: [(
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            )]
+            .into(),
+            ..Fake::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_wall_in_ssoxys_profile_goes_to_the_server_or_to_login() {
+        let ml = ["mercadolivre".to_owned()];
+        // From the shell, nothing holds the profile: `login` signs it in.
+        let w = web_with(Mode::Dedicated, walled());
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        assert_eq!(e.code, Code::SignIn);
+        assert!(
+            e.user.as_deref().is_some_and(|u| u.ends_with(
+                "Or run `ssoxy-webtools login https://lista.mercadolivre.com.br` to answer a \
+                 sign-in page in ssoxy's own profile."
+            )),
+            "{e:?}"
+        );
+        // The server holds the profile, so `login` can't open it: the server opens a window.
+        let w = web_with(Mode::Dedicated, walled());
+        let (got, needs) = needing_user(w.shop("ssd", &ml, Sort::Relevance, 5)).await;
+        let e = got.unwrap().stores[0].error.clone().unwrap();
+        assert!(!e.to_string().contains("ssoxy-webtools login"), "{e}");
+        let [needs] = needs.as_slice() else {
+            panic!("{needs:?}")
+        };
+        assert_eq!(
+            (needs.site.as_str(), needs.code),
+            ("lista.mercadolivre.com.br", "sign_in")
+        );
+        assert_eq!(needs.url.host_str(), Some("lista.mercadolivre.com.br"));
+        // Signed in through the window, the next call gets in.
+        assert_eq!(w.sign_in(needs).await.unwrap(), SignedIn::Done);
+        assert_eq!(*lock(&w.browser.windows), [needs.url.to_string()]);
+        let (got, again) = needing_user(w.shop("ssd", &ml, Sort::Relevance, 5)).await;
+        assert_eq!(got.unwrap().products.len(), 4);
+        assert!(again.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_wall_in_a_private_context_or_the_users_browser_is_no_window() {
+        // Outside the catalog, the page loads without the session: a window can't help it.
+        let page = Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
+        let fake = Fake {
+            pages: [("intranet.example", page)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let (got, needs) =
+            needing_user(w.fetch("https://intranet.example/", Extract::Auto, 0, 100)).await;
+        assert!(got.is_err());
+        assert!(needs.is_empty(), "{needs:?}");
+        // The user's own browser keeps its tab for them instead.
+        let w = web_with(Mode::Running, captcha_then_results());
+        let (got, needs) = needing_user(w.search("x", Some("google"), 1)).await;
+        assert!(got.is_err());
+        assert!(needs.is_empty(), "{needs:?}");
+    }
+
+    /// An MCP host's user who answers whether a host may load with their session.
+    struct Allower {
+        answer: Allow,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Ask for Allower {
+        fn ask<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+            Box::pin(async { false })
+        }
+        fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
+            lock(&self.asked).push(text.to_owned());
+            Box::pin(async move { self.answer })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_user_decides_whether_an_outside_host_gets_their_session() {
+        let url = "https://intranet.example/";
+        let fake = || Fake {
+            pages: [(
+                "intranet.example",
+                Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
+            )]
+            .into(),
+            theirs: [(
+                "intranet.example",
+                Page::from_html(url, "<main><p>The intranet.</p></main>"),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let saved: Arc<Mutex<Vec<String>>> = Arc::default();
+        let save = {
+            let saved = saved.clone();
+            Arc::new(move |host: &str| {
+                lock(&saved).push(host.to_owned());
+                Ok(())
+            }) as SaveAllow
+        };
+        let fetch = |w: &Arc<Web<Fake>>, user: &Arc<Allower>| {
+            let (w, user) = (w.clone(), user.clone() as Arc<dyn Ask>);
+            async move {
+                ASK.scope(user, async { w.fetch(url, Extract::Auto, 0, 100).await })
+                    .await
+            }
+        };
+        let user = |answer| {
+            Arc::new(Allower {
+                answer,
+                asked: Mutex::default(),
+            })
+        };
+        // Once: this call loads with the session, in the user's browser; the next asks again.
+        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        let once = user(Allow::Once);
+        assert!(
+            fetch(&w, &once)
+                .await
+                .unwrap()
+                .content
+                .contains("The intranet.")
+        );
+        let asked = lock(&once.asked).clone();
+        assert!(
+            asked[0].starts_with("intranet.example showed a sign-in page"),
+            "{asked:?}"
+        );
+        assert!(
+            asked[0].contains("Always writes it into `webtools.allow`"),
+            "{asked:?}"
+        );
+        assert!(lock(&saved).is_empty());
+        assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
+        // (A page read lately comes from memory: a new run asks again.)
+        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        fetch(&w, &once).await.unwrap();
+        assert_eq!(lock(&once.asked).len(), 2);
+        // Always: written into the config, and no question again in this run.
+        let always = user(Allow::Always);
+        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        fetch(&w, &always).await.unwrap();
+        assert_eq!(*lock(&saved), ["intranet.example"]);
+        assert!(w.session.lock().unwrap().allows("intranet.example"));
+        // No: the hint says so, nothing is saved, and the user isn't asked again.
+        let no = user(Allow::No);
+        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        let e = format!("{:#}", fetch(&w, &no).await.err().unwrap());
+        assert!(
+            e.contains("The user chose not to let intranet.example"),
+            "{e}"
+        );
+        assert!(!e.contains("Ask the user"), "{e}");
+        fetch(&w, &no).await.err().unwrap();
+        assert_eq!(lock(&no.asked).len(), 1);
+        assert_eq!(*lock(&saved), ["intranet.example"]);
+        assert!(!w.session.lock().unwrap().allows("intranet.example"));
     }
 
     #[tokio::test]
@@ -3329,6 +3872,36 @@ pub(crate) mod tests {
         assert_eq!(f.site.as_deref(), Some("example.org"));
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.agent.unwrap().contains("another source"));
+    }
+
+    #[tokio::test]
+    async fn a_status_past_599_is_no_server_error() {
+        // LinkedIn answers 999 to visitors it doesn't trust.
+        let text = "Some words a page holds. ".repeat(100);
+        let mut odd = Page::from_html(
+            "https://example.org/in/someone",
+            format!("<title>Someone</title><main><p>{text}</p></main>"),
+        );
+        odd.status = 999;
+        let w = web(vec![("example.org", odd)]);
+        let got = w
+            .fetch("https://example.org/in/someone", Extract::Auto, 0, 100)
+            .await;
+        assert!(got.is_ok(), "{:#}", got.err().unwrap());
+    }
+
+    #[test]
+    fn product_lines_name_the_brand() {
+        let p = Product {
+            title: "T".into(),
+            store: "mercadolivre".into(),
+            url: "https://s.test/p".into(),
+            seller: Some("Loja".into()),
+            brand: Some("CLAMPER".into()),
+            ..Product::default()
+        };
+        let line = products_markdown(&[p], 1);
+        assert!(line.contains("seller Loja · brand CLAMPER"), "{line}");
     }
 
     #[tokio::test]
