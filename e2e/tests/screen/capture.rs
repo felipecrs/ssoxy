@@ -279,6 +279,15 @@ fn attach_drives_its_own_devtools_not_one_already_open() {
     let up = upstream::start();
     let origin = up.origin();
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    // DevTools undocked, stored the way DevTools stores it in the profile, so the user's DevTools
+    // is a window of its own, titled "DevTools - <the tab's URL>". ssoxy's opens undocked too.
+    let prefs = profile.path().join("Default");
+    std::fs::create_dir_all(&prefs).expect("make the profile's Default folder");
+    std::fs::write(
+        prefs.join("Preferences"),
+        r#"{"devtools":{"preferences":{"currentDockState":"\"undocked\""}}}"#,
+    )
+    .expect("write the profile's Preferences");
     let dir = profile.path().to_str().expect("profile path is not UTF-8");
     let mut chrome = Command::new(CHROME)
         .arg(format!("--user-data-dir={dir}"))
@@ -293,24 +302,17 @@ fn attach_drives_its_own_devtools_not_one_already_open() {
         .stderr(Stdio::null())
         .spawn()
         .expect("start Chrome");
-    // The user's DevTools: the DevTools front end in a window of its own, inspecting the /login
-    // tab, as undocked DevTools is. Its window is titled "DevTools - <the tab's URL>".
+    // The user opens DevTools on the /login tab (over remote debugging, since only keys could do it
+    // otherwise).
     let port = wait_for_debugging_port(profile.path());
     let page = page_id(port, "/login");
-    let opened = Command::new(CHROME)
-        .arg(format!("--user-data-dir={dir}"))
-        .arg("--new-window")
-        .arg(format!(
-            "devtools://devtools/bundled/devtools_app.html?ws=127.0.0.1:{port}/devtools/page/{page}"
-        ))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("open DevTools in the running Chrome");
+    let reply = cdp(
+        port,
+        &format!(r#"{{"id":1,"method":"Target.openDevTools","params":{{"targetId":"{page}"}}}}"#),
+    );
     assert!(
-        opened.success(),
-        "the hand-off to the running Chrome failed"
+        reply.contains("\"result\""),
+        "Chrome did not open DevTools: {reply}"
     );
     wait_for_login_window();
     let out = capture_and_post(&origin, "/redirect", &["--attach", "--user-data-dir", dir]);
@@ -338,26 +340,96 @@ fn wait_for_debugging_port(profile: &std::path::Path) -> u16 {
     }
 }
 
+/// GET `path` from Chrome's remote debugging HTTP endpoint, or curl's error.
+#[cfg(target_os = "macos")]
+fn debugging_get(port: u16, path: &str) -> String {
+    let out = Command::new("curl")
+        .args(["--silent", "--show-error", "--max-time", "5"])
+        .arg(format!("http://127.0.0.1:{port}{path}"))
+        .output()
+        .expect("run curl");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The string value of `"key": "…"` in Chrome's pretty-printed JSON.
+#[cfg(target_os = "macos")]
+fn json_str(json: &str, key: &str) -> Option<String> {
+    let start = json.find(&format!("\"{key}\": \""))? + key.len() + 5;
+    let rest = &json[start..];
+    Some(rest[..rest.find('"')?].to_owned())
+}
+
+/// Send one CDP command to the browser endpoint and return the reply, over a bare WebSocket.
+#[cfg(target_os = "macos")]
+fn cdp(port: u16, command: &str) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let version = debugging_get(port, "/json/version");
+    let url = json_str(&version, "webSocketDebuggerUrl")
+        .unwrap_or_else(|| panic!("no browser endpoint in {version}"));
+    let path = &url[url.find("/devtools/").expect("endpoint path")..];
+    let mut ws = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect to Chrome");
+    ws.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("set a read timeout");
+    write!(
+        ws,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .expect("send the WebSocket handshake");
+    let mut reader = BufReader::new(ws.try_clone().expect("clone the socket"));
+    let mut line = String::new();
+    while reader.read_line(&mut line).expect("read the handshake") > 2 {
+        line.clear();
+    }
+    // One masked text frame (a zero mask leaves the payload as is), length under 64 KiB.
+    let len = command.len();
+    let mut frame = vec![0x81u8];
+    if len < 126 {
+        frame.push(0x80 | len as u8);
+    } else {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(len as u16).to_be_bytes());
+    }
+    frame.extend_from_slice(&[0, 0, 0, 0]);
+    frame.extend_from_slice(command.as_bytes());
+    ws.write_all(&frame).expect("send the command");
+    // The reply: an unmasked text frame.
+    let mut head = [0u8; 2];
+    reader.read_exact(&mut head).expect("read the reply");
+    let len = match head[1] & 0x7f {
+        126 => {
+            let mut n = [0u8; 2];
+            reader.read_exact(&mut n).expect("read the reply's length");
+            u16::from_be_bytes(n) as usize
+        }
+        127 => {
+            let mut n = [0u8; 8];
+            reader.read_exact(&mut n).expect("read the reply's length");
+            u64::from_be_bytes(n) as usize
+        }
+        n => n as usize,
+    };
+    let mut body = vec![0u8; len];
+    reader.read_exact(&mut body).expect("read the reply's body");
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 /// The id of the page whose URL contains `path`, from the remote debugging target list.
 #[cfg(target_os = "macos")]
 fn page_id(port: u16, path: &str) -> String {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let out = Command::new("curl")
-            .args(["--silent", "--show-error", "--max-time", "5"])
-            .arg(format!("http://127.0.0.1:{port}/json/list"))
-            .output()
-            .expect("run curl");
-        let list = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let list = debugging_get(port, "/json/list");
         // Each target is an object with "id" before "url"; take the id of the one on `path`.
-        let found = list.split('{').find(|t| t.contains(path)).and_then(|t| {
-            let rest = &t[t.find("\"id\": \"")? + 7..];
-            Some(rest[..rest.find('"')?].to_owned())
-        });
+        let found = list
+            .split('{')
+            .find(|t| t.contains(path))
+            .and_then(|t| json_str(t, "id"));
         if let Some(id) = found {
             return id;
         }
