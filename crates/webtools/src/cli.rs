@@ -749,7 +749,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     };
     let browser = Browser::new(kind, settings.lang, via);
     if via == Via::User {
-        browser.act_through(Arc::new(ssoxy_webtools::act::extension::NativeHost));
+        browser.act_through(Arc::new(crate::act::extension::NativeHost));
     }
     let web = Web::new(
         browser.clone(),

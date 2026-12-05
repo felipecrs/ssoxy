@@ -18,7 +18,7 @@ const IDLE_MS = 6 * 60 * 1000;
 const OPENS_MS = 1000;
 const ADDRESS_MS = 5000;
 // How long a hand-off may take to leave the run's sites (a page that fetches first, or a page on
-// them that redirects by script): as long as ssoxy-webtools waits for a page to change.
+// them that redirects by script): as long as `ssoxy web` waits for a page to change.
 const LEAVES_MS = 20000;
 // Rule ids: 1, the tab-less rule; 2 to 499, one per click under way, in turn; 500 to 999, a page
 // read's allow rules, one per host (background.js, `readRuleId`); a tab's own, past 1000.

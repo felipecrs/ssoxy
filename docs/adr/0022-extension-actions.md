@@ -277,7 +277,7 @@ Install warnings (`management.getPermissionWarningsByManifest`, store manifest, 
 - Actions need each of their sites allowed in the extension popup, as page reads do.
 - The extension now clicks, which the store text for `scripting` must say.
 - No bar, no "Allow remote debugging?", and no reach beyond the sites the user allowed.
-- ssoxy-webtools runs actions in the user's browser through this protocol when the config's method
+- `ssoxy web` runs actions in the user's browser through this protocol when the config's method
   is the extension (ADR 0019); ssoxy's own browser stays on DevTools. A hand-off click whose tab
   stays on the action's sites answers `stayed: true`, so the run fails rather than reporting the
   hand-off done.
