@@ -22,9 +22,11 @@ copy built into `ssoxy`. So a release that changes the extension gives it the ta
 skips the stores, which refuse a version they already have. The stores started at 0.4.0, below
 every tag from v0.9.0 on, so they take the first version published this way.
 
-If a release fails before its store jobs, run it again from the same tag rather than tagging the
-same commit again: the new tag would compute the failed one's version and skip the stores. Release
-tags are plain `vX.Y.Z`, since Chrome takes only integers, and the script refuses a pre-release tag.
+If a release fails before its GitHub release goes up, the next tag still computes the failed tag's
+version, since that tag contains the change. The `extension` job sees that the failed tag has no
+release and publishes the extension under its version anyway. Keep release tags plain `vX.Y.Z`:
+Chrome takes only integers, so a pre-release tag that is the first to contain an extension change
+fails the release.
 
 ## Extension IDs
 

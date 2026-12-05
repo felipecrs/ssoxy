@@ -681,6 +681,8 @@ jobs:
       - name: Package the extension
         id: package
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           manifest=crates/extension/extension/manifest.json
           version=$(jq -r .version "$manifest")
@@ -688,6 +690,10 @@ jobs:
             version=$(bash .github/extension-version.sh)
             if [ "$version" = "${GITHUB_REF_NAME#v}" ]; then
               echo "changed=true" >> "$GITHUB_OUTPUT"
+            elif ! gh release view "v$version" > /dev/null 2>&1; then
+              # v$version failed before its release went up, so its stores never got this version.
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              echo "::notice title=Extension from v$version::The extension last changed in v$version, which has no release, so this release publishes it as $version."
             else
               echo "::notice title=Extension unchanged::The extension last changed in v$version, so this release skips the store jobs. If a store missed v$version, run its job again from that release."
             fi
