@@ -102,10 +102,11 @@ to any site, so they never load with your session: ssoxy goes straight to the ta
 link carries it, and otherwise loads the link in a private context and lets the redirect follow
 there. Any other redirect, script navigation or meta refresh that leaves the site's hosts is
 stopped before the request goes out, and the target loads in a private context. Through the
-extension, a rule on the reading tab blocks it (over DevTools, ssoxy pauses the request). The
-rule matches a site's hosts with their subdomains, so a hop to a subdomain the site doesn't list
-does get the request; the extension then closes the tab unread, and ssoxy loads the page in a
-private context.
+extension, a rule on the reading tab blocks it (over DevTools, ssoxy pauses the request). A hop
+to one of the site's hosts that you haven't allowed in the extension does get the request (it is
+the site's), and the extension closes the tab as soon as it starts; ssoxy then loads the page in a
+private context. Requests other than the tab's top-level loads (the page's images, scripts and
+frames) go out as on any visit.
 
 To let more hosts use your session, list them in ssoxy's config file:
 

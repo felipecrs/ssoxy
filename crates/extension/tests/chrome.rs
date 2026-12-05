@@ -345,7 +345,6 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     )
     .unwrap_or_else(|e| panic!("{e:#}\nbrowser: {}", browser.stderr_tail()));
     assert_eq!(page["escaped"], true, "{page}");
-    assert_eq!(page["blocked"], true, "{page}");
     assert!(page.get("html").is_none(), "read anyway: {page}");
     assert!(
         started.elapsed() < Duration::from_secs(5),

@@ -848,10 +848,10 @@ impl Browser {
             if let Some(held) = kept {
                 drop_held(held);
             }
-            // The extension read nothing there. Its rule on the tab blocked the request
-            // (`blocked`), unless it went to a subdomain of a scope host, which the rule lets
-            // through. What remains loads without the user's cookies, over DevTools when the
-            // user lets ssoxy in, else in ssoxy's profile.
+            // The extension read nothing there: its rule on the tab blocked the request, or it
+            // closed the tab on a scope host the user didn't allow. What remains loads without
+            // the user's cookies, over DevTools when the user lets ssoxy in, else in ssoxy's
+            // profile.
             let via = match reach.devtools.is_none() && self.denied().is_none() {
                 true => Via::User,
                 false => Via::Dedicated,

@@ -17,7 +17,8 @@ const IDLE_MS = 6 * 60 * 1000;
 // empty: a hidden tab's timers run about once a second.
 const OPENS_MS = 1000;
 const ADDRESS_MS = 5000;
-// Rule ids: 1, the tab-less rule; 2 to 999, one per click under way, in turn; a tab's own, past 1000.
+// Rule ids: 1, the tab-less rule; 2 to 499, one per click under way, in turn; 500 to 999, one per
+// page read under way (background.js, `readRuleId`); a tab's own, past 1000.
 const TABLESS_RULE = 1;
 const ruleOf = (tab) => tab + 1000;
 let clickRule = 1;
@@ -31,40 +32,48 @@ const runs = new Map();
 // and an update, reload or disabling of the extension. A worker that stopped mid-run leaves a list
 // of tabs nobody drives any more: the next one closes them, and drops every rule. Tab ids start
 // over when the browser does, so a list from before a browser start is stale: then nothing is
-// closed by it. A listed tab closes only while it is still in an ssoxy group.
+// closed by it. (Page reads list their tabs here too: background.js.)
 const ACT = "act:";
 const track = (tab) => chrome.storage.local.set({ [ACT + tab]: true });
 const untrack = (tab) => chrome.storage.local.remove(ACT + tab);
 const listed = async () => Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith(ACT));
-// Closes the tabs `left` lists (all listed ones by default) that are still in an ssoxy group, and
-// unlists them.
-async function closeListed(left) {
+// Closes the tabs `left` lists (all listed ones by default), with `grouped` only those still in an
+// ssoxy group, and unlists them.
+async function closeListed(left, grouped = false) {
   left ??= await listed();
   const ours = async (id) => {
     const tab = await chrome.tabs.get(id).catch(() => null);
-    return tab && tab.groupId !== -1 && (await chrome.tabGroups.get(tab.groupId).catch(() => null))?.title === GROUP;
+    if (!tab || !grouped) return !!tab;
+    return tab.groupId !== -1 && (await chrome.tabGroups.get(tab.groupId).catch(() => null))?.title === GROUP;
   };
   await Promise.all(left.map((k) => Number(k.slice(ACT.length))).map(async (id) => (await ours(id)) && closeTab(id)));
   await chrome.storage.local.remove(left);
 }
 // storage.session holds WORKER from the first worker of a browser session (or of this extension's
-// install, update or reload) on, so a worker without it doesn't know yet whether the list is from
-// this browser session: `onInstalled` (an update or reload: it is) or `onStartup` (a browser start:
-// it isn't) says, and until then the list waits in `unsure`.
+// install, update, reload or enabling) on. A worker with it is a restart within this session: the
+// list is this session's, and its tabs close wherever they are. One without it can't tell yet, so
+// it takes the list out of storage (what is listed from then on is this session's) and keeps it in
+// `unsure`: on `onInstalled` (an update or reload, maybe at a browser start) the tabs still in an
+// ssoxy group close, and on `onStartup` (a browser start) none does. The tabs close before the
+// rules go, so none is left unguarded.
 const WORKER = "worker";
 let unsure = [];
 const cleanup = (async () => {
-  const old = await dnr.getSessionRules();
-  await dnr.updateSessionRules({ removeRuleIds: old.map((r) => r.id) });
   const again = WORKER in (await chrome.storage.session.get(WORKER));
   await chrome.storage.session.set({ [WORKER]: true });
-  if (again) await closeListed();
-  else unsure = await listed();
+  const left = await listed();
+  if (again) await closeListed(left);
+  else {
+    unsure = left;
+    await chrome.storage.local.remove(left);
+  }
+  const old = await dnr.getSessionRules();
+  await dnr.updateSessionRules({ removeRuleIds: old.map((r) => r.id) });
 })().catch(() => {});
 chrome.runtime.onInstalled.addListener(
-  ({ reason }) => reason === "update" && cleanup.then(() => closeListed(unsure.splice(0))),
+  ({ reason }) => reason === "update" && cleanup.then(() => closeListed(unsure.splice(0), true)),
 );
-chrome.runtime.onStartup.addListener(() => cleanup.then(() => chrome.storage.local.remove(unsure.splice(0))));
+chrome.runtime.onStartup.addListener(() => (unsure = []));
 
 async function act(a) {
   await cleanup;
@@ -177,7 +186,7 @@ function guardTab(tab, r) {
 // so block the top-level loads those start to other hosts, in tabs that weren't open when the
 // click began: the user's own tabs are left alone. Returns the rule's id, for `dropClick`.
 async function guardClick(r) {
-  clickRule = clickRule >= 999 ? 2 : clickRule + 1;
+  clickRule = clickRule >= 499 ? 2 : clickRule + 1;
   const before = (await chrome.tabs.query({})).map((t) => t.id);
   const rule = {
     id: clickRule,
@@ -236,7 +245,7 @@ function loaded(tabId, start, ms = LOAD_MS, begun = false) {
       if (change.status === "loading") begun = true;
       else if (begun && change.status === "complete") done();
     };
-    const removed = (id) => id === tabId && done(new Error("the action's tab is gone"));
+    const removed = (id) => id === tabId && done(Object.assign(new Error("the action's tab is gone"), { gone: true }));
     const timer = setTimeout(() => done(), ms);
     chrome.tabs.onUpdated.addListener(updated);
     chrome.tabs.onRemoved.addListener(removed);

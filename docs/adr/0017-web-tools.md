@@ -140,12 +140,12 @@ A tab with the session stays on those hosts. Over DevTools, `Fetch.enable` pause
 document request, redirects and script navigations included, and one outside the hosts fails
 (`BlockedByClient`) before it is sent; its target then loads in a private context. The final URL is
 checked again after every load. Through the extension, a `declarativeNetRequest` session rule on
-the reading tab blocks its top-level loads to other hosts, redirect hops included, from before
-the page's first request (ADR 0022, "Page reads"). The extension also watches the tab
-(`tabs.onUpdated` and every look while it waits) and closes it at the first address outside the
-hosts, or one it can't see, which for lack of a host permission means another site. The target
-then loads in a private context, over DevTools when the user lets ssoxy in, else in ssoxy's
-profile.
+the reading tab blocks its top-level loads to other hosts (subdomains the hosts don't list too),
+redirect hops included, from before the page's first request (ADR 0022, "Page reads"). The
+extension also watches the tab (`tabs.onUpdated` and every look while it waits) and closes it at
+the first address outside the hosts, or one it can't see: a host the user hasn't allowed in the
+extension, which the rule lets through when it is one of the hosts. The target then loads in a
+private context, over DevTools when the user lets ssoxy in, else in ssoxy's profile.
 
 The known open redirects on catalog hosts close that gap with data. Google's `/goto` and `/url`
 and Bing's `/ck/a` forward to any URL, and search results hand them to the agent, so an injected
