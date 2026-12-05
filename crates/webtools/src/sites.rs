@@ -1281,14 +1281,17 @@ fn link(href: &str, base: &Url, rules: Option<&Rules>) -> String {
         .flat_map(|r| &r.0)
         .flat_map(|r| &r.strip_params)
         .collect();
-    if !drop.is_empty() && u.query_pairs().any(|(k, _)| drop.iter().any(|d| **d == k)) {
-        let kept: Vec<(String, String)> = (u.query_pairs())
-            .filter(|(k, _)| !drop.iter().any(|d| **d == *k))
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        u.set_query(None);
-        if !kept.is_empty() {
-            u.query_pairs_mut().extend_pairs(kept);
+    if let Some(query) = u.query().filter(|_| !drop.is_empty()).map(str::to_owned) {
+        // Each pair as it is written: only the key is decoded, to compare.
+        let dropped = |pair: &&str| {
+            let key = pair.split('=').next().unwrap_or_default();
+            let key = url::form_urlencoded::parse(key.as_bytes()).next();
+            key.is_some_and(|(k, _)| drop.iter().any(|d| **d == k))
+        };
+        let (gone, kept): (Vec<&str>, Vec<&str>) = query.split('&').partition(dropped);
+        if !gone.is_empty() {
+            let kept = kept.join("&");
+            u.set_query(Some(&kept).filter(|k| !k.is_empty()).map(String::as_str));
         }
     }
     u.set_fragment(None);
@@ -1914,6 +1917,14 @@ mod tests {
         let (items, _) = google.read(&page, "x").unwrap();
         assert_eq!(items[0]["url"], "https://loja.example/air-fryer?cor=preta");
         assert_eq!(items[1]["url"], "https://loja.example/forno");
+        // What stays keeps its spelling: escapes, `+`, reserved characters and bare flags.
+        let query = "srsltid=A&q=air%20fryer&t=a+b&at=12:30/x~y&flag&%73rsltid=B&srsltid";
+        let href = format!("https://loja.example/s?{query}").replace('&', "&amp;");
+        let html = format!(r#"<div id="rso"><a href="{href}"><h3>One</h3></a></div>"#);
+        let page = Page::from_html("https://www.google.com/search?q=x", &html);
+        let (items, _) = google.read(&page, "x").unwrap();
+        let want = "https://loja.example/s?q=air%20fryer&t=a+b&at=12:30/x~y&flag";
+        assert_eq!(items[0]["url"], want);
     }
 
     #[test]
