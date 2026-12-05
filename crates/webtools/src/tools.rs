@@ -876,7 +876,8 @@ impl<B: Browse> Web<B> {
         // tab gets a browser context of its own, without the profile's cookies. Nor does a
         // catalog host's page outside its `session_paths`. An action's own origins (`own`) get
         // it on any path: they are scoped by the action, not by its site's search pages.
-        let session_path = own.is_some() || self.sites.session_path(url);
+        let acting = own.is_some();
+        let session_path = acting || self.sites.session_path(url);
         let scope = own.unwrap_or_else(|| {
             let session = lock(&self.session).clone();
             match once {
@@ -1113,7 +1114,10 @@ impl<B: Browse> Web<B> {
                                 | Refusal::Denied { status: 401, .. }
                         )
                     );
+                    // An action stays on its own origins: it never offers the user a wider
+                    // session.
                     if session_helps
+                        && !acting
                         && let Some(answer) = self.ask_allow(host, refused.as_ref()).await
                     {
                         f.message += &answer?;
@@ -3375,6 +3379,32 @@ pub(crate) mod tests {
         assert_eq!(lock(&no.asked).len(), 1);
         assert_eq!(*lock(&saved), ["intranet.example"]);
         assert!(!w.session.lock().unwrap().allows("intranet.example"));
+    }
+
+    #[tokio::test]
+    async fn an_action_never_offers_a_wider_session() {
+        let fake = Fake {
+            pages: [(
+                "intranet.example",
+                Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        let user = Arc::new(Allower {
+            answer: Allow::Always,
+            asked: Mutex::default(),
+        });
+        let url = Url::parse("https://intranet.example/").unwrap();
+        let own = Scope::new(["shop.example".to_owned()]);
+        let read = |_: &Page| ((), Ok(false));
+        let visit = w.visit_as(&url, Load::default(), Backend::Auto, &read, Some(own), None);
+        let got = ASK.scope(user.clone() as Arc<dyn Ask>, visit).await;
+        let e = format!("{:#}", got.err().unwrap());
+        assert!(e.contains("not a site in ssoxy's catalog"), "{e}");
+        assert!(lock(&user.asked).is_empty());
+        assert!(!lock(&w.session).allows("intranet.example"));
     }
 
     #[tokio::test]
