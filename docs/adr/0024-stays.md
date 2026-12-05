@@ -38,9 +38,9 @@ names its providers after "Ver preços", on Google's page of it.
 - When a site reads a place's nights (`nights`) and they aren't the trip's, its answer says the site
   may not have taken the dates. When the agent names `adults` and the site's URL has no
   `{adults}`, its answer says its prices are for the guests it assumes.
-- Google Hotels is the first `stay` site, as data: the dates written into `q` as `dd/mm/yyyy`, in
-  ssoxy's own profile by default (a captcha sends it to the user's browser, as for any site), and
-  without the user's session. An ad and a place with the same name are one place, where the ad was.
+- Google Hotels is the first `stay` site, as data: the dates written into `q` as `dd/mm/yyyy`,
+  without `"browser": "user"` (it showed no captcha to an automated browser) and without the
+  user's session. An ad and a place with the same name are one place, where the ad was.
   An ad alone comes without a price and links to Google's page of the hotel
   (`/travel/hotels/entity/<key>`), not the ad click.
 

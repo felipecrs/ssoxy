@@ -13,9 +13,9 @@
       // reads no guests there: "para 3 adultos" moved the search to another place and dropped
       // the dates, and it priced 2 adults all the same (measured 2026-12-05).
       "url": "https://www.google.com/travel/search?q=hot%C3%A9is%20em%20{query}%20de%20{checkin:dd/mm/yyyy}%20a%20{checkout:dd/mm/yyyy}&hl=pt-BR&gl=br&curr=BRL",
-      // Loads in ssoxy's own profile without a captcha (2026-12-05), unlike Google's search; with
-      // the default `browser`, a captcha there sends it to the user's browser. Not with the
-      // user's session: www.google.com gives it only to /search.
+      // Loaded without a captcha in an automated, signed-out browser (2026-12-05), unlike Google's
+      // search, so it needs no `"browser": "user"`. Not with the user's session: www.google.com
+      // gives it only to /search.
       "wait": "a[aria-label^='Preços a partir de']",
       // The ads on top, then each place. Google's class names change; its links and labels hold.
       "items": "li[data-entity-key], [data-hveid][jsmodel]:has(> a[data-href^='/entity/'][aria-label])",
