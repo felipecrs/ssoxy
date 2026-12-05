@@ -2,7 +2,8 @@
 #
 # Input: {repo, owner, tag, previous, extension, commits: [{sha, subject, pr}]}, from notes.sh.
 # Each pull request's notes land under the heading of their kind. Pull requests without notes
-# ("N/A", or no section) and bot pull requests fold into one list at the end.
+# ("N/A") and bot pull requests fold into one list at the end; those with no section, or an empty
+# one, are listed by title under "Other changes".
 #
 # Given {body} instead, it checks one pull request's body and prints what is wrong, if anything.
 
@@ -49,31 +50,38 @@ def render:
       | if .pr == null then {other: "\(.subject) (\(.sha[:7]))"}
         else .pr as $pr
           | ($pr.body | section) as $section
-          | if $pr.author.__typename == "Bot" or $section == null or ($section | items | nothing) then
+          | ($section // [] | items) as $items
+          | if $pr.author.__typename == "Bot" or ($items != [] and ($items | nothing)) then
               {other: "\($pr.title) (\($pr | link))"}
+            elif $items == [] then
+              {unsorted: "\($pr.title) (\($pr | link))"}
             else
-              $section | items[] | note
+              $items[] | note
               | (.text | split("\n")) as $lines
               | .text = ([$lines[0] + " (\($pr | link)"
-                  + (if $pr.author.login == $release.owner then "" else " by @\($pr.author.login)" end) + ")"]
+                  + (if $pr.author == null or $pr.author.login == $release.owner then "" else " by @\($pr.author.login)" end) + ")"]
                   + $lines[1:] | join("\n"))
             end
         end] as $entries
   | [$entries[] | select(.kind)] as $notes
   | [$entries[] | .other // empty] as $others
+  | [$entries[] | .unsorted // empty] as $unsorted
   | [
       (if .extension then
         "This release updates the browser extension. Chrome and Edge install the new version on their own once their store review passes, which can take a few days."
       else empty end),
-      (if $notes == [] then "Nothing in this release changes how ssoxy works for you." else empty end),
+      (if $notes == [] and $unsorted == [] and (.extension | not) then "Nothing in this release changes how ssoxy works for you." else empty end),
       (kinds[] as $kind | [$notes[] | select(.kind == $kind) | "- " + .text]
         | select(length > 0) | "## \($kind | heading)\n\n" + join("\n")),
+      # Merged without a "Release notes" section, so they may still matter to users: listed, not folded.
+      (if $unsorted == [] then empty else "## Other changes\n\n" + ($unsorted | map("- " + .) | join("\n")) end),
       (if $others == [] then empty else
         "<details>\n<summary>Internal changes and dependency updates (\($others | length))</summary>\n\n"
         + ($others | map("- " + .) | join("\n")) + "\n\n</details>"
       end),
       "---\n\n[Install](https://github.com/\(.repo)#install) · [Verify a download](https://github.com/\(.repo)/blob/master/SECURITY.md#release-integrity)"
         + (if .previous == "" then "" else " · [Full changelog](https://github.com/\(.repo)/compare/\(.previous)...\(.tag))" end)
+        + "\n\n`ssoxy-web-store.zip` is the browser extension as it goes to the Chrome Web Store and Edge Add-ons."
     ]
   | join("\n\n");
 

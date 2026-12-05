@@ -1,84 +1,95 @@
 {
- "repo": "felipecrs/ssoxy",
- "owner": "felipecrs",
- "tag": "v1.1.0",
- "previous": "v1.0.0",
- "extension": true,
- "commits": [
-  {
-   "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-   "subject": "Ship one binary (#1)",
-   "pr": {
-    "number": 1,
-    "title": "Ship one binary",
-    "url": "https://github.com/felipecrs/ssoxy/pull/1",
-    "body": "Problem, then fix.\r\n\r\n## Release notes\r\n\r\n<!-- guidance the template leaves -->\r\n- Breaking: The per-method binaries are gone.\r\n  Remove them, then:\r\n  - run `ssoxy install` again\r\n- **Added:** `--method` picks the method.\r\n\r\n## Testing\r\n\r\n- Fixed: not a release note\r\n",
-    "author": {
-     "__typename": "User",
-     "login": "felipecrs"
+  "repo": "felipecrs/ssoxy",
+  "owner": "felipecrs",
+  "tag": "v1.1.0",
+  "previous": "v1.0.0",
+  "extension": true,
+  "commits": [
+    {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject": "Ship one binary (#1)",
+      "pr": {
+        "number": 1,
+        "title": "Ship one binary",
+        "url": "https://github.com/felipecrs/ssoxy/pull/1",
+        "body": "Problem, then fix.\r\n\r\n## Release notes\r\n\r\n<!-- guidance the template leaves -->\r\n- Breaking: The per-method binaries are gone.\r\n  Remove them, then:\r\n  - run `ssoxy install` again\r\n- **Added:** `--method` picks the method.\r\n\r\n## Testing\r\n\r\n- Fixed: not a release note\r\n",
+        "author": {
+          "__typename": "User",
+          "login": "felipecrs"
+        }
+      }
+    },
+    {
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "subject": "Fix a flaky test (#2)",
+      "pr": {
+        "number": 2,
+        "title": "Fix a flaky test",
+        "url": "https://github.com/felipecrs/ssoxy/pull/2",
+        "body": "Body.\n\n### Release notes\n\nN/A <!-- tests only -->\n",
+        "author": {
+          "__typename": "User",
+          "login": "felipecrs"
+        }
+      }
+    },
+    {
+      "sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "subject": "Update dependency foo to v2 (#3)",
+      "pr": {
+        "number": 3,
+        "title": "Update dependency foo to v2",
+        "url": "https://github.com/felipecrs/ssoxy/pull/3",
+        "body": "### Release Notes\n\n- Fixed: upstream note",
+        "author": {
+          "__typename": "Bot",
+          "login": "renovate"
+        }
+      }
+    },
+    {
+      "sha": "dddddddddddddddddddddddddddddddddddddddd",
+      "subject": "Read prices right (#4)",
+      "pr": {
+        "number": 4,
+        "title": "Read prices right",
+        "url": "https://github.com/felipecrs/ssoxy/pull/4",
+        "body": "## Release notes\n\n- fixed: Prices read at their own sign.\n- Faster pages.\n",
+        "author": {
+          "__typename": "User",
+          "login": "someone"
+        }
+      }
+    },
+    {
+      "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "subject": "Older body (#5)",
+      "pr": {
+        "number": 5,
+        "title": "Older body",
+        "url": "https://github.com/felipecrs/ssoxy/pull/5",
+        "body": "No section here.",
+        "author": {
+          "__typename": "User",
+          "login": "felipecrs"
+        }
+      }
+    },
+    {
+      "sha": "1111111111111111111111111111111111111111",
+      "subject": "Ghost fix (#6)",
+      "pr": {
+        "number": 6,
+        "title": "Ghost fix",
+        "url": "https://github.com/felipecrs/ssoxy/pull/6",
+        "body": "## Release notes\n\n- Fixed: A deleted account wrote this.",
+        "author": null
+      }
+    },
+    {
+      "sha": "ffffffffffffffffffffffffffffffffffffffff",
+      "subject": "Bump the version",
+      "pr": null
     }
-   }
-  },
-  {
-   "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-   "subject": "Fix a flaky test (#2)",
-   "pr": {
-    "number": 2,
-    "title": "Fix a flaky test",
-    "url": "https://github.com/felipecrs/ssoxy/pull/2",
-    "body": "Body.\n\n### Release notes\n\nN/A <!-- tests only -->\n",
-    "author": {
-     "__typename": "User",
-     "login": "felipecrs"
-    }
-   }
-  },
-  {
-   "sha": "cccccccccccccccccccccccccccccccccccccccc",
-   "subject": "Update dependency foo to v2 (#3)",
-   "pr": {
-    "number": 3,
-    "title": "Update dependency foo to v2",
-    "url": "https://github.com/felipecrs/ssoxy/pull/3",
-    "body": "### Release Notes\n\n- Fixed: upstream note",
-    "author": {
-     "__typename": "Bot",
-     "login": "renovate"
-    }
-   }
-  },
-  {
-   "sha": "dddddddddddddddddddddddddddddddddddddddd",
-   "subject": "Read prices right (#4)",
-   "pr": {
-    "number": 4,
-    "title": "Read prices right",
-    "url": "https://github.com/felipecrs/ssoxy/pull/4",
-    "body": "## Release notes\n\n- fixed: Prices read at their own sign.\n- Faster pages.\n",
-    "author": {
-     "__typename": "User",
-     "login": "someone"
-    }
-   }
-  },
-  {
-   "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-   "subject": "Older body (#5)",
-   "pr": {
-    "number": 5,
-    "title": "Older body",
-    "url": "https://github.com/felipecrs/ssoxy/pull/5",
-    "body": "No section here.",
-    "author": {
-     "__typename": "User",
-     "login": "felipecrs"
-    }
-   }
-  },
-  {
-   "sha": "ffffffffffffffffffffffffffffffffffffffff",
-   "subject": "Bump the version",
-   "pr": null
-  }
- ]
+  ]
 }
