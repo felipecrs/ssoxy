@@ -17,18 +17,23 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ci:
+    # Not for release tags, which the tested job checks instead.
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     timeout-minutes: 30
+    # One target per OS. The other shipped targets (Linux and Windows ARM64, Intel macOS) only build
+    # (the build job): no workspace code depends on the architecture.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
-      # The mbx settings mr-boxington-action sets for its target cache, here so Windows ARM64, which
-      # skips the action, builds the same way. mbx's defaults (the target under %LOCALAPPDATA%,
-      # native links cached) compile more and made that job's cold build slower.
+      # mise builds through mbx (mr_boxington in mise.toml). These are the settings
+      # mr-boxington-action sets for its own target cache: the target in ./target, where rust-cache
+      # finds it. mbx's defaults (a managed target outside the checkout, native links cached)
+      # compiled more.
       MBX_TARGET_VIEWS: "0"
       MBX_SHARE_OUT_DIR: "0"
       MBX_CACHE_LINKS: "0"
@@ -39,21 +44,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      # mr-boxington's cache of the target directory and registry: restored on every run, saved
-      # only by pushes to master. Not on Windows ARM64: the repository's 10 GB cache can't hold one
-      # more target directory (x64 Windows' alone is over 6 GB), so that job builds cold.
-      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
-        uses: jdx/mr-boxington-action@v1
-      # Chrome is preinstalled on all four runners today; on macOS this keeps the job working if an
+      # Caches only the dependencies' build output and the registry, 0.6 to 1.3 GB, and builds the
+      # workspace crates every time. Saved by pushes to master only, as the action's README suggests
+      # (https://github.com/Swatinem/rust-cache#example-usage), and only when the key changes: a new
+      # Cargo.lock or toolchain. A pull request restores master's. After mise, since the key includes
+      # the installed rustc versions: the runner image's own Rust counts too, so a new image misses
+      # once, until master saves again.
+      #
+      # Not mr-boxington-action's target cache. It also keeps the workspace crates and rustc's
+      # incremental state, and saves a new entry per OS on every push to master: with action 1.8.1,
+      # 3.7 GB for Windows (a 9.3-minute save step), 2.9 for Linux and 1.1 for macOS. Entries that
+      # carried earlier ones forward reached 8.5 GB, and GitHub kept evicting the repository's
+      # other caches to stay within 10 GB. A pull request built about as fast with either.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
         run: brew install --cask google-chrome
-      # Windows ARM64 skips these: no workspace code depends on the architecture, so x64 Windows'
-      # clippy covers it, and an ARM64 compile error still fails that job's test build below.
-      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
-        run: mise run fmt
-      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
-        run: mise run lint
+      - run: mise run fmt
+      - run: mise run lint
       # A fresh runner's first Chrome start reads Chrome from a cold disk: 1 to 11.4 s to answer
       # DevTools on probed runners and over 30 s in a failed run, against under a second for every
       # start after it. Pay that once here, bounded and timed, so the browser tests never see it.
@@ -82,8 +93,7 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           mise run test -- -- --include-ignored --skip policy_disallowing --skip firefox_tab
-      # Firefox's test is built first, so the time limit below covers only the test: Windows ARM64
-      # runs no lint before it and compiles the workspace from scratch here.
+      # Firefox's test is built first, so the time limit below covers only the test.
       - run: mise run test -- -p ssoxy-cookies --test firefox --no-run
       # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
       # ssoxy-cookies reads it while Firefox runs, and what it stores for a container tab and a
@@ -95,19 +105,11 @@ jobs:
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
       # workspace disk, it took 1.5 s at most. macOS reads TMPDIR, so this changes nothing there.
-      # On windows-11-arm the `outlives_the_job` tests are skipped: they start a browser through
-      # Explorer, and that image's session is still on Windows setup's "Choose privacy settings"
-      # screen, where Explorer accepts the ShellExecute and starts nothing.
-      # TODO: run them there once https://github.com/actions/runner-images/pull/15364 (for
-      # https://github.com/actions/runner-images/issues/14069) ships in the windows-11-arm image and
-      # Explorer's launch works there.
       - if: runner.os != 'Linux'
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: >-
-          mise run test -- -- --include-ignored --skip policy_disallowing --skip firefox_tab
-          ${{ runner.os == 'Windows' && runner.arch == 'ARM64' && '--skip outlives_the_job' || '' }}
+        run: mise run test -- -- --include-ignored --skip policy_disallowing --skip firefox_tab
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
       # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
@@ -355,10 +357,10 @@ jobs:
       # keystrokes into a launched Chrome window, which the runner will not deliver even once the
       # window is foregrounded. It runs instead inside a real Windows VM, on an Ubuntu runner with
       # KVM (.github/workflows/e2e-windows-vm.yml) and locally with `mise run e2e`. See
-      # docs/e2e-tests.md. Only on x64: nothing in these crates differs on ARM64.
-      - if: runner.os == 'Windows' && runner.arch == 'X64'
+      # docs/e2e-tests.md.
+      - if: runner.os == 'Windows'
         run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
-      - if: runner.os == 'Windows' && runner.arch == 'X64'
+      - if: runner.os == 'Windows'
         run: mise exec -- cargo test --locked -p xtask
 
   # cargo-deny checks the dependency tree against deny.toml: vulnerabilities and yanked crates
@@ -398,38 +400,73 @@ jobs:
         run: echo "::warning title=cargo-deny::Not caused by this pull request, which leaves Cargo.lock and deny.toml alone, so it only warns here. A new advisory or yank, or an ignore that no longer matches, fails master's run until deny.toml or Cargo.lock deals with it; see this job's log."
 
   # The e2e suites, each its own workflow, which ci.yaml calls so that required-checks-passed can
-  # need them. A pull request runs a suite only when it changes a path the suite tests: a
-  # workflow-level `paths` filter can't do this, since a required check from a workflow that never
-  # runs blocks the merge. The Windows VM's rebuilds the ~7 GB Windows image on each run. Each suite
-  # can still be started on its own with `gh workflow run <file> --ref <branch>`.
+  # need them. A pull request or a push to master runs a suite only when it changes a path the suite
+  # tests: a workflow-level `paths` filter can't do this, since a required check from a workflow that
+  # never runs blocks the merge. The Windows VM suite rebuilds the ~7 GB Windows image on each run.
+  # Each suite can still be started on its own with `gh workflow run <file> --ref <branch>`.
+  #
+  # On a pull request the screen-method suites (VM, macOS, Wayland) leave out core, except the three
+  # files that drive the methods on screen (takeover.rs: one method at a time, after the user agreed;
+  # ask.rs: that dialog; browser.rs: finding and launching the browser), and Cargo.lock. A push to
+  # master runs them for those too, so a core or dependency change that breaks them fails master's
+  # run right after the merge instead. The trade-off: the VM suite takes ~21 minutes, longer than any
+  # other check, and on a pull request that changed only other core code it held every review round
+  # 5 to 10 minutes after ci had finished. e2e-sso keeps core on pull requests: it tests core's proxy
+  # itself and finishes before ci.
   changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # find master's last successful run
     outputs:
       windows-vm: ${{ steps.paths.outputs.windows-vm }}
       macos: ${{ steps.paths.outputs.macos }}
       wayland: ${{ steps.paths.outputs.wayland }}
       sso: ${{ steps.paths.outputs.sso }}
+      build: ${{ steps.paths.outputs.build }}
       store: ${{ steps.paths.outputs.store }}
     steps:
       - uses: actions/checkout@v7
         with:
           # A pull request's merge commit and its base, for the diff below.
           fetch-depth: 2
-      - name: Pick the suites the pull request's paths need
+      - name: Pick the jobs the changed paths need
         id: paths
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          changed=$(git diff --name-only HEAD^ HEAD)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Everything since the last master commit whose run of this workflow passed, so a suite
+            # that failed on one push runs again on the next, whatever that one changes. Every file
+            # if there is none, or that commit is gone (a force push).
+            workflow=${GITHUB_WORKFLOW_REF%@*}
+            url="repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?event=push&branch=master&status=success"
+            base=$(gh api "$url" --jq "[.workflow_runs[] | select(.id < $GITHUB_RUN_ID)][0].head_sha // empty")
+            echo "Last master commit whose run passed: ${base:-none}"
+            if [ -n "$base" ] && git fetch -q --depth=1 origin "$base"; then
+              changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
+            else
+              changed=$(git ls-files)
+            fi
+            core='crates/core/|Cargo\.lock$'
+          else
+            changed=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^ HEAD)
+            # Cargo.lock too: Renovate merges lock file maintenance on its own.
+            core='crates/core/src/(takeover|ask|browser)\.rs$|Cargo\.lock$'
+          fi
           # The screen methods' suites leave the SSO lab out.
           screen=$(grep -v '^e2e/sso/' <<< "$changed" || true)
           # Whether a path on stdin matches the extended regex $2.
           pick() { if grep -qE "$2"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"; }
-          pick windows-vm '^(crates/(core|ui|capture)/|e2e/|xtask/|Cargo\.lock$|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)' <<< "$screen"
-          pick macos '^(crates/(core|ui|capture)/|e2e/|Cargo\.lock$|\.github/workflows/e2e-macos\.yml$)' <<< "$screen"
-          pick wayland '^(crates/(core|ui|capture)/|e2e/|xtask/|Cargo\.lock$|\.github/workflows/e2e-wayland\.yml$)' <<< "$screen"
+          pick windows-vm "^($core|crates/(ui|capture)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
+          pick macos "^($core|crates/(ui|capture)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
+          pick wayland "^($core|crates/(ui|capture)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
           pick sso '^(crates/(core|cookies)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
+          # Dependencies, build settings and this workflow, for the build job.
+          pick build '(^|/)(Cargo\.(toml|lock)|build\.rs)$|^(\.cargo/|mise\.toml$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yaml$)' <<< "$changed"
           # The code that writes and removes the store entries, where it finds the browsers'
           # folders, and how the test starts them.
           pick store '^(crates/extension/(src/(store|install|win)|tests/store)\.rs$|crates/core/src/(browser|policy)\.rs$|crates/cdp/|Cargo\.lock$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
@@ -465,7 +502,7 @@ jobs:
   # because a job it needs failed is caught by that job, which is here too. Release-only jobs are
   # left out.
   required-checks-passed:
-    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store]
+    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -480,9 +517,15 @@ jobs:
   # user's OS and architecture (packslip reads them from the target triple). Adding a method is one
   # entry in `METHODS` below and one in the packslip matrix; the target matrix and the release job
   # stay as they are.
+  #
+  # Also on pushes to master and on pull requests that change dependencies or build settings: the ci
+  # job tests one target per OS, so this is where a dependency that breaks another target's build
+  # (aws-lc-sys and clang on Windows ARM64, say) shows up before a tag.
   build:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: ci
+    needs: changes
+    if: >-
+      ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' || needs.changes.outputs.build == 'true') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -493,7 +536,8 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          # Built natively so `--version` runs below; ring's clang comes from the image's LLVM.
+          # Built natively so `--version` runs below. aws-lc-sys needs clang-cl for this target
+          # (https://aws.github.io/aws-lc-rs/requirements/windows.html), from the image's LLVM.
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     env:
@@ -566,6 +610,37 @@ jobs:
           name: assets-${{ matrix.target }}
           path: ssoxy-*-${{ matrix.target }}.*
 
+  # A release tag doesn't run the ci matrix again: its commit must already have passed it after
+  # the merge to master. Running it again on the tag only gave its flaky tests another chance to
+  # fail, and one macOS test held v0.8.0 back three times on a commit master had passed (run
+  # 47338896981). This job finds that run of this workflow (a push to master, this commit) and
+  # waits for it while it is still going; packslip and release need it, so nothing is signed or
+  # published without it. The build runs beside it.
+  tested:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read # list this workflow's runs
+    steps:
+      - name: Check that master's run of this commit passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          workflow=${GITHUB_WORKFLOW_REF%@*}
+          url="repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?event=push&branch=master&head_sha=$GITHUB_SHA"
+          while :; do
+            runs=$(gh api "$url" --jq '.workflow_runs[] | [.status, .conclusion // "-", .html_url] | join(" ")')
+            echo "${runs:-no run}"
+            if grep -q '^completed success ' <<< "$runs"; then exit 0; fi
+            # Wait while one is still queued or running.
+            grep -qvE '^(completed |$)' <<< "$runs" || break
+            sleep 30
+          done
+          echo "::error title=Not tested on master::$GITHUB_SHA has no successful run of this workflow from a push to master. Tag a commit on master once its run has passed. If that run failed on a flaky test, re-run its failed jobs, then re-run this one."
+          exit 1
+
   # The browser extension as the Chrome Web Store and Edge Add-ons take it, a release asset:
   # crates/extension/extension zipped with the manifest at its root, minus the manifest's `key`. Edge
   # Add-ons refuses a package with a `key` and assigns its own ID
@@ -632,7 +707,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     # After packslip, so the release goes up with its signed bundles or not at all.
-    needs: [build, packslip, extension]
+    needs: [tested, build, packslip, extension]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # No `id-token`: the job that can change the release must not be able to sign as this workflow.
@@ -664,8 +739,9 @@ jobs:
             **Verified.** CI exercises every method against a fake upstream. The experimental on-screen
             methods (`ssoxy-ui`, `ssoxy-capture`) have end-to-end tests in a Windows VM, on a hosted
             macOS runner and in GNOME and KDE Plasma Wayland containers, run on the pull requests that
-            touch them (the Windows and Linux ones also with `mise run e2e` and `mise run e2e:wayland`
-            locally); a tagged release is not re-run through them. Using any method against your own
+            touch them and after every merge to master that could change them (the Windows and Linux
+            ones also with `mise run e2e` and `mise run e2e:wayland` locally); a tagged release is not
+            re-run through them. Using any method against your own
             authenticated services is yours to confirm.
 
             **Integrity.** Each method ships a signed packslip (`packslip.ssoxy-<method>.sigstore.json`),
@@ -701,7 +777,7 @@ jobs:
   # for every existing user. See https://packslip.dev/docs/trust/#no-downgrade-and-approvals.
   packslip:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [tested, build]
     strategy:
       fail-fast: false
       matrix:

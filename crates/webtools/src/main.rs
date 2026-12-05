@@ -193,6 +193,8 @@ async fn async_dispatch(command: Command) -> Result<u8> {
 async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
     match command {
         Command::Mcp(_) => {
+            // The host keeps stderr as the server's log: say how each page went there.
+            (ssoxy_webtools::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
             let server = Server::new(web);
             server
                 .serve(rmcp::transport::stdio())
