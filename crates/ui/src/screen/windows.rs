@@ -7,14 +7,17 @@ use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM};
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
+    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
     ShowWindow,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PWSTR};
 
 /// Poll interval while waiting for the page to load and the clipboard to fill.
 const POLL: Duration = Duration::from_millis(300);
@@ -122,22 +125,59 @@ pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Res
 /// whatever else had focus and the navigation never happens (the read then times out reading the
 /// title). Fails with a clear error if the window cannot be foregrounded, rather than typing into
 /// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
-pub fn focus_launched_window(browser: &mut Child, host: &str, timeout_secs: u64) -> Result<HWND> {
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+pub fn focus_launched_window(
+    browser: &mut Child,
+    exe: &std::path::Path,
+    host: &str,
+    timeout_secs: u64,
+) -> Result<HWND> {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(timeout_secs.max(1));
+    let pid = browser.id();
+    // What the browser's process showed while ssoxy waited, for the error if no window came: it
+    // once exited with code 0 and no window in CI, and probes never reproduced it.
+    let mut seen: Vec<String> = Vec::new();
     let hwnd = loop {
-        if let Some(h) = find_window_for_pid(browser.id()) {
-            break h;
+        let windows = top_windows(|p| p == pid);
+        if let Some(w) = windows.iter().find(|w| w.visible && w.titled) {
+            break w.hwnd;
         }
-        if Instant::now() >= deadline {
-            // Tells a slow start from a browser that handed the launch to another process.
-            let state = match browser.try_wait() {
-                Ok(Some(status)) => format!("it exited ({status})"),
-                Ok(None) => "it is still running".to_owned(),
-                Err(e) => format!("its state is unknown ({e})"),
+        let now = windows
+            .iter()
+            .map(|w| format!("{}{}", w.class, if w.visible { "" } else { " (hidden)" }))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !now.is_empty() && !seen.contains(&now) {
+            seen.push(now);
+        }
+        // Tells a slow start from a browser that quit, which no wait would change.
+        let what = match browser.try_wait() {
+            Ok(Some(status)) => Some(format!(
+                "exited ({status}) {:.1}s after it started, without a window to drive",
+                started.elapsed().as_secs_f64()
+            )),
+            Ok(None) => (Instant::now() >= deadline).then(|| {
+                format!(
+                    "never showed a window to drive within {timeout_secs}s and is still running"
+                )
+            }),
+            Err(e) => Some(format!(
+                "never showed a window to drive; its state is unknown ({e})"
+            )),
+        };
+        if let Some(what) = what {
+            let seen = match seen.as_slice() {
+                [] => "it had no window".to_owned(),
+                seen => format!("its windows: [{}]", seen.join("; ")),
+            };
+            let after = if browser.try_wait().is_ok_and(|s| s.is_some()) {
+                after_exit(exe)
+            } else {
+                String::new()
             };
             bail!(
-                "{host}: the launched browser never showed a window to drive within \
-                 {timeout_secs}s; {state}"
+                "{host}: the launched browser (process {pid}) {what}; {seen}{after}; in front: {}",
+                foreground_class()
             );
         }
         std::thread::sleep(POLL);
@@ -158,31 +198,112 @@ pub fn focus_launched_window(browser: &mut Child, host: &str, timeout_secs: u64)
     }
 }
 
-/// The first visible, titled top-level window owned by `pid`, or `None`. Chrome's real browser
-/// window is visible and titled; its hidden helper windows are not, so they are skipped.
-fn find_window_for_pid(pid: u32) -> Option<HWND> {
-    struct Find {
-        pid: u32,
-        hwnd: Option<HWND>,
-    }
+/// Chrome also exits 0 when it hands the launch to a running instance
+/// (`NORMAL_EXIT_PROCESS_NOTIFIED`) or relaunches itself as another process: to swap in a staged
+/// update (`new_chrome.exe` beside it, `new_msedge.exe` for Edge) or to drop admin rights (see `IsNormalResultCode` in
+/// Chromium's `chrome_result_codes.cc`). The window then comes from another process, so after a
+/// moment this lists the visible windows of the other processes running the same exe (class and
+/// process only, never titles) and whether an update is staged.
+fn after_exit(exe: &std::path::Path) -> String {
+    std::thread::sleep(Duration::from_secs(2));
+    let same_exe =
+        |p: u32| image_of_pid(p).is_some_and(|i| i.eq_ignore_ascii_case(&exe.to_string_lossy()));
+    let others = top_windows(|_| true)
+        .into_iter()
+        .filter(|w| w.visible && same_exe(w.pid))
+        .map(|w| format!("{} (process {})", w.class, w.pid))
+        .collect::<Vec<_>>();
+    let name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    // Chrome stages `new_chrome.exe`, Edge `new_msedge.exe`.
+    let staged = exe.with_file_name(format!("new_{name}")).exists();
+    format!(
+        "; 2s later, other {name} processes' windows: [{}]; new_{name} beside it: {}",
+        others.join(", "),
+        if staged { "yes" } else { "no" }
+    )
+}
+
+/// A top-level window, as [`top_windows`] lists it.
+struct TopWindow {
+    hwnd: HWND,
+    pid: u32,
+    class: String,
+    visible: bool,
+    titled: bool,
+}
+
+/// The top-level windows of the processes `keep` accepts. Chrome's real browser window is visible
+/// and titled; its helper windows are not.
+fn top_windows(keep: impl Fn(u32) -> bool) -> Vec<TopWindow> {
+    let mut all: Vec<(HWND, u32)> = Vec::new();
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: `lparam` carries the &mut Find that `find_window_for_pid` keeps alive across the
-        // whole EnumWindows call.
-        let find = unsafe { &mut *(lparam.0 as *mut Find) };
-        let mut wpid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut wpid)) };
-        let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-        let titled = unsafe { GetWindowTextLengthW(hwnd) } > 0;
-        if wpid == find.pid && visible && titled {
-            find.hwnd = Some(hwnd);
-            return BOOL(0); // stop enumerating
-        }
+        // SAFETY: `lparam` carries the &mut Vec that `top_windows` keeps alive across the whole
+        // EnumWindows call.
+        let all = unsafe { &mut *(lparam.0 as *mut Vec<(HWND, u32)>) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        all.push((hwnd, pid));
         BOOL(1) // keep going
     }
-    let mut find = Find { pid, hwnd: None };
-    // EnumWindows returns Err when the callback stops it early; the answer is read from `find`.
-    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&mut find as *mut _ as isize)) };
-    find.hwnd
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&mut all as *mut _ as isize)) };
+    all.into_iter()
+        .filter(|&(_, pid)| keep(pid))
+        .map(|(hwnd, pid)| TopWindow {
+            hwnd,
+            pid,
+            class: class_name(hwnd),
+            visible: unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            titled: unsafe { GetWindowTextLengthW(hwnd) } > 0,
+        })
+        .collect()
+}
+
+/// The full path of the exe process `pid` runs, if ssoxy may read it.
+pub fn image_of_pid(pid: u32) -> Option<String> {
+    // SAFETY: the handle is closed after the one query that uses it.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let image = image_of(h);
+    let _ = unsafe { CloseHandle(h) };
+    image
+}
+
+fn image_of(process: HANDLE) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `len` holds the buffer's length, and the call writes at most that.
+    unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    // SAFETY: the buffer outlives the call, which writes at most its length.
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0)])
+}
+
+/// The foreground window's class and process, for an error. Never its title, which can name what
+/// the user has open.
+fn foreground_class() -> String {
+    // SAFETY: plain Win32 lookups.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return "no window".into();
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    format!("{} (process {pid})", class_name(fg))
 }
 
 /// The background-process foreground dance: a process that is not itself in the foreground cannot
@@ -431,6 +552,31 @@ pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_browser_that_quits_without_a_window_is_reported_at_once() {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        let mut quits =
+            std::process::Command::new(std::env::var("ComSpec").expect("ComSpec is set"))
+                .args(["/d", "/c", "exit 0"])
+                .stdin(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .spawn()
+                .expect("start cmd");
+        // Gone before the wait starts, as a quick hand-off is after the callers' 1.5 s sleep.
+        std::thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        let cmd = std::path::PathBuf::from(std::env::var("ComSpec").expect("ComSpec is set"));
+        let err = focus_launched_window(&mut quits, &cmd, "example.com", 30)
+            .expect_err("no window to drive")
+            .to_string();
+        assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+        assert!(err.contains("exited (exit code: 0)"), "{err}");
+        assert!(err.contains("it had no window"), "{err}");
+        assert!(err.contains("other cmd.exe processes' windows: ["), "{err}");
+        assert!(err.contains("new_cmd.exe beside it: no"), "{err}");
+    }
 
     /// [`sweep`] over entries given as (text, whether deleting it works): what it leaves, the texts
     /// it deleted, and the entries (by index) it asked to delete.

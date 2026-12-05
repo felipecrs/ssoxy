@@ -84,7 +84,8 @@ service workers (below). It changes only the marks above, by Chrome's own flags 
   would load the tabs open then again, undisguised and outside the pace. Instead ssoxy reads
   the browser's session cookies (`Storage.getCookies`) when it quits after five idle minutes and
   sets them again at its next start, so both those copied in and those sites set or changed
-  during the run survive the restart.
+  during the run survive the restart. Forgetting a host removes its cookies from the running
+  browser; once the browser has quit, the whole profile goes instead, and these cookies with it.
 - No script injected into pages (`Page.addScriptToEvaluateOnNewDocument`): no mark is left that
   needs one, and patched JavaScript is a mark of its own (an overridden
   `Function.prototype.toString`, a getter where the browser has none).

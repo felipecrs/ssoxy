@@ -3686,8 +3686,10 @@ version = "0.0.0-development"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "serde_json",
  "ssoxy-core",
  "tempfile",
+ "tungstenite",
  "windows 0.101.0",
 ]
 
@@ -3739,7 +3741,9 @@ dependencies = [
  "futures-util",
  "htmd",
  "html5ever",
+ "jiff",
  "jsonc-parser",
+ "libc",
  "psl",
  "regex",
  "regex-automata",
@@ -3757,6 +3761,7 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "url",
+ "windows 0.101.0",
 ]
 
 [[package]]
