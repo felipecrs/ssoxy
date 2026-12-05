@@ -122,6 +122,13 @@ user a temporary folder), which goes with the run, or stays behind if ssoxy is k
 command (`--cacert`, `NODE_EXTRA_CA_CERTS`, the SPKI flag), never in a desktop browser's profile or
 the system's store.
 
+Before it drops the key, the CA also signs an empty CRL, and the site's certificate names it at
+`http://127.0.0.1:<port>/.ssoxy/crl/<random>.crl`. ssoxy answers that one path without the
+secret, since Windows fetches it (CryptoAPI, for the curl that comes with Windows) without the command's
+proxy or credentials: it holds the CA's name and nothing else. Windows' TLS refuses a certificate
+whose revocation it can't check, so no command needs to turn that check off. Windows keeps each
+CRL it fetches in its URL cache, a few hundred bytes per run that checks one.
+
 The tunnel is for browsers and scrapers. A browser's requests keep their `Origin`, `Referer` and
 `Sec-Fetch-*`; a command's get the site's `Origin` and `Referer`, as at `{url}`. ssoxy follows Fetch
 Metadata to decide what gets your session:

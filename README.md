@@ -134,11 +134,11 @@ CA's key once it has signed the site's certificate, and a name constraint limits
 site's host and its subdomains. Another site's page never gets the session through the tunnel, and a
 browser that uses `{proxy}` must leave `ssoxy.invalid` out of it: see
 [SECURITY.md](SECURITY.md#https-through-the-proxy) and the recipes in
-[docs/scrapers.md](docs/scrapers.md). curl on Windows checks revocation, which a CA made for the run
-can't answer, so it needs `--ssl-revoke-best-effort`; other builds ignore it:
+[docs/scrapers.md](docs/scrapers.md). The site's certificate names a CRL that ssoxy serves, so
+curl on Windows passes its revocation check too:
 
 ```sh
-ssoxy run https://en.wikipedia.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
+ssoxy run https://en.wikipedia.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
 ```
 
 [docs/scrapers.md](docs/scrapers.md) has tested recipes for Python, Node.js, Scrapy, Playwright,
@@ -391,7 +391,9 @@ tool's own name that runs the tool through ssoxy, so you keep typing `teamcity r
 
 ```sh
 ssoxy shim add teamcity https://teamcity.example.org --method extension \
-  --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
+  --env 'TEAMCITY_TOKEN={token}' --env TEAMCITY_URL=https://teamcity.example.org \
+  --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'SSL_CERT_FILE={ca}' \
+  --env GODEBUG=x509sslcertoverrideplatform=1
 ```
 
 `shim add` takes the arguments of a `run`, without the command, and saves the ones you type as a new
@@ -447,7 +449,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
     "teamcity": {
       "url": "https://teamcity.example.org",
       "method": "extension",
-      "env": {"TEAMCITY_TOKEN": "{token}", "TEAMCITY_URL": "{url}", "TC_INSECURE_SKIP_WARN": "1"},
+      "env": {"TEAMCITY_TOKEN": "{token}", "TEAMCITY_URL": "https://teamcity.example.org",
+              "HTTPS_PROXY": "{proxy}", "NO_PROXY": "", "no_proxy": "", "SSL_CERT_FILE": "{ca}",
+              "GODEBUG": "x509sslcertoverrideplatform=1"},
       "shim": true
     }
   }

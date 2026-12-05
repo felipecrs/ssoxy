@@ -72,7 +72,9 @@ by the arguments the shim got:
 
 ```sh
 ssoxy-extension shim add teamcity https://teamcity.example.org \
-  --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
+  --env 'TEAMCITY_TOKEN={token}' --env TEAMCITY_URL=https://teamcity.example.org \
+  --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'SSL_CERT_FILE={ca}' \
+  --env GODEBUG=x509sslcertoverrideplatform=1
 teamcity run list
 # runs: ssoxy-extension run teamcity --quiet --verbatim-args 2 --read-on-request \
 #         --env SSOXY_SHIM=teamcity --env PATH=<PATH without the shim directory> \
@@ -161,8 +163,8 @@ ssoxy keeps no table of tools. Each tested tool gets a page under `docs/cli/` wi
 line that was tried against a real server ([TeamCity](../cli/teamcity.md),
 [grafanactl](../cli/grafanactl.md), [Vault](../cli/vault.md)), and the site it writes shows exactly
 what runs. A built-in table would need `{site}` templating and rules for when the user's own
-`--env` wins, and would turn every tool's quirk (grafanactl's `GRAFANA_ORG_ID`, TeamCity's
-`TC_INSECURE_SKIP_WARN`) into ssoxy code.
+`--env` wins, and would turn every tool's quirk (grafanactl's `GRAFANA_ORG_ID`, Vault's
+`VAULT_HEADERS`) into ssoxy code.
 
 The placeholders keep the recipes free of shells: Vault's line puts `{token}` inside
 `VAULT_HEADERS`, and works the same on Windows.
