@@ -2,7 +2,7 @@
 //! site without writing Rust. A catalog of one file per site: the built-in ones
 //! (`crates/webtools/sites/`, compiled in), then the user's, in the `sites` folder next to ssoxy's
 //! config file, whose definitions add to them and replace a built-in one with the same `id`.
-//! docs/webtools.md documents the format.
+//! https://ssoxy.felipecrs.com/web-tools/sites/ documents the format.
 use crate::browser::{self, Load};
 use crate::dom;
 use crate::embedded;

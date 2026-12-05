@@ -54,12 +54,12 @@ const VAULT_TOKEN = 'lab-agent-token'; // vault/init.sh
 const VAULT_HEADERS = 'VAULT_HEADERS={"Authorization":"Bearer {token}"}';
 /** Vault's address and its own token, with no way to send ssoxy's token: Vault's clients as they are. */
 const vaultOnly = (url, token = VAULT_TOKEN) => ['--env', `VAULT_ADDR=${proxied(url)}`, '--env', `VAULT_TOKEN=${token}`];
-/** The same with ssoxy's token in VAULT_HEADERS, as docs/mcp-servers/vault.md says. */
+/** The same with ssoxy's token in VAULT_HEADERS, as the Vault recipe (https://ssoxy.felipecrs.com/recipes/mcp-servers/vault/) says. */
 const vaultEnv = (url, token = VAULT_TOKEN) => [...vaultOnly(url, token), '--env', VAULT_HEADERS];
 /** ssoxy's token in a variable Vault's clients never read, since ssoxy wants it somewhere. */
 const UNREAD_TOKEN = ['--env', 'SSOXY_TOKEN={token}'];
 /**
- * ssoxy as the command's HTTP proxy, as the recipes set it (docs/mcp-servers/argocd.md), and the site's
+ * ssoxy as the command's HTTP proxy, as the recipes set it (https://ssoxy.felipecrs.com/recipes/mcp-servers/argocd/), and the site's
  * address through it: a name that never resolves (RFC 6761), so a client that skips the proxy stops there.
  */
 const PROXY_ENV = ['HTTP_PROXY={proxy}', 'NO_PROXY=', 'no_proxy='].flatMap((e) => ['--env', e]);

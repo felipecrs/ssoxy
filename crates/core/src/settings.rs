@@ -100,7 +100,7 @@ pub struct Config {
     warnings: Vec<String>,
 }
 
-/// `ssoxy web`'s settings (docs/webtools.md).
+/// `ssoxy web`'s settings (https://ssoxy.felipecrs.com/web-tools/browsers/).
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]

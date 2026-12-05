@@ -139,7 +139,7 @@ binary links them all.
 A security product that flags any method now flags all of them. Microsoft Defender's on-demand
 scan, with cloud protection on and the day's signatures, and a VM run of the capture tests under
 real-time protection and behaviour monitoring both check the merged binary in CI
-(e2e-windows-vm.yml). docs/company-machines.md has what they found.
+(e2e-windows-vm.yml). [Company machines](https://ssoxy.felipecrs.com/guides/company-machines/) has what they found.
 
 ### The seam
 

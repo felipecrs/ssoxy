@@ -1,0 +1,31 @@
+---
+title: "Prometheus"
+description: "prometheus-mcp-server through ssoxy: run PromQL queries."
+---
+
+[prometheus-mcp-server](https://github.com/pab1it0/prometheus-mcp-server) works through
+ssoxy when Prometheus sits behind a login proxy such as
+[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/).
+
+```json
+{
+  "mcpServers": {
+    "prometheus": {
+      "command": "ssoxy",
+      "args": [
+        "run", "https://prometheus.example.org", "--mcp", "--env", "PROMETHEUS_TOKEN={token}",
+        "--env", "PROMETHEUS_URL={url}", "--env", "PROMETHEUS_DISABLE_LINKS=true", "--",
+        "mise", "x", "uv", "pypi:prometheus-mcp-server", "--", "prometheus-mcp-server"
+      ]
+    }
+  }
+}
+```
+
+`PROMETHEUS_DISABLE_LINKS=true` drops the Prometheus UI links from query results. The server
+builds them from `PROMETHEUS_URL`, which holds ssoxy's local URL, so they would
+point at the proxy and not open in a browser.
+
+Tested on 2026-12-02 with ssoxy 0.3.0 on Linux (Chromium), Prometheus 3.16.0 behind
+oauth2-proxy 7.15.6 with Dex as the identity provider, and prometheus-mcp-server 1.6.2:
+`execute_query`, `list_metrics` and `get_targets`, also from Claude Code.

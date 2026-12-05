@@ -159,9 +159,9 @@ open, and the next call after the sign-in works.
 
 ### Recipes in the docs
 
-ssoxy keeps no table of tools. Each tested tool gets a page under `docs/cli/` with one `shim add`
-line that was tried against a real server ([TeamCity](../cli/teamcity.md),
-[grafanactl](../cli/grafanactl.md), [Vault](../cli/vault.md)), and the site it writes shows exactly
+ssoxy keeps no table of tools. Each tested tool gets a page under [CLI recipes](https://ssoxy.felipecrs.com/recipes/cli/teamcity/) with one `shim add`
+line that was tried against a real server ([TeamCity](https://ssoxy.felipecrs.com/recipes/cli/teamcity/),
+[grafanactl](https://ssoxy.felipecrs.com/recipes/cli/grafanactl/), [Vault](https://ssoxy.felipecrs.com/recipes/cli/vault/)), and the site it writes shows exactly
 what runs. A built-in table would need `{site}` templating and rules for when the user's own
 `--env` wins, and would turn every tool's quirk (grafanactl's `GRAFANA_ORG_ID`, Vault's
 `VAULT_HEADERS`) into ssoxy code.

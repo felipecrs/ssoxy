@@ -436,6 +436,7 @@ jobs:
       sso: ${{ steps.paths.outputs.sso }}
       build: ${{ steps.paths.outputs.build }}
       store: ${{ steps.paths.outputs.store }}
+      site: ${{ steps.paths.outputs.site }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -485,6 +486,8 @@ jobs:
           # The code that writes and removes the store entries, where it finds the browsers'
           # folders, and how the test starts them; and how the extension names its browser.
           pick store '^(crates/extension/(src/(store|install|win)|tests/(store|brands))\.rs$|crates/extension/extension/background\.js$|crates/core/src/(browser|policy)\.rs$|crates/cdp/|Cargo\.lock$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
+          # The docs site, which a master push also deploys.
+          pick site '^(site/|\.github/workflows/site\.yml$)' <<< "$changed"
 
   e2e-windows-vm:
     needs: changes
@@ -511,13 +514,23 @@ jobs:
     if: needs.changes.outputs.store == 'true'
     uses: ./.github/workflows/e2e-store.yml
 
+  site:
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    # The most its jobs ask for: only the deploy job, on master, takes the Pages ones.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/site.yml
+
   # The one check master's ruleset requires: it needs every job a pull request runs, so it passes
   # only when they all did. `always()`, or it would be skipped when one fails, and a skipped check
   # counts as passed. A job may be skipped (a suite the pull request doesn't touch); one skipped
   # because a job it needs failed is caught by that job, which is here too. Release-only jobs are
   # left out.
   required-checks-passed:
-    needs: [ci, deny, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store, build]
+    needs: [ci, deny, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store, site, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

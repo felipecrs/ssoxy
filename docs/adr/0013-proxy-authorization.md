@@ -158,7 +158,7 @@ before the token is looked at. A web page can't make a browser send a request in
 
 The tool's own token stays where the tool reads it, never in ssoxy's `--env` or arguments: in its
 own config file, or in the MCP host's `env` block, which the command inherits through ssoxy. The
-Argo CD and Grafana recipes in `docs/mcp-servers/` show one configuration each.
+Argo CD and Grafana recipes (https://ssoxy.felipecrs.com/recipes/mcp-servers/) show one configuration each.
 
 ## Alternatives considered
 

@@ -9,7 +9,7 @@ ssoxy sends each message through its proxy with the browser session. When the se
 or expires, ssoxy opens the login page and asks in a dialog (ADR 0011) or a notification
 (ADR 0008), and the host only ever sees a JSON-RPC error that says to log in. A host that keeps
 servers running in the background treats a logged-out start as a crash: mcpproxy marks the server
-failed and retries at growing waits up to about 5 minutes ([docs/mcpproxy.md](../mcpproxy.md)).
+failed and retries at growing waits up to about 5 minutes ([Run ssoxy under MCPProxy](https://ssoxy.felipecrs.com/guides/mcpproxy/)).
 
 MCP hosts already have their own way to show that a server needs a sign-in. In the
 [2026-07-28 authorization spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization),
@@ -391,7 +391,7 @@ nothing under mcpproxy with `client_features`.
 Before this change (`mcp` at the head of `serve`'s steps), Claude Code showed
 `✘ Failed to connect — -32000: ssoxy: the session for … expired; log in at …`,
 and mcpproxy marked the server failed with the same message and retried later;
-[docs/mcpproxy.md](../mcpproxy.md) measured 38 seconds from the login to the tools that way.
+[Run ssoxy under MCPProxy](https://ssoxy.felipecrs.com/guides/mcpproxy/) measured 38 seconds from the login to the tools that way.
 
 A client of mcpproxy's own endpoint, declaring URL elicitation or not, got a tool error with "URL
 elicitation required: 1 elicitation(s) needed" and no page: mcpproxy keeps the sign-in in its own

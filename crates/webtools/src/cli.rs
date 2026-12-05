@@ -109,7 +109,7 @@ pub enum Command {
         out: Out,
     },
     /// Add a site definition to your catalog, from a file or an https URL, after checking it.
-    /// See docs/webtools.md for the format.
+    /// See https://ssoxy.felipecrs.com/web-tools/sites/ for the format.
     Add {
         /// A path, or an https URL such as a file's raw link on GitHub.
         source: String,
