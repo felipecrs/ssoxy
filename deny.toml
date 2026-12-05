@@ -3,10 +3,6 @@
 # job of .github/workflows/ci.yaml; run it locally with `mise x aqua:EmbarkStudios/cargo-deny -- cargo deny check`.
 # Options: https://embarkstudios.github.io/cargo-deny/checks/cfg.html
 
-[graph]
-# The `app-bound` feature of ssoxy-cookies adds dependencies too.
-all-features = true
-
 [advisories]
 # Every vulnerability advisory fails the check unless it is listed below with a reason.
 # A yanked crate fails too: its author pulled it, often for a bug, and the fix is a lock-only

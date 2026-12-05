@@ -84,27 +84,6 @@ pub enum Outcome {
 /// The most an outcome's text says, quoted page text included.
 pub(crate) const SAID: usize = 600;
 
-/// What the user is told when `site` wants them to sign in at `url`. In ssoxy's own profile
-/// (`login` is the command that opens it), signing in to the user's browser wouldn't help.
-fn sign_in(site: &str, url: &Url, login: Option<&str>) -> String {
-    let Some(cmd) = login else {
-        return Halt::SignIn.message(site, url);
-    };
-    let say = |at: &str| {
-        format!(
-            "{site} wants you to sign in{at}, in ssoxy's own browser profile, where this action \
-             runs. ssoxy never enters passwords or codes: run `{cmd}`, sign in in the window it \
-             opens, then run the action again."
-        )
-    };
-    // The page's address gives way (the outcome's `url` has it), never the command.
-    let whole = say(&format!(" ({})", guard::short(url)));
-    match whole.chars().count() <= SAID {
-        true => whole,
-        false => say(""),
-    }
-}
-
 /// Runs the job's steps on `item`. `acting` is told each page load and click before it happens,
 /// and an error from it stops the item there.
 pub async fn run<T: Tab>(
@@ -143,10 +122,7 @@ async fn steps<T: Tab>(
         cause: matches!(h, Halt::Challenge | Halt::SignIn)
             .then(|| guard::cause(action, page))
             .flatten(),
-        why: match h {
-            Halt::SignIn => sign_in(site, &page.url, job.login.as_deref()),
-            _ => h.message(site, &page.url),
-        },
+        why: h.message(site, &page.url),
         page: guard::short(&page.url),
     };
     let failed = |why: String| Ok(Outcome::Failed { why });

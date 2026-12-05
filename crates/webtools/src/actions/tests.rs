@@ -102,7 +102,6 @@ fn job<'a>(
         confirmed: Confirmed::Form,
         host: None,
         built_in,
-        login: None,
     }
 }
 
@@ -857,44 +856,6 @@ async fn an_outcome_is_one_short_plain_line() {
     }
 }
 
-/// The sign-in in ssoxy's own profile, on the longest host with a port and the longest name:
-/// ssoxy's instruction and the `login` command stay whole within an outcome's cap. On a short
-/// host the message names the page too.
-#[tokio::test(start_paused = true)]
-async fn the_login_command_is_never_cut() {
-    let long = format!(
-        "{}.{}.test",
-        "b".repeat(62),
-        vec!["b".repeat(61); 3].join(".")
-    );
-    for (host, names_the_page) in [(long.as_str(), false), ("shop.test", true)] {
-        let origin = format!("https://{host}:65535");
-        let site = parse(
-            "shop",
-            &serde_json::json!({"name": "S".repeat(64), "actions": {"save": {
-                "title": "Save", "effect": "Saves.", "origins": [origin],
-                "steps": [{"goto": format!("{origin}/login")}, {"expect": {"shown": "p"}}]}}})
-            .to_string(),
-        )
-        .unwrap();
-        let (a, p, name) = (&site.actions["save"], no_params(), "S".repeat(64));
-        let cmd = format!("ssoxy-webtools login {origin}");
-        let mut j = job(&name, a, &p, false);
-        j.login = Some(cmd.clone());
-        let page = Url::parse(&format!("{origin}/login")).unwrap();
-        let mut tab = FakeTab::new(&[(page.as_str(), "<p>x</p>".into())], |p| p.to_owned());
-        match run::run(&j, &Item::once(a), &mut tab, &log_ok).await {
-            Outcome::NeedsYou { why, .. } => {
-                assert!(why.chars().count() <= run::SAID, "{} {why}", why.len());
-                assert!(why.contains(&format!("run `{cmd}`")), "{why}");
-                assert!(why.ends_with("then run the action again."), "{why}");
-                assert_eq!(why.contains(&format!("({page})")), names_the_page, "{why}");
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn gog_claims_with_one_click_when_signed_in() {
     let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
@@ -1492,7 +1453,6 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
         confirmed: Confirmed::Form,
         host: Some("test-host"),
         built_in: true,
-        login: None,
     };
     let never = CancellationToken::new();
     let out = act(&job, &items, &mut tab, &log, &never, false).await;
@@ -1560,7 +1520,6 @@ async fn a_cancelled_run_stops_where_it_is() {
         confirmed: Confirmed::Form,
         host: None,
         built_in: true,
-        login: None,
     };
     let stop = CancellationToken::new();
     let cancel = stop.clone();

@@ -31,8 +31,8 @@ so you need no access token:
   it and nothing in front of TeamCity blocks it. ssoxy is for TeamCity behind a login proxy such as
   Google IAP or oauth2-proxy, or for a host without OAuth.
 - Where `ssoxy-cookies` can't read your browser's cookies (Chrome and Edge on Windows, see
-  [Supported browsers](../../README.md#supported-browsers)), `ssoxy-extension` and
-  `ssoxy-devtools` take the same arguments; they were not tested with TeamCity.
+  [Supported browsers](../../README.md#supported-browsers)), `ssoxy-extension` takes
+  the same arguments; it was not tested with TeamCity.
 
 Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium) and
 TeamCity 2026.2.3 with its own login and a user without admin rights: `teamcity_rest_get` for

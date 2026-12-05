@@ -37,9 +37,13 @@ jobs:
       MBX_TARGET_VIEWS: "0"
       MBX_SHARE_OUT_DIR: "0"
       MBX_CACHE_LINKS: "0"
-      # The DevTools and browser-backend e2e tests drive a real browser on throwaway profiles
-      # against the fake upstream. Without this they skip, so a developer's `mise run check` never
-      # launches a browser; CI sets it so those methods are actually exercised.
+      # Unix build scripts mbx caches run through a launcher in target/<profile>/.mbx-build-script-shims,
+      # which rust-cache's cleanup drops, so a restored build script fails to start.
+      # TODO: remove once https://github.com/jdx/mr-boxington/issues/1096 is fixed and released
+      MBX_BUILD_SCRIPT_EXECUTION: "0"
+      # The browser tests (the extension's, webtools', a running Firefox) drive a real browser on
+      # throwaway profiles against the fake upstream. Without this they skip, so a developer's
+      # `mise run check` never launches a browser; CI sets it so they are actually exercised.
       SSOXY_REQUIRE_BROWSER: "1"
     steps:
       - uses: actions/checkout@v7
@@ -59,6 +63,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # v1: caches saved before MBX_BUILD_SCRIPT_EXECUTION hold mbx's build-script launchers.
+          prefix-key: v1-rust
       # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
@@ -150,9 +156,9 @@ jobs:
             # The number of tests of that name ($3): a renamed test must not pass unrun.
             test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq "$3"
           }
-          # One test each in ssoxy-devtools and ssoxy-browser.
-          with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 2
-          with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools 2
+          # ssoxy-webtools' own browser stops with the policy's name.
+          with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 1
+          with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools 1
           # The extension's, in ssoxy-extension. Chrome must refuse the unpacked extension even
           # though the allowlist names it. On macOS this one comes from the user's managed
           # preferences, which ssoxy reads as well.
@@ -552,7 +558,7 @@ jobs:
       CARGO_TERM_COLOR: always
       # The method binaries. `cargo build` builds the whole workspace, so each is in
       # target/<triple>/release.
-      METHODS: ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui ssoxy-capture ssoxy-webtools
+      METHODS: ssoxy-cookies ssoxy-extension ssoxy-capture ssoxy-webtools
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -745,7 +751,7 @@ jobs:
             README shows.
 
             **Verified.** CI exercises every method against a fake upstream. The experimental on-screen
-            methods (`ssoxy-ui`, `ssoxy-capture`) have end-to-end tests in a Windows VM, on a hosted
+            method (`ssoxy-capture`) has end-to-end tests in a Windows VM, on a hosted
             macOS runner and in GNOME and KDE Plasma Wayland containers, run on the pull requests that
             touch them and after every merge to master that could change them (the Windows and Linux
             ones also with `mise run e2e` and `mise run e2e:wayland` locally); a tagged release is not
@@ -790,7 +796,7 @@ jobs:
       fail-fast: false
       matrix:
         # Keep in step with `METHODS` in the build job; the release job checks it.
-        method: [ssoxy-cookies, ssoxy-devtools, ssoxy-browser, ssoxy-extension, ssoxy-ui, ssoxy-capture, ssoxy-webtools]
+        method: [ssoxy-cookies, ssoxy-extension, ssoxy-capture, ssoxy-webtools]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

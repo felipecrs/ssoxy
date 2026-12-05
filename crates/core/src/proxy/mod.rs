@@ -473,7 +473,7 @@ fn security_reject<U>(
 
 /// What a browser's `User-Agent` names: its engine or itself. A command that names one too gets
 /// the quiet rules at `http://ssoxy.invalid` (no login page, no read of Chromium's cookies after
-/// expiry, and no session from `ssoxy-ui`), the safe side to err on, so the list leans wide.
+/// expiry, and no session from `ssoxy-capture`), the safe side to err on, so the list leans wide.
 /// PowerShell's `Mozilla/`, curl's and a bot's in the classic `Mozilla/5.0 (compatible; …)` form
 /// name none; a crawler's that copies a browser's, as Googlebot's current one does, names one.
 const BROWSER_TOKENS: [&[u8]; 10] = [
@@ -1118,8 +1118,7 @@ async fn handle<U: Upstream>(
                     "ssoxy: the session for {} expired, and a request that a page may have sent \
                      (with Sec-Fetch-Site, or a browser's User-Agent) doesn't make ssoxy read \
                      your browser with this method: sign in and run the command again, or use a \
-                     method that reads silently (ssoxy-cookies with Firefox, ssoxy-extension or \
-                     ssoxy-browser)",
+                     method that reads silently (ssoxy-cookies with Firefox, or ssoxy-extension)",
                     state.target_origin
                 ),
             };

@@ -5,12 +5,11 @@ use crate::act::Acts;
 use crate::failure::Failure;
 use crate::items::Detail;
 use crate::markdown::Extract;
-use crate::signin::Desk;
 use crate::sites::Kind;
 use crate::tools::actions::Acting;
 use crate::tools::{
-    ASK, Allow, Ask, Cashback, Fetched, NeedsUser, PROGRESS, Progress, Searched, Shopped,
-    SiteSearched, Sort, Stayed, Web,
+    ASK, Allow, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped, SiteSearched, Sort,
+    Stayed, Web,
 };
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
@@ -35,8 +34,6 @@ mod tasks;
 pub struct Server<B: Acts + 'static> {
     web: Arc<Web<B>>,
     acting: Arc<Acting>,
-    /// The windows that let the user sign in while this runs.
-    desk: Arc<Desk<B>>,
     /// The calls that turned into tasks: see [`tasks`].
     tasks: rmcp::task_manager::TaskManager,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
@@ -47,7 +44,6 @@ impl<B: Acts + 'static> Clone for Server<B> {
         Server {
             web: self.web.clone(),
             acting: self.acting.clone(),
-            desk: self.desk.clone(),
             tasks: self.tasks.clone(),
             tool_router: self.tool_router.clone(),
         }
@@ -246,11 +242,8 @@ impl Ask for Host {
 /// Runs `call` for the request `cx`: it may ask the user through the host when the host can
 /// (form elicitation), reports its waits when the host sent a progress token, and it stops when
 /// the host cancels the request. In a call that may turn into a task, its first wait turns it
-/// into one, its waits are the task's status, and its owner stops it ([`tasks`]). When a page in
-/// ssoxy's own profile needed the user and the call `failed` for it, `desk` lets them answer it
-/// in a window: through the host's URL elicitation (`-32042`) when it has one, else at once.
-async fn run<B: Acts + 'static, T: serde::Serialize>(
-    desk: &Arc<Desk<B>>,
+/// into one, its waits are the task's status, and its owner stops it ([`tasks`]).
+async fn run<T: serde::Serialize>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
     failed: impl Fn(&T) -> bool,
@@ -289,9 +282,8 @@ async fn run<B: Acts + 'static, T: serde::Serialize>(
         };
         reported(call, send).await
     };
-    // In a task, only questions, which go through it: a 2026-07-28 host names its modes in each
-    // request, and takes no `-32042` (URL mode now asks with `input_required`, a change `desk`
-    // doesn't follow). An `elicitation` that names no mode means form.
+    // In a task, questions go through it: a 2026-07-28 host names its modes in each request. An
+    // `elicitation` that names no mode means form.
     let modes = match &task {
         Some(_) => (cx.client_capabilities().and_then(|c| c.elicitation))
             .filter(|e| e.form.is_some() || e.url.is_none())
@@ -308,112 +300,19 @@ async fn run<B: Acts + 'static, T: serde::Serialize>(
             false => call.await,
         }
     };
-    let (got, needs) = crate::tools::needing_user(call).await;
+    let got = call.await;
     let failed = got.as_ref().map_or(true, &failed);
-    // shortcut: one window per call, for its first page that needed the user; a call that met
-    // two such sites gets the second's on its retry.
-    let Some(needs) = needs.into_iter().next() else {
-        return Ok(answer(got, failed, None));
-    };
-    let site = needs.site.clone();
-    if !failed {
-        let agent = alone(&needs);
-        return Ok(answer(
-            got,
-            false,
-            Some(Help {
-                site,
-                agent,
-                user: None,
-            }),
-        ));
-    }
-    if modes.contains(&ElicitationMode::Url) {
-        return Err(desk.ask(needs, cx.peer).await);
-    }
-    let (agent, user) = desk.open_now(needs);
-    Ok(answer(got, true, Some(Help { site, agent, user })))
-}
-
-/// What to do about a page of `site` in ssoxy's profile that needed the user, and what to ask
-/// them.
-struct Help {
-    site: String,
-    agent: String,
-    user: Option<String>,
-}
-
-impl Help {
-    /// `f`, a failure at the site, with this help in place of its own advice: the window is the
-    /// way now, so no waiting out the site either.
-    fn apply(&self, f: &mut Failure) {
-        (f.agent, f.user, f.retry_after_s) = (Some(self.agent.clone()), self.user.clone(), None);
-    }
-
-    /// The same in every failure at the site within `json`, as each store's in a product search.
-    fn apply_within(&self, json: &mut Value) {
-        match json {
-            Value::Object(o) => {
-                if let Some(Value::Object(e)) = o.get_mut("error")
-                    && e.get("site").and_then(Value::as_str) == Some(&self.site)
-                {
-                    e.insert("agent".into(), self.agent.clone().into());
-                    match &self.user {
-                        Some(user) => e.insert("user".into(), user.clone().into()),
-                        None => e.remove("user"),
-                    };
-                    e.remove("retry_after_s");
-                }
-                o.values_mut().for_each(|v| self.apply_within(v));
-            }
-            Value::Array(a) => a.iter_mut().for_each(|v| self.apply_within(v)),
-            _ => {}
-        }
-    }
-}
-
-/// What the agent hears about `needs` when the call has an answer all the same.
-fn alone(needs: &NeedsUser) -> String {
-    format!(
-        "{} showed {} to ssoxy's browser: call this tool again for {} alone to have the user \
-         answer it in a window of ssoxy's browser.",
-        needs.site, needs.what, needs.site
-    )
+    Ok(answer(got, failed))
 }
 
 /// What a tool answers for `got`: its JSON as [`crate::tools::netted`] cuts it, or its
 /// `{"error": Failure}`, cut too; the tool's `output_schema` describes both. Flagged as an error
-/// when it `failed`. `more` is what to do about a page that needed the user: added to the notice
-/// of an answer, and, when it failed, in place of the advice of its failures at that site.
-fn answer<T: serde::Serialize>(
-    got: anyhow::Result<T>,
-    failed: bool,
-    more: Option<Help>,
-) -> CallToolResult {
+/// when it `failed`.
+fn answer<T: serde::Serialize>(got: anyhow::Result<T>, failed: bool) -> CallToolResult {
     let mut got = match got.and_then(|got| crate::tools::netted(&got)) {
-        Ok(mut got) => {
-            if let Some(help) = more.as_ref().filter(|_| failed) {
-                help.apply_within(&mut got);
-            }
-            if let (Some(Help { agent, user, .. }), Some(json)) = (more, got.as_object_mut()) {
-                let more = match user {
-                    Some(user) => format!("{agent} Ask the user: {user}"),
-                    None => agent,
-                };
-                let notice = match json.get("notice").and_then(Value::as_str) {
-                    Some(said) => format!("{said} {more}"),
-                    None => more,
-                };
-                json.insert("notice".into(), notice.into());
-            }
-            CallToolResult::structured(got)
-        }
+        Ok(got) => CallToolResult::structured(got),
         Err(e) => {
-            let mut f = Failure::of(&e);
-            if let Some(help) = more {
-                help.apply(&mut f);
-            }
-            let f = serde_json::json!({ "error": f });
+            let f = serde_json::json!({ "error": Failure::of(&e) });
             CallToolResult::structured_error(crate::tools::netted(&f).unwrap_or(f))
         }
     };
@@ -549,11 +448,9 @@ impl<B: Acts + 'static> Server<B> {
             let output = attr.output_schema.take().map(|s| or_failure(&s));
             attr.output_schema = output.map(|s| Arc::new(lean(&s)));
         }
-        let web = Arc::new(web);
         Server {
             acting: Arc::new(acting),
-            desk: Desk::new(web.clone()),
-            web,
+            web: Arc::new(web),
             tasks: Default::default(),
             tool_router,
         }
@@ -580,7 +477,7 @@ impl<B: Acts + 'static> Server<B> {
         let call = self
             .web
             .search(&a.query, a.engine.as_deref(), a.page.max(1));
-        run(&self.desk, cx, call, |_| false).await
+        run(cx, call, |_| false).await
     }
 
     #[tool(
@@ -607,7 +504,7 @@ impl<B: Acts + 'static> Server<B> {
         let call = self
             .web
             .fetch(&a.url, a.extract, a.start_index, a.max_length);
-        run(&self.desk, cx, call, |_| false).await
+        run(cx, call, |_| false).await
     }
 
     #[tool(
@@ -637,7 +534,7 @@ impl<B: Acts + 'static> Server<B> {
         };
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
-        run(&self.desk, cx, call, Shopped::failed).await
+        run(cx, call, Shopped::failed).await
     }
 
     #[tool(
@@ -666,7 +563,7 @@ impl<B: Acts + 'static> Server<B> {
                 .await
         };
         // Every site failed: still their answers, flagged as an error, as `search_products` does.
-        run(&self.desk, cx, call, Stayed::failed).await
+        run(cx, call, Stayed::failed).await
     }
 
     #[tool(
@@ -688,7 +585,7 @@ impl<B: Acts + 'static> Server<B> {
         Parameters(a): Parameters<SiteArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = self.web.search_site(&a.site, &a.query, a.page.max(1));
-        run(&self.desk, cx, call, |_| false).await
+        run(cx, call, |_| false).await
     }
 
     #[tool(
@@ -709,7 +606,7 @@ impl<B: Acts + 'static> Server<B> {
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<CashbackArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        run(&self.desk, cx, self.web.cashback(&a.store), |_| false).await
+        run(cx, self.web.cashback(&a.store), |_| false).await
     }
 }
 
@@ -933,13 +830,13 @@ mod tests {
     pub(super) struct TestHost {
         to: tokio::io::DuplexStream,
         from: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
-        /// What a 2026-07-28 host names in each request; none for one that initializes.
-        meta: Option<Value>,
+        /// What a 2026-07-28 host names in each request.
+        meta: Value,
         id: u64,
     }
 
     impl TestHost {
-        fn serve<B: Acts + 'static>(server: Server<B>, meta: Option<Value>) -> TestHost {
+        fn serve<B: Acts + 'static>(server: Server<B>, meta: Value) -> TestHost {
             use rmcp::ServiceExt as _;
             use tokio::io::AsyncBufReadExt as _;
             let (to, server_in) = tokio::io::duplex(1 << 20);
@@ -968,15 +865,13 @@ mod tests {
                 "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
                 "io.modelcontextprotocol/clientCapabilities": capabilities,
             });
-            TestHost::serve(server, Some(meta))
+            TestHost::serve(server, meta)
         }
 
         /// Sends request `method` with `params`: its id.
         pub(super) async fn send(&mut self, method: &str, mut params: Value) -> u64 {
             self.id += 1;
-            if let Some(meta) = &self.meta {
-                params["_meta"] = meta.clone();
-            }
+            params["_meta"] = self.meta.clone();
             let id = self.id;
             let request = serde_json::json!({
                 "jsonrpc": "2.0", "id": id, "method": method, "params": params
@@ -995,24 +890,6 @@ mod tests {
         pub(super) async fn notify(&mut self, method: &str, params: Value) {
             self.say(serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params }))
                 .await;
-        }
-
-        /// Starts `server` and initializes it as a host with these elicitation `capabilities`.
-        async fn start<B: Acts + 'static>(server: Server<B>, elicitation: Value) -> TestHost {
-            let mut host = TestHost::serve(server, None);
-            host.say(serde_json::json!({
-                "jsonrpc": "2.0", "id": 0, "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": { "elicitation": elicitation },
-                    "clientInfo": { "name": "test", "version": "1" }
-                }
-            }))
-            .await;
-            host.hear(|v| v["id"] == 0).await;
-            host.say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
-                .await;
-            host
         }
 
         async fn say(&mut self, v: Value) {
@@ -1043,183 +920,12 @@ mod tests {
                 .await
                 .expect("no answer")
         }
-
-        /// Searches Mercado Livre, as call `id`, and the answer.
-        async fn shop(&mut self, id: u64) -> Value {
-            self.say(serde_json::json!({
-                "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                "params": { "name": "search_products",
-                            "arguments": { "query": "ssd", "stores": ["mercadolivre"] } }
-            }))
-            .await;
-            self.hear(|v| v["id"] == id).await
-        }
     }
-
-    /// `GET path` on 127.0.0.1:`port` with `headers`: the status and the body.
-    async fn get(port: u16, path: &str, headers: &str) -> (u16, String) {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let req = format!("GET {path} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
-        s.write_all(req.as_bytes()).await.unwrap();
-        let mut got = String::new();
-        s.read_to_string(&mut got).await.unwrap();
-        let status = got[9..12].parse().unwrap();
-        (status, got)
-    }
-
-    #[tokio::test]
-    async fn a_host_that_opens_urls_signs_the_user_in_through_ssoxys_page() {
-        let server = Server::new(
-            crate::tools::tests::walled_web(),
-            Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),
-        );
-        let (web, desk) = (server.web.clone(), server.desk.clone());
-        let gate = crate::tools::tests::gate(&web);
-        let mut host = TestHost::start(server, serde_json::json!({ "url": {} })).await;
-        let ask = async |host: &mut TestHost, call| {
-            let refused = host.shop(call).await;
-            assert_eq!(refused["error"]["code"], -32042, "{refused}");
-            let elicitation = &refused["error"]["data"]["elicitations"][0];
-            assert_eq!(elicitation["mode"], "url");
-            let page = url::Url::parse(elicitation["url"].as_str().unwrap()).unwrap();
-            assert_eq!(page.host_str(), Some("127.0.0.1"));
-            let id = elicitation["elicitationId"].as_str().unwrap().to_owned();
-            (id, page.port().unwrap(), page.path().to_owned())
-        };
-        // An elicitation that runs out of time.
-        let (_, port, path) = ask(&mut host, 1).await;
-        desk.expire();
-        let host_header = format!("Host: 127.0.0.1:{port}\r\n");
-        // Nothing but a visit with an elicitation's secret opens the window: not a page under
-        // another name (DNS rebinding), not a guess, not a page that ran out of time.
-        let rebound = format!("Host: evil.example:{port}\r\n");
-        assert_eq!(get(port, &path, &rebound).await.0, 400);
-        let guess = format!("/sign-in/{}", "0".repeat(64));
-        assert_eq!(get(port, &guess, &host_header).await.0, 404);
-        assert_eq!(get(port, &path, &host_header).await.0, 410);
-        assert!(crate::tools::tests::windows(&web).is_empty());
-        // A fresh one: a host in a browser opens it, which says cross-site.
-        let (id, _, fresh) = ask(&mut host, 2).await;
-        let held = gate.lock().await;
-        let browser_host = format!("{host_header}Sec-Fetch-Site: cross-site\r\n");
-        let (status, body) = get(port, &fresh, &browser_host).await;
-        assert_eq!(status, 200, "{body}");
-        assert!(
-            body.contains("ssoxy opened that browser in a window"),
-            "{body}"
-        );
-        let (status, body) = get(port, &fresh, &host_header).await;
-        assert_eq!(status, 200);
-        assert!(body.contains("already opened"), "{body}");
-        drop(held);
-        let done = host
-            .hear(|v| v["method"] == "notifications/elicitation/complete")
-            .await;
-        assert_eq!(done["params"]["elicitationId"], id.as_str());
-        assert_eq!(crate::tools::tests::windows(&web).len(), 1);
-        // The retry gets in.
-        let answer = host.shop(3).await;
-        assert_eq!(answer["result"]["isError"], false, "{answer}");
-        assert_eq!(
-            answer["result"]["structuredContent"]["stores"][0]["found"],
-            4
-        );
-    }
-
-    #[tokio::test]
-    async fn every_elicitation_for_a_site_hears_when_its_one_window_ends() {
-        let server = Server::new(
-            crate::tools::tests::walled_web(),
-            Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),
-        );
-        let web = server.web.clone();
-        let gate = crate::tools::tests::gate(&web);
-        let mut host = TestHost::start(server, serde_json::json!({ "url": {} })).await;
-        let mut asked = Vec::new();
-        for call in [1, 2] {
-            let refused = host.shop(call).await;
-            let elicitation = &refused["error"]["data"]["elicitations"][0];
-            let page = url::Url::parse(elicitation["url"].as_str().unwrap()).unwrap();
-            let id = elicitation["elicitationId"].as_str().unwrap().to_owned();
-            asked.push((id, page.port().unwrap(), page.path().to_owned()));
-        }
-        let held = gate.lock().await;
-        for (_, port, path) in &asked {
-            let (status, body) = get(*port, path, &format!("Host: 127.0.0.1:{port}\r\n")).await;
-            assert_eq!(status, 200, "{body}");
-        }
-        drop(held);
-        let mut heard = Vec::new();
-        for _ in &asked {
-            let done = host
-                .hear(|v| v["method"] == "notifications/elicitation/complete")
-                .await;
-            heard.push(done["params"]["elicitationId"].as_str().unwrap().to_owned());
-        }
-        heard.sort();
-        let mut ids: Vec<_> = asked.into_iter().map(|(id, ..)| id).collect();
-        ids.sort();
-        assert_eq!(heard, ids);
-        assert_eq!(crate::tools::tests::windows(&web).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_host_without_url_elicitation_gets_the_window_at_once() {
-        let server = Server::new(
-            crate::tools::tests::walled_web(),
-            Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),
-        );
-        let web = server.web.clone();
-        let mut host = TestHost::start(server, serde_json::json!({ "form": {} })).await;
-        let refused = host.shop(1).await;
-        let result = &refused["result"];
-        assert_eq!(result["isError"], true, "{refused}");
-        let notice = result["structuredContent"]["notice"].as_str().unwrap();
-        assert!(
-            notice.starts_with(
-                "A window of ssoxy's browser is open on the user's desktop at \
-                                lista.mercadolivre.com.br"
-            ),
-            "{notice}"
-        );
-        assert!(
-            notice.contains("Ask the user: sign in at lista.mercadolivre.com.br in the window"),
-            "{notice}"
-        );
-        let error = &result["structuredContent"]["stores"][0]["error"];
-        assert_eq!(error["code"], "sign_in", "{error}");
-        // The store's failure says what the notice says.
-        let user = error["user"].as_str().unwrap_or_default();
-        assert!(user.contains("in the window of ssoxy's browser"), "{error}");
-        assert!(
-            error["agent"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with("A window")
-        );
-        assert!(
-            !error.to_string().contains("ssoxy-webtools login"),
-            "{error}"
-        );
-        for _ in 0..100 {
-            if !crate::tools::tests::windows(&web).is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(crate::tools::tests::windows(&web).len(), 1);
-        let answer = host.shop(2).await;
-        assert_eq!(answer["result"]["isError"], false, "{answer}");
-    }
-
     #[test]
     fn a_failure_answers_one_object_the_schemas_describe() {
         use crate::failure::Code;
         let failed = Failure::new(Code::RateLimited, "slow down").site("a.test");
-        let got = answer::<()>(Err(failed.into()), true, None);
+        let got = answer::<()>(Err(failed.into()), true);
         assert_eq!(got.is_error, Some(true));
         let json = got.structured_content.unwrap();
         assert_eq!(json["error"]["code"], "rate_limited");
@@ -1311,7 +1017,7 @@ mod tests {
     fn every_tool_answers_its_result_cut() {
         use crate::tools::tests::{long_results, longest};
         fn check<T: serde::Serialize>(got: T) {
-            let answer = answer(Ok(got), false, None);
+            let answer = answer(Ok(got), false);
             assert_eq!(answer.is_error, Some(false));
             let json = answer.structured_content.unwrap();
             // Cut to 4,000 characters and an ellipsis.

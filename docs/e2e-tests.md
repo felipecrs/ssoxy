@@ -1,14 +1,11 @@
 # End-to-end tests
 
-The tests in `e2e/` run the real `ssoxy-ui` and `ssoxy-capture` binaries against the fake upstream
-and drive a real Chrome. For `ssoxy-ui` they check the body read from the outside: navigate the
-address bar to `view-source:<url>`, read the body back (copied with the browser's own select-all on
-Windows and macOS, read over AT-SPI on Linux), and check it through the proxy. For `ssoxy-capture`
-they check the DevTools capture: read the page's request in DevTools (copied as cURL on Windows and
-macOS, from the Headers pane on Linux), take its `Cookie` header, and replay it. The other methods' browser
-end-to-end tests live with their crates and run in the normal suite; this harness is for the screen
-methods, which need a real desktop, and for [the SSO lab](#the-sso-lab), which runs real MCP servers
-through `ssoxy-cookies` against real apps behind single sign-on. One test with its crate stays out
+The tests in `e2e/` run the real `ssoxy-capture` binary against the fake upstream and drive a real
+Chrome: read the page's request in DevTools (copied as cURL on Windows and macOS, from the Headers
+pane on Linux), take its `Cookie` header, and replay it. The other methods' browser end-to-end tests
+live with their crates and run in the normal suite; this harness is for `ssoxy-capture`, which needs
+a real desktop, and for [the SSO lab](#the-sso-lab), which runs real MCP servers through
+`ssoxy-cookies` against real apps behind single sign-on. One test with its crate stays out
 of the normal suite: `crates/extension/tests/store.rs` has Chrome, Edge, Brave and Chromium add a
 public extension from their stores, as `ssoxy-extension install` does, and remove it again. It
 changes what the user's own browsers add, so it runs only in CI, in the e2e-store workflow on
@@ -16,9 +13,8 @@ Linux, macOS and Windows runners: weekly, and from ci.yaml for pull requests and
 change the store code.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
-`cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
-read launches Chrome and injects keys (`Ctrl+L`, plus `Ctrl+A` / `Ctrl+C` on Windows and macOS, Cmd
-on macOS), so it steals keyboard focus and needs an interactive desktop: Windows in a VM, macOS on a
+`cargo build` never touches them and their dependencies stay out of every shipping binary. `ssoxy-capture`
+launches Chrome and injects keys, so it steals keyboard focus and needs an interactive desktop: Windows in a VM, macOS on a
 hosted runner ([below](#macos)), or a Wayland desktop in a container on Linux
 ([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
@@ -35,8 +31,8 @@ test never runs again.
 ## How it works
 
 - [dockur/windows](https://github.com/dockur/windows) runs Windows in a container, in a real console
-  session, which is what the screen read needs: a focused window and working keyboard input.
-- The screen method drives whatever Chrome it finds in a standard install location, so the VM image
+  session, which is what `ssoxy-capture` needs: a focused window and working keyboard input.
+- `ssoxy-capture` drives whatever Chrome it finds in a standard install location, so the VM image
   bakes Chrome in. While building the image, the xtask copies Google Chrome's enterprise MSI into a
   folder shared with the host; `e2e/logon.ps1` installs it, then powers off, so Chrome is part of the
   image every later run starts from.
@@ -46,8 +42,8 @@ test never runs again.
   powers off.
 - `xtask/` boots the VM with QEMU's `-snapshot`, so whatever a run writes to disk is discarded and
   every run starts clean, from the image that already has Chrome.
-- The tests run `ssoxy-ui` in launch mode with a throwaway `--user-data-dir`, so each case opens and
-  closes its own Chrome window on a clean profile (the attach-mode cases start their own Chrome the
+- The launch-mode cases run `ssoxy-capture` with a throwaway `--user-data-dir`, so each opens and
+  closes its own Chrome window on a clean profile (the attach-mode case starts its own Chrome the
   same way). The fake upstream runs in the test process, so the whole exchange stays on the VM's
   loopback.
 
@@ -68,11 +64,11 @@ in `~/.cache/ssoxy-e2e` (inside WSL on Windows). To rebuild it (for example to p
 Chrome), delete that folder. `SSOXY_E2E_CACHE` moves the cache elsewhere. Every boot must pass dockur the same `VERSION`: if it changes, dockur moves the image to a
 `backups` folder and installs Windows again.
 
-The task runs `cargo xtask e2e`, which builds `ssoxy-ui`, `ssoxy-capture` and the tests, then runs
-the tests in the VM. Arguments after `--` go to the tests, so this runs only the planted-body case:
+The task runs `cargo xtask e2e`, which builds `ssoxy-capture` and the tests, then runs the tests in
+the VM. Arguments after `--` go to the tests, so this runs only the first case below:
 
 ```sh
-mise run e2e -- reads_the_planted_body
+mise run e2e -- launch_captures_the_httponly_session_and_replays_a_post
 ```
 
 `logon.ps1` is copied into the shared folder on every run, so changing it doesn't need a new image.
@@ -80,45 +76,16 @@ mise run e2e -- reads_the_planted_body
 ## The cases
 
 All of them drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`). On
-Windows, each `ssoxy-ui` and `ssoxy-capture` run is then checked against clipboard history (Win+V),
-which `e2e/logon.ps1` turns on. Before the first run, the tests copy a canary and fail unless
-history lists it within 3 seconds, so a history that records nothing can't pass. After each run
-they list history for 3 seconds, since history can list a copy late, and fail if ssoxy warned
-about history or if an entry was added during the run: ssoxy deletes the browser's copies (the URL
-it typed, the body, the DevTools command), and nothing else in the VM copies. For `ssoxy-ui`:
+Windows, each `ssoxy-capture` run is then checked against clipboard history (Win+V), which
+`e2e/logon.ps1` turns on. Before the first run, the tests copy a canary and fail unless history
+lists it within 3 seconds, so a history that records nothing can't pass. After each run they list
+history for 3 seconds, since history can list a copy late, and fail if ssoxy warned about history or
+if an entry was added during the run: ssoxy deletes the browser's copies (the URL it typed, the
+DevTools command), and nothing else in the VM copies.
 
-- `reads_the_planted_body` fetches `/plant` and asserts the proxy returns a 200 and the planted JSON,
-  so the whole chain works: address bar, `view-source`, and the read back (the browser's copy and
-  the clipboard on Windows and macOS, the page over AT-SPI on Linux).
-- `reports_logged_out_when_the_page_redirects_away` fetches `/redirect`, which bounces to `/echo`, a
-  different resource that itself returns valid JSON. The settled-URL guard must notice the browser
-  left the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.
-- `reports_logged_out_when_the_page_redirects_to_another_host` reaches the fake upstream as
-  `localhost`, so `/redirect` lands on another host (`127.0.0.1`), the way an expired session lands on
-  a login page elsewhere. It must read as logged out, not time out.
-- `attach_reads_the_page_it_asked_for_not_the_one_already_shown` starts Chrome, brings it to the
-  front, and runs three `ssoxy-ui --attach` reads in its one tab: `/plant`, then `/slow` twice.
-  `/slow` answers after 3 seconds with a body that changes on every request, and Chrome keeps the old
-  page and its title until the new one commits. Each read must wait for the page it asked for: the
-  first `/slow` must not read as logged out because the tab still shows `/plant`, and the second must
-  not return the first one's body.
-- `attach_types_past_a_completion_from_history` (Linux only) reads `/plant?from=history`, then
-  `/plant`, in one attach-mode tab. The address bar completes the second URL inline from the first,
-  so the read must drop the completion and press Enter on `/plant` alone.
-- `attach_refuses_when_the_browser_is_not_the_active_window` (Linux only) starts Chrome, then a
-  second Chrome on a profile of its own and without accessibility, which takes the focus and stands
-  in for a terminal. `ssoxy-ui --attach` must refuse with a 502 rather than type the URL there.
-- `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
-  and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
-- `asks_before_it_takes_the_screen` (Windows only) turns dialogs on with `SSOXY_ASK=always`, since
-  the harness sets `CI`, and reads `/plant` three times. Each time it brings the "Can ssoxy-ui use
-  your screen?" dialog to the front, as a click would, and types the answer: Esc must fail the read
-  with a 503 that says Not now, Tab then Enter (Use the screen) must let it read, and with no answer
-  the dialog must end itself after a minute with a 503 that says nobody answered.
-
-For `ssoxy-capture` (in `e2e/tests/screen/capture.rs`), the cases rely on `/login`, which sets an
-`HttpOnly` session cookie and a persistent one, and POST through the proxy to `/echo`, which echoes
-the cookies and method it received:
+The cases, in `e2e/tests/screen/capture.rs`, rely on `/login`, which sets an `HttpOnly` session
+cookie and a persistent one, and POST through the proxy to `/echo`, which echoes the cookies and
+method it received:
 
 - `capture::launch_captures_the_httponly_session_and_replays_a_post` starts Chrome on a throwaway
   profile, so the capture's reload of `/login` carries both cookies. The POST must arrive with both,
@@ -155,18 +122,15 @@ Each capture case prints how long `ssoxy-capture` ran, browser start included, n
 
 ## Adding a case
 
-Add a `#[test]` to `e2e/tests/screen.rs`. Call `require_harness()` first (it returns early off the
-harness), then read a path through `read_through_browser()`, which starts the fake upstream, runs
-`ssoxy-ui`, and returns the probe's output. For another host name or attach mode, take `SCREEN_LOCK`
-and call `read_as()` with a fake upstream's port instead; `start_chrome()` starts the Chrome an
-attach-mode read drives and waits for it to be in front. The probe prints `STATUS <code>`, a blank
-line, then the body, so assert on that. The screen read steals global focus, so a module-wide lock serializes the
-cases; keep them on these helpers, and take the lock before anything else that moves focus.
+Add a `#[test]` to `e2e/tests/screen/capture.rs`. Call `require_harness()` first (it returns early
+off the harness), take `SCREEN_LOCK`, start the fake upstream, then call `capture_and_post()` with
+the page to capture on and the mode's flags. It runs `ssoxy-capture` with the probe as the command,
+which prints `STATUS <code>`, a blank line, then the body, so assert on that (`assert_replayed()`
+checks the usual case). The capture steals global focus, so the lock serializes the cases; take it
+before anything else that moves focus.
 
 ## Limitations
 
-- They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
-  by a JSON parse.
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
   rebuilt-rarely cache, so this is reproducible enough.
 - Only one local run can go at a time, since runs share the VM's container and cache.
@@ -178,26 +142,25 @@ cases; keep them on these helpers, and take the lock before anything else that m
 - On Windows, Docker in WSL only stays up while a `wsl.exe` process is open. The xtask keeps one open
   while it runs, but a container started by hand dies shortly after the command returns.
 
-## How CI runs the live read
+## How CI runs the Windows cases
 
-A hosted GitHub Windows runner cannot run this read: it injects keystrokes into the launched Chrome
-window, and the runner will not deliver them even once the window is foregrounded (which the method
-confirms). So the normal CI only compiles and lints `e2e`/`xtask` on Windows.
+A hosted GitHub Windows runner cannot run these cases: `ssoxy-capture` injects keystrokes into the
+launched Chrome window, and the runner will not deliver them even once the window is foregrounded
+(which ssoxy confirms). So the normal CI only compiles and lints `e2e`/`xtask` on Windows.
 
-The live read runs instead in the same Windows VM, on an Ubuntu runner
+They run instead in the same Windows VM, on an Ubuntu runner
 (`.github/workflows/e2e-windows-vm.yml`). GitHub's hosted x64 Linux runners expose `/dev/kvm`, so the
-VM gets a real console session where the keystrokes land. A Windows runner cross-builds the three
+VM gets a real console session where the keystrokes land. A Windows runner cross-builds the two
 binaries (so no Windows-automation crate has to compile for Linux); the Ubuntu job enables KVM, puts
 the VM's disk on the `/mnt` scratch mount (the runner's `/` is too small), and runs `mise run e2e`,
-which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and
-`SSOXY_E2E_TEST_EXE`. The KVM capability is undocumented and x64-only, so the job fails fast if
+which takes the prebuilt binaries through `SSOXY_E2E_CAPTURE_EXE` and `SSOXY_E2E_TEST_EXE`. The KVM capability is undocumented and x64-only, so the job fails fast if
 `/dev/kvm` is missing.
 
-### When the screen-method workflows run
+### When the capture workflows run
 
 ci.yaml calls the Windows VM, macOS and Wayland workflows, and its `changes` job picks which. A pull
 request runs them only when it touches `crates/ui/`, `crates/capture/`, `e2e/` (not `e2e/sso/`),
-their own workflow file, or the three files of core that drive the methods on screen: `takeover.rs`,
+their own workflow file, or the three files of core that drive the browser on screen: `takeover.rs`,
 `ask.rs` and `browser.rs` (plus `xtask/` for the VM and Wayland, and `.cargo/config.toml` for the
 VM), or `Cargo.lock`, which Renovate's lock file maintenance merges on its own. On every push to
 master they run again for any change they exercise since the last master commit whose ci run passed,
@@ -213,18 +176,16 @@ ci.yaml to their paths would run the VM suite on about a quarter of pull request
 
 ## macOS
 
-On macOS the same cases, `ssoxy-capture`'s included, plus the macOS-only attach case, run directly on
-a hosted GitHub macOS runner on Apple silicon (`.github/workflows/e2e-macos.yml`), with no VM. That runner is a real Mac
+On macOS the same cases run directly on a hosted GitHub macOS runner on Apple silicon (`.github/workflows/e2e-macos.yml`), with no VM. That runner is a real Mac
 with a logged-in desktop,
 and its image already grants Accessibility to the runner agent and `/bin/bash` in the TCC database
 ([actions/runner-images](https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh)).
-That is the one grant the macOS drivers need, to type and to read window titles and Chrome's
-accessibility tree. Neither binary gets a grant of its own: macOS attributes it to the app that
+That is the one grant `ssoxy-capture` needs, to type and to read Chrome's accessibility tree. The
+binary gets no grant of its own: macOS attributes it to the app that
 started it, the runner here and your terminal on your own Mac. The job makes sure Chrome is in
-`/Applications`, builds `ssoxy-ui` and `ssoxy-capture`, and runs `cargo test -p ssoxy-e2e` with
-`SSOXY_UI_BIN` and `SSOXY_CAPTURE_BIN` pointing at them (GitHub sets `CI`). If a case fails, it
+`/Applications`, builds `ssoxy-capture`, and runs `cargo test -p ssoxy-e2e` with `SSOXY_CAPTURE_BIN` pointing at it (GitHub sets `CI`). If a case fails, it
 uploads a screenshot of the desktop. It runs for the changes
-[above](#when-the-screen-method-workflows-run).
+[above](#when-the-capture-workflows-run).
 
 The capture's attach case cannot read other apps' window titles there, so it waits a fixed 10
 seconds for its own Chrome to load `/login`, checks that Chrome is still running, and prints the
@@ -234,9 +195,8 @@ Chrome processes.
 Accessibility for your terminal and expect to lose the keyboard and mouse for a few minutes:
 
 ```sh
-cargo build -p ssoxy-ui -p ssoxy-capture
-CI=1 SSOXY_UI_BIN="$PWD/target/debug/ssoxy-ui" SSOXY_CAPTURE_BIN="$PWD/target/debug/ssoxy-capture" \
-  cargo test -p ssoxy-e2e
+cargo build -p ssoxy-capture
+CI=1 SSOXY_CAPTURE_BIN="$PWD/target/debug/ssoxy-capture" cargo test -p ssoxy-e2e
 ```
 
 ### Why not a macOS VM
@@ -257,7 +217,7 @@ A hosted macOS runner has none of these problems, so that is where the macOS dri
 
 ## Linux (Wayland)
 
-On Linux the same cases, `ssoxy-capture`'s included, run in a Wayland desktop container, one image
+On Linux the same cases, with two Linux-only ones, run in a Wayland desktop container, one image
 per desktop, with the test binary and the binaries under test mounted in. No VM or KVM is needed: a
 Wayland desktop runs in an ordinary container.
 
@@ -288,15 +248,13 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   answers the RemoteDesktop portal's dialog through the dialog's accessibility tree, as a screen
   reader user would: GNOME's needs "Allow Remote Interaction" turned on before "Share", KDE's has
   "Approve". It logs every dialog it answers, and the output ends with that log, so a run shows the
-  dialog came up once per binary (`ssoxy-ui`, `ssoxy-capture`) and the restore token covered every
-  later read or capture.
+  dialog came up once and the restore token covered every later capture.
 - Chrome's sandbox needs namespaces that Docker's default seccomp profile blocks, so the containers
   run with `--security-opt seccomp=unconfined`. Without it, Chrome died at start and the typed URL
   went to whatever had the focus, which in the KDE image was KRunner.
 - Accessibility stays off for the session, as on a desktop with no screen reader, so a browser
   joins the accessibility bus only the way ssoxy or the case makes it: launch mode starts it with
-  `ACCESSIBILITY_ENABLED=1`, and the attach-mode cases, `ssoxy-ui`'s and `ssoxy-capture`'s, start
-  their browser that way, standing in for a user who turned accessibility on. Only KDE's portal gets
+  `ACCESSIBILITY_ENABLED=1`, and the attach-mode case starts its browser that way, standing in for a user who turned accessibility on. Only KDE's portal gets
   it on, through Qt's `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, so `user.py` can read its dialog:
   `in-session.sh` stops the portal, which is already running, and D-Bus starts it again with that
   variable on the first portal request. GNOME's portal dialog (GTK 4) is on the bus anyway.

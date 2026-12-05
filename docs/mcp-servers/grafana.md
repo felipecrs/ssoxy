@@ -66,10 +66,8 @@ token ssoxy refuses the call. See [ADR 0013](../adr/0013-proxy-authorization.md)
 ## Which method
 
 `ssoxy-cookies` is the method the lab verified, on Linux. Where it cannot read your browser's cookies
-(Chrome and Edge on Windows, see [Supported browsers](../../README.md#supported-browsers)), the other
-cookie methods, `ssoxy-extension` and `ssoxy-devtools`, take the same arguments; they were not tested
-with Grafana. `ssoxy-ui` does not fit: it sends only GET requests, and mcp-grafana queries
-datasources and writes annotations with POST.
+(Chrome and Edge on Windows, see [Supported browsers](../../README.md#supported-browsers)), `ssoxy-extension`
+takes the same arguments; it was not tested with Grafana.
 
 ## The first 30 seconds after you log in
 

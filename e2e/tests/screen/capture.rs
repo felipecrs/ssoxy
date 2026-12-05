@@ -1,6 +1,6 @@
 //! Live end-to-end checks for `ssoxy-capture`, the visible-capture method: drive a real Chrome's
-//! DevTools to copy the session's `Cookie` header, then replay it through the proxy. Same guards as
-//! the screen read next door (`CI` set, one browser drive at a time). On Windows they run in the VM
+//! DevTools to copy the session's `Cookie` header, then replay it through the proxy. The guards live
+//! in `tests/screen.rs` (`CI` set, one browser drive at a time). On Windows they run in the VM
 //! through `mise run e2e`; on macOS directly on a hosted runner
 //! (.github/workflows/e2e-macos.yml); on Linux in a Wayland desktop container (`cargo xtask
 //! e2e-wayland`).
@@ -8,10 +8,14 @@
 //! The fake upstream's `/login` sets an `HttpOnly` session cookie (`sid`) and a persistent one
 //! (`keep`). Capturing on `/login` means the browser's reload of that page carries both, so a
 //! passing run proves the copy includes the `HttpOnly` one, which page script could never read.
+//!
+//! The last cases check that the capture stops before its keys can land elsewhere: when the user
+//! moves the mouse, says Not now, or switches away from the browser in attach mode.
 use super::{SCREEN_LOCK, require_harness};
 use ssoxy_core::testkit as upstream;
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
 
 /// Where xtask put the `ssoxy-capture` binary under test.
 fn bin() -> PathBuf {
@@ -33,6 +37,34 @@ fn chrome() -> &'static str {
     } else {
         "/usr/bin/google-chrome-stable"
     }
+}
+
+/// Start Chrome on a throwaway `profile` at `origin`'s `page`, one of the fake upstream's logins, as
+/// the user's running browser that attach mode opens its window in, and wait for the page. The
+/// caller kills it.
+fn start_logged_in(origin: &str, page: &str, profile: &Path) -> Child {
+    #[cfg(not(target_os = "linux"))]
+    let exe = CHROME;
+    #[cfg(target_os = "linux")]
+    let exe = chrome();
+    let mut chrome = Command::new(exe)
+        // On Linux attach mode reads the browser over AT-SPI, which it joins only when
+        // accessibility is on at its start; a user who runs attach mode has turned it on.
+        .env("ACCESSIBILITY_ENABLED", "1")
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .arg(format!("{origin}{page}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Chrome");
+    wait_for_login_window();
+    assert!(
+        chrome.try_wait().expect("check Chrome").is_none(),
+        "the Chrome the test started has exited"
+    );
+    chrome
 }
 
 /// Wait until the Chrome the attach case started shows its logged-in `/login` page.
@@ -66,6 +98,11 @@ fn wait_for_login_window() {
 /// Run `ssoxy-capture run <origin>` with `mode` flags, capturing on `capture_path`, and POST
 /// through the proxy with the probe so the reply shows the cookies and the method that arrived.
 fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
+    capture_with(origin, capture_path, mode, &[])
+}
+
+/// [`capture_and_post`], with `env` set for `ssoxy-capture`.
+fn capture_with(origin: &str, capture_path: &str, mode: &[&str], env: &[(&str, &str)]) -> Output {
     let probe_url = "SSOXY_PROBE_URL={url}".to_owned();
     let capture_url = format!("{origin}{capture_path}");
     let browser = super::browser();
@@ -100,6 +137,7 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
     let out = Command::new(&bin)
         .args(&args)
         .env("SSOXY_TOKEN", "e2e-token")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
         .expect("spawn ssoxy-capture");
@@ -225,27 +263,7 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
     // The user's side: a running browser that is logged in. The session cookie lives only in this
     // browser's memory, which is the case attach mode is for.
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
-    #[cfg(not(target_os = "linux"))]
-    let exe = CHROME;
-    #[cfg(target_os = "linux")]
-    let exe = chrome();
-    let mut chrome = Command::new(exe)
-        // On Linux attach mode reads the browser over AT-SPI, which it joins only when
-        // accessibility is on at its start; a user who runs attach mode has turned it on.
-        .env("ACCESSIBILITY_ENABLED", "1")
-        .arg(format!("--user-data-dir={}", profile.path().display()))
-        .args(["--no-first-run", "--no-default-browser-check"])
-        .arg(format!("{origin}/login"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start Chrome");
-    wait_for_login_window();
-    assert!(
-        chrome.try_wait().expect("check Chrome").is_none(),
-        "the Chrome the test started has exited"
-    );
+    let mut chrome = start_logged_in(&origin, "/login", profile.path());
     #[cfg(not(windows))]
     eprintln!(
         "--- Chrome processes ---\n{}",
@@ -274,7 +292,6 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
 #[test]
 fn attach_drives_its_own_devtools_not_one_already_open() {
     use serde_json::json;
-    use ssoxy_cdp::Session;
     use std::time::{Duration, Instant};
     if !require_harness() {
         return;
@@ -302,27 +319,21 @@ fn attach_drives_its_own_devtools_not_one_already_open() {
     // The user opens DevTools on the /login tab and undocks it into a window of its own, titled
     // "DevTools - <the tab's URL>", over remote debugging, since only keys could do it otherwise.
     // Undocking it this way leaves the profile's dock setting alone, so ssoxy's DevTools docks.
-    let wait = Duration::from_secs(10);
     let (port, endpoint) = wait_for_debugging_port(profile.path());
-    let mut browser = Session::connect(port, &endpoint, wait).expect("connect to Chrome");
+    let mut browser = Cdp::connect(port, &endpoint);
     let page = page_id(&mut browser, "/login");
     let opened = browser
-        .call("Target.openDevTools", json!({ "targetId": page }), wait)
+        .call("Target.openDevTools", json!({ "targetId": page }))
         .expect("open DevTools");
     let devtools = opened["targetId"]
         .as_str()
         .unwrap_or_else(|| panic!("Chrome did not open DevTools: {opened}"))
         .to_owned();
     // DevTools' front end is a target with an endpoint of its own.
-    let mut front = Session::connect(port, &format!("/devtools/page/{devtools}"), wait)
-        .expect("connect to DevTools' front end");
+    let mut front = Cdp::connect(port, &format!("/devtools/page/{devtools}"));
     let mut window_of = |target: &str| {
         browser
-            .call(
-                "Browser.getWindowForTarget",
-                json!({ "targetId": target }),
-                wait,
-            )
+            .call("Browser.getWindowForTarget", json!({ "targetId": target }))
             .map(|r| r["windowId"].as_u64())
     };
     // DevTools docks itself again as it starts, so undock until it sits in a window of its own.
@@ -331,7 +342,6 @@ fn attach_drives_its_own_devtools_not_one_already_open() {
         let undocked = front.call(
             "Runtime.evaluate",
             json!({ "expression": "InspectorFrontendHost.setIsDocked(false, () => {})" }),
-            wait,
         );
         std::thread::sleep(Duration::from_secs(1));
         let (tab, own) = (window_of(&page), window_of(&devtools));
@@ -363,6 +373,57 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// The test's own DevTools connection to a Chrome it started with a debugging port, as a user's
+/// would be. ssoxy's cdp crate speaks only over a pipe to a browser ssoxy starts (ADR 0025).
+#[cfg(target_os = "macos")]
+struct Cdp {
+    ws: tungstenite::WebSocket<std::net::TcpStream>,
+    next_id: u64,
+}
+
+#[cfg(target_os = "macos")]
+impl Cdp {
+    fn connect(port: u16, path: &str) -> Cdp {
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port))
+            .expect("connect to Chrome's debugging port");
+        let wait = std::time::Duration::from_secs(10);
+        stream
+            .set_read_timeout(Some(wait))
+            .expect("set a read timeout");
+        let (ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), stream)
+            .expect("open a DevTools connection");
+        Cdp { ws, next_id: 0 }
+    }
+
+    /// Sends one command and waits for its reply, skipping events and other replies.
+    fn call(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        let msg = serde_json::json!({ "id": id, "method": method, "params": params });
+        self.ws
+            .send(msg.to_string().into())
+            .map_err(|e| e.to_string())?;
+        loop {
+            let tungstenite::Message::Text(text) = self.ws.read().map_err(|e| e.to_string())?
+            else {
+                continue;
+            };
+            let mut reply: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            if reply["id"].as_u64() == Some(id) {
+                return match reply.get("error") {
+                    Some(e) => Err(format!("{method} failed: {e}")),
+                    None => Ok(reply["result"].take()),
+                };
+            }
+        }
+    }
+}
+
 /// The port Chrome's remote debugging listens on and its browser endpoint's path, from the file it
 /// writes into the profile.
 #[cfg(target_os = "macos")]
@@ -389,15 +450,11 @@ fn wait_for_debugging_port(profile: &std::path::Path) -> (u16, String) {
 
 /// The id of the page whose URL contains `path`.
 #[cfg(target_os = "macos")]
-fn page_id(browser: &mut ssoxy_cdp::Session, path: &str) -> String {
+fn page_id(browser: &mut Cdp, path: &str) -> String {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let targets = browser
-            .call(
-                "Target.getTargets",
-                serde_json::json!({}),
-                std::time::Duration::from_secs(10),
-            )
+            .call("Target.getTargets", serde_json::json!({}))
             .expect("list Chrome's targets");
         let found = targets["targetInfos"].as_array().and_then(|all| {
             all.iter()
@@ -487,4 +544,336 @@ fn launch_copies_the_navigation_not_a_fetch_of_the_same_url() {
         &["--launch", "--user-data-dir", dir],
     );
     assert_replayed(&out);
+}
+
+/// The capture stopped before it copied anything, and stderr says why with one of `reasons`: the
+/// command never ran, so no request went out.
+fn assert_refused(out: &Output, reasons: &[&str]) {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "the capture should have stopped:\n{stderr}"
+    );
+    assert!(
+        reasons.iter().any(|r| stderr.contains(r)),
+        "expected the capture to stop saying one of {reasons:?}:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("STATUS"),
+        "the command must not have run:\n{stdout}"
+    );
+}
+
+/// Run `capture` while another thread calls `act` every `every`, standing in for a user or another
+/// app, until the capture returns.
+fn while_repeating(
+    every: Duration,
+    mut act: impl FnMut() + Send + 'static,
+    capture: impl FnOnce() -> Output,
+) -> Output {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let done = Arc::new(AtomicBool::new(false));
+    let actor = std::thread::spawn({
+        let done = Arc::clone(&done);
+        move || {
+            while !done.load(Ordering::Relaxed) {
+                act();
+                std::thread::sleep(every);
+            }
+        }
+    });
+    let out = capture();
+    done.store(true, Ordering::Relaxed);
+    actor.join().expect("the repeating action panicked");
+    out
+}
+
+/// While the capture drives the browser, the user moves the mouse: it stops before its next keys
+/// and says why, rather than type into whatever the user is doing. Without dialogs it asks no Try
+/// again, so ssoxy stops at start. The moves come from this test, another process than ssoxy, which
+/// is all that tells a user's input from ssoxy's own (see crates/ui/src/screen/hands.rs). Linux has
+/// no such watch: the portal shows no input.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn stops_when_the_user_moves_the_mouse() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let mut step = 0;
+    let nudge = move || {
+        step += 1;
+        nudge_mouse(if step % 2 == 0 { 40 } else { -40 });
+    };
+    let out = while_repeating(Duration::from_millis(200), nudge, || {
+        capture_and_post(
+            &up.origin(),
+            "/login",
+            &["--launch", "--user-data-dir", dir],
+        )
+    });
+    assert_refused(&out, &["used the keyboard or mouse"]);
+}
+
+/// With dialogs on, `ssoxy-capture` asks "Can ssoxy-capture use your screen?" in a task dialog on
+/// the first request, before it types: Not now (Esc) fails that request with a 503 that says why.
+/// The harness sets `CI`, which turns dialogs off, so the run turns them on.
+#[cfg(windows)]
+#[test]
+fn asks_before_it_takes_the_screen() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+    use windows::core::w;
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The dialog comes up above other windows but without the focus, so it is brought to the
+    // front first, as the user's click on it would.
+    let answer = std::thread::spawn(|| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let dialog = loop {
+            // A task dialog's class is #32770; its title is the program's name.
+            // SAFETY: plain Win32 lookups.
+            let found = unsafe { FindWindowW(w!("#32770"), w!("ssoxy-capture")) };
+            if let Ok(hwnd) = found
+                && unsafe { IsWindowVisible(hwnd) }.as_bool()
+            {
+                break hwnd;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no \"ssoxy-capture\" dialog showed within 30 seconds"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(to_front(dialog), "could not bring the dialog to the front");
+        press(VK_ESCAPE);
+    });
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = capture_with(
+        &up.origin(),
+        "/login",
+        &["--launch", "--user-data-dir", dir],
+        &[("SSOXY_ASK", "always")],
+    );
+    if let Err(e) = answer.join() {
+        std::panic::resume_unwind(e);
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STATUS 503") && stdout.contains("you chose Not now"),
+        "Not now should fail the request and say why:\n{stdout}"
+    );
+    assert!(!stdout.contains(upstream::SESSION_VALUE), "{stdout}");
+}
+
+/// Bring `hwnd` to the foreground, as a click on it would, and say whether it got there. Windows
+/// lets a background process do that only with its input attached to the foreground thread's.
+#[cfg(windows)]
+fn to_front(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+    };
+    // SAFETY: plain Win32 calls on a window handle; a stale one makes them fail harmlessly.
+    unsafe {
+        let ours = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let _ = AttachThreadInput(ours, theirs, true);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = AttachThreadInput(ours, theirs, false);
+        GetForegroundWindow() == hwnd
+    }
+}
+
+/// Presses and releases `key`, as a user would.
+#[cfg(windows)]
+fn press(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    };
+    let input = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let inputs = [input(KEYBD_EVENT_FLAGS(0)), input(KEYEVENTF_KEYUP)];
+    // SAFETY: two well-formed INPUTs, sized as SendInput expects.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 2, "SendInput did not press the key");
+}
+
+/// Moves the mouse `dx` pixels sideways, as a user would: an event without ssoxy's marker.
+#[cfg(windows)]
+fn nudge_mouse(dx: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dwFlags: MOUSEEVENTF_MOVE,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one well-formed INPUT, sized as SendInput expects.
+    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 1, "SendInput did not move the mouse");
+}
+
+/// Moves the mouse `dx` pixels sideways, as a user would: an event without ssoxy's marker.
+#[cfg(target_os = "macos")]
+fn nudge_mouse(dx: i32) {
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton};
+    let at = CGEvent::location(CGEvent::new(None).as_deref());
+    let to = objc2_core_foundation::CGPoint::new(at.x + f64::from(dx), at.y);
+    let event = CGEvent::new_mouse_event(None, CGEventType::MouseMoved, to, CGMouseButton::Left);
+    assert!(event.is_some(), "could not make a mouse event");
+    CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+}
+
+/// Attach mode types into the user's browser only while it is the frontmost app, and never takes
+/// the front back. With Finder brought to the front over and over during the capture, standing in
+/// for the user switching to a terminal, it must stop rather than send keys to Finder: either its
+/// new window never gets the front, or a later check finds another app there.
+#[cfg(target_os = "macos")]
+#[test]
+fn attach_refuses_when_the_browser_is_not_frontmost() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let origin = up.origin();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut chrome = start_logged_in(&origin, "/login", profile.path());
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let finder = || {
+        let opened = Command::new("open").args(["-a", "Finder"]).status();
+        assert!(
+            opened.is_ok_and(|s| s.success()),
+            "could not bring Finder to the front"
+        );
+    };
+    let out = while_repeating(Duration::from_millis(500), finder, || {
+        capture_and_post(&origin, "/login", &["--attach", "--user-data-dir", dir])
+    });
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    assert_refused(
+        &out,
+        &[
+            "is no longer the frontmost app",
+            "did not come to the front",
+        ],
+    );
+}
+
+/// Attach mode types only while its window is the active one, and Wayland lets no program take the
+/// focus back. A second Chrome on a profile of its own, started without accessibility so it is not
+/// on the bus and cannot pass for the user's, opens a new window every second during the capture,
+/// standing in for the user switching to a terminal. The capture must stop rather than type there:
+/// either its new window never becomes the active one, or a later check finds it no longer is.
+#[cfg(target_os = "linux")]
+#[test]
+fn attach_refuses_when_the_browser_is_not_the_active_window() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let origin = up.origin();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut user = start_logged_in(&origin, "/login", profile.path());
+    let other_profile = tempfile::tempdir().expect("make a second throwaway profile");
+    let other_dir = other_profile.path().to_owned();
+    let other_chrome = move || {
+        let mut cmd = Command::new(chrome());
+        cmd.env_remove("ACCESSIBILITY_ENABLED")
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--new-window",
+            ])
+            .arg(format!("--user-data-dir={}", other_dir.display()))
+            .arg("about:blank")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    };
+    let mut other = other_chrome().spawn().expect("launch a second Chrome");
+    // Up before the next launches hand their windows to it.
+    std::thread::sleep(Duration::from_secs(5));
+    let steal = move || {
+        // A launch that hands its window to the running browser exits at once; it is not waited
+        // on here, so one that does not can never hold up the capture.
+        if let Ok(mut launcher) = other_chrome().spawn() {
+            std::thread::spawn(move || launcher.wait());
+        }
+    };
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = while_repeating(Duration::from_secs(1), steal, || {
+        capture_and_post(&origin, "/login", &["--attach", "--user-data-dir", dir])
+    });
+    for c in [&mut user, &mut other] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    assert_refused(&out, &["active window"]);
+}
+
+/// The address bar completes a typed URL from history, inline, with the completion selected. After
+/// a capture on `/login?from=history`, typing the next capture's `/login` shows
+/// `/login?from=history` until the Delete that drops the completion arrives; the capture must still
+/// press Enter on `/login` alone, and refuses if the address bar holds anything else. The browser
+/// starts on `/csp-login`, the same login, so `/login` itself is not in its history. Linux only for
+/// now: the Windows and macOS drivers have not been run against it.
+#[cfg(target_os = "linux")]
+#[test]
+fn attach_types_past_a_completion_from_history() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let origin = up.origin();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut chrome = start_logged_in(&origin, "/csp-login", profile.path());
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let mut outs = Vec::new();
+    for path in ["/login?from=history", "/login"] {
+        outs.push(capture_and_post(
+            &origin,
+            path,
+            &["--attach", "--user-data-dir", dir],
+        ));
+        assert!(
+            chrome.try_wait().expect("check Chrome").is_none(),
+            "Chrome exited by the capture of {path}"
+        );
+    }
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    for out in &outs {
+        assert_replayed(out);
+    }
 }

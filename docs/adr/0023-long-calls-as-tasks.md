@@ -45,10 +45,7 @@ Who supports it, on 2026-12-05:
 - In a task, the questions (the page to answer, whether a host may load with the user's
   session) go out through `input_required`, still within five minutes each. Each one is still an
   `elicitation/create`, which the host hands to the same handler that shows the user a plain
-  call's question: only the user answers it, as before. They are form questions only: a URL
-  question on 2026-07-28 also goes through `input_required`, and the `-32042` error ssoxy sends a
-  host that opens URLs no longer exists. So a task host gets the window opened at once, as a host
-  without URL questions does.
+  call's question: only the user answers it, as before. They are form questions only.
 - The task lives past the longest call. Each page the user answers takes up to five minutes, the
   question included, and a search with no engine named tries the default engines in turn, so it
   can meet one at each. Add one wait for the question whether a host may load with the user's

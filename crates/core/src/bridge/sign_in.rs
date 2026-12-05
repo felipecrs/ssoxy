@@ -167,9 +167,7 @@ impl Bridge {
         if !s.signed_out_init {
             return false;
         }
-        if msg["method"] == "notifications/initialized"
-            && std::env::var_os(super::NO_STREAM_ENV).is_none()
-        {
+        if msg["method"] == "notifications/initialized" {
             s.wants_stream = true;
         }
         true

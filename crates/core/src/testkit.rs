@@ -442,7 +442,7 @@ async fn serve(
             resp = resp.header(header::CONTENT_ENCODING, "gzip");
             resp.body(Full::new(gzip(rotate)?)).unwrap()
         }
-        // A login that a real browser performs in the `--devtools` tests: one session cookie
+        // A login that a real browser performs in the browser tests: one session cookie
         // (gone after a restart unless the browser restores the session) and one persistent.
         // The others are the same login on a page with a CSP: `/csp-login` may connect only to its
         // own origin, so the browser blocks a redirect to another one before CORS does;
