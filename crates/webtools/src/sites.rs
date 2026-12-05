@@ -996,9 +996,9 @@ impl Site {
         }
     }
 
-    /// The results on `page`, and the page's own fields. `None` when the page lacks the data its
-    /// results come from (an `items` `script` that isn't there), which is not an empty result.
-    pub fn read(&self, page: &Page, query: &str) -> Option<(Vec<Item>, Item)> {
+    /// The results on `page`, and the page's own fields. An error when an `items` `script` gives
+    /// no list, which is not an empty result.
+    pub fn read(&self, page: &Page, query: &str) -> Result<(Vec<Item>, Item), embedded::Unread> {
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
             query,
@@ -1058,7 +1058,7 @@ impl Site {
                 *u = link(u, &page.url, url_rules);
             }
         }
-        Some((items, about))
+        Ok((items, about))
     }
 }
 
