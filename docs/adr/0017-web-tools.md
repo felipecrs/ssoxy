@@ -84,8 +84,8 @@ minutes, and the other engines or stores to try.
 needs nothing from the user. It is ssoxy-webtools' alone (`profiles/<browser>-webtools`, next to
 ssoxy-devtools' `profiles/<browser>`), so neither locks the other out and the sessions a user
 keeps for ssoxy-devtools stay out of a profile an agent drives; `ssoxy-webtools login` signs this
-one in. The user's running browser is a person's browser and not marked as
-automated; that is the way to Google. ssoxy reaches it two ways, in this order:
+one in, or, while the MCP server runs, a window the server opens itself (ADR 0021). The user's
+running browser is a person's browser and not marked as automated; that is the way to Google. ssoxy reaches it two ways, in this order:
 
 - The ssoxy extension (ADR 0002), for sites the user allowed in it. Over the same owner-checked
   native host pipe as cookies, ssoxy-webtools asks for a page; the extension opens it in a
@@ -313,7 +313,7 @@ The rest:
 - With no setup, Bing, Amazon, AliExpress, CompareMania, schema.org shops, OpenSearch sites and
   ordinary pages work. Google, Google Shopping and DuckDuckGo need the user's browser: the extension
   with the site allowed, or remote debugging on. Mercado Livre needs a signed-in profile: the `extension` method copies it, else the
-  user's browser loads it, else `ssoxy-webtools login`.
+  user's browser loads it, else the server's sign-in window (ADR 0021) or `ssoxy-webtools login`.
 - Bing answers the automated browser, but not always well: of seven live searches, one came back
   with results for only its first word and one empty.
 - The user's browser opens and closes background tabs in their window. Through the extension

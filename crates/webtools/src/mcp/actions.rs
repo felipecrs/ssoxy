@@ -96,15 +96,14 @@ impl<B: Acts + 'static> Server<B> {
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<ListActionsArgs>,
-    ) -> CallToolResult {
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
         let Some(site) = a.site.as_deref() else {
-            return answer(self.web.catalog(None));
+            let got = self.web.catalog(None);
+            let failed = got.is_err();
+            return Ok(answer(got, failed, None));
         };
-        run(
-            cx,
-            self.web.list_actions(site, a.action.as_deref(), &a.params),
-        )
-        .await
+        let call = self.web.list_actions(site, a.action.as_deref(), &a.params);
+        run(&self.desk, cx, call, |_| false).await
     }
 
     #[tool(
@@ -148,7 +147,8 @@ impl<B: Acts + 'static> Server<B> {
                 let said = failed.message.trim_end_matches('.');
                 failed.message = format!("{said}. Note: {notice}");
             }
-            let failed = crate::tools::netted_failure(&failed.into());
+            let failed = serde_json::json!({ "error": failed });
+            let failed = crate::tools::netted(&failed).unwrap_or(failed);
             CallToolResult::structured_error(failed).into()
         };
         super::progressed(&ctx, call).await

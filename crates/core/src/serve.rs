@@ -8,7 +8,7 @@
 //! session expires, the host gets a 401 again and a refresh is refused, so it signs in again.
 //! Tokens outlast a restart, so a host that starts `serve` again stays signed in. Connections from
 //! other users' programs are refused (`peer`).
-pub(crate) mod peer;
+pub mod peer;
 
 use crate::{
     ask::{self, Ask},
@@ -169,6 +169,8 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
         notify: Notify::Never,
         ask: Ask::Never,
         seed_cookie: Vec::new(),
+        // No open on expiry, as the page guides the host; not through run's init, whose hold would
+        // stop the page's own sign-in button too.
         no_open: true,
         state_dir: args.state_dir,
     }
