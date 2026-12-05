@@ -31,9 +31,9 @@ struct Lab {
 
 impl Lab {
     /// `/set` sets `secret=<host>`, `/echo` shows the request's cookies, `/redir?to=` redirects,
-    /// `/slow` never answers, `/flip` is a captcha (by its HTML) that moves on by itself,
-    /// `/stream` sends its second result 2 s after its first, and `/stall` sends its shell and
-    /// its results 5 s later.
+    /// `/slow` never answers, `/noperf` replaces `window.performance`, `/flip` is a captcha (by
+    /// its HTML) that moves on by itself, `/stream` sends its second result 2 s after its first,
+    /// and `/stall` sends its shell and its results 5 s later.
     fn start() -> Lab {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -147,6 +147,11 @@ Content-Length: 0
         "/login" => page(
             "",
             "<title>Sign in</title><p>Sign in</p><script>setTimeout(() => {              document.cookie = 'signed=1; path=/; max-age=600'; location = '/gate' }, 3000)             </script>",
+        ),
+        // A page that replaces `window.performance`, where ssoxy reads the answer's status.
+        "/noperf" => page(
+            "",
+            "<title>noperf</title><script>window.performance = undefined</script><main>read without performance</main>",
         ),
         "/stream" => {
             // No length: the page ends when the connection does.
@@ -394,6 +399,20 @@ async fn the_session_stays_on_its_hosts() {
         .await
         .unwrap();
     assert!(page.html.contains("<h3>result</h3>"), "{}", page.html);
+
+    // A page that replaced `window.performance` still reads.
+    let page = browser
+        .open(
+            &lab.url("127.0.0.1", "/noperf"),
+            load(Via::Dedicated, false, &["127.0.0.1"]),
+        )
+        .await
+        .unwrap();
+    assert!(
+        page.html.contains("read without performance"),
+        "{}",
+        page.html
+    );
 
     // A load given up on closes its tab: the browser hangs up on the request.
     let slow = lab.url("127.0.0.1", "/slow");
