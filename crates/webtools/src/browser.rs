@@ -388,7 +388,10 @@ impl Browser {
                     .context("creating a profile for ssoxy's browser")?;
                 *profile = Some(made);
             }
-            profile.as_ref().map(|p| p.path().to_owned()).unwrap_or_default()
+            profile
+                .as_ref()
+                .map(|p| p.path().to_owned())
+                .unwrap_or_default()
         };
         let m = Arc::new(self.launch(&dir).await?);
         *own = Some(m.clone());
@@ -555,7 +558,9 @@ async fn plain(url: &Url) -> Result<Page> {
         .with_context(|| format!("{short} did not load"))?;
     let content_type = (r.headers().get(reqwest::header::CONTENT_TYPE))
         .and_then(|v| v.to_str().ok())
-        .map_or("text/html", |t| t.split(';').next().unwrap_or_default().trim())
+        .map_or("text/html", |t| {
+            t.split(';').next().unwrap_or_default().trim()
+        })
         .to_owned();
     let (status, at) = (r.status().as_u16(), r.url().clone());
     let mut body = Vec::new();
@@ -566,7 +571,10 @@ async fn plain(url: &Url) -> Result<Page> {
     {
         body.extend_from_slice(&chunk);
         if body.len() > PLAIN_MAX {
-            bail!("{short} is over {} MiB: not a page to read", PLAIN_MAX >> 20);
+            bail!(
+                "{short} is over {} MiB: not a page to read",
+                PLAIN_MAX >> 20
+            );
         }
     }
     // shortcut: UTF-8 only, as nearly every page is; a page in another charset reads garbled.
@@ -1130,7 +1138,11 @@ pub(crate) mod tests {
         };
         check_policies_once(passing).unwrap();
         check_policies_once(passing).unwrap();
-        assert_eq!(runs.get(), 2, "a passed check must not start a browser again");
+        assert_eq!(
+            runs.get(),
+            2,
+            "a passed check must not start a browser again"
+        );
     }
 
     fn cookie(domain: &str) -> Cookie {

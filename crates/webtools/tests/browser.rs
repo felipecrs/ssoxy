@@ -195,7 +195,11 @@ async fn the_session_stays_on_its_hosts() {
         .open(&lab.url("127.0.0.1", "/echo"), load(false, &["127.0.0.1"]))
         .await
         .unwrap();
-    assert!(page.html.contains("cookie=[secret=copied]"), "{}", page.html);
+    assert!(
+        page.html.contains("cookie=[secret=copied]"),
+        "{}",
+        page.html
+    );
 
     // An isolated tab sends none, though the profile holds one for the host.
     let set_name = lab.url("localhost", "/set");
@@ -244,7 +248,10 @@ async fn the_session_stays_on_its_hosts() {
 
     // A page that streams in is read once it is parsed, not when its first result matches.
     let page = browser
-        .open(&lab.url("127.0.0.1", "/stream"), load(false, &["127.0.0.1"]))
+        .open(
+            &lab.url("127.0.0.1", "/stream"),
+            load(false, &["127.0.0.1"]),
+        )
         .await
         .unwrap();
     assert!(page.html.contains("<h3>second</h3>"), "{}", page.html);
@@ -262,7 +269,10 @@ async fn the_session_stays_on_its_hosts() {
 
     // A page that replaced `window.performance` still reads.
     let page = browser
-        .open(&lab.url("127.0.0.1", "/noperf"), load(false, &["127.0.0.1"]))
+        .open(
+            &lab.url("127.0.0.1", "/noperf"),
+            load(false, &["127.0.0.1"]),
+        )
         .await
         .unwrap();
     assert!(

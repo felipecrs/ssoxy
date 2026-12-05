@@ -5,9 +5,9 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
 use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
+use ssoxy_core::cookie::{CookieSource, Found};
 use ssoxy_core::notify::Notify;
 use ssoxy_core::settings::{Config, Method, Paths};
-use ssoxy_core::cookie::{CookieSource, Found};
 use ssoxy_webtools::browser::{Browser, Via};
 use ssoxy_webtools::items::Detail;
 use ssoxy_webtools::markdown::Extract;
@@ -380,7 +380,10 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
                 browser: config.browser.map_or(AnyBrowser::Chromium(kind), |b| b.0),
                 profile: None,
             };
-            (Via::Own, Some(Arc::new(ssoxy_cookies::RookieSource::new(src))))
+            (
+                Via::Own,
+                Some(Arc::new(ssoxy_cookies::RookieSource::new(src))),
+            )
         }
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
@@ -429,7 +432,8 @@ impl CookieSource for Capture {
     }
 
     fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
-        self.at(&Url::parse("about:blank").expect("a valid URL")).sign_in()
+        self.at(&Url::parse("about:blank").expect("a valid URL"))
+            .sign_in()
     }
 }
 

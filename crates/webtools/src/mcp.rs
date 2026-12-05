@@ -7,8 +7,8 @@ use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::sites::Kind;
 use crate::tools::{
-    ASK, Allow, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped,
-    SiteSearched, Sort, Web,
+    ASK, Allow, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped, SiteSearched, Sort,
+    Web,
 };
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;

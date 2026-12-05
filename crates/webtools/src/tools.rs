@@ -922,7 +922,9 @@ impl<B: Browse> Web<B> {
                 true => Walled::Seeded(seeded),
                 false => Walled::No,
             };
-            return Err(self.refused(e, host, isolated, catalog, walled, waited).await);
+            return Err(self
+                .refused(e, host, isolated, catalog, walled, waited)
+                .await);
         }
     }
 
@@ -3898,7 +3900,9 @@ pub(crate) mod tests {
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
         assert_eq!(
             got.skipped,
-            ["google_shopping: it needs the user's browser. ssoxy's config has its own browser load pages."]
+            [
+                "google_shopping: it needs the user's browser. ssoxy's config has its own browser load pages."
+            ]
         );
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
