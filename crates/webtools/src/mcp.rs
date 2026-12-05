@@ -221,9 +221,9 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     let call = Box::pin(call);
     let task = tasks::TASK.try_with(Arc::clone).ok();
     let cancelled = cx.ct.clone();
-    let in_task = task.is_some();
+    let may_task = task.is_some();
     let call = async {
-        if in_task {
+        if may_task {
             return call.await;
         }
         tokio::select! {

@@ -37,9 +37,12 @@ Who supports it, on 2026-12-05:
 - So a call that doesn't wait, which is most of them (one to four seconds), answers as before,
   with no polling and no background task in the host.
 - In a task, the questions (the captcha prompt, Allow once or always) go out through
-  `input_required`, still within five minutes each.
+  `input_required`, still within five minutes each. Each one is still an `elicitation/create`,
+  which the host hands to the same handler that shows the user a plain call's question: only the
+  user answers Allow, as before.
 - The task lives 30 minutes, past the longest call: a 10-minute sign-in window and two
-  5-minute waits for the user. rmcp fails a task that runs past it. The host polls every two
+  5-minute waits for the user. rmcp fails a task still running past it at the next task request
+  (it has no timer), and the call's own time limits end it before then. The host polls every two
   seconds, as often as ssoxy checks a page the user is answering.
 - `tasks/cancel` drops the call, which closes its tab, as cancelling a plain call does.
 - Every tool takes part, with no per-tool flag: a call becomes a task only by waiting.
@@ -54,5 +57,7 @@ Who supports it, on 2026-12-05:
 - A call that needs ssoxy's sign-in window still ends with `-32042` for a host with URL
   elicitation. If it had already become a task, the task fails with that error, as the plain
   call would.
+- A question that times out stays listed in the task's `inputRequests` until the call ends:
+  rmcp 3.12.1 has no way to take one back.
 - Behind MCPProxy nothing changes until MCPProxy passes tasks on, and its two-minute
   `call_tool_timeout` still cuts long waits.
