@@ -41,12 +41,18 @@ const FURNITURE: &str = "nav, header, footer, aside, form, button, dialog, [role
 const SHARE: f64 = 0.25;
 const MIN_ARTICLE: usize = 500;
 
-pub fn convert(html: &str, url: &Url, extract: Extract) -> Doc {
+/// `html` as Markdown, without what `drop`'s selectors match.
+pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc {
     // As the browser that rendered it: a `noscript`'s text stays in it, to go with it.
     let doc = crate::page::scripted(html);
     // The document's own title comes first; SVG icons in the body carry `<title>`s of their own.
     let title = doc.select("title").first().text().trim().to_owned();
     doc.select(NOISE).remove();
+    for d in drop {
+        if let Some(found) = doc.try_select(d) {
+            found.remove();
+        }
+    }
     absolutize(&doc, url);
     flatten_links(&doc);
     let article = (extract == Extract::Auto)
@@ -217,7 +223,7 @@ mod tests {
             para.repeat(4),
             para.repeat(4)
         );
-        let doc = convert(&html, &url(), Extract::Auto);
+        let doc = convert(&html, &url(), Extract::Auto, &[]);
         assert_eq!(doc.title, "A post");
         assert!(doc.markdown.contains("Rust is a language"));
         assert!(
@@ -238,7 +244,7 @@ mod tests {
             .map(|i| format!("<li><a href='/item/{i}'>Item {i}</a> R$ {i},90</li>"))
             .collect();
         let html = format!("<html><body><nav>Menu</nav><ul>{items}</ul></body></html>");
-        let doc = convert(&html, &url(), Extract::Auto);
+        let doc = convert(&html, &url(), Extract::Auto, &[]);
         for i in [1, 15, 30] {
             assert!(
                 doc.markdown
@@ -256,6 +262,7 @@ mod tests {
             "<html><head><noscript>Ative o JavaScript</noscript></head><body><p>Texto</p></body>",
             &url(),
             Extract::Page,
+            &[],
         );
         assert!(!doc.markdown.contains("JavaScript"), "{}", doc.markdown);
         assert!(doc.markdown.contains("Texto"), "{}", doc.markdown);
@@ -267,6 +274,7 @@ mod tests {
             "<body><a href='javascript:void(0)'>Click</a> text</body>",
             &url(),
             Extract::Page,
+            &[],
         );
         assert_eq!(doc.markdown, "Click text");
     }
@@ -275,7 +283,7 @@ mod tests {
     fn link_urls_keep_their_query() {
         let html = r#"<p>See <a href="/s?q=dom+query&amp;ref=x_y#top">the *search*</a> and
             <a href="/wiki/Rust_(language)?a=1&amp;b=2" title="Rust">Rust</a>.</p>"#;
-        let md = convert(html, &url(), Extract::Page).markdown;
+        let md = convert(html, &url(), Extract::Page, &[]).markdown;
         assert_eq!(
             md,
             "See [the \\*search\\*](https://blog.test/s?q=dom+query&ref=x_y#top) and \
@@ -288,7 +296,7 @@ mod tests {
         let html = r#"<body><a href="/n/1"><div><ul><li>Kicker</li></ul><h2>Headline</h2>
             <p>Summary</p></div></a><table><tr><th>Name</th><th>Value</th></tr>
             <tr><td>Rust</td><td>a language with a very long description</td></tr></table></body>"#;
-        let md = convert(html, &url(), Extract::Page).markdown;
+        let md = convert(html, &url(), Extract::Page, &[]).markdown;
         assert!(
             md.starts_with("[Kicker Headline Summary](https://blog.test/n/1)"),
             "{md}"
