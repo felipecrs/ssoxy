@@ -264,30 +264,28 @@ impl ExtTab {
         challenge: Vec<String>,
         paced: Arc<Mutex<HashMap<String, Instant>>>,
     ) -> Result<ExtTab> {
-        // In a task of its own, so a call cancelled while the extension opens the run still
-        // hears its id, and ends it.
+        // In a task of its own, which makes the tab: a call cancelled while the extension opens
+        // the run, or before it takes the tab, drops it, and that ends the run.
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let (h, scope) = (host.clone(), scope.patterns().to_vec());
+        let scope = scope.patterns().to_vec();
+        let challenge = [guard::CHALLENGE.to_owned()].into_iter().chain(challenge);
+        let challenge = challenge.collect::<Vec<_>>().join(", ");
         tokio::spawn(async move {
             let op = wire::Op::Open { scope: &scope };
-            if let Err(Ok(opened)) = tx.send(send::<wire::Opened>(&*h, &op).await) {
-                end(&*h, opened.run).await;
-            }
+            let opened = send::<wire::Opened>(&*host, &op).await;
+            let _ = tx.send(opened.map(|o| ExtTab {
+                host,
+                run: o.run,
+                tab: o.tab,
+                frame: None,
+                challenge,
+                paced,
+                handed: false,
+                closed: false,
+            }));
         });
-        let opened = rx
-            .await
-            .context("the ssoxy extension's answer was lost")??;
-        let challenge = [guard::CHALLENGE.to_owned()].into_iter().chain(challenge);
-        Ok(ExtTab {
-            host,
-            run: opened.run,
-            tab: opened.tab,
-            frame: None,
-            challenge: challenge.collect::<Vec<_>>().join(", "),
-            paced,
-            handed: false,
-            closed: false,
-        })
+        rx.await
+            .context("the ssoxy extension's answer was lost")?
     }
 
     /// Ends the run; with `hand_over`, the page it shows stays open for the user.
