@@ -499,6 +499,14 @@ fn sigterm_after_ctrl_c_still_stops_the_command() {
 #[cfg(unix)]
 const DIES_OF_SIGINT: &str = r#"trap 'trap - INT; kill -INT $$' INT"#;
 
+/// A command for the tests that end it with Ctrl-C: prints READY, then CONTINUED on each SIGCONT,
+/// and sleeps until a signal ends it. One process with SIGINT's default action, where a `sh` loop on
+/// short sleeps loses some Ctrl-Cs even under [`DIES_OF_SIGINT`]: on macOS runners, 1 in 400 loops
+/// of `bg_and_fg_on_a_terminal_of_its_own` left bash 3.2 running, with no child, after the Ctrl-C
+/// reached it.
+#[cfg(unix)]
+const UNTIL_SIGINT: &str = r#"exec perl -e '$| = 1; $SIG{CONT} = sub { print "CONTINUED\n" }; print "READY\n"; sleep 1 while 1'"#;
+
 /// The shell for the job-control tests' loops, which a test stops, or stops ssoxy around, and ends
 /// with Ctrl-C. dash, Linux's `sh`, starts each command with vfork, and a stop that lands before
 /// the child's exec stops the child alone: dash waits for it where no stop reaches, so the job
@@ -1436,10 +1444,7 @@ fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = format!(
-        r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
-    );
-    let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", &command]));
+    let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", UNTIL_SIGINT]));
     // `fg` last: after a job dies of SIGINT, bash 5 stops the list and bash 3.2 goes on, each with
     // a status of its own, but neither ends well.
     let script = format!(
@@ -1480,10 +1485,7 @@ fn bg_and_fg_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = format!(
-        r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
-    );
-    let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", &command]));
+    let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", UNTIL_SIGINT]));
     let script = format!(
         r#"{ssoxy}; echo "STOPPED $?"; bg; sleep 1; echo "STILL IN THE BACKGROUND"; sleep 1; fg"#
     );
@@ -1558,9 +1560,7 @@ fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = format!(
-        r#"{DIES_OF_SIGINT}; echo "SSOXY $(ps -o ppid= -p $PPID) READY"; while :; do sleep 0.1; done"#
-    );
+    let command = format!(r#"echo "SSOXY $(ps -o ppid= -p $PPID) READY"; {UNTIL_SIGINT}"#);
     let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", &command]));
     let script = format!(r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; stty "$before"; fg"#);
     let mut shell = job_control_shell(&terminal, &script);
