@@ -10,7 +10,7 @@ use ssoxy_core::config::{Browser, BrowserKind, ProbeArgs, RunArgs};
 use ssoxy_core::cookie::CookieSource;
 use ssoxy_core::run::runtime;
 use ssoxy_core::settings::Method;
-use ssoxy_extension::{ExtensionSource, HostArgs, InstallArgs, install, uninstall};
+use ssoxy_extension::{ExtensionSource, HostArgs, HostBrowser, InstallArgs, install, uninstall};
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
@@ -63,8 +63,9 @@ struct Source {
     /// docs/adr/0007-visible-cookie-capture.md). Default: `extension`.
     #[arg(long, value_enum)]
     method: Option<Method>,
-    /// The browser to read (`cookies`) or drive (`capture`). The `extension` method reads the
-    /// browser that runs the extension.
+    /// The browser to read (`cookies`), ask through its ssoxy extension (`extension`), or drive
+    /// (`capture`). The `extension` method needs it only when the extension is connected in more
+    /// than one browser.
     #[arg(long, value_enum)]
     browser: Option<Browser>,
     /// `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or
@@ -192,7 +193,10 @@ fn dispatch(cli: Cli) -> Result<u8> {
                     let src = source_args(&cmd.source, &cmd.target)?;
                     ssoxy_cookies::load_for(&cmd.target, &src)?.print_names();
                 }
-                Method::Extension => ssoxy_extension::load_for(&cmd.target)?.print_names(),
+                Method::Extension => {
+                    ssoxy_extension::use_browser(extension_browser(cmd.source.browser)?);
+                    ssoxy_extension::load_for(&cmd.target)?.print_names();
+                }
                 Method::Capture => bail!(only_run_and_mcp("cookies")),
             }
             Ok(0)
@@ -260,7 +264,10 @@ fn source(s: &Source, target: &Url, sub: &str) -> Result<Arc<dyn CookieSource>> 
     fits(s, &[])?;
     Ok(match s.method() {
         Method::Cookies => Arc::new(RookieSource::new(source_args(s, target)?)),
-        Method::Extension => Arc::new(ExtensionSource),
+        Method::Extension => {
+            ssoxy_extension::use_browser(extension_browser(s.browser)?);
+            Arc::new(ExtensionSource)
+        }
         Method::Capture => bail!(only_run_and_mcp(sub)),
     })
 }
@@ -323,6 +330,29 @@ fn source_args(s: &Source, target: &Url) -> Result<SourceArgs> {
     })
 }
 
+/// The browser whose extension the `extension` method asks: one it runs in, if any is given.
+fn extension_browser(browser: Option<Browser>) -> Result<Option<HostBrowser>> {
+    let Some(b) = browser else { return Ok(None) };
+    match b {
+        Browser::Chromium(kind) => HostBrowser::of(kind).map(Some),
+        Browser::Firefox => None,
+    }
+    .with_context(|| {
+        use clap::ValueEnum;
+        let names: Vec<_> = HostBrowser::value_variants()
+            .iter()
+            .filter_map(|b| Some(b.to_possible_value()?.get_name().to_owned()))
+            .collect();
+        format!(
+            "the ssoxy extension doesn't run in {0}: pass --browser with one of {1}, or \
+             `--method cookies --browser {2}` to read {0}'s cookie store",
+            b.name(),
+            names.join(", "),
+            b.id()
+        )
+    })
+}
+
 fn only_run_and_mcp(sub: &str) -> String {
     format!("`ssoxy {sub}` takes the cookies or extension method; capture works with run and mcp")
 }
@@ -373,11 +403,22 @@ mod tests {
             let cmd = run_cmd(rest);
             method_source(&cmd.run, cmd.method).map(|_| ())
         };
-        // `cookies` needs the browser to read; `extension` needs nothing.
+        // `cookies` needs the browser to read; `extension` takes one it runs in.
         let e = check(&["--method", "cookies", "--", "x"]).unwrap_err();
         assert!(e.to_string().contains("pass --browser"), "{e:#}");
         assert!(check(&["--method", "cookies", "--browser", "chrome", "--", "x"]).is_ok());
         assert!(check(&["--method", "extension", "--", "x"]).is_ok());
+        assert!(check(&["--method", "extension", "--browser", "brave", "--", "x"]).is_ok());
+        for other in ["firefox", "vivaldi"] {
+            let e = check(&["--method", "extension", "--browser", other, "--", "x"]).unwrap_err();
+            assert!(
+                e.to_string().contains(
+                    "pass --browser with one of chrome, edge, brave, chromium, or `--method cookies"
+                ),
+                "{e:#}"
+            );
+        }
+        ssoxy_extension::use_browser(None);
         // `capture` needs a Chromium-based browser and one way to reach it.
         let capture = ["--method", "capture", "--browser", "chrome"];
         let e = check(&[&capture[..], &["--", "x"]].concat()).unwrap_err();
@@ -390,10 +431,9 @@ mod tests {
         // A flag of another method is an error, not ignored.
         for (method, flag) in [
             (
-                &["--method", "extension", "--browser", "chrome"][..],
-                "--browser",
+                &["--method", "extension", "--profile", "P"][..],
+                "--profile",
             ),
-            (&["--method", "extension", "--profile", "P"], "--profile"),
             (
                 &["--method", "cookies", "--browser", "chrome", "--attach"],
                 "--attach",
@@ -423,12 +463,19 @@ mod tests {
             assert!(!e.to_string().contains("default"), "{e:#}");
         }
         // Without --method, the refusal says the default changed and how to keep the cookies.
-        let e = check(&["--browser", "chrome", "--", "x"]).unwrap_err();
+        let e = check(&["--profile", "P", "--", "x"]).unwrap_err();
         assert!(
             e.to_string().contains(
                 "not extension. The default method is now extension (ADR 0027): `--method \
                  cookies --browser <name>`"
             ),
+            "{e:#}"
+        );
+        // A browser the extension doesn't run in says how to read its cookie store instead.
+        let e = check(&["--browser", "firefox", "--", "x"]).unwrap_err();
+        assert!(
+            e.to_string()
+                .ends_with("`--method cookies --browser firefox` to read Firefox's cookie store"),
             "{e:#}"
         );
         // A capture-only flag gets no cookies advice: cookies doesn't take it either.

@@ -88,6 +88,9 @@ no such control over a program that reads the cookie database.
 
 ### One endpoint per user, not per browser
 
+ADR 0028 replaces this: the extension tells the host its browser, and each browser has its own
+endpoint.
+
 Edge looks up native hosts in Chrome's registry key when its own has none. Brave 158 on
 Windows found the host under Chromium's key (`Software\Chromium`), which Edge also falls back
 to, and not under `Software\BraveSoftware\Brave-Browser`. Where the host was registered does not

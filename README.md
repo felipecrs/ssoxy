@@ -27,8 +27,9 @@ mise use -g packslip:github.com/felipecrs/ssoxy
 ```
 
 [Set up the extension](#set-up-the-extension-method) once. ssoxy then reads the browser the
-extension answers from, so it needs no `--browser`. With `--method cookies`, add `--browser` to
-name the browser to read.
+extension answers from, so it needs no `--browser`, unless the extension runs in more than one
+browser: then `--browser` picks one. With `--method cookies`, add `--browser` to name the browser
+to read.
 
 Name the site, then give the command after `--`. Two placeholders wire
 the command to ssoxy: `{url}` where it takes the site's URL, and `{token}` in the variable it
@@ -463,9 +464,10 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   variable you set with `--env` replaces the site's of that name. A site's own value wins over the
   defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
 - `method` is `--method`: how ssoxy reads the site's session. Some keys are for one method only:
-  `profile` for `cookies`, `attach`, `launch` and the other capture flags for `capture`, and
-  `browser` for all but `extension`. A site that has one its method doesn't take is an error; one
-  at the top of the file applies only to the sites whose method takes it. `command` is what
+  `profile` for `cookies`, and `attach`, `launch` and the other capture flags for `capture`. A
+  site that has one its method doesn't take is an error; one at the top of the file applies only
+  to the sites whose method takes it. The same goes for a `browser` the extension doesn't run in,
+  such as `firefox`, at the top of the file. `command` is what
   `run <site>` runs when no `--` follows, by default the site's name. Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
   relative path, which would run a different program in each directory you call it from.
   `SSOXY_CONFIG` and `SSOXY_HOME` must be full paths too.
@@ -757,7 +759,7 @@ what it does on your machine. `--method` picks one, and so does `method` in the
 - `cookies`: read and decrypt the browser's own cookie store, which
   `--browser` names. The only method that also reads Firefox.
 - `extension` (the default): a browser extension and a small native helper hand the
-  cookies over.
+  cookies over. When the extension runs in more than one browser, `--browser` picks one.
 - `capture` (experimental, `run` and `mcp` only): copy the session once on screen, in your own
   browser, through its DevTools (the page's request, copied as cURL or, on Linux, read from the
   Headers pane), then replay it for every method, not only GET. It gets `HttpOnly` cookies without
@@ -823,9 +825,12 @@ store the cookies method cannot read. You add the extension once per browser pro
    ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
    ```
 
-The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When
-the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
-within a minute of the fix.
+The popup says whether ssoxy is connected, and as which browser. Each browser serves ssoxy on its
+own, so the extension can run in Chrome and Brave at once: ssoxy uses the only one connected, and
+when several are, it stops and asks you to pick one with `--browser` or `"browser"` in the config
+file. One profile per browser can serve ssoxy at a time
+([ADR 0028](docs/adr/0028-one-endpoint-per-browser.md)). When the host was missing, or another
+profile was serving ssoxy, the extension reconnects by itself within a minute of the fix.
 
 If the browser isn't running yet, `ssoxy run` with the extension method starts the command anyway
 and opens nothing. Until the browser is up, the command's requests get `401` with a message to start it, and

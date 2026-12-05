@@ -67,6 +67,14 @@ pub enum HostBrowser {
 }
 
 impl HostBrowser {
+    /// The browser of `kind`, if the ssoxy extension runs in it.
+    pub fn of(kind: BrowserKind) -> Option<Self> {
+        Self::value_variants()
+            .iter()
+            .copied()
+            .find(|b| b.kind() == kind)
+    }
+
     pub(crate) fn kind(self) -> BrowserKind {
         match self {
             Self::Chrome => BrowserKind::Chrome,

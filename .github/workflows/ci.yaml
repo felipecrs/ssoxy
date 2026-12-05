@@ -483,8 +483,8 @@ jobs:
           # Dependencies, build settings and this workflow, for the build job.
           pick build '(^|/)(Cargo\.(toml|lock)|build\.rs)$|^(\.cargo/|mise\.toml$|\.mbx\.toml$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yaml$)' <<< "$changed"
           # The code that writes and removes the store entries, where it finds the browsers'
-          # folders, and how the test starts them.
-          pick store '^(crates/extension/(src/(store|install|win)|tests/store)\.rs$|crates/core/src/(browser|policy)\.rs$|crates/cdp/|Cargo\.lock$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
+          # folders, and how the test starts them; and how the extension names its browser.
+          pick store '^(crates/extension/(src/(store|install|win)|tests/(store|brands))\.rs$|crates/extension/extension/background\.js$|crates/core/src/(browser|policy)\.rs$|crates/cdp/|Cargo\.lock$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
 
   e2e-windows-vm:
     needs: changes
