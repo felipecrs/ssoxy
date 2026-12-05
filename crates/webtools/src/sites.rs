@@ -123,6 +123,9 @@ pub struct Site {
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
     #[serde(default)]
     pub units: BTreeMap<String, u64>,
+    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for.
+    #[serde(default)]
+    pub adults: Option<u8>,
     /// The hosts that may load with the user's session for this site: hosts or `*.domain`.
     /// Default: the host of `url`.
     #[serde(default)]
@@ -866,7 +869,11 @@ impl Site {
     fn check(&self) -> Result<()> {
         let url = match self.kind {
             Kind::Stay => {
-                if !(self.url.contains("{checkin") && self.url.contains("{checkout")) {
+                let has = |name: &str| {
+                    let url = &self.url;
+                    url.contains(&format!("{{{name}}}")) || url.contains(&format!("{{{name}:"))
+                };
+                if !(has("checkin") && has("checkout")) {
                     bail!("a `stay`'s `url` needs `{{checkin}}` and `{{checkout}}`");
                 }
                 let day = |d: &str| d.parse().expect("a date");
@@ -1929,6 +1936,10 @@ mod tests {
                 .err()
                 .unwrap()
         );
+        assert!(e.contains("needs `{checkin}` and `{checkout}`"), "{e}");
+        // A placeholder that only starts like one is none.
+        let other = "https://s.example/?q={query}&in={checkinish}&out={checkout}";
+        let e = format!("{:#}", site(other).err().unwrap());
         assert!(e.contains("needs `{checkin}` and `{checkout}`"), "{e}");
     }
 

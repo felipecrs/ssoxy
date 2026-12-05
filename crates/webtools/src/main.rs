@@ -86,7 +86,8 @@ enum Command {
         /// The day you leave, as yyyy-mm-dd.
         #[arg(long)]
         checkout: String,
-        /// How many adults. Without it, each site's own default.
+        /// How many adults, 1 to 20 (2 without it). A site whose address can't take it prices
+        /// for its own number, and says so when you name another.
         #[arg(long)]
         adults: Option<u8>,
         /// A lodging site to search, by its id in the site catalog. Repeatable. Without it, the

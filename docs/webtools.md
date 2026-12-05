@@ -325,9 +325,10 @@ A site file looks like this:
 | `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port or another spelling (capitals) is refused with the right form; so is an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`). Default: the `url`'s host. |
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
-| `currency`, `decimal` | For a `shop`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. JSON items write numbers as JSON does (`261.81`), whatever these say. |
-| `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
+| `currency`, `decimal` | For a `shop` or a `stay`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. JSON items write numbers as JSON does (`261.81`), whatever these say. |
+| `thousands` | For a `shop` or a `stay` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
+| `adults` | For a `stay` whose `url` has no `{adults}`: how many adults its prices are for (Google Hotels: 2). An agent that names another number is told the prices are for this one. |
 | `default` | `false` to search it only when named. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
@@ -341,8 +342,8 @@ nights the site priced, checked against the trip's), `currency`, `provider`, `st
 `page`. A
 price of 0 is no price: an unavailable listing shows that, so the product comes without one. `id`
 is the store's own id for a listing, which the results leave out: products with the same `id` (or
-else URL) are one, and an ad for a listing the results also show on their own becomes that
-listing, unsponsored, where the ad was.
+else URL) are one, and an ad for a listing the results also show on their own gives way to that
+listing, unsponsored, where the listing is: an ad's place on the page is paid for.
 
 A store that shows two prices now, one paid at once by PIX and one by card or in installments,
 gets both: `price` reads the lower (the PIX price) and `list_price` the other. When a definition

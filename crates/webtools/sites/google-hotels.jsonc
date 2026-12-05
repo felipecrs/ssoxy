@@ -8,14 +8,17 @@
       "currency": "BRL",
       "decimal": ",",
       "units": { "mil": 1000 },
+      // Its prices are for 2 adults, and its address can't say otherwise (below).
+      "adults": 2,
       // Google Hotels takes no dates in a parameter of their own (`checkin=` is ignored: the dates
       // live in its encoded `ts`), but reads them written into the search, as dd/mm/yyyy. It
       // reads no guests there: "para 3 adultos" moved the search to another place and dropped
       // the dates, and it priced 2 adults all the same (measured 2026-12-05).
       "url": "https://www.google.com/travel/search?q=hot%C3%A9is%20em%20{query}%20de%20{checkin:dd/mm/yyyy}%20a%20{checkout:dd/mm/yyyy}&hl=pt-BR&gl=br&curr=BRL",
       // Loaded without a captcha in an automated, signed-out browser (2026-12-05), unlike Google's
-      // search, so it needs no `"browser": "user"`. Not with the user's session: www.google.com
-      // gives it only to /search.
+      // search, so it needs no `"browser": "user"`. A captcha does come at times: the answer
+      // reports it as for any site, and nothing moves the page elsewhere. Not with the user's
+      // session: www.google.com gives it only to /search.
       "wait": "a[aria-label^='Preços a partir de']",
       // The ads on top, then each place. Google's class names change; its links and labels hold.
       "items": "li[data-entity-key], [data-hveid][jsmodel]:has(> a[data-href^='/entity/'][aria-label])",
@@ -24,7 +27,7 @@
           { "select": "a[data-href^='/entity/'][aria-label]", "attr": "aria-label" },
           "a[href*='/aclk'] > div > div > div:first-child"
         ],
-        // An ad and a place with the same name are one: the place, where the ad was.
+        // An ad and a place with the same name are one: the place, where the place is.
         "id": [
           { "select": "a[data-href^='/entity/'][aria-label]", "attr": "aria-label" },
           "a[href*='/aclk'] > div > div > div:first-child"

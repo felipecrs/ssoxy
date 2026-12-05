@@ -89,6 +89,9 @@ impl Stayed {
     }
 }
 
+/// The most adults a trip takes.
+pub const ADULTS_MAX: u8 = 20;
+
 /// The trip `checkin` to `checkout` (`yyyy-mm-dd`) for `adults`, or an
 /// [`Code::InvalidInput`] failure that says what to fix.
 pub fn trip(checkin: &str, checkout: &str, adults: u8) -> Result<Trip> {
@@ -116,8 +119,10 @@ pub fn trip(checkin: &str, checkout: &str, adults: u8) -> Result<Trip> {
             "`checkout` {checkout} is not after `checkin` {checkin}"
         )));
     }
-    if adults == 0 {
-        return Err(invalid("`adults` is 0: it is at least 1".into()));
+    if !(1..=ADULTS_MAX).contains(&adults) {
+        return Err(invalid(format!(
+            "`adults` is {adults}: it is 1 to {ADULTS_MAX}"
+        )));
     }
     Ok(Trip::new(checkin, checkout, adults))
 }
@@ -189,12 +194,17 @@ impl<B: Browse + 'static> Web<B> {
                     }
                     Err(e) => (Vec::new(), false, Some(Failure::of(&e))),
                 };
-                if adults_named && !s.url.contains("{adults}") {
-                    caveats.push(
-                        "its address can't say how many adults: its prices are for the \
-                         guests it assumes"
+                // Prices for other guests than asked: only a site that can't be told says so,
+                // unless it prices for as many as asked.
+                if adults_named && !s.url.contains("{adults}") && s.adults != Some(trip.adults) {
+                    caveats.push(match s.adults {
+                        Some(n) => {
+                            format!("its address can't say how many adults: its prices are for {n}")
+                        }
+                        None => "its address can't say how many adults: its prices are for the \
+                                 guests it assumes"
                             .into(),
-                    );
+                    });
                 }
                 answered.push(SiteAnswer {
                     site: s.id.clone(),
@@ -221,7 +231,8 @@ impl<B: Browse + 'static> Web<B> {
 mod tests {
     use super::*;
     use crate::page::Page;
-    use crate::tools::tests::web;
+    use crate::tools::NET;
+    use crate::tools::tests::{netted_both, web};
 
     fn google_hotels() -> Page {
         let html = std::fs::read_to_string(concat!(
@@ -253,12 +264,13 @@ mod tests {
         let got = (w.stays("Belo Horizonte", &two, true, &[], Sort::Relevance, 2))
             .await
             .unwrap();
-        // The ad alone, first on the page, makes way for places with a price.
+        // The ad alone, first on the page, makes way for places with a price; the ads for
+        // places the page lists are those places, where the page lists them.
         let titles: Vec<_> = got.stays.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(
             titles,
             [
-                "Hilton Garden Inn Belo Horizonte",
+                "Ibis Budget Savassi",
                 "Mercure Belo Horizonte Lourdes Hotel"
             ]
         );
@@ -266,7 +278,79 @@ mod tests {
         assert!(site.truncated);
         assert_eq!(site.caveats.len(), 2, "{:?}", site.caveats);
         assert!(site.caveats[0].starts_with("4 of its places are priced for 3 nights, not the 2"));
-        assert!(site.caveats[1].contains("how many adults"));
+        assert_eq!(
+            site.caveats[1],
+            "its address can't say how many adults: its prices are for 2"
+        );
+        // As many adults as the site prices for: nothing to say.
+        let named = trip("2099-12-30", "2100-01-02", 2).unwrap();
+        let got = (w.stays("Belo Horizonte", &named, true, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        assert!(
+            got.sites[0].caveats.is_empty(),
+            "{:?}",
+            got.sites[0].caveats
+        );
+    }
+
+    fn stay(title: &str) -> Stay {
+        Stay {
+            title: title.into(),
+            price: Some(343.0),
+            total: Some(1028.0),
+            currency: Some("BRL".into()),
+            site: "google_hotels".into(),
+            provider: Some("Booking.com".into()),
+            url: "https://s.test/h".into(),
+            stars: Some(4),
+            rating: Some(4.5),
+            reviews: Some(6714),
+            sponsored: true,
+            nights: None,
+        }
+    }
+
+    #[test]
+    fn stay_lines_say_a_night_the_total_and_who_sells_it() {
+        let got = Stayed {
+            stays: vec![stay("Mercure")],
+            sites: vec![SiteAnswer {
+                site: "google_hotels".into(),
+                url: "https://s.test/".into(),
+                found: 1,
+                truncated: false,
+                caveats: vec!["its prices are for 2".into()],
+                error: None,
+            }],
+            skipped: Vec::new(),
+            notice: None,
+        };
+        assert_eq!(
+            got.markdown(),
+            "1. [Mercure](https://s.test/h): BRL 343.00 a night · BRL 1028.00 in all · \
+             google_hotels · by Booking.com · 4 stars · rated 4.5/5, 6714 reviews · sponsored\n\
+             \nSites:\n- google_hotels: 1 places (https://s.test/)\n  - its prices are for 2"
+        );
+    }
+
+    #[test]
+    fn every_stay_is_cut_and_still_the_result() {
+        let long = "q".repeat(2 * NET);
+        let got = Stayed {
+            stays: vec![stay(&long)],
+            sites: vec![SiteAnswer {
+                site: "google_hotels".into(),
+                url: format!("https://s.test/?q={long}"),
+                found: 1,
+                truncated: false,
+                caveats: vec![long.clone()],
+                error: None,
+            }],
+            skipped: vec![long.clone()],
+            notice: None,
+        };
+        netted_both(&got, got.markdown());
     }
 
     #[test]
@@ -280,7 +364,8 @@ mod tests {
         assert!(why("30/12/2099", "2100-01-02", 2).contains("as 2026-12-30"));
         assert!(why("2020-01-01", "2020-01-02", 2).contains("in the past"));
         assert!(why("2099-12-30", "2099-12-30", 2).contains("not after"));
-        assert!(why("2099-12-30", "2099-12-31", 0).contains("at least 1"));
+        assert!(why("2099-12-30", "2099-12-31", 0).contains("1 to 20"));
+        assert!(why("2099-12-30", "2099-12-31", 21).contains("1 to 20"));
         assert_eq!(trip("2099-12-30", "2100-01-02", 2).unwrap().nights(), 3);
     }
 }

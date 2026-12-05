@@ -105,8 +105,8 @@ pub struct StayArgs {
     pub checkin: String,
     /// The day you leave, as yyyy-mm-dd: after `checkin`.
     pub checkout: String,
-    /// How many adults. Leave it out for each site's own default (Google Hotels: 2); a site
-    /// whose address can't say it prices for its default all the same, and says so.
+    /// How many adults, 1 to 20; 2 when left out. A site whose address can't take it (Google
+    /// Hotels) prices for its own number, and says so when you name another.
     #[schemars(range(min = 1, max = 20))]
     pub adults: Option<u8>,
     /// Lodging sites to search, by the ids in this tool's description. Leave it out to search
@@ -157,7 +157,7 @@ pub const PER_SITE: usize = 10;
 fn per_site() -> usize {
     PER_SITE
 }
-/// The adults a site prices for when the agent names none: the most common default.
+/// The adults a trip is for when the agent names none: the most common default.
 pub const ADULTS: u8 = 2;
 
 /// How long the host's question about a page that needs the user stays open.
@@ -446,7 +446,9 @@ impl<B: Browse + 'static> Server<B> {
             (
                 "search_stays",
                 format!(
-                    "Search hotels and other places to stay for a trip's dates, with each                      night's price, the total, provider, stars and rating: {} by default.                      Lodging sites (`sites`): {}. Reads each site's first results page.",
+                    "Search hotels and other places to stay for a trip's dates, with each \
+                     night's price, the total, provider, stars and rating: {} by default. \
+                     Lodging sites (`sites`): {}. Reads each site's first results page.",
                     sites.names(Kind::Stay),
                     sites.ids(Kind::Stay)
                 ),
@@ -1099,6 +1101,10 @@ mod tests {
         assert!(described("search_site").contains("`mercadolivre`"));
         assert!(described("fetch").contains("`products` gives"));
         assert!(described("search_stays").contains("`google_hotels`"));
+        // A string continued without its `\` keeps the next line's indent.
+        for t in &tools {
+            assert!(!described(&t.name).contains("  "), "{}", t.name);
+        }
         let fetch = tools.iter().find(|t| t.name == "fetch").unwrap();
         assert_eq!(fetch.input_schema["properties"]["max_length"]["minimum"], 1);
         let shop = tools.iter().find(|t| t.name == "search_products").unwrap();

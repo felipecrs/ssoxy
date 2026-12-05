@@ -2645,7 +2645,7 @@ pub(crate) mod tests {
     }
 
     /// `got` as the commands print it: its JSON netted, and its Markdown field by field.
-    fn netted_both<T: Serialize>(got: &T, markdown: String) {
+    pub(crate) fn netted_both<T: Serialize>(got: &T, markdown: String) {
         assert!(
             longest(&serde_json::to_value(got).unwrap()) > NET,
             "nothing to cut"

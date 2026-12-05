@@ -214,8 +214,8 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
 
 /// The first [`ITEMS_MAX`] products with a title and a URL, each once, priced as `how` says the
 /// store writes money, and how many there are in all. Products with the same `id`, or else URL,
-/// are one: an ad for a product the results also list on their own becomes that listing, where
-/// the ad was.
+/// are one: an ad for a product the results also list on their own gives way to that listing,
+/// where the listing is.
 pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
     once(items, |i| product(i, store, how), |p| p.sponsored)
 }
@@ -228,22 +228,28 @@ pub fn stays(items: Vec<Item>, site: &str, how: dom::Style) -> (Vec<Stay>, usize
 
 /// The first [`ITEMS_MAX`] of `items` that `make` makes, each `id` (or else URL) once, and how
 /// many there are in all. An ad, by `sponsored`, for one the results also list on their own
-/// becomes that listing, where the ad was.
+/// gives way to that listing, where the listing is: an ad's place on the page is paid for.
 fn once<T>(
     items: Vec<Item>,
     make: impl Fn(Item) -> Option<T>,
     sponsored: impl Fn(&T) -> bool,
 ) -> (Vec<T>, usize) {
-    let mut out: Vec<T> = Vec::new();
+    // An ad that gave way leaves `None` behind, so the places `seen` holds stay right.
+    let mut out: Vec<Option<T>> = Vec::new();
+    let mut kept = 0;
     // Where each product is in `out`; `None` past the first ITEMS_MAX.
     let mut seen: HashMap<String, Option<usize>> = HashMap::new();
     for i in items {
         let Some(url) = listed(&i) else { continue };
         let key = i.get("id").cloned().unwrap_or(url);
-        let at = match seen.get(&key) {
-            Some(Some(at)) if sponsored(&out[*at]) && !i.contains_key("sponsored") => Some(*at),
+        let ad = match seen.get(&key) {
+            Some(Some(at))
+                if out[*at].as_ref().is_some_and(&sponsored) && !i.contains_key("sponsored") =>
+            {
+                Some(*at)
+            }
             Some(_) => continue,
-            None if out.len() == ITEMS_MAX => {
+            None if kept == ITEMS_MAX => {
                 seen.insert(key, None);
                 continue;
             }
@@ -252,15 +258,15 @@ fn once<T>(
         let Some(p) = make(i) else {
             continue;
         };
-        match at {
-            Some(at) => out[at] = p,
-            None => {
-                seen.insert(key, Some(out.len()));
-                out.push(p);
-            }
+        if let Some(at) = ad {
+            out[at] = None;
+            kept -= 1;
         }
+        seen.insert(key, Some(out.len()));
+        out.push(Some(p));
+        kept += 1;
     }
-    (out, seen.len())
+    (out.into_iter().flatten().collect(), seen.len())
 }
 
 /// `i` as a product, when it has a title and a URL.
@@ -482,11 +488,11 @@ mod tests {
         assert_eq!(ad.sold, Some(500));
         // The listing, not the click counter.
         assert_eq!(ad.url, "https://produto.mercadolivre.com.br/MLB-3656361935");
-        // The second ad's listing is also a result of its own: one product, where the ad was.
-        let also = &got[1];
+        // The second ad's listing is also a result of its own, last: one product, there.
+        let also = &got[3];
         assert!(!also.sponsored);
         assert!(also.url.ends_with("/up/MLBU2222222222"), "{}", also.url);
-        let p = &got[2];
+        let p = &got[1];
         assert_eq!(p.title, "Kit 3 Dps Compact 175v 20ka 0,8kv Azul Embrastec");
         assert_eq!(
             p.url,
@@ -497,7 +503,7 @@ mod tests {
         assert_eq!(p.brand.as_deref(), Some("EMBRASTEC"));
         assert_eq!(p.shipping.as_deref(), Some("Grátis"));
         assert!(!p.sponsored);
-        let discounted = &got[3];
+        let discounted = &got[2];
         let (now, was) = (
             discounted.price.unwrap(),
             discounted.original_price.unwrap(),
@@ -557,7 +563,7 @@ mod tests {
             "https://www.magazineluiza.com.br/busca/air+fryer/",
             "air fryer",
         );
-        // An ad listed again further down is one product, where the ad was.
+        // An ad listed again further down is one product, where it is listed.
         assert_eq!(got.len(), 5, "{got:#?}");
         let ad = &got[0];
         assert!(ad.sponsored);
@@ -572,9 +578,9 @@ mod tests {
         assert_eq!(ad.brand.as_deref(), Some("Gallant"));
         assert_eq!((ad.rating, ad.reviews), (Some(4.89), Some(64)));
         assert_eq!(ad.installments.as_deref(), Some("10x sem juros"));
-        assert!(!got[1].sponsored);
-        assert_eq!(got[1].seller.as_deref(), Some("Magalu"));
-        let sale = &got[2];
+        assert!(!got[2].sponsored);
+        assert_eq!(got[2].seller.as_deref(), Some("Magalu"));
+        let sale = &got[1];
         assert_eq!(
             (sale.price, sale.list_price, sale.original_price),
             (Some(511.41), Some(549.9), Some(879.9))
@@ -628,21 +634,21 @@ mod tests {
         let how = sites.get(Kind::Stay, "google_hotels").unwrap().style();
         let (got, total) = stays(items, "google_hotels", how);
         let titles: Vec<_> = got.iter().map(|s| s.title.as_str()).collect();
-        // The ads first, two of them for places the page lists too: those places, where the ads
-        // were.
+        // Three ads first, two of them for places the page lists too: those places, where the
+        // page lists them.
         assert_eq!(
             titles,
             [
-                "Hilton Garden Inn Belo Horizonte",
                 "Hotel Vivenzo",
-                "Mercure Belo Horizonte Lourdes Hotel",
                 "Ibis Budget Savassi",
+                "Mercure Belo Horizonte Lourdes Hotel",
+                "Hilton Garden Inn Belo Horizonte",
                 "Hotel Angely",
             ],
             "{got:#?}"
         );
         assert_eq!(total, 5);
-        let hilton = &got[0];
+        let hilton = &got[3];
         assert!(!hilton.sponsored);
         assert_eq!((hilton.price, hilton.total), (Some(396.0), Some(1187.0)));
         assert_eq!(hilton.currency.as_deref(), Some("BRL"));
@@ -661,7 +667,7 @@ mod tests {
             hilton.url
         );
         // An ad alone: who sells, no price, and Google's page of the place, not the ad click.
-        let ad = &got[1];
+        let ad = &got[0];
         assert!(ad.sponsored);
         assert_eq!(ad.provider.as_deref(), Some("Booking.com"));
         assert_eq!((ad.price, ad.total), (None, None));

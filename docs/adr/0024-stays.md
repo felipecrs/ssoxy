@@ -40,7 +40,7 @@ names its providers after "Ver preços", on Google's page of it.
   `{adults}`, its answer says its prices are for the guests it assumes.
 - Google Hotels is the first `stay` site, as data: the dates written into `q` as `dd/mm/yyyy`,
   without `"browser": "user"` (it showed no captcha to an automated browser) and without the
-  user's session. An ad and a place with the same name are one place, where the ad was.
+  user's session. An ad and a place with the same name are one place, where the place is.
   An ad alone comes without a price and links to Google's page of the hotel
   (`/travel/hotels/entity/<key>`), not the ad click.
 
@@ -59,6 +59,8 @@ names its providers after "Ver preços", on Google's page of it.
 - Google Hotels can't be asked for more or fewer than its default 2 adults. Its prices for 1 adult
   are usually the same room's; for 3 or more they may be too low, and the answer says so.
 - An ad alone links to Google's page of the hotel for Google's own dates, not the trip's.
+- Google Hotels answers an automated browser with a captcha at times. The answer reports it as
+  for any site, with no places; nothing moves the page to the user's browser.
 - A `compare-hotels` prompt, like `compare-prices`, is left for later. It needs the tool to have
   more than one lodging site worth comparing (Booking.com answered ssoxy's profile with a check
   passed off as a page, per the owner's feedback), and a step that opens a place's page for its
