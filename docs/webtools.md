@@ -71,9 +71,12 @@ switches to the other ([ADR 0025](adr/0025-consolidate-the-methods.md#webtools-b
 - `cookies` or `capture` (`cookies` is the default on macOS and Linux): **ssoxy's own browser**,
   started without a window on the first request, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
-  and closed after five idle minutes. Nothing shows on screen. It is an automated
-  browser and ssoxy does not hide that, so the sites marked `"browser": "user"` (Google,
-  DuckDuckGo, Google Shopping, Magazine Luiza, Casas Bahia) never load in it: searches leave them out and list each under
+  and closed after five idle minutes. Nothing shows on screen. Pages, their frames and their
+  dedicated workers see no `navigator.webdriver`, no `HeadlessChrome` in its user agent, and a
+  desktop's screen; shared and service workers still see `HeadlessChrome`
+  ([ADR 0026](adr/0026-own-browser-looks-regular.md)). Until a live check shows it passes
+  their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
+  Magazine Luiza, Casas Bahia) never load in it: searches leave them out and list each under
   `skipped`, and an agent that names one gets a `browser_unreachable` error that says how to
   switch to `extension`.
 

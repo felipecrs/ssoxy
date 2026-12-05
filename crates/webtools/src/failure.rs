@@ -167,7 +167,7 @@ impl From<&Refusal> for Failure {
                     Code::Captcha,
                     format!(
                         "{site} showed a captcha or bot check ({}, by its {by}). ssoxy does not \
-                         solve them or hide that its browser is automated.",
+                         solve them.",
                         short(url)
                     ),
                 )
