@@ -126,7 +126,11 @@ pub async fn act<T: Tab>(
                 }
                 // Done, and off the action's sites right after: the hand-off, not a `stop_if`
                 // done (which stays on them) nor a stop by the guard (which isn't done).
-                if matches!(o, Outcome::Done { .. }) && job.recipe.hands_off() {
+                // The extension's hand-off gives the tab away as the click lands, done or not,
+                // and then refuses to say where it is.
+                if tab.handed() {
+                    handed = true;
+                } else if matches!(o, Outcome::Done { .. }) && job.recipe.hands_off() {
                     handed = tab.url().await.is_ok_and(|u| !job.recipe.allows(&u));
                 }
                 // The next item would take that tab away from the user.
