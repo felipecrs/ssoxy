@@ -31,7 +31,7 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
 - ssoxy adds no stealth and gets around no captchas: the site sees whatever the scraper's
   framework sends.
 
-The recipes use `https://shop.example.org` and `ssoxy-cookies --browser brave`; any method works,
+The recipes use `https://shop.example.org` and `--browser brave`; any method works,
 though after the session expires, a page's requests read it again only with Firefox's cookies or the
 extension. In the tunnel, `Sec-Fetch-Site` decides which requests are a page's;
 at `http://ssoxy.invalid`, a request with `Sec-Fetch-Site` gets `403`, and a `User-Agent` that names
@@ -45,7 +45,7 @@ from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY
 ## curl
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' https://shop.example.org/account
+ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' https://shop.example.org/account
 ```
 
 `--ssl-revoke-best-effort` is for Windows' own curl, which checks revocation and can't for a CA made
@@ -59,7 +59,7 @@ Node 24 and later use `HTTPS_PROXY` for `fetch` once `NODE_USE_ENV_PROXY=1` is s
 `NODE_EXTRA_CA_CERTS` to their own roots:
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x node -- node scrape.mjs
+ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x node -- node scrape.mjs
 ```
 
 ## Python
@@ -67,14 +67,14 @@ ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={p
 Scrapy uses `HTTPS_PROXY` and doesn't check certificates unless told to, so it needs no `{ca}`:
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- mise x pipx:scrapy -- scrapy runspider spider.py -o items.jsonl
+ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- mise x pipx:scrapy -- scrapy runspider spider.py -o items.jsonl
 ```
 
 `requests` takes the CA from `REQUESTS_CA_BUNDLE`, which replaces its roots: the site works and
 every other HTTPS host fails. A script that needs both loads `{ca}` into its own SSL context.
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'REQUESTS_CA_BUNDLE={ca}' -- mise x uv -- uv run --with requests scrape.py
+ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'REQUESTS_CA_BUNDLE={ca}' -- mise x uv -- uv run --with requests scrape.py
 ```
 
 ## Playwright and other Chromium scrapers
@@ -107,7 +107,7 @@ with sync_playwright() as p:
 ```
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'PROXY={url}' --env 'TOKEN={token}' --env 'CA={ca}' -- mise x uv -- uv run --with playwright --with cryptography scrape.py
+ssoxy run https://shop.example.org --browser brave --env 'PROXY={url}' --env 'TOKEN={token}' --env 'CA={ca}' -- mise x uv -- uv run --with playwright --with cryptography scrape.py
 ```
 
 ## Other ways to trust `{ca}`
@@ -190,7 +190,7 @@ process.exit(run.status ?? 1);
 
 ```sh
 cd actor-scraper/packages/actor-scraper/cheerio-scraper
-ssoxy-cookies run https://shop.example.org --browser brave --env 'SSOXY_PROXY={proxy}' --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x npm:apify-cli npm:pnpm -- node run-actor.mjs
+ssoxy run https://shop.example.org --browser brave --env 'SSOXY_PROXY={proxy}' --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x npm:apify-cli npm:pnpm -- node run-actor.mjs
 ```
 
 The items land in `storage/datasets/default/`. `apify run` also writes its input, the token in

@@ -12,7 +12,7 @@ accounts only, and API tokens belong to accounts an admin sets up
 {
   "mcpServers": {
     "argocd": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://argocd.example.com", "--mcp", "--browser", "chrome",
         "--env", "ARGOCD_API_TOKEN={token}", "--env", "ARGOCD_BASE_URL={url}", "--",
@@ -37,7 +37,7 @@ token, so it takes ssoxy as its HTTP proxy instead, and its own token stays in t
 {
   "mcpServers": {
     "argocd": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://argocd.example.com", "--mcp", "--browser", "chrome",
         "--env", "HTTP_PROXY={proxy}", "--env", "NO_PROXY=", "--env", "no_proxy=",
@@ -72,7 +72,7 @@ The scenarios below passed with Argo CD v3.6.4 and `argocd-mcp` 0.9.0, in the
 [SSO lab](../e2e-tests.md#argo-cd) with Chromium on Linux. The lab's
 [`compose.argocd.yaml`](../../e2e/sso/compose.argocd.yaml) and its client's
 [`package.json`](../../e2e/sso/client/package.json) pin the versions it runs now. Each scenario
-logs in through the Argo CD web UI and starts `argocd-mcp` through `ssoxy-cookies`. The first five
+logs in through the Argo CD web UI and starts `argocd-mcp` through ssoxy's cookies method. The first five
 list and read an application, and sync it until Argo CD reports the sync as succeeded:
 
 | Scenario | Login | Result |
@@ -110,12 +110,12 @@ For ssoxy, that means:
 - Turn on "Continue where you left off" (`chrome://settings/onStartup`). Without it, every browser
   restart logs you out of Argo CD. A running ssoxy keeps its copy of the session in memory, but once
   that session ends, logging in again is the only way back.
-- On Windows, `ssoxy-cookies` reads the cookie store only while the browser is closed, and Chrome
+- On Windows, the cookies method reads the cookie store only while the browser is closed, and Chrome
   and Edge not at all (see
   [Supported browsers](../../README.md#supported-browsers)). Log in, wait 30 seconds, quit the
   browser, then start the MCP server. You can open the browser again afterwards: ssoxy already has
   the session. After each new login, quit the browser once more so ssoxy can read it.
-  `ssoxy-extension` takes the same arguments and reads a running browser, but it hasn't been tried
+  The extension method, the default there, takes the same arguments and reads a running browser, but it hasn't been tried
   against Argo CD.
 
 ## When the session ends

@@ -20,7 +20,7 @@ with `X-Vault-` in `VAULT_HEADERS`, and the CLI and `vault-mcp-server` then fail
 {
   "mcpServers": {
     "vault": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://vault.example.com", "--mcp", "--browser", "chrome",
         "--env", "VAULT_ADDR={url}",
@@ -48,7 +48,7 @@ its KV tools reads `sys/mounts` first, so the token's policy needs `read` on `sy
 The `vault` CLI works the same way:
 
 ```sh
-ssoxy-cookies run https://vault.example.com --browser chrome --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault kv get secret/app
+ssoxy run https://vault.example.com --browser chrome --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault kv get secret/app
 ```
 
 The line runs as it is in sh, bash, zsh, fish and PowerShell 7.3 or later. The single quotes keep
@@ -66,14 +66,14 @@ ssoxy, with the IAP session.
 
 ## A Vault MCP server deployed behind IAP
 
-`vault-mcp-server streamable-http` can also run next to Vault, behind the same IAP. `ssoxy-cookies
+`vault-mcp-server streamable-http` can also run next to Vault, behind the same IAP. `ssoxy
 mcp` connects to it as to any [remote MCP server](../../README.md#remote-mcp-servers):
 
 ```json
 {
   "mcpServers": {
     "vault": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": ["mcp", "https://vault-mcp.example.com/mcp", "--browser", "chrome"]
     }
   }
@@ -81,7 +81,7 @@ mcp` connects to it as to any [remote MCP server](../../README.md#remote-mcp-ser
 ```
 
 The server then calls Vault with the token it was deployed with (its `VAULT_TOKEN`), the same for
-everyone who gets past IAP: `ssoxy-cookies mcp` can't send a token of your own in `X-Vault-Token`.
+everyone who gets past IAP: `ssoxy mcp` can't send a token of your own in `X-Vault-Token`.
 Version 0.2.0 also takes the Vault address from a `VAULT_ADDR` request header or a `?VAULT_ADDR=`
 query parameter and still falls back to that token
 ([`VaultContextMiddleware`](https://github.com/hashicorp/vault-mcp-server/blob/v0.2.0/pkg/client/middleware.go)),
@@ -102,9 +102,9 @@ oauth2-proxy standing in for Google IAP. The token's policy reads, writes and li
 
 | Scenario | What it does | Result |
 |---|---|---|
-| `vault` | `vault-mcp-server stdio` through `ssoxy-cookies run`: list mounts and secrets, read, write and read back, read a denied path; then log out of IAP in the browser, call again, log in again | works. The denied read returns Vault's `permission denied`, and ssoxy doesn't take it for an expired session. After the logout, the tool returns ssoxy's message to log in (see [When the session ends](#when-the-session-ends)), and the same ssoxy works again under 30 s after the new login |
-| `vault-mcp` | the same tools from `vault-mcp-server streamable-http` behind IAP, with its default CORS, through `ssoxy-cookies mcp` | works. After the logout, the call fails with ssoxy's message to log in, and works again under 30 s after the new login |
-| `vault-cli` | `vault kv get`, `put`, `list` and a denied read through `ssoxy-cookies run`; the same read without `VAULT_HEADERS`; `vault login -method=oidc` through ssoxy, against Dex; a read after logging out of IAP | works. Without `VAULT_HEADERS`, the CLI prints ssoxy's refusal. The token from the OIDC login reads the lab's secrets. After the logout, the CLI prints ssoxy's message to log in |
+| `vault` | `vault-mcp-server stdio` through `ssoxy run`: list mounts and secrets, read, write and read back, read a denied path; then log out of IAP in the browser, call again, log in again | works. The denied read returns Vault's `permission denied`, and ssoxy doesn't take it for an expired session. After the logout, the tool returns ssoxy's message to log in (see [When the session ends](#when-the-session-ends)), and the same ssoxy works again under 30 s after the new login |
+| `vault-mcp` | the same tools from `vault-mcp-server streamable-http` behind IAP, with its default CORS, through `ssoxy mcp` | works. After the logout, the call fails with ssoxy's message to log in, and works again under 30 s after the new login |
+| `vault-cli` | `vault kv get`, `put`, `list` and a denied read through `ssoxy run`; the same read without `VAULT_HEADERS`; `vault login -method=oidc` through ssoxy, against Dex; a read after logging out of IAP | works. Without `VAULT_HEADERS`, the CLI prints ssoxy's refusal. The token from the OIDC login reads the lab's secrets. After the logout, the CLI prints ssoxy's message to log in |
 
 The wait of up to 30 seconds after a new login is Chromium writing the new cookie to disk, as in
 the other labs (see [Grafana](grafana.md#the-first-30-seconds-after-you-log-in)).
@@ -126,7 +126,7 @@ answers 401 with a JSON error. Vault's client prints the `errors` list of that e
 reads `Code: 401. Errors: * ssoxy: the session for https://vault.example.com expired; log in at …
 in your browser, then retry`. Log in again and retry; the MCP server doesn't need a restart.
 
-Through `ssoxy-cookies mcp`, the call fails with the same message from ssoxy itself.
+Through `ssoxy mcp`, the call fails with the same message from ssoxy itself.
 
 A denied path is different: Vault answers `403` with a JSON body, which ssoxy passes on as it is,
 so the model reads Vault's `permission denied`.

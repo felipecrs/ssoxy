@@ -3,16 +3,16 @@
 A company laptop adds rules ssoxy has to live with: no administrator rights, browser policies,
 security software, application control and a corporate proxy. Each section below says which ssoxy
 method still works and what to ask IT for, with the setting ready to paste. When a browser policy is
-the problem, `ssoxy-extension install` and `ssoxy-extension run` also name the policy and the change
+the problem, `ssoxy install` and `ssoxy run` with the extension method also name the policy and the change
 IT would make.
 
 | | [Windows](#windows) | [macOS](#macos) | [Linux](#linux) |
 |---|---|---|---|
 | Install and run without administrator rights | Yes | Yes | Yes, unless the home folder is mounted `noexec` |
 | [Browser policies](#managed-chrome-and-edge) ssoxy reads | The registry, machine and user | Configuration profiles, device and user | JSON files under `/etc`, the Chromium snap's included |
-| `ssoxy-cookies` with Chrome or Edge | No: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
+| The cookies method with Chrome or Edge | No: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
 | What can stop ssoxy | [AppLocker or App Control](#applocker-and-app-control-for-business), [security software](#remote-debugging-and-security-software) | [Gatekeeper](#downloads-and-gatekeeper), for a download from a browser | [`noexec` mounts](#noexec-mounts), [the Chromium snap's sandbox](#snap-and-flatpak-browsers), [SELinux confined users](#apparmor-and-selinux) |
-| Ask IT for | The policy change `install` prints, ssoxy in Program Files or a hash rule | The policy change `install` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for `ssoxy-capture` | The policy change `install` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
+| Ask IT for | The policy change `install` prints, ssoxy in Program Files or a hash rule | The policy change `install` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for the capture method | The policy change `install` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
 | [Proxy](#proxies-and-tls-inspection) | The variables, or the manual proxy in Settings | The variables, or the proxy in System Settings | The variables |
 | Company CA for TLS inspection | The Windows certificate store | The System keychain | The CA bundle |
 
@@ -23,16 +23,16 @@ ssoxy doesn't support [Firefox](#firefox) yet.
 mise installs ssoxy in your home folder, and a release archive can go there too. No method needs
 administrator rights to run.
 
-- `ssoxy-cookies` reads the cookie store of any supported browser on Linux and macOS, with the key
-  in your [Keychain](#keychain) or [keyring](#the-keyring). On Windows, Chrome and Edge encrypt
-  cookies with App-Bound Encryption, which ssoxy-cookies doesn't read
-  (see [App-Bound Encryption](#app-bound-encryption)), so use `ssoxy-extension` with them.
-- `ssoxy-extension install` registers its native messaging host for your user only (`HKCU` on
+- The cookies method reads the cookie store of any supported browser on Linux and macOS, with the
+  key in your [Keychain](#keychain) or [keyring](#the-keyring). On Windows, Chrome and Edge encrypt
+  cookies with App-Bound Encryption, which ssoxy doesn't read
+  (see [App-Bound Encryption](#app-bound-encryption)), so use the extension method with them.
+- `ssoxy install` registers its native messaging host for your user only (`HKCU` on
   Windows, the browser's data folder in your home on macOS and Linux). Until the extension is
   listed in the Chrome Web Store and Edge Add-ons, you load it unpacked, which needs Developer
   mode; once it is listed, `install` has the browser add it from its store, for your user.
   Policies can stop each of these (next section).
-- `ssoxy-capture` needs the Accessibility permission on macOS for the app that runs it. Granting it there takes an administrator, or IT with a profile
+- The capture method needs the Accessibility permission on macOS for the app that runs it. Granting it there takes an administrator, or IT with a profile
   ([below](#accessibility-and-other-privacy-permissions)).
 
 ## Managed Chrome and Edge
@@ -78,7 +78,7 @@ Edge also runs the Chrome Web Store's copy when the user added it from there, an
 that copy rather than add a second one. So where IT allows only the Edge Add-ons ID in Edge, those
 users need the Chrome Web Store ID allowed in Edge too.
 
-Each row is a policy `ssoxy-extension install` checks, with the fix it prints; it checks
+Each row is a policy `ssoxy install` checks, with the fix it prints; it checks
 `BlockExternalExtensions` only once it adds the extension from its store. All of them are in
 Chrome's [policy list](https://chromeenterprise.google/policies/) and
 [Edge's](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies).
@@ -171,7 +171,7 @@ places that need administrator rights
 An administrator registers ssoxy there:
 
 ```sh
-ssoxy-extension install --browser chrome --system
+ssoxy install --browser chrome --system
 ```
 
 It writes the host manifest here:
@@ -182,15 +182,15 @@ It writes the host manifest here:
 | Edge | `C:\Program Files\ssoxy\edge\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts` | `/Library/Microsoft/Edge/NativeMessagingHosts` | `/etc/opt/edge/native-messaging-hosts` |
 | Chromium, Brave | `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Chromium\NativeMessagingHosts` | `/Library/Application Support/Chromium/NativeMessagingHosts` | `/etc/chromium/native-messaging-hosts`, which the Chromium snap reads too |
 
-Install `ssoxy-extension` itself somewhere every user can read and no user can write, such as
+Install ssoxy itself somewhere every user can read and no user can write, such as
 `C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it
 names. `install --system` warns when someone other than an administrator could change that file: on
 macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
 Windows when it is outside Program Files. The Windows folder doesn't count, because users can
 create files in some of its folders, such as `C:\Windows\Temp`. Each user still runs
-`ssoxy-extension install --browser chrome` for the extension itself, and loads it unpacked until it
+`ssoxy install --browser chrome` for the extension itself, and loads it unpacked until it
 is listed in the stores.
-`ssoxy-extension uninstall --browser chrome --system` removes the registration.
+`ssoxy uninstall --browser chrome --system` removes the registration.
 
 ### When extensions are blocked by default
 
@@ -205,7 +205,7 @@ The extension from the store gets past the block once IT allows its store ID
 ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallBlocklist)):
 
 - On `ExtensionInstallAllowlist`, or with an `ExtensionSettings` entry of its own that allows it.
-  Once the extension is listed, `ssoxy-extension install` has the browser add it as usual.
+  Once the extension is listed, `ssoxy install` has the browser add it as usual.
 - With an `ExtensionSettings` entry that allows every extension from its store, by the store's
   update URL: `update_url:https://clients2.google.com/service/update2/crx` for the Chrome Web Store
   and `update_url:https://edge.microsoft.com/extensionwebstorebase/v1/crx` for Edge Add-ons.
@@ -223,11 +223,11 @@ The extension from the store gets past the block once IT allows its store ID
 The unpacked extension stays out. A packed copy of it would need the private key behind its ID,
 which isn't in this repository, and outside the stores Chrome and Edge force-install only on Windows
 machines joined to Active Directory or Microsoft Entra ID or enrolled in Chrome Enterprise Core, and
-on Macs managed by MDM. Where IT allows neither, use `ssoxy-cookies` or `ssoxy-capture`.
+on Macs managed by MDM. Where IT allows neither, use the cookies or capture method.
 
 ### DevTools
 
-`ssoxy-webtools` checks these before it starts its own browser (`method` `cookies` or `capture`),
+`ssoxy web` checks these before it starts its own browser (`method` `cookies` or `capture`),
 and stops with the policy's name:
 
 | Policy | What IT changes |
@@ -235,7 +235,7 @@ and stops with the policy's name:
 | `RemoteDebuggingAllowed` is `false` | Unset it, or set it to `true` |
 | `DeveloperToolsAvailability` is `2` | Set it to `0` or `1` |
 
-`ssoxy-capture` needs DevTools too, so `DeveloperToolsAvailability` = `2` stops it as well.
+The capture method needs DevTools too, so `DeveloperToolsAvailability` = `2` stops it as well.
 
 ### `UserDataDir`
 
@@ -246,12 +246,12 @@ place the extension's host manifest.
 
 Two things don't follow it yet:
 
-- `ssoxy-cookies`: its cookie library looks only in the default folders.
+- The cookies method: its cookie library looks only in the default folders.
   <!-- TODO: link the rookie-cookies issue once it is filed (upstream issue drafted, to be filed by the owner). -->
-- The policy beats `--user-data-dir`, so the headless browser `ssoxy-webtools` starts to check the
+- The policy beats `--user-data-dir`, so the headless browser `ssoxy web` starts to check the
   policies, and its own browser, open the managed profile instead of their throwaway ones, as Chrome 158 did on a macOS 26.7 runner.
 
-Under `UserDataDir`, use `ssoxy-extension`.
+Under `UserDataDir`, use the extension method.
 
 ## Windows
 
@@ -260,8 +260,8 @@ Under `UserDataDir`, use `ssoxy-extension`.
 On Windows, Chrome 127 and later, and Edge, encrypt cookies with App-Bound Encryption ("v20"):
 only the browser's elevation service hands out the key
 ([Google](https://security.googleblog.com/2024/07/improving-security-of-chrome-cookies-on.html)).
-`ssoxy-cookies` leaves out the code that gets that key, so it stops and says it can't read those
-cookies. `ssoxy-extension` gets them from the browser instead.
+ssoxy leaves out the code that gets that key, so the cookies method stops and says it can't read
+those cookies. The extension method gets them from the browser instead.
 
 That code, the `appbound` feature of ssoxy's cookie library, starts a Chrome of its own and injects
 code into it that asks the elevation service for the key, with no administrator rights
@@ -274,7 +274,7 @@ ssoxy's builds went through Microsoft Defender Antivirus in a fresh Windows 11 L
 product 4.18.23110.3, signatures 1.463.581.0 from 2 December 2026, real-time protection,
 behaviour monitoring and cloud protection on, sample submission off.
 
-| Build of `ssoxy-cookies.exe` | Copied to disk | On-demand scan | Reading a v20 cookie from a closed Chrome | Detections after 2 minutes |
+| Build of the cookies method | Copied to disk | On-demand scan | Reading a v20 cookie from a closed Chrome | Detections after 2 minutes |
 |---|---|---|---|---|
 | Release | Kept | No threat | Fails, naming App-Bound Encryption | None |
 | With the `app-bound` feature, which ssoxy dropped in [ADR 0025](adr/0025-consolidate-the-methods.md) | Kept | No threat | Reads it | None |
@@ -290,15 +290,15 @@ AppLocker's default rules let standard users run programs only from `C:\Windows`
 `C:\Program Files`
 ([Microsoft](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/applocker/understanding-applocker-default-rules)).
 mise installs ssoxy under `%LOCALAPPDATA%`, so such a policy blocks every method, and for
-`ssoxy-extension` it blocks the native messaging host the browser starts. ssoxy's Windows binaries
+the extension method it blocks the native messaging host the browser starts. ssoxy's Windows binaries
 carry no Authenticode signature, so a publisher rule can't match them. Ask IT for one of these:
 
 - Install ssoxy under `C:\Program Files\ssoxy`, which the default rules allow, and register the
   extension's host with `--system` ([above](#a-machine-wide-native-messaging-host)).
-- A hash rule for each binary. A new release needs new rules:
+- A hash rule for the binary. A new release needs a new rule:
 
   ```powershell
-  Get-AppLockerFileInformation -Path "$env:LOCALAPPDATA\mise\installs\*\*\ssoxy-*.exe" |
+  Get-AppLockerFileInformation -Path "$env:LOCALAPPDATA\mise\installs\*\*\ssoxy.exe" |
       New-AppLockerPolicy -RuleType Hash -User Everyone -Optimize -Xml > ssoxy-applocker.xml
   ```
 
@@ -329,7 +329,7 @@ So install with mise, or download with `curl`. For an archive a browser saved, c
 before the first run, which needs no administrator rights:
 
 ```sh
-xattr -d com.apple.quarantine ssoxy-*
+xattr -d com.apple.quarantine ssoxy
 ```
 
 The runner has System Integrity Protection off, and there the quarantined binary still ran, so what
@@ -340,7 +340,7 @@ stapled to a bare binary, so Gatekeeper would look it up online
 
 ### Accessibility and other privacy permissions
 
-`ssoxy-capture` reads and drives the browser window through the Accessibility API.
+The capture method reads and drives the browser window through the Accessibility API.
 macOS grants that to the app that starts it, such as Terminal, and only in System Settings
 ([Apple](https://support.apple.com/guide/security/controlling-app-access-to-files-secddd1d86a6/web)),
 which takes an administrator. IT can grant it with a Privacy Preferences Policy Control payload
@@ -368,16 +368,16 @@ and ssoxy reads only the profile folders of Chromium browsers in `~/Library/Appl
 Chrome and the other Chromium browsers on macOS encrypt cookies with a key they keep in the login
 keychain, under `Chrome Safe Storage` for Chrome
 ([source](https://chromium.googlesource.com/chromium/src/+/main/components/os_crypt/common/keychain_password_mac.mm)).
-`ssoxy-cookies` reads it through macOS' `security` tool, so macOS asks for the login password to
+The cookies method reads it through macOS' `security` tool, so macOS asks for the login password to
 let `security` use it. **Allow** covers one read; **Always Allow** lasts across ssoxy updates but
 lets any program running as you read that key
 ([Supported browsers](../README.md#supported-browsers),
 [SECURITY.md](../SECURITY.md#macos-keychain-prompts)).
 
 On a hosted macOS 26.7 runner with Chrome 158, the read brought up that dialog, and with no one to
-answer it `ssoxy-cookies` gave up after its deadline with `cookie extraction stopped because its
+answer it the cookies method gave up after its deadline with `cookie extraction stopped because its
 deadline expired`, as it did with the login keychain locked. So over SSH, or where no one is at the
-screen, use `ssoxy-extension`. IT can't answer the dialog ahead of time: Privacy Preferences Policy
+screen, use the extension method. IT can't answer the dialog ahead of time: Privacy Preferences Policy
 Control has no service for keychain items
 ([Apple](https://developer.apple.com/documentation/devicemanagement/privacypreferencespolicycontrol/services-data.dictionary)).
 
@@ -387,7 +387,7 @@ Control has no service for keychain items
 
 Ubuntu installs Chromium as a snap, and Flathub offers Chromium, Chrome, Edge and Brave as
 Flatpaks. Both run the browser in a sandbox, which changes where it looks for policies and for the
-extension's host, and what the host may do. `ssoxy-cookies` reads their profiles like any other.
+extension's host, and what the host may do. The cookies method reads their profiles like any other.
 With Chromium 158 from the Snap Store and from Flathub, on an Ubuntu 26.04 runner:
 
 | | Chromium snap | Chromium Flatpak |
@@ -397,16 +397,16 @@ With Chromium 158 from the Snap Store and from Flathub, on an Ubuntu 26.04 runne
 | Host program and extension folder | Only in a folder of your home that isn't hidden, in files you own: not mise's `~/.local/share/mise`, `install`'s `~/.local/share/ssoxy/extension`, `/usr/local/bin` or `/opt` | Anywhere in your home |
 | The host runs | Confined by the snap's AppArmor profile, and listens in `/run/user/<uid>/snap.chromium` | In the sandbox, and listens in the app's runtime folder, `/run/user/<uid>/.flatpak/<app ID>/xdg-run` |
 
-`ssoxy-extension run` looks for the host in both runtime folders. For the Chromium snap, copy
-`ssoxy-extension` and the extension out of the hidden folders, register the copy for every user,
+The extension method looks for the host in both runtime folders. For the Chromium snap, copy
+ssoxy and the extension out of the hidden folders, register the copy for every user,
 and load the extension from `~/ssoxy/extension`:
 
 ```sh
 mkdir -p ~/ssoxy
-cp "$(mise which ssoxy-extension)" ~/ssoxy/
-~/ssoxy/ssoxy-extension install --browser chromium
+cp "$(mise which ssoxy)" ~/ssoxy/
+~/ssoxy/ssoxy install --browser chromium
 cp -r ~/.local/share/ssoxy/extension ~/ssoxy/
-sudo ~/ssoxy/ssoxy-extension install --system --browser chromium
+sudo ~/ssoxy/ssoxy install --system --browser chromium
 ```
 
 Do it again after each ssoxy update. The snap runs only files that the user starting it owns, so
@@ -420,7 +420,7 @@ tested.
 Chrome on Linux keeps its cookie key in the desktop's keyring, through the Secret Service (GNOME
 Keyring) or KWallet, and uses a fixed key when it finds neither
 ([Chromium](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/password_storage.md)).
-`ssoxy-cookies` asks the same keyring, so it needs the session Chrome stored the key in. On an
+The cookies method asks the same keyring, so it needs the session Chrome stored the key in. On an
 Ubuntu 26.04 runner:
 
 | Chrome stored its key | ssoxy ran | Result |
@@ -429,7 +429,7 @@ Ubuntu 26.04 runner:
 | In GNOME Keyring, unlocked | In the same desktop session | Read the cookies |
 | In GNOME Keyring | Without that session (no Secret Service), as over SSH or from cron | `could not decrypt the cookies`, exit 70, with `Secret Service search returned no matching items` under `Checked:` |
 
-So on a locked-down or headless machine, use `ssoxy-extension`, which gets the cookies from the
+So on a locked-down or headless machine, use the extension method, which gets the cookies from the
 browser itself. KWallet wasn't tested.
 
 ### `noexec` mounts
@@ -463,15 +463,15 @@ boolean stops that user from running programs in their home folder and `/tmp`, a
 
 ## Remote debugging and security software
 
-`ssoxy-webtools`' own browser and its policy check start the browser with `--user-data-dir` and `--remote-debugging-pipe`. Infostealers use the same
+`ssoxy web`'s own browser and its policy check start the browser with `--user-data-dir` and `--remote-debugging-pipe`. Infostealers use the same
 switches to take cookies, so Chrome restricts them
 ([Chrome](https://developer.chrome.com/blog/remote-debugging-port)) and endpoint products look for
 them, such as Elastic's
 [prebuilt rule](https://www.elastic.co/docs/reference/security/prebuilt-rules/rules/cross-platform/credential_access_cookies_chromium_browsers_debugging)
 and Microsoft's
 [hunting queries](https://techcommunity.microsoft.com/blog/microsoft-defender-experts/post-breach-browser-abuse-a-new-frontier-for-threat-actors/4445722).
-Expect an alert, or a blocked browser, where the security team runs such rules. `ssoxy-extension`
-and `ssoxy-cookies` start no browser with those switches.
+Expect an alert, or a blocked browser, where the security team runs such rules. The extension
+and cookies methods start no browser with those switches.
 
 ## Proxies and TLS inspection
 

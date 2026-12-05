@@ -1,14 +1,14 @@
 # SonarQube
 
 SonarSource's [SonarQube MCP server](https://github.com/SonarSource/sonarqube-mcp-server) works
-through `ssoxy-cookies` with your SonarQube login, for writes as well as reads: it can search
+through ssoxy with your SonarQube login, for writes as well as reads: it can search
 projects and issues and change an issue's status.
 
 ```json
 {
   "mcpServers": {
     "sonarqube": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://sonarqube.example.org", "--mcp", "--browser", "chrome", "--allow-anonymous",
         "--env", "SONARQUBE_TOKEN={token}", "--env", "SONARQUBE_URL={url}", "--",
