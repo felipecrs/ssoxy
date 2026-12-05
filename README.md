@@ -382,7 +382,7 @@ browser shows with a window, without the marks of automation, but ssoxy never so
 when one shows in your browser, the agent's host can ask
 you to answer it in that tab, and otherwise the agent gets what happened and what to do. Each site is a few lines of JSON, and you
 can add your own or one someone shared with `ssoxy-webtools add`. See [docs/webtools.md](docs/webtools.md) and
-[ADR 0017](docs/adr/0017-web-tools.md) and [ADR 0023](docs/adr/0023-own-browser-looks-regular.md).
+[ADR 0017](docs/adr/0017-web-tools.md) and [ADR 0026](docs/adr/0026-own-browser-looks-regular.md).
 
 ## Use it with a CLI
 

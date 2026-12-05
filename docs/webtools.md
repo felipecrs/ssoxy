@@ -67,7 +67,7 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
   `SSOXY_USER_DATA_DIR` set, both tools use the one folder it names. Nothing shows on screen. It
   shows sites what the same browser shows with a window: no `navigator.webdriver`, no
   `HeadlessChrome` in its user agent, a desktop's screen
-  ([ADR 0023](adr/0023-own-browser-looks-regular.md)). Some sites still answer it with a captcha,
+  ([ADR 0026](adr/0026-own-browser-looks-regular.md)). Some sites still answer it with a captcha,
   which ssoxy never solves.
 - **Your running browser**, your everyday profile, in background tabs that close once read.
   Sites work here as they do for you. Two ways in, tried in this order:
