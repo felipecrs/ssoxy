@@ -66,7 +66,8 @@ switches to the other ([ADR 0025](adr/0025-consolidate-the-methods.md#webtools-b
 - `extension` (the default): **your running browser**, through the
   [ssoxy browser extension](../README.md), in background tabs that close once read. Sites work
   here as they do for you. When the extension doesn't answer, the error says why (the browser is
-  closed, say), and nothing else loads the page.
+  closed, say), and nothing else loads the page. When it runs in more than one browser,
+  `--browser` or the config file's `browser` picks one.
 - `cookies` or `capture`: **ssoxy's own browser**,
   started without a window on the first request, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),

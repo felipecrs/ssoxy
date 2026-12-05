@@ -29,7 +29,7 @@
           "type": "boolean"
         },
         "browser": {
-          "description": "The browser to read or drive, for the methods that take `--browser`.",
+          "description": "The browser `cookies` reads, `capture` drives, or whose extension `extension` asks.",
           "enum": [
             "chrome",
             "edge",
@@ -210,7 +210,7 @@
       ]
     },
     "browser": {
-      "description": "The browser for the methods that take `--browser`, unless a site names its own.",
+      "description": "The browser for every site that doesn't name its own: the one `cookies` reads and `capture` drives, and the one whose extension `extension` asks when it runs in more than one.",
       "enum": [
         "chrome",
         "edge",

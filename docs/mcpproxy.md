@@ -269,6 +269,7 @@ that explains it, such as `command not found`, so read the log too.
 | `mise ERROR No version is set for shim`, or `is not provided by the active` | Install with `mise use -g`, and pass your `MISE_*` variables in `env`. |
 | `Failed to resolve secret reference` (in mcpproxy's own log, `main.log`) | A variable named in the server's `env` isn't set where mcpproxy runs. Remove it from `env`. |
 | `could not reach the ssoxy browser extension` | Start the browser that has the extension, then retry. |
+| `the ssoxy extension is connected in Chrome and Brave` | Add `--browser chrome` (or `brave`) to `args`, or set `"browser"` in the ssoxy config file. |
 | `ssoxy: the session for … expired; log in at …` | Log in at that address in the browser ssoxy reads, then wait about 30 seconds with the cookies method. |
 | `ssoxy: port 8931 on 127.0.0.1 is in use` | Another program, maybe another `serve`, has that port. Stop it, or pick another port in both `url` and `--port`. |
 
