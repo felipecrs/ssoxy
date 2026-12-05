@@ -1196,6 +1196,8 @@ pub(crate) mod tests {
         signs_in_after: Option<usize>,
         /// Where the tab's look is, when not on the shop.
         looks_at: Option<&'static str>,
+        /// The site's own captcha selectors the action's tab was opened with.
+        challenge: std::sync::Mutex<Option<Vec<String>>>,
     }
 
     /// Signed in, clicked, where the user leaves the tab once signed in, where a click hands
@@ -1306,7 +1308,8 @@ pub(crate) mod tests {
 
     impl Acts for SignsIn {
         type Tab = SignInTab;
-        async fn tab(&self, _: Via, _: Scope, _: Vec<String>) -> Result<SignInTab> {
+        async fn tab(&self, _: Via, _: Scope, challenge: Vec<String>) -> Result<SignInTab> {
+            *self.challenge.lock().unwrap() = Some(challenge);
             Ok(SignInTab(
                 self.signed_in.clone(),
                 false,
@@ -1347,7 +1350,7 @@ pub(crate) mod tests {
         let sites = Sites::parse(
             r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
-            "signed_out": "#login",
+            "signed_out": "#login", "challenge": ["#shop-check"],
             "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
             }}}]}"##,
         )
@@ -1380,6 +1383,11 @@ pub(crate) mod tests {
             matches!(ran.results[0].outcome, Outcome::Done { .. }),
             "{:?}",
             ran.results
+        );
+        // The tab judges the recipe's own captcha as rendered or not, from its first page on.
+        assert_eq!(
+            *w.browser.challenge.lock().unwrap(),
+            Some(vec!["#shop-check".to_owned()])
         );
         assert_eq!(
             *w.browser.held.lock().unwrap(),
