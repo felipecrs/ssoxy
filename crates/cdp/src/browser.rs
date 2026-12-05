@@ -11,8 +11,8 @@ pub const ANSWER: Duration = Duration::from_secs(60);
 
 pub use ssoxy_core::browser::{BROWSER_PATH_ENV, executable};
 
-pub const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";
-pub const DEVTOOLS: &str = "DeveloperToolsAvailability";
+const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";
+const DEVTOOLS: &str = "DeveloperToolsAvailability";
 
 /// For every browser ssoxy (or a test) starts in the background. Google Chrome otherwise installs
 /// and wakes Google's updater 19 s after it starts (chrome/browser/updater/scheduler.cc), and on a

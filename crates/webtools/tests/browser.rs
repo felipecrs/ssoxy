@@ -300,3 +300,31 @@ async fn the_session_stays_on_its_hosts() {
     assert_eq!((page.status, page.title.as_str()), (200, "echo"));
     assert_eq!(lab.sent("localhost", "/echo?via=plain"), [""]);
 }
+
+/// ssoxy's own browser refuses to start, with a message naming `policy`.
+async fn assert_policy_refuses(policy: &str) {
+    let lab = Lab::start();
+    let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+    let got = browser
+        .open(&lab.url("127.0.0.1", "/echo"), load(true, &[]))
+        .await;
+    let e = format!("{:#}", got.err().expect("the policy let the page load"));
+    assert!(e.contains(&format!("(the {policy} policy)")), "{e}");
+    browser.shutdown().await;
+}
+
+/// CI runs this in a step of its own, with RemoteDebuggingAllowed set to false in Chrome's managed
+/// policies (`.github/workflows/ci.yaml`).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RemoteDebuggingAllowed set to false"]
+async fn policy_disallowing_remote_debugging_stops_ssoxys_own_browser() {
+    assert_policy_refuses("RemoteDebuggingAllowed").await;
+}
+
+/// CI runs this in a step of its own, with DeveloperToolsAvailability set to 2 (disallowed) in
+/// Chrome's managed policies (`.github/workflows/ci.yaml`).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs DeveloperToolsAvailability set to 2"]
+async fn policy_disallowing_devtools_stops_ssoxys_own_browser() {
+    assert_policy_refuses("DeveloperToolsAvailability").await;
+}
