@@ -227,6 +227,16 @@ impl From<&Refusal> for Failure {
                     .agent("Try again in a moment, or use another source.")
                 }
             }
+            Refusal::TooLong { url, .. } => Failure::new(
+                Code::Unsupported,
+                format!(
+                    "{site}'s page ({}) holds more script than ssoxy reads looking for the data \
+                     its results come from ({} MB), and the data wasn't in what it read.",
+                    short(url),
+                    crate::embedded::BUDGET >> 20
+                ),
+            )
+            .agent("Use another source."),
         };
         f.site = Some(site.to_owned());
         f

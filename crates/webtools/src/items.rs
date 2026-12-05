@@ -371,7 +371,8 @@ mod tests {
         let sites = Sites::built_in().unwrap();
         let site = sites.get(Kind::Shop, "mercadolivre").unwrap();
         // Not an empty result: the page lacks the data results come from (its marks say why).
-        assert!(site.read(&Page::from_html(url, html), "x").is_none());
+        let read = site.read(&Page::from_html(url, html), "x");
+        assert_eq!(read.err(), Some(crate::embedded::Unread::Missing));
     }
 
     #[test]
