@@ -1346,6 +1346,19 @@ fn recipes_cant_leave_their_origins_or_run_script() {
         let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
         assert!(err.contains("browsers don't support"), "{css}: {err}");
     }
+    // A list's items and fields are only read, by dom_query, which knows them.
+    let shop = parse(
+        "shop",
+        r##"{"name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li:has-text('Free')",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a:only-text"}}},
+            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
+    )
+    .unwrap();
+    let html = "<li><a href='/g/1'>Free</a></li><li><a href='/g/2'>R$ 9</a></li>";
+    let got = listed(&shop.actions["claim"], "https://shop.test/", html);
+    assert_eq!(got.items.len(), 1);
     let mut away_first = search.clone();
     away_first["actions"]["save_search"]["steps"][0] = serde_json::json!({ "expect": "away" });
     assert!(parse("shop", &away_first.to_string()).is_err());

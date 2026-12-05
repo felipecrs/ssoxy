@@ -393,10 +393,17 @@ impl Action {
             );
             dom_query::Matcher::new(css)
                 .map_err(|e| anyhow::anyhow!("{what}: {css:?} is not a selector ({e:?})"))?;
-            // ssoxy reads pages with dom_query but clicks with the browser's querySelector,
-            // which rejects these.
+            // ssoxy reads pages with dom_query but waits and clicks with the browser's
+            // querySelector, which rejects these. A list's items and fields are only read.
+            // shortcut: a substring check, which escapes get past and a quoted value trips, both
+            // failing safe; dom_query keeps its parsed selector private, so walking it needs a
+            // second parser.
             let lower = css.to_ascii_lowercase();
-            if let Some(p) = DOM_QUERY_ONLY.iter().find(|p| lower.contains(*p)) {
+            let read_only = matches!(what, "list.each" | "list.fields");
+            if let Some(p) = DOM_QUERY_ONLY
+                .iter()
+                .find(|p| !read_only && lower.contains(*p))
+            {
                 bail!("{what}: {css:?} uses `{p}`, which browsers don't support; use `text`");
             }
         }
