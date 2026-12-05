@@ -19,9 +19,10 @@ name, directly or through the proxy server your system is configured with.
   file the page links as its search description), passes them to that program and closes the
   tab. When the page is at a captcha or sign-in address instead, the program can ask it to keep
   that tab, bring it to the front for you to answer, read it again, and close it after; the
-  extension closes a kept tab after six minutes in any case. When the
-  page goes to a site the program didn't ask for (a redirect), the extension closes the tab as
-  soon as it sees it there, without reading it. For a site you haven't allowed the extension
+  extension closes a kept tab after six minutes in any case. While it reads, a browser rule on
+  that tab blocks any top-level load to a site the program didn't ask for (a redirect, a script
+  or a meta refresh), so nothing goes there with your cookies, and the extension closes the tab
+  unread. The rule goes with the tab; a tab kept for you has none. For a site you haven't allowed the extension
   answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the start
   of the tab strip, behind a first tab that says what the group is for. That first tab, and so
   the group, stay after a read; close the tab to remove them, and the next read makes them again.

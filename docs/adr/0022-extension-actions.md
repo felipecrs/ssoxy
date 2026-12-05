@@ -152,6 +152,28 @@ blocked (`onRuleMatchedDebug` is for unpacked extensions only), and a tab on a h
 allowed has no visible address, so `url` is the address only when the extension can see it, else
 `null`. Actions read `null` as "the page left the action's sites".
 
+### Page reads
+
+The same tab rule guards the extension's page reads (`read_page`, ssoxy-webtools' `extension`
+backend). Before, the tab opened at the page's URL, and the extension only watched it: a
+redirect, a script navigation or a meta refresh to a host outside the read's scope had already
+sent the request with the user's cookies when the extension closed the tab. Now the tab opens
+blank, gets a rule for the read's scope (none when the scope is `*` or absent), and then loads
+the page. A page that left the scope reads as `{escaped: true, blocked: true}`, and webtools
+loads its target in a private context as before. `blocked` is missing when the hop went to a
+subdomain of a scope host, which the rule lets through and the watch then closes. The rule goes
+with the tab, before it closes or as it is kept for the user, who may then sign in anywhere. Read
+tabs are listed with the run tabs, so a new worker closes one an old worker left mid-read.
+
+Measured in the lab of `crates/extension/tests/act.rs` (headless Chrome, a read with scope
+`127.0.0.1`, the other site `localhost`, 10 tries each):
+
+| From a read's page to the other site | Before (watch only) | With the rule |
+|---|---|---|
+| A 302 | 10 reached | 0 |
+| `location.href` from a script | 10 reached | 0 |
+| `<meta http-equiv=refresh>` | 10 reached | 0 |
+
 ## Measured
 
 Headless Chrome 158 on Windows, a throwaway profile, the ssoxy extension loaded unpacked, the user

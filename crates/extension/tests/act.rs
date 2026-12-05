@@ -55,6 +55,22 @@ fn lab() -> (u16, Hits) {
                         extra = format!("Location: {other}/secret?redirect\r\n");
                         String::new()
                     }
+                    // Page reads leaving the read's hosts, `?<try>` each: a 302, a script, a meta refresh.
+                    "/rd" => {
+                        status = "302 Found";
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        extra = format!("Location: {other}/secret?rd{query}
+");
+                        String::new()
+                    }
+                    "/rj" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        format!("<script>location.href = '{other}/secret?rj{query}'</script>")
+                    }
+                    "/rm" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        format!("<meta http-equiv=refresh content='0;url={other}/secret?rm{query}'>")
+                    }
                     "/jump" => format!("<script>location.href = '{other}/secret?jump'</script>"),
                     "/form" => format!(
                         "<form method=post action='{other}/secret?post'><button id=go>Go</button></form>"
@@ -662,4 +678,62 @@ async fn a_tab_the_page_opens_itself_closes_with_noopener_too() {
         }
     }
     assert_eq!(lab.leaks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_page_read_never_reaches_a_host_outside_its_scope() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = { pages: {}, left: [] };
+  for (const way of ["rd", "rj", "rm"]) {
+    for (let i = 0; i < 10; i++) {
+      const r = await readPage(`BASE/${way}?${i}`, { scope: ["127.0.0.1"] });
+      out.pages[`${way}${i}`] = (r.page?.escaped && r.page?.blocked) ?? r;
+    }
+  }
+  // A page in scope reads as before, and so does one without a scope.
+  const ok = (r) => [r.page?.html?.includes("<main>page</main>") ?? r, r.page?.escaped ?? false];
+  out.inScope = ok(await readPage("BASE/page", { scope: ["127.0.0.1"] }));
+  out.noScope = ok(await readPage("BASE/page", {}));
+  // A tab kept for the user (at a stop path) has no rule: they answer wherever it takes them.
+  const kept = await readPage("BASE/page", { scope: ["127.0.0.1"], keep: true, stop: ["/page"] });
+  out.kept = { rule: (await rules()).includes(kept.page.tab + 1000), grouped: (await chrome.tabs.get(kept.page.tab)).groupId !== -1 };
+  await letGo(kept.page.tab);
+  // Each read's rule and tab go with it.
+  await until(async () => (await rules()).length === 0);
+  out.rules = await rules();
+  out.left = (await chrome.tabs.query({})).filter((t) => (t.url ?? "").startsWith("BASE")).length;
+  return out;
+"##,
+        )
+        .await;
+    let leaks = lab.leaks();
+    let count = |way: &str| {
+        leaks
+            .iter()
+            .filter(|h| h.contains(&format!("?{way}")))
+            .count()
+    };
+    eprintln!(
+        "READ GUARD reached: 302 {}/10, script {}/10, meta {}/10",
+        count("rd"),
+        count("rj"),
+        count("rm")
+    );
+    for (k, v) in out["pages"].as_object().unwrap() {
+        assert_eq!(v, &json!(true), "{k}: {out:#}");
+    }
+    assert_eq!(out["inScope"], json!([true, false]), "{out:#}");
+    assert_eq!(out["noScope"], json!([true, false]), "{out:#}");
+    assert_eq!(
+        out["kept"],
+        json!({ "rule": false, "grouped": false }),
+        "{out:#}"
+    );
+    assert_eq!(out["rules"], json!([]), "{out:#}");
+    assert_eq!(out["left"], 0, "{out:#}");
+    assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
 }

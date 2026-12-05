@@ -4,8 +4,10 @@
 // tab closes ({id, page}). With `read.keep`, a tab whose page is at one of the `read.stop` paths
 // (a captcha, a sign-in) stays open for the user: ssoxy-webtools then brings it to the front,
 // looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
-// KEEP_MS. With `read.scope`, a tab is watched from its first navigation: the moment it is on a
-// host outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
+// KEEP_MS. With `read.scope`, the tab's top-level loads to hosts outside it are blocked, redirect
+// hops included, by a declarativeNetRequest rule on the tab that is in place before the page
+// loads (as act.js guards an action's tabs), and the tab is watched: the moment it is on a host
+// outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
 // an "ssoxy" tab group at the start of their window's tab strip, apart from the user's tabs and
 // groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
 // group. With `act`, a host request is a step of an action: act.js.
@@ -243,13 +245,32 @@ async function readPage(url, read) {
   let tab = null;
   let watch = null;
   let keep = false;
+  // A rule's domain covers its subdomains: the watch closes a tab on one the scope doesn't.
+  const domains = read.scope && !read.scope.includes("*") ? read.scope.map((p) => p.replace(/^\*\./, "")) : null;
+  // A page that left the scope was stopped by the rule (`blocked`: no request went there), unless
+  // it went to a subdomain the rule lets through, where the watch closed it after it loaded.
+  const stopped = (p) => {
+    const host = p.url && new URL(p.url).hostname;
+    return domains && !(host && domains.some((d) => host === d || host.endsWith(`.${d}`))) ? { ...p, blocked: true } : p;
+  };
+  await cleanup;
   try {
-    tab = await makeTab({ url: u.href, active: false });
-    watch = guard(tab.id, read.scope);
-    watch.look(tab);
+    const since = Date.now();
+    // Blank first, so its rule is in place before the page's first request. Listed as a run's
+    // tabs are, so a new worker closes it when this one stops mid-read (act.js).
+    tab = await makeTab({ url: "about:blank", active: false });
+    await track(tab.id);
+    if (domains) await guardTab(tab.id, { domains });
     await group(tab);
-    const page = await read_(tab.id, read, true, watch);
+    await loaded(tab.id, () => edit(() => chrome.tabs.update(tab.id, { url: u.href })));
+    // Watched from its page on: a blank tab's address is hidden too, as one off the scope is.
+    watch = guard(tab.id, read.scope);
+    watch.look(await chrome.tabs.get(tab.id));
+    let page = await read_(tab.id, read, true, watch, since);
+    if (page.escaped) page = stopped(page);
     if (read.keep && !page.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
+      // The user answers there, wherever that takes them: no rule.
+      await dnr.updateSessionRules({ removeRuleIds: [ruleOf(tab.id)] });
       keepTab(tab.id);
       await edit(() => chrome.tabs.ungroup(tab.id)).catch(() => {});
       page.tab = tab.id;
@@ -257,12 +278,17 @@ async function readPage(url, read) {
     }
     return { page };
   } catch (e) {
-    if (watch?.escaped) return { page: { ...watch.escaped, escaped: true } };
+    if (watch?.escaped) return { page: stopped({ ...watch.escaped, escaped: true }) };
     // The tab went to a site the user didn't allow, such as a sign-in page elsewhere.
     return { error: `could not read ${u.hostname} in a background tab: ${e.message}` };
   } finally {
     watch?.stop();
-    if (tab && !keep) closeTab(tab.id);
+    if (tab) {
+      // The tab goes before its rule, so it is never unguarded.
+      if (!keep) await closeTab(tab.id);
+      await dnr.updateSessionRules({ removeRuleIds: [ruleOf(tab.id)] }).catch(() => {});
+      await untrack(tab.id);
+    }
   }
 }
 
@@ -302,12 +328,12 @@ async function keptTab(read) {
 
 // Reads tab `tabId`, first waiting for its content as `read` says when `wait`. A tab that
 // `watch` saw leave the scope is closed and not read: {url, escaped}.
-async function read_(tabId, read, wait, watch) {
+async function read_(tabId, read, wait, watch, since = Date.now()) {
   const escaped = () => watch.escaped && { ...watch.escaped, escaped: true };
   // Settling takes up to LOAD_MS; the scrolls and the snapshot then share what is left of
   // LOAD_MS + RUN_MS, at least a second each, so a busy page fails the read within the host's own
   // 45 s wait.
-  const end = Date.now() + (wait ? LOAD_MS : 0) + RUN_MS;
+  const end = since + (wait ? LOAD_MS : 0) + RUN_MS;
   const left = () => Math.max(end - Date.now(), 1000);
   try {
     if (wait) {

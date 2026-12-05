@@ -139,14 +139,13 @@ suffix (`*.com.br`, from the compiled-in Public Suffix List) or an IP address, e
 A tab with the session stays on those hosts. Over DevTools, `Fetch.enable` pauses every main-frame
 document request, redirects and script navigations included, and one outside the hosts fails
 (`BlockedByClient`) before it is sent; its target then loads in a private context. The final URL is
-checked again after every load. The extension can't pause a request: Chrome follows a redirect
-before the extension sees the tab. It watches the tab from the moment it opens (`tabs.onUpdated`
-and every look while it waits) and closes it at the first address outside the hosts, or one it
-can't see, which for lack of a host permission means another site. By then the target got the
-navigation request with the user's cookies for it, and possibly the first requests of its page:
-measured on a local lab, the tab closed 418 ms after the call with only the document requested,
-where before it ran 25 s and sent 24 beacons. The target then loads in a private context, over
-DevTools when the user lets ssoxy in, else in ssoxy's profile.
+checked again after every load. Through the extension, a `declarativeNetRequest` session rule on
+the reading tab blocks its top-level loads to other hosts, redirect hops included, from before
+the page's first request (ADR 0022, "Page reads"). The extension also watches the tab
+(`tabs.onUpdated` and every look while it waits) and closes it at the first address outside the
+hosts, or one it can't see, which for lack of a host permission means another site. The target
+then loads in a private context, over DevTools when the user lets ssoxy in, else in ssoxy's
+profile.
 
 The known open redirects on catalog hosts close that gap with data. Google's `/goto` and `/url`
 and Bing's `/ck/a` forward to any URL, and search results hand them to the agent, so an injected
