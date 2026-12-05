@@ -25,7 +25,7 @@
           ]
         },
         "attach": {
-          "description": "`ssoxy-ui` and `ssoxy-capture`: drive or open the browser window. See their `--help`.",
+          "description": "`ssoxy-capture`: use your running browser. See its `--help`.",
           "type": "boolean"
         },
         "browser": {
@@ -55,18 +55,6 @@
           },
           "type": "array"
         },
-        "devtools": {
-          "description": "`ssoxy-devtools`: `running` (your running browser, through its approval dialog) or `dedicated` (a separate profile ssoxy starts).",
-          "enum": [
-            "running",
-            "dedicated",
-            null
-          ],
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "env": {
           "additionalProperties": {
             "type": "string"
@@ -78,7 +66,7 @@
           "type": "object"
         },
         "launch": {
-          "description": "`ssoxy-ui` and `ssoxy-capture`: start the browser instead.",
+          "description": "`ssoxy-capture`: start the browser instead.",
           "type": "boolean"
         },
         "login-url": {
@@ -94,9 +82,6 @@
           "enum": [
             "cookies",
             "extension",
-            "devtools",
-            "browser",
-            "ui",
             "capture",
             null
           ],
@@ -155,7 +140,7 @@
           "type": "boolean"
         },
         "timeout": {
-          "description": "`ssoxy-ui` and `ssoxy-capture`: seconds to wait for each step.",
+          "description": "`ssoxy-capture`: seconds to wait for each step.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -168,7 +153,7 @@
           "type": "string"
         },
         "user-data-dir": {
-          "description": "`ssoxy-ui` and `ssoxy-capture`: the browser's profile directory.",
+          "description": "`ssoxy-capture`: the browser's profile directory.",
           "type": [
             "string",
             "null"
@@ -245,9 +230,6 @@
       "enum": [
         "cookies",
         "extension",
-        "devtools",
-        "browser",
-        "ui",
         "capture",
         null
       ],

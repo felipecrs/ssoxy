@@ -21,11 +21,6 @@ struct Host {
 
 impl Host {
     fn start(url: &str, cookie: &str) -> Self {
-        Self::start_with(url, cookie, &[])
-    }
-
-    /// With extra environment variables, which reach the bridge through `run`.
-    fn start_with(url: &str, cookie: &str, env: &[(&str, &str)]) -> Self {
         let state = tempfile::tempdir().unwrap();
         let mut child = Command::new(BIN)
             .args(["mcp", url, "--browser", "chrome", "--no-open"])
@@ -33,7 +28,6 @@ impl Host {
             .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
             .env("SSOXY_ASK", "never") // nor dialogs
             .env("SSOXY_STATE_DIR", state.path())
-            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -354,11 +348,7 @@ fn says_to_log_in_when_logged_out() {
 #[test]
 fn says_to_log_in_when_resuming_finds_a_login_page() {
     let mcp = common::start_mcp();
-    let mut host = Host::start_with(
-        &format!("{}/html-get/mcp", mcp.origin()),
-        &cookie(),
-        &[("SSOXY_MCP_NO_STREAM", "1")],
-    );
+    let mut host = Host::start(&format!("{}/html-get/mcp", mcp.origin()), &cookie());
     host.initialize();
     let (cut, _) = host.tool(2, "cut", json!({}));
     let message = cut["error"]["message"].as_str().unwrap_or_default();
@@ -467,14 +457,13 @@ fn exits_soon_after_stdin_closes() {
     logged(&mcp, "DELETE s1");
 }
 
-/// The GET stream: never opened with `SSOXY_MCP_NO_STREAM`, and never asked again after a 405 or a
-/// web page.
+/// The GET stream: never asked again after a 405 or a web page.
 #[test]
 fn opens_the_get_stream_only_where_it_works() {
     // The GETs while the host makes three calls, and then after a while with none.
-    let gets = |path: &str, env: &[(&str, &str)]| {
+    let gets = |path: &str| {
         let mcp = common::start_mcp();
-        let mut host = Host::start_with(&format!("{}{path}", mcp.origin()), &cookie(), env);
+        let mut host = Host::start(&format!("{}{path}", mcp.origin()), &cookie());
         host.initialize();
         for id in 2..5 {
             let (echo, _) = host.tool(id, "echo", json!({"text": "hi"}));
@@ -486,9 +475,8 @@ fn opens_the_get_stream_only_where_it_works() {
         assert!(host.close().success());
         (busy, count(&mcp, "GET s1"))
     };
-    assert_eq!(gets("/mcp", &[("SSOXY_MCP_NO_STREAM", "1")]), (0, 0));
-    assert_eq!(gets("/no-get/mcp", &[]), (1, 1));
+    assert_eq!(gets("/no-get/mcp"), (1, 1));
     // Once: the GET takes an event stream alone, so the proxy passes the page on instead of
     // reading it as an expired session and asking again.
-    assert_eq!(gets("/html-get/mcp", &[]), (1, 1));
+    assert_eq!(gets("/html-get/mcp"), (1, 1));
 }

@@ -1,9 +1,7 @@
 name: e2e-macos
-# Runs the screen methods' live cases end to end on a hosted macOS runner, all against the fake
-# upstream on the runner's loopback with throwaway profiles: ssoxy-ui's read (launch Chrome, type
-# view-source:<url> into it, confirm the page from the window title, copy the body off the
-# clipboard) and ssoxy-capture's (open DevTools, copy the page's request as cURL, replay its cookies
-# through the proxy). See docs/e2e-tests.md.
+# Runs ssoxy-capture's live cases end to end on a hosted macOS runner, against the fake upstream on
+# the runner's loopback with throwaway profiles: launch Chrome, open DevTools, copy the page's
+# request as cURL, and replay its cookies through the proxy. See docs/e2e-tests.md.
 #
 # No VM is involved. A hosted macOS runner is Apple hardware with a logged-in desktop session, and its
 # image grants Accessibility to the runner agent and /bin/bash in TCC
@@ -33,11 +31,10 @@ jobs:
       - run: |
           test -d "/Applications/Google Chrome.app" || brew install --cask google-chrome
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --locked
+      - run: mise exec -- cargo build --package ssoxy-capture --locked
       # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
-      - name: Run the screen-method cases
+      - name: Run the capture cases
         env:
-          SSOXY_UI_BIN: ${{ github.workspace }}/target/debug/ssoxy-ui
           SSOXY_CAPTURE_BIN: ${{ github.workspace }}/target/debug/ssoxy-capture
         run: mise exec -- cargo test --package ssoxy-e2e --locked
       # The desktop as the failing case left it, to tell a focus problem from a load problem.

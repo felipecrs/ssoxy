@@ -1,4 +1,4 @@
-//! `ssoxy-devtools login` opens no browser while ssoxy opens no login page. A test binary of its own,
+//! `login_at` (`ssoxy-webtools login`) opens no browser while ssoxy opens no login page. A test binary of its own,
 //! as it sets the environment for the whole process.
 use ssoxy_core::config::BrowserKind;
 use url::Url;

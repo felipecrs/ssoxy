@@ -1,6 +1,6 @@
 //! Live end-to-end checks for `ssoxy-capture`, the visible-capture method: drive a real Chrome's
-//! DevTools to copy the session's `Cookie` header, then replay it through the proxy. Same guards as
-//! the screen read next door (`CI` set, one browser drive at a time). On Windows they run in the VM
+//! DevTools to copy the session's `Cookie` header, then replay it through the proxy. The guards live
+//! in `tests/screen.rs` (`CI` set, one browser drive at a time). On Windows they run in the VM
 //! through `mise run e2e`; on macOS directly on a hosted runner
 //! (.github/workflows/e2e-macos.yml); on Linux in a Wayland desktop container (`cargo xtask
 //! e2e-wayland`).

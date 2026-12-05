@@ -91,13 +91,6 @@ impl ValueEnum for Browser {
     }
 }
 
-/// Which DevTools endpoint `ssoxy-devtools` reads cookies from.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
-pub enum DevtoolsMode {
-    Running,
-    Dedicated,
-}
-
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
 /// hidden test hooks. A binary flattens this and adds its own method flags (which browser, which
 /// mode, ...) alongside it.
