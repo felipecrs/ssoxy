@@ -539,9 +539,12 @@ impl Browser {
             return Ok(m.clone());
         }
         let kind = self.kind;
-        tokio::task::spawn_blocking(move || check_policies_once(|| cdp::check_policies(kind)))
-            .await
-            .context("policy check panicked")??;
+        static PASSED: AtomicBool = AtomicBool::new(false);
+        tokio::task::spawn_blocking(move || {
+            check_policies_once(&PASSED, || cdp::check_policies(kind))
+        })
+        .await
+        .context("policy check panicked")??;
         let dir = {
             let mut profile = lock(&self.profile);
             if profile.is_none() {
@@ -891,14 +894,13 @@ impl Browse for Browser {
     }
 }
 
-/// Runs `check` (the policy check) until it first passes, then never again in this process,
-/// which starts one browser. It starts a headless browser, which every start would otherwise pay
+/// Runs `check` (the policy check) until it first passes, as `passed` records, then never again
+/// in this process, which starts one browser. It starts a headless browser, which every start would otherwise pay
 /// again, and a policy that turns DevTools off mid-run fails the start itself anyway.
-fn check_policies_once(check: impl FnOnce() -> Result<()>) -> Result<()> {
-    static PASSED: AtomicBool = AtomicBool::new(false);
-    if !PASSED.load(Ordering::Relaxed) {
+fn check_policies_once(passed: &AtomicBool, check: impl FnOnce() -> Result<()>) -> Result<()> {
+    if !passed.load(Ordering::Relaxed) {
         check()?;
-        PASSED.store(true, Ordering::Relaxed);
+        passed.store(true, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -1865,13 +1867,15 @@ pub(crate) mod tests {
             runs.set(runs.get() + 1);
             Err(anyhow::anyhow!("blocked"))
         };
-        assert!(check_policies_once(failing).is_err());
+        // A flag of its own: the other tests' browsers pass the real one.
+        let passed = AtomicBool::new(false);
+        assert!(check_policies_once(&passed, failing).is_err());
         let passing = || {
             runs.set(runs.get() + 1);
             Ok(())
         };
-        check_policies_once(passing).unwrap();
-        check_policies_once(passing).unwrap();
+        check_policies_once(&passed, passing).unwrap();
+        check_policies_once(&passed, passing).unwrap();
         assert_eq!(
             runs.get(),
             2,
