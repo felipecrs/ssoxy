@@ -326,7 +326,7 @@ A site file looks like this:
 | `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
-| `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "mercadolivre": "Mercado Livre" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
+| `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields

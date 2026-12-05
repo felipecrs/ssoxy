@@ -781,17 +781,19 @@ impl Browser {
                     Err(e) if e.is::<Escaped>() => return Err(e),
                     // A site not allowed in the extension: DevTools, when the browser takes it.
                     Err(e) => match reach.devtools.or_else(|| self.denied()) {
-                        Some(off) => return Err(self.not_allowed(url, &e, &off).unwrap_or(e)),
+                        Some(_) => return Err(self.not_allowed(url, &e).unwrap_or(e)),
                         None => by_extension = Some(e),
                     },
                 }
             }
         }
         let mux = match (self.mux(load.via).await, by_extension) {
+            // The extension's own failure is the answer under its method.
             (Err(e), Some(first)) => {
-                return Err(self
-                    .not_allowed(url, &first, &format!("{e:#}"))
-                    .unwrap_or(e));
+                return Err(match self.extension_method {
+                    true => self.not_allowed(url, &first).unwrap_or(first),
+                    false => e,
+                });
             }
             (mux, _) => mux?,
         };
@@ -813,21 +815,14 @@ impl Browser {
     }
 
     /// The extension's refusal (`extension`) of a site the user hasn't allowed in it, under the
-    /// extension method, with DevTools out of reach (`devtools`): `browser_unreachable`, with
-    /// the extension's own text as what to ask the user. `None` for any other failure.
-    fn not_allowed(
-        &self,
-        url: &Url,
-        extension: &anyhow::Error,
-        devtools: &str,
-    ) -> Option<anyhow::Error> {
+    /// extension method: `browser_unreachable`, with the extension's own text as what to ask
+    /// the user. `None` for any other failure.
+    fn not_allowed(&self, url: &Url, extension: &anyhow::Error) -> Option<anyhow::Error> {
         let refused = (extension.chain())
             .find_map(|e| e.downcast_ref::<ssoxy_extension::NotAllowed>())
             .filter(|_| self.extension_method)?;
         let host = url.host_str().unwrap_or_default();
-        let message = format!(
-            "the user hasn't allowed {host} in the ssoxy extension, and ssoxy can't read it over              DevTools either: {devtools}"
-        );
+        let message = format!("the user hasn't allowed {host} in the ssoxy extension");
         let f = Failure::new(Code::BrowserUnreachable, message)
             .agent("Ask the user (see `user`), or use another source.")
             .user(refused.to_string());
@@ -1489,21 +1484,21 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn only_a_site_not_allowed_in_the_extension_asks_the_user_to_allow_it() {
-        let devtools = "remote debugging is off: open chrome://inspect/#remote-debugging";
         let text = "the ssoxy extension is not allowed to read pages for html.duckduckgo.com. \
                     Open https://html.duckduckgo.com in the browser, click the ssoxy extension \
                     icon and click \"Allow *.duckduckgo.com\".";
         let refused = anyhow::Error::from(ssoxy_extension::NotAllowed(text.into()));
         let url = Url::parse("https://html.duckduckgo.com/html/?q=x").unwrap();
         let b = Browser::new(BrowserKind::Chrome, None, true);
-        let f = Failure::of(&b.not_allowed(&url, &refused, devtools).unwrap());
+        let f = Failure::of(&b.not_allowed(&url, &refused).unwrap());
         assert_eq!(f.code, Code::BrowserUnreachable);
         assert_eq!(f.user.as_deref(), Some(text));
         assert!(!f.message.contains("Open https"), "{f:?}");
-        assert!(f.message.ends_with("remote-debugging"), "{f:?}");
+        assert!(!f.message.contains("DevTools"), "{f:?}");
+        assert!(!f.to_string().contains("  "), "{f}");
         // DevTools is the user's method: what it says stands.
         let b = Browser::new(BrowserKind::Chrome, None, false);
-        assert!(b.not_allowed(&url, &refused, devtools).is_none());
+        assert!(b.not_allowed(&url, &refused).is_none());
     }
 
     #[tokio::test]

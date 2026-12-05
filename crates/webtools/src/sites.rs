@@ -132,8 +132,8 @@ pub struct Site {
     /// Its product pages, whose product it reads with fields of their own.
     #[serde(default)]
     pub product: Option<ProductPage>,
-    /// A cashback site's names for the catalog's stores, by their id: `{"mercadolivre":
-    /// "Mercado Livre"}`, so `cashback` takes a store's id as well as its name.
+    /// A cashback site's names for the catalog's stores, by their id, where they differ from the
+    /// store's `name`: `{"amazon": "Amazon"}`. `cashback` takes a store's id as well as its name.
     #[serde(default)]
     pub stores: BTreeMap<String, String>,
 }
