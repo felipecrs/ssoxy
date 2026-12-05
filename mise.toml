@@ -2,6 +2,9 @@
 rust = { version = "1.100.1", components = ["rustfmt", "clippy"], profile = "minimal", mr_boxington = true }
 # An exact version without the "v": mise installs it at once, but holds a "v"-prefixed one back for 24 hours after its release.
 mr-boxington = "2.0.0"
+# BoringSSL, under ssoxy-webtools' wreq, assembles its x86-64 code with NASM on Windows; no runner or
+# Visual Studio install has it.
+"conda:nasm" = { version = "2.16.03", os = ["windows/x64"] }
 
 [tasks.fmt]
 description = "Check code formatting"

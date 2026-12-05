@@ -244,15 +244,32 @@ pub(crate) fn scripted(html: &str) -> dom_query::Document {
     html5ever::parse_document(dom_query::Document::default(), opts).one(html)
 }
 
-/// The characters, spaces aside, a [`scripted`] page shows as its own: not in its scripts, its
-/// navigation, links, buttons and form fields, what it hides, or the page's own header and
-/// footer. Those are the ones marked as the banner or content info, and the ones outside the
-/// page's parts: a section's header is the section's, as ARIA has it. Text in a form counts:
-/// some pages are one form.
+/// The least text, spaces aside, a page shows as its own ([`has_content`]) for ssoxy to take it
+/// as the page. Below it is a script's empty shell, or a wall in front of one.
+pub const CONTENT_MIN: usize = 100;
+
+/// Whether `html`, as a browser shows it with scripts on but before they run, has text of its
+/// own, links included: at least [`CONTENT_MIN`] characters.
+pub fn has_content(html: &str) -> bool {
+    content_characters(&scripted(html)) >= CONTENT_MIN
+}
+
+/// [`content_characters`] of a [`scripted`] page, links aside: the text a page shows as its
+/// own, not as a way elsewhere.
 fn own_characters(doc: &dom_query::Document) -> usize {
+    doc.select("a").remove();
+    content_characters(doc)
+}
+
+/// The characters, spaces aside, a [`scripted`] page shows as its own: not in its scripts, its
+/// navigation, buttons and form fields, what it hides, or the page's own header and footer.
+/// Those are the ones marked as the banner or content info, and the ones outside the page's
+/// parts: a section's header is the section's, as ARIA has it. Text in a form counts: some pages
+/// are one form.
+fn content_characters(doc: &dom_query::Document) -> usize {
     doc.select(
         "script, style, link, template, noscript, [hidden], [aria-hidden=true], nav, \
-         [role=navigation], a, button, select, textarea, [role=banner], [role=contentinfo]",
+         [role=navigation], button, select, textarea, [role=banner], [role=contentinfo]",
     )
     .remove();
     let parts = dom_query::Matcher::new(
@@ -561,6 +578,33 @@ pub const AT_PATH_JS: &str = "((stops, path) => { \
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_is_what_a_page_shows_before_its_scripts_run() {
+        let has = crate::page::has_content;
+        let example = "<title>Example Domain</title><div><h1>Example Domain</h1><p>This domain \
+                       is for use in documentation examples without needing permission. Avoid \
+                       use in operations.</p><p><a href=https://iana.org/domains/example>Learn \
+                       more</a></p></div>";
+        assert!(has(example));
+        // A list of links is the page too.
+        let links: String = (0..20)
+            .map(|i| format!("<li><a href=/{i}>Story {i}</a>"))
+            .collect();
+        assert!(has(&format!("<ul>{links}</ul>")));
+        // A script's shell, its wall, and a page whose own header and menu are all it has.
+        assert!(!has("<div id=root></div><script>render()</script>"));
+        let wall = "You need to enable JavaScript to run this app. ".repeat(5);
+        assert!(!has(&format!(
+            "<noscript>{wall}</noscript><div id=app></div>"
+        )));
+        let menu: String = (0..20)
+            .map(|i| format!("<a href=/{i}>Section {i}</a>"))
+            .collect();
+        assert!(!has(&format!(
+            "<header><nav>{menu}</nav></header><main></main><footer>© Shop</footer>"
+        )));
+    }
 
     #[test]
     fn a_refusal_quotes_a_long_path_cut_and_the_origin_whole() {

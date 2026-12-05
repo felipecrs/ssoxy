@@ -55,6 +55,13 @@ psl = "2.1.271"
 unicode-normalization = "0.1.26"
 # A private folder for the fallback profile.
 tempfile = "3.27.0"
+# The fast path for public pages: one request with Chrome's TLS and HTTP/2 fingerprint and
+# headers, no browser (ADR 0023). Its Chrome profiles come from wreq-util; the system proxy as
+# Chrome would use it.
+wreq = { version = "6.0.0-rc.31", default-features = false, features = ["webpki-roots", "tokio-rt", "gzip", "brotli", "deflate", "zstd", "system-proxy", "stream"] }
+wreq-util = { version = "3.0.0-rc.14", default-features = false, features = ["emulation", "emulation-compression"] }
+# A page's bytes as text, by the charset its answer or its `<meta>` names, as a browser reads it.
+encoding_rs = "0.8.35"
 # The sign-in page an MCP host opens on 127.0.0.1 (src/signin.rs): already in the tree through
 # ssoxy-core, which serves its own pages with them.
 hyper = { version = "1.13.0", features = ["http1", "server"] }

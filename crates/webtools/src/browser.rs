@@ -228,6 +228,9 @@ pub struct Load {
     /// Where a tab that isn't isolated may go with the session. A redirect or navigation
     /// anywhere else is stopped before it is sent, and its target loads isolated instead.
     pub scope: Scope,
+    /// The same page was just asked for over [plain HTTP](Browse::plain), which took its host's
+    /// turn at the pace: this load is the same page load, so it doesn't wait for another.
+    pub paced: bool,
 }
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
@@ -262,6 +265,12 @@ pub trait Browse: Send + Sync {
     /// What the agent should hear once in this run, such as a fallback profile in use: kept
     /// until an answer carries it, then taken.
     fn notice(&self) -> Option<String>;
+    /// `url` over plain HTTP, without the user's cookies or a browser, as its server sends it
+    /// after redirects, paced as a page load is: `None` when it isn't an HTML page. The same
+    /// page loading in a browser next takes no turn of its own ([`Load::paced`]).
+    fn plain(&self, _url: &Url) -> impl Future<Output = Result<Option<Page>>> + Send {
+        std::future::ready(Ok(None))
+    }
 }
 
 /// What to read of a held tab.
@@ -376,6 +385,8 @@ pub struct Browser {
     /// What ssoxy's own browser tells sites it is, as `Emulation.setUserAgentOverride` takes
     /// it: see [`disguise`]. Set when it starts.
     disguise: Mutex<Option<Arc<Value>>>,
+    /// Plain HTTP requests, for [`Browse::plain`]: set up on the first, or why they can't be.
+    plain: std::sync::OnceLock<Result<crate::plain::Plain, String>>,
 }
 
 /// A tab ssoxy left open in the user's browser.
@@ -403,6 +414,7 @@ impl Browser {
             notice: Default::default(),
             reach: Default::default(),
             disguise: Default::default(),
+            plain: Default::default(),
             profile: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
@@ -777,7 +789,9 @@ impl std::error::Error for InUse {}
 impl Browser {
     /// [`Browse::open`] once: an [`Escaped`] error when the page left the session's hosts.
     async fn open_once(&self, url: &Url, load: &Load) -> Result<Page> {
-        self.pace(url.host_str().unwrap_or_default()).await;
+        if !load.paced {
+            self.pace(url.host_str().unwrap_or_default()).await;
+        }
         // The profile before a tab: loads waiting out a sign-in window must not hold the tabs
         // that loads in the user's browser need.
         let _profile = match load.via {
@@ -863,6 +877,16 @@ impl Browser {
 }
 
 impl Browse for Browser {
+    async fn plain(&self, url: &Url) -> Result<Option<Page>> {
+        // Paced first, so a page that then loads in a browser has had its turn either way.
+        self.pace(url.host_str().unwrap_or_default()).await;
+        let plain = (self.plain).get_or_init(|| {
+            crate::plain::Plain::new(self.lang.as_deref()).map_err(|e| format!("{e:#}"))
+        });
+        let plain = plain.as_ref().map_err(|e| anyhow!("{e}"))?;
+        plain.get(url).await
+    }
+
     async fn open(&self, url: &Url, load: Load) -> Result<Page> {
         match self.open_once(url, &load).await {
             Err(e) => match e.downcast::<Escaped>() {
@@ -872,6 +896,7 @@ impl Browse for Browser {
                         via,
                         isolated: true,
                         hold: false,
+                        paced: false,
                         ..load
                     };
                     self.open_once(&to, &load).await

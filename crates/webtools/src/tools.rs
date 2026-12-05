@@ -861,7 +861,7 @@ impl<B: Browse> Web<B> {
         };
         let catalog = scope.allows(host);
         let isolated = redirect || !catalog || !self.sites.session_path(url);
-        let load = Load {
+        let mut load = Load {
             hold: true,
             marks: self.marks.clone(),
             isolated,
@@ -909,6 +909,8 @@ impl<B: Browse> Web<B> {
                     },
                 )
                 .await;
+            // Only the first browser shares a turn with a plain request before it.
+            load.paced = false;
             let mut page = match opened {
                 Ok(page) => page,
                 Err(e) => {
@@ -1418,6 +1420,46 @@ impl<B: Browse> Web<B> {
         .await
     }
 
+    /// `url` read with `read` as its server sends it, over plain HTTP, when it is a public page
+    /// that needs no browser: outside the catalog and `webtools.allow`, and not ssoxy's way to
+    /// the user's browser alone. `None` when it is another page, or the server's answer is no
+    /// page to read without a browser: not a 200, a page that needs the user, or one with no
+    /// [content](crate::page::has_content) before its scripts run. `Err(true)` when it asked
+    /// the site, which took the host's turn at the pace ([`Load::paced`]).
+    async fn plain<T>(
+        &self,
+        url: &Url,
+        read: &impl Fn(&Page) -> (T, Result<bool, Refusal>),
+    ) -> Result<(T, Page), bool> {
+        let host = url.host_str().ok_or(false)?;
+        let public = |host: &str| !lock(&self.session).allows(host);
+        if self.mode == Mode::Running || !public(host) || self.sites.redirect(url).is_some() {
+            return Err(false);
+        }
+        let page = match self.browser.plain(url).await {
+            Ok(Some(page)) => page,
+            Ok(None) => return Err(true),
+            Err(e) => {
+                trace_plain(host, &format!("{e:#}"));
+                return Err(true);
+            }
+        };
+        let (got, found) = read(&page);
+        let checked = (self.marks.check(&page, found == Ok(true))).and_then(|()| found.map(drop));
+        let why = match checked {
+            _ if page.status != 200 => format!("HTTP {}", page.status),
+            _ if !public(page.host()) => format!("went to {}, a site of the session", page.host()),
+            Err(e) => Failure::from(&e).message,
+            Ok(()) if !crate::page::has_content(&page.html) => "no content before scripts".into(),
+            Ok(()) => {
+                trace_plain(host, "loaded");
+                return Ok((got, page));
+            }
+        };
+        trace_plain(host, &format!("{why}, so a browser loads it"));
+        Err(true)
+    }
+
     /// The page at `key` from the cache, or else from `load`, kept for the next read unless
     /// it came back empty. A call that needs a page another is loading gets that load's
     /// result, an error or an empty page too, and tells the host it waits. `load` comes boxed:
@@ -1471,19 +1513,27 @@ impl<B: Browse> Web<B> {
     async fn render(&self, url: &Url, extract: Extract) -> Result<Rendered> {
         // A page of a defined site loads in the browser its definition names.
         let backend = self.sites.backend(url.host_str().unwrap_or_default());
-        let (doc, page) = self
-            .visit(url, Load::default(), backend, |p| {
-                if p.content_type.starts_with("application/pdf") {
-                    return (None, Ok(true));
-                }
-                let drop = (self.sites.product_page(&p.url))
-                    .and_then(|s| s.product.as_ref())
-                    .map_or(&[][..], |d| &d.drop);
-                let doc = markdown::convert(&p.html, &p.url, extract, drop);
-                let found = doc.markdown.chars().count() > 1500;
-                (Some(doc), Ok(found))
-            })
-            .await?;
+        let read = |p: &Page| {
+            if p.content_type.starts_with("application/pdf") {
+                return (None, Ok(true));
+            }
+            let drop = (self.sites.product_page(&p.url))
+                .and_then(|s| s.product.as_ref())
+                .map_or(&[][..], |d| &d.drop);
+            let doc = markdown::convert(&p.html, &p.url, extract, drop);
+            let found = doc.markdown.chars().count() > 1500;
+            (Some(doc), Ok(found))
+        };
+        let (doc, page) = match self.plain(url, &read).await {
+            Ok(got) => got,
+            Err(paced) => {
+                let load = Load {
+                    paced,
+                    ..Load::default()
+                };
+                self.visit(url, load, backend, read).await?
+            }
+        };
         let short = crate::page::short(url.as_str());
         let host = page.host().to_owned();
         let Some(doc) = doc else {
@@ -1902,19 +1952,27 @@ pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 fn trace(host: &str, via: Via, failed: &Failure) {
     let code = serde_json::to_value(failed.code).unwrap_or_default();
     let what = format!("{}: {}", code.as_str().unwrap_or("other"), failed.message);
-    trace_line(host, via, &crate::page::line(&what, 300));
+    trace_line(host, by(via), &crate::page::line(&what, 300));
 }
 
 fn trace_loaded(host: &str, via: Via) {
-    trace_line(host, via, "loaded");
+    trace_line(host, by(via), "loaded");
 }
 
-fn trace_line(host: &str, via: Via, what: &str) {
-    let by = match via {
-        Via::Dedicated => "ssoxy's own profile",
-        Via::User => "the user's browser",
-    };
-    let line = crate::printable(&format!("ssoxy-webtools: {host} in {by}: {what}"));
+fn by(via: Via) -> &'static str {
+    match via {
+        Via::Dedicated => "in ssoxy's own profile",
+        Via::User => "in the user's browser",
+    }
+}
+
+/// [`trace`] for a page over plain HTTP: `loaded`, or why it goes to a browser.
+fn trace_plain(host: &str, what: &str) {
+    trace_line(host, "over plain HTTP", &crate::page::line(what, 300));
+}
+
+fn trace_line(host: &str, by: &str, what: &str) {
+    let line = crate::printable(&format!("ssoxy-webtools: {host} {by}: {what}"));
     #[cfg(test)]
     TRACED.with(|t| t.borrow_mut().push(line.clone()));
     if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2718,6 +2776,11 @@ pub(crate) mod tests {
         signed_in: Mutex<bool>,
         /// Held by a test, a window stays open until it lets go.
         gate: Arc<tokio::sync::Mutex<()>>,
+        /// What plain HTTP answers, by host; not an HTML page elsewhere.
+        plain: HashMap<&'static str, Page>,
+        /// The hosts asked over plain HTTP, and those loaded in a browser on that turn.
+        plained: Mutex<Vec<String>>,
+        paced: Mutex<Vec<String>>,
     }
 
     impl Browse for Fake {
@@ -2728,6 +2791,9 @@ pub(crate) mod tests {
             lock(&self.loads).push((host.to_owned(), load.via));
             if load.isolated {
                 lock(&self.isolated).push(host.to_owned());
+            }
+            if load.paced {
+                lock(&self.paced).push(host.to_owned());
             }
             if self.broken && load.via == Via::User {
                 bail!("the user's browser crashed");
@@ -2838,6 +2904,12 @@ pub(crate) mod tests {
                 SignedIn::Closed
             })
         }
+
+        async fn plain(&self, url: &Url) -> Result<Option<Page>> {
+            let host = url.host_str().unwrap_or_default();
+            lock(&self.plained).push(host.to_owned());
+            Ok(self.plain.get(host).cloned())
+        }
     }
 
     /// The user's session, as the extension method would read it from their browser.
@@ -2920,6 +2992,96 @@ pub(crate) mod tests {
 
     fn loads(w: &Web<Fake>) -> Vec<(String, Via)> {
         lock(&w.browser.loads).clone()
+    }
+
+    #[tokio::test]
+    async fn a_public_page_with_content_needs_no_browser() {
+        let article = format!(
+            "<title>Bread</title><main><p>{}</p></main>",
+            "Knead it well. ".repeat(20)
+        );
+        let shell = "<title>App</title><div id=root></div><noscript>Turn on JavaScript to read \
+                     this page, which needs it for everything it shows you.</noscript><script \
+                     src=app.js></script>";
+        let fake = Fake {
+            plain: [
+                (
+                    "blog.test",
+                    Page::from_html("https://blog.test/bread", article.clone()),
+                ),
+                ("app.test", Page::from_html("https://app.test/", shell)),
+                (
+                    "gone.test",
+                    Page {
+                        status: 403,
+                        ..Page::from_html("https://gone.test/", article.clone())
+                    },
+                ),
+                (
+                    "www.amazon.com.br",
+                    Page::from_html("https://www.amazon.com.br/", article.clone()),
+                ),
+            ]
+            .into(),
+            pages: [
+                (
+                    "app.test",
+                    Page::from_html("https://app.test/", article.clone()),
+                ),
+                (
+                    "gone.test",
+                    Page::from_html("https://gone.test/", article.clone()),
+                ),
+                (
+                    "www.amazon.com.br",
+                    Page::from_html("https://www.amazon.com.br/", article.clone()),
+                ),
+            ]
+            .into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let got = w
+            .fetch("https://blog.test/bread", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+        assert!(got.content.contains("Knead it well"), "{}", got.content);
+        assert!(loads(&w).is_empty(), "{:?}", loads(&w));
+        // A script's shell and a refusal go to the browser; a catalog site never goes out
+        // without it.
+        for host in ["app.test", "gone.test", "www.amazon.com.br"] {
+            let got = w
+                .fetch(&format!("https://{host}/"), Extract::Auto, 0, 100)
+                .await
+                .unwrap();
+            assert!(got.content.contains("Knead it well"), "{}", got.content);
+            assert_eq!(loads(&w).last().unwrap().0, host);
+        }
+        assert_eq!(
+            *lock(&w.browser.plained),
+            ["blog.test", "app.test", "gone.test"]
+        );
+        // The browser takes no turn of its own after a plain request: it is the same page.
+        assert_eq!(*lock(&w.browser.paced), ["app.test", "gone.test"]);
+        // Only the user's browser: nothing else goes out.
+        let fake = Fake {
+            plain: [(
+                "blog.test",
+                Page::from_html("https://blog.test/bread", article.clone()),
+            )]
+            .into(),
+            pages: [(
+                "blog.test",
+                Page::from_html("https://blog.test/bread", article),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Running, fake);
+        w.fetch("https://blog.test/bread", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+        assert!(lock(&w.browser.plained).is_empty());
     }
 
     #[tokio::test]
