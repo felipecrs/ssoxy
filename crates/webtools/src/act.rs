@@ -76,8 +76,8 @@ fn no_user_browser() -> anyhow::Error {
 }
 
 impl Browser {
-    /// The browser an action's tab opens in: ssoxy's own.
-    async fn act_mux(&self, via: Via) -> Result<Arc<Mux>> {
+    /// The browser an action's tab opens in, ssoxy's own, and the disguise its tabs show sites.
+    async fn act_mux(&self, via: Via) -> Result<(Arc<Mux>, Arc<Value>)> {
         match via {
             Via::Own => self.own().await,
             Via::User => Err(no_user_browser()),
@@ -91,8 +91,9 @@ impl Acts for Browser {
     async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<CdpTab> {
         // Held until the action ends, so the idle close leaves ssoxy's own profile running.
         let permit = self.tabs.clone().acquire_owned().await?;
-        let mux = self.act_mux(via).await?;
-        CdpTab::open(mux, scope, self.paced.clone(), permit, challenge).await
+        let (mux, disguise) = self.act_mux(via).await?;
+        let paced = self.paced.clone();
+        CdpTab::open(mux, Some(disguise), scope, paced, permit, challenge).await
     }
 
     async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
@@ -116,6 +117,8 @@ impl Acts for Browser {
 /// A tab an action runs in.
 pub struct CdpTab {
     mux: Arc<Mux>,
+    /// What its tabs show sites, as [`crate::browser`]'s own tabs do; none in tests.
+    disguise: Option<Arc<Value>>,
     /// The hosts its pages keep to.
     scope: Scope,
     /// The tab the action opened, which closes with it unless the user keeps it.
@@ -152,19 +155,21 @@ struct Frame {
 impl CdpTab {
     async fn open(
         mux: Arc<Mux>,
+        disguise: Option<Arc<Value>>,
         scope: Scope,
         paced: Arc<Mutex<HashMap<String, Instant>>>,
         permit: OwnedSemaphorePermit,
         challenge: Vec<String>,
     ) -> Result<CdpTab> {
         // Never isolated: an action acts in the user's session, on its own origins.
-        let own = Tab::open(mux.clone(), false).await?;
+        let own = Tab::open(mux.clone(), false, disguise.clone()).await?;
         // For `Target.targetCreated`, to follow a tab a click opens.
         let discover = json!({ "discover": true });
         mux.call("Target.setDiscoverTargets", discover, None, COMMAND)
             .await?;
         Ok(CdpTab {
             mux,
+            disguise,
             scope,
             opened: vec![own.target.clone()],
             top: Doc {
@@ -286,6 +291,10 @@ impl CdpTab {
             .unwrap_or_default()
             .to_owned();
         self.page = Tab::borrowed(self.mux.clone(), new.clone(), session.clone());
+        // Its first load went out before ssoxy saw the tab; the rest show the disguise.
+        if let Some(d) = self.disguise.clone() {
+            self.page.disguise(d).await?;
+        }
         if !leaves {
             self.page.guard(&self.scope).await?;
         }
@@ -911,9 +920,18 @@ mod tests {
             .unwrap();
         // The main origin's host only: `localhost` is the other site's.
         let scope = Scope::new(["127.0.0.1".to_owned()]);
-        let mut tab = CdpTab::open(mux.clone(), scope, Default::default(), permit, vec![])
-            .await
-            .unwrap();
+        // Disguised as ssoxy's own browser's tabs are, which a tab a click opens takes too.
+        let disguise = Arc::new(crate::browser::disguise(&mux).await.unwrap());
+        let mut tab = CdpTab::open(
+            mux.clone(),
+            Some(disguise),
+            scope,
+            Default::default(),
+            permit,
+            vec![],
+        )
+        .await
+        .unwrap();
         let home = Url::parse(&format!("{MAIN}/")).unwrap();
         let origins = [home.clone(), Url::parse(&format!("{OTHER}/")).unwrap()];
         let at = |t| locate(t, &origins);
@@ -1165,6 +1183,8 @@ mod tests {
         let now = tab.read().await.unwrap();
         assert_eq!(now.url.path(), "/next", "{}", now.url);
         assert_eq!(tab.opened.len(), 2);
+        let ua = tab.page().eval("navigator.userAgent").await.unwrap();
+        assert!(!ua.as_str().unwrap().contains("Headless"), "{ua}");
 
         // The tab it followed is held to the action's hosts too: a page there can't take it
         // elsewhere. Once unguarded, as after a hand-off, it can.
@@ -1261,6 +1281,7 @@ mod tests {
             let scope = Scope::new(["127.0.0.1".to_owned()]);
             let mut tab = CdpTab::open(
                 mux.clone(),
+                None,
                 scope,
                 Default::default(),
                 permit,
