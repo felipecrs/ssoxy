@@ -111,8 +111,11 @@ automated; that is the way to Google. ssoxy reaches it two ways, in this order:
   that then fails or is refused in the user's browser gets ssoxy's profile after all, and a
   success there removes the note. A rate limit moves nowhere: the user's browser would hit the
   same limit. Only `auto` notes anything.
-- When the user's browser isn't reachable, the error says why and how to turn remote debugging
-  on (`chrome://inspect/#remote-debugging`), and searches leave its sites out unless named, each
+- When the user's browser isn't reachable, the error says why, by the configured method: with
+  the extension, what keeps the extension away; otherwise how to turn remote debugging on
+  (`chrome://inspect/#remote-debugging`). A private tab opens over DevTools only, whatever the
+  method, so with the extension and DevTools off the error names the site that needed it and
+  points the agent elsewhere. Searches leave the user's browser's sites out unless named, each
   listed under `skipped` with the reason.
 
 **The user's session only for the catalog's sites.** The user's browser, and cookies copied from
@@ -250,7 +253,11 @@ The rest:
   Markdown text in place of the JSON would have broken the spec's SHOULD for little: it measured
   8% shorter than compact JSON for a search (2,746 against 2,981 characters), and a page's
   Markdown escaped into a JSON string grows 1 to 4%. The commands print Markdown, for people. A
-  refusal is a tool result with `isError`, so the model reads it. A page writes most of a
+  refusal is a tool result with `isError`, so the model reads it, and every failure is one
+  object (`code`, `site`, `message`, `retry_after_s`, `agent`, `user`) in `structuredContent` as
+  `{"error": ...}`, which each output schema also allows. The spec's own example of an execution
+  error is plain text, but the schema doesn't forbid structured content on one (2025-11-25,
+  "Tools": "Error Handling"), and an agent branches on `code` instead of parsing prose. A page writes most of a
   result, so each field is cut where it is read (URLs without user name or password, at most
   2,000 characters after the host; titles 300; summaries 1,000; other fields 300), and the same
   net covers both outputs: any string but a page's `content`, which `max_length` bounds, is cut
@@ -333,8 +340,9 @@ make it do with the user's browser.
   they were set for, reach only the catalog's own hosts. Checked live: with one profile holding a
   cookie for a host, a `fetch` sent it when the host was in `webtools.allow` and sent none when it
   wasn't. A redirect from a catalog host can't carry the session elsewhere (above), and a test
-  against a local cookie lab in real headless Chrome checks both. When a host is missing, the
-  agent is told to ask the user, who adds it to `webtools.allow`; `"*"` there turns the private
+  against a local cookie lab in real headless Chrome checks both. When a host is missing and the
+  user's session could change the answer (a sign-in or consent page, HTTP 401), the agent is
+  told to ask the user, who adds it to `webtools.allow`; `"*"` there turns the private
   context off, and the docs say so. What stays: a page on a catalog host that shows account
   data, such as a store's order history, and with the extension, the navigation request (and
   possibly the first subresources) that the target of a redirect the catalog doesn't list gets

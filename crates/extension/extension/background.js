@@ -89,7 +89,8 @@ const LOAD_MS = 25000;
 const KEEP_MS = 6 * 60 * 1000;
 // The most screens a read scrolls.
 const SCROLLS = 10;
-// The longest a script in the page may take. One in a frozen tab never settles
+// The longest a lone script in the page may take, and the time a read keeps for its scrolls and
+// snapshot past LOAD_MS. A script in a frozen tab never settles
 // (https://github.com/w3c/webextensions/issues/527): a tab in a group the user collapsed, or a
 // kept tab Energy Saver froze after five minutes hidden. Scripts run at once, not when the page
 // is idle, so a page still loading answers as it is, and only a frozen or busy tab runs out of
@@ -266,8 +267,9 @@ async function keptTab(read) {
 // `watch` saw leave the scope is closed and not read: {url, escaped}.
 async function read_(tabId, read, wait, watch) {
   const escaped = () => watch.escaped && { ...watch.escaped, escaped: true };
-  // Settling takes up to LOAD_MS; the scrolls and the snapshot then share one RUN_MS, so a busy
-  // page fails the read within the host's own wait.
+  // Settling takes up to LOAD_MS; the scrolls and the snapshot then share what is left of
+  // LOAD_MS + RUN_MS, at least a second each, so a busy page fails the read within the host's own
+  // 45 s wait.
   const end = Date.now() + (wait ? LOAD_MS : 0) + RUN_MS;
   const left = () => Math.max(end - Date.now(), 1000);
   try {
@@ -275,13 +277,24 @@ async function read_(tabId, read, wait, watch) {
       await settle(tabId, read.ready ?? null, read.stop ?? [], watch, end - RUN_MS);
       const scrolls = Math.min(Number(read.scroll) || 0, SCROLLS);
       for (let i = 0; i < scrolls && !watch.escaped && Date.now() < end - 1000; i++) {
-        await run(tabId, () => window.scrollBy(0, innerHeight * 2), [], left());
+        // A frozen tab never runs the scroll: stop here and fail on `frozen` below.
+        if ((await chrome.tabs.get(tabId)).frozen) break;
+        try {
+          await run(tabId, () => window.scrollBy(0, innerHeight * 2), [], left());
+        } catch (e) {
+          if (e.late) break; // too busy to scroll: read what is there
+          throw e;
+        }
         await sleep(600);
       }
     }
-    watch.look(await chrome.tabs.get(tabId));
+    const tab = await chrome.tabs.get(tabId);
+    watch.look(tab);
     if (watch.escaped) return escaped();
-    const page = await run(tabId, snapshot, [read.linked ?? null], left());
+    // A frozen tab would only fail the snapshot when the time runs out.
+    if (tab.frozen) throw new Error("the tab is frozen (in a collapsed group, or by Energy Saver)");
+    const ms = left();
+    const page = await run(tabId, snapshot, [read.linked ?? null, ms / 2], ms);
     // The tab may have left the scope while the snapshot ran: the guard closed it then, and the
     // snapshot shows the page from before.
     watch.look(await chrome.tabs.get(tabId));
@@ -341,7 +354,9 @@ async function settle(tabId, ready, stop, watch, deadline) {
       continue; // a navigation in flight, or a busy page
     }
     if (!p || p.ready || p.stopped || !p.html) return;
-    stable = p.len > 0 && p.len === last ? stable + 1 : 0;
+    // Text stands still while the server holds the rest of the HTML back (a shell flushed before
+    // its results): it counts once all of it is in, as in ssoxy-webtools.
+    stable = p.arrived && p.len > 0 && p.len === last ? stable + 1 : 0;
     last = p.len;
     if (stable >= (p.complete ? (ready ? 8 : 1) : 8)) return;
   }
@@ -358,6 +373,11 @@ function probe(ready, stop) {
       return want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w));
     }),
     complete: document.readyState === "complete",
+    // This runs in the extension's isolated world, where the page can't replace `performance`;
+    // guarded anyway, as browser.rs is, which runs in the page's own world.
+    arrived:
+      document.readyState !== "loading" ||
+      (globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseEnd ?? 0) > 0,
     len: document.body?.innerText.length ?? 0,
     // Only once the page is parsed: while it streams in, `ready` can match its first result.
     ready: !!ready && document.readyState !== "loading" && !!document.querySelector(ready),
@@ -372,7 +392,7 @@ function check(marks) {
   return {
     url: location.href,
     title: document.title,
-    status: performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0,
+    status: globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0,
     type: document.contentType,
     // Changes while the page fills in: the server reads it whole again then.
     state: `${document.readyState} ${document.body?.innerText.length ?? 0}`,
@@ -380,13 +400,13 @@ function check(marks) {
   };
 }
 
-async function snapshot(linked) {
+async function snapshot(linked, ms) {
   let text = null;
   const l = linked && document.querySelector(linked);
   if (l?.href) {
     try {
-      // Well within RUN_MS: a slow file is left out, and the page is still read.
-      const r = await fetch(l.href, { signal: AbortSignal.timeout(5000) });
+      // In half the time left, at most 5 s: a slow file is left out, and the page is still read.
+      const r = await fetch(l.href, { signal: AbortSignal.timeout(Math.min(ms, 5000)) });
       if (r.ok) text = await r.text();
     } catch {}
   }
@@ -394,7 +414,7 @@ async function snapshot(linked) {
     url: location.href,
     title: document.title,
     html: document.documentElement.outerHTML,
-    status: performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0,
+    status: globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0,
     type: document.contentType,
     linked: text,
   };
