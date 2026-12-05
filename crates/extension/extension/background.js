@@ -258,6 +258,11 @@ async function readPage(url, read) {
     await track(tab.id);
     if (read.scope && !read.scope.includes("*")) allow = await guardRead(tab.id, read.scope);
     await group(tab);
+    // A page started while the blank tab still loads can show no address for a moment, as a page
+    // on a host the user didn't allow does: let the blank load end first.
+    for (const t = Date.now(); (await chrome.tabs.get(tab.id)).status !== "complete" && Date.now() < t + 2000; ) {
+      await sleep(20);
+    }
     // Watched from the moment the page starts loading: a hop to a host the user didn't allow (its
     // address hidden) closes the tab at once. Not before: a blank tab's address is hidden too.
     await loaded(tab.id, async () => {
