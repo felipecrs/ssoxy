@@ -273,6 +273,9 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
 #[cfg(target_os = "macos")]
 #[test]
 fn attach_drives_its_own_devtools_not_one_already_open() {
+    use serde_json::json;
+    use ssoxy_cdp::Session;
+    use std::time::{Duration, Instant};
     if !require_harness() {
         return;
     }
@@ -281,89 +284,100 @@ fn attach_drives_its_own_devtools_not_one_already_open() {
     let origin = up.origin();
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let dir = profile.path().to_str().expect("profile path is not UTF-8");
-    let mut chrome = Command::new(CHROME)
-        .arg(format!("--user-data-dir={dir}"))
-        .args([
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--remote-debugging-port=0",
-        ])
-        .arg(format!("{origin}/login"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start Chrome");
+    let chrome = KillOnDrop(
+        Command::new(CHROME)
+            .arg(format!("--user-data-dir={dir}"))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--remote-debugging-port=0",
+            ])
+            .arg(format!("{origin}/login"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start Chrome"),
+    );
     // The user opens DevTools on the /login tab and undocks it into a window of its own, titled
     // "DevTools - <the tab's URL>", over remote debugging, since only keys could do it otherwise.
     // Undocking it this way leaves the profile's dock setting alone, so ssoxy's DevTools docks.
-    let port = wait_for_debugging_port(profile.path());
-    let page = page_id(port, "/login");
-    let mut cdp = Cdp::connect(port);
-    let opened = cdp.call(
-        "Target.openDevTools",
-        &format!(r#"{{"targetId":"{page}"}}"#),
-        None,
-    );
-    let devtools = json_str(&opened, "targetId")
-        .unwrap_or_else(|| panic!("Chrome did not open DevTools: {opened}"));
-    let attached = cdp.call(
-        "Target.attachToTarget",
-        &format!(r#"{{"targetId":"{devtools}","flatten":true}}"#),
-        None,
-    );
-    let session = json_str(&attached, "sessionId")
-        .unwrap_or_else(|| panic!("could not attach to DevTools: {attached}"));
-    // DevTools docks itself again as it starts, so undock until it sits in a window of its own.
-    let window_of = |cdp: &mut Cdp, target: &str| {
-        let reply = cdp.call(
-            "Browser.getWindowForTarget",
-            &format!(r#"{{"targetId":"{target}"}}"#),
-            None,
-        );
-        let id = reply.find("\"windowId\":").map(|i| {
-            reply[i + 11..]
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect::<String>()
-        });
-        (id, reply)
+    let wait = Duration::from_secs(10);
+    let (port, endpoint) = wait_for_debugging_port(profile.path());
+    let mut browser = Session::connect(port, &endpoint, wait).expect("connect to Chrome");
+    let page = page_id(&mut browser, "/login");
+    let opened = browser
+        .call("Target.openDevTools", json!({ "targetId": page }), wait)
+        .expect("open DevTools");
+    let devtools = opened["targetId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Chrome did not open DevTools: {opened}"))
+        .to_owned();
+    // DevTools' front end is a target with an endpoint of its own.
+    let mut front = Session::connect(port, &format!("/devtools/page/{devtools}"), wait)
+        .expect("connect to DevTools' front end");
+    let mut window_of = |target: &str| {
+        browser
+            .call(
+                "Browser.getWindowForTarget",
+                json!({ "targetId": target }),
+                wait,
+            )
+            .map(|r| r["windowId"].as_u64())
     };
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // DevTools docks itself again as it starts, so undock until it sits in a window of its own.
+    let end = Instant::now() + Duration::from_secs(30);
     loop {
-        cdp.call(
+        let undocked = front.call(
             "Runtime.evaluate",
-            r#"{"expression":"InspectorFrontendHost.setIsDocked(false, () => {})"}"#,
-            Some(&session),
+            json!({ "expression": "InspectorFrontendHost.setIsDocked(false, () => {})" }),
+            wait,
         );
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        let (tab, tab_reply) = window_of(&mut cdp, &page);
-        let (own, own_reply) = window_of(&mut cdp, &devtools);
-        if tab.is_some() && own.is_some() && tab != own {
+        std::thread::sleep(Duration::from_secs(1));
+        let (tab, own) = (window_of(&page), window_of(&devtools));
+        if let (Ok(Some(tab)), Ok(Some(own))) = (&tab, &own)
+            && tab != own
+        {
             break;
         }
         assert!(
-            std::time::Instant::now() < end,
-            "could not undock the user's DevTools:\n{tab_reply}\n{own_reply}"
+            Instant::now() < end,
+            "could not undock the user's DevTools: {undocked:?}, {tab:?}, {own:?}"
         );
     }
     wait_for_login_window();
     let out = capture_and_post(&origin, "/redirect", &["--attach", "--user-data-dir", dir]);
-    let _ = chrome.kill();
-    let _ = chrome.wait();
+    drop(chrome);
     assert_replayed(&out);
 }
 
-/// The port Chrome's remote debugging listens on, from the file it writes into the profile.
+/// A child process that is killed when this drops, so a failing case leaves no browser behind.
 #[cfg(target_os = "macos")]
-fn wait_for_debugging_port(profile: &std::path::Path) -> u16 {
+struct KillOnDrop(std::process::Child);
+
+#[cfg(target_os = "macos")]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The port Chrome's remote debugging listens on and its browser endpoint's path, from the file it
+/// writes into the profile.
+#[cfg(target_os = "macos")]
+fn wait_for_debugging_port(profile: &std::path::Path) -> (u16, String) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
-        if let Some(port) = std::fs::read_to_string(profile.join("DevToolsActivePort"))
+        if let Some(found) = std::fs::read_to_string(profile.join("DevToolsActivePort"))
             .ok()
-            .and_then(|t| t.lines().next()?.trim().parse().ok())
+            .and_then(|t| {
+                let mut lines = t.lines();
+                let port = lines.next()?.trim().parse().ok()?;
+                Some((port, lines.next()?.trim().to_owned()))
+            })
         {
-            return port;
+            return found;
         }
         assert!(
             std::time::Instant::now() < end,
@@ -373,131 +387,31 @@ fn wait_for_debugging_port(profile: &std::path::Path) -> u16 {
     }
 }
 
-/// GET `path` from Chrome's remote debugging HTTP endpoint, or curl's error.
+/// The id of the page whose URL contains `path`.
 #[cfg(target_os = "macos")]
-fn debugging_get(port: u16, path: &str) -> String {
-    let out = Command::new("curl")
-        .args(["--silent", "--show-error", "--max-time", "5"])
-        .arg(format!("http://127.0.0.1:{port}{path}"))
-        .output()
-        .expect("run curl");
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
-}
-
-/// The first string value of `key` in Chrome's JSON, pretty-printed or not.
-#[cfg(target_os = "macos")]
-fn json_str(json: &str, key: &str) -> Option<String> {
-    let after = &json[json.find(&format!("\"{key}\":"))? + key.len() + 3..];
-    let rest = after.trim_start().strip_prefix('"')?;
-    Some(rest[..rest.find('"')?].to_owned())
-}
-
-/// A CDP connection to the browser endpoint over a bare WebSocket, enough for a few commands.
-#[cfg(target_os = "macos")]
-struct Cdp {
-    ws: std::net::TcpStream,
-    reader: std::io::BufReader<std::net::TcpStream>,
-    id: u32,
-}
-
-#[cfg(target_os = "macos")]
-impl Cdp {
-    fn connect(port: u16) -> Self {
-        use std::io::{BufRead, Write};
-        let version = debugging_get(port, "/json/version");
-        let url = json_str(&version, "webSocketDebuggerUrl")
-            .unwrap_or_else(|| panic!("no browser endpoint in {version}"));
-        let path = &url[url.find("/devtools/").expect("endpoint path")..];
-        let mut ws = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect to Chrome");
-        ws.set_read_timeout(Some(std::time::Duration::from_secs(10)))
-            .expect("set a read timeout");
-        write!(
-            ws,
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
-             Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             Sec-WebSocket-Version: 13\r\n\r\n"
-        )
-        .expect("send the WebSocket handshake");
-        let mut reader = std::io::BufReader::new(ws.try_clone().expect("clone the socket"));
-        let mut line = String::new();
-        while reader.read_line(&mut line).expect("read the handshake") > 2 {
-            line.clear();
-        }
-        Cdp { ws, reader, id: 0 }
-    }
-
-    /// Send `method` with `params` (JSON), to `session` if given, and return its reply, skipping
-    /// the events that arrive before it.
-    fn call(&mut self, method: &str, params: &str, session: Option<&str>) -> String {
-        use std::io::{Read, Write};
-        self.id += 1;
-        let session = session
-            .map(|s| format!(r#","sessionId":"{s}""#))
-            .unwrap_or_default();
-        let command = format!(
-            r#"{{"id":{},"method":"{method}","params":{params}{session}}}"#,
-            self.id
-        );
-        // One masked text frame (a zero mask leaves the payload as is), under 64 KiB.
-        let len = command.len();
-        let mut frame = vec![0x81u8];
-        if len < 126 {
-            frame.push(0x80 | len as u8);
-        } else {
-            frame.push(0x80 | 126);
-            frame.extend_from_slice(&(len as u16).to_be_bytes());
-        }
-        frame.extend_from_slice(&[0, 0, 0, 0]);
-        frame.extend_from_slice(command.as_bytes());
-        self.ws.write_all(&frame).expect("send the command");
-        loop {
-            // Chrome's frames: unmasked text, one per message.
-            let mut head = [0u8; 2];
-            self.reader.read_exact(&mut head).expect("read a reply");
-            let len = match head[1] & 0x7f {
-                126 => {
-                    let mut n = [0u8; 2];
-                    self.reader.read_exact(&mut n).expect("read a length");
-                    u16::from_be_bytes(n) as usize
-                }
-                127 => {
-                    let mut n = [0u8; 8];
-                    self.reader.read_exact(&mut n).expect("read a length");
-                    u64::from_be_bytes(n) as usize
-                }
-                n => n as usize,
-            };
-            let mut body = vec![0u8; len];
-            self.reader.read_exact(&mut body).expect("read a message");
-            let message = String::from_utf8_lossy(&body).into_owned();
-            if message.starts_with(&format!(r#"{{"id":{},"#, self.id)) {
-                return message;
-            }
-        }
-    }
-}
-
-/// The id of the page whose URL contains `path`, from the remote debugging target list.
-#[cfg(target_os = "macos")]
-fn page_id(port: u16, path: &str) -> String {
+fn page_id(browser: &mut ssoxy_cdp::Session, path: &str) -> String {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let list = debugging_get(port, "/json/list");
-        // Each target is an object with "id" before "url"; take the id of the one on `path`.
-        let found = list
-            .split('{')
-            .find(|t| t.contains(path))
-            .and_then(|t| json_str(t, "id"));
+        let targets = browser
+            .call(
+                "Target.getTargets",
+                serde_json::json!({}),
+                std::time::Duration::from_secs(10),
+            )
+            .expect("list Chrome's targets");
+        let found = targets["targetInfos"].as_array().and_then(|all| {
+            all.iter()
+                .find(|t| {
+                    t["type"] == "page" && t["url"].as_str().is_some_and(|u| u.contains(path))
+                })
+                .and_then(|t| t["targetId"].as_str())
+        });
         if let Some(id) = found {
-            return id;
+            return id.to_owned();
         }
         assert!(
             std::time::Instant::now() < end,
-            "Chrome never listed a page on {path}:\n{list}"
+            "Chrome never listed a page on {path}: {targets}"
         );
         std::thread::sleep(std::time::Duration::from_millis(500));
     }

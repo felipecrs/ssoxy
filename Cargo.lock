@@ -3724,6 +3724,8 @@ version = "0.0.0-development"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "serde_json",
+ "ssoxy-cdp",
  "ssoxy-core",
  "ssoxy-ui",
  "tempfile",
