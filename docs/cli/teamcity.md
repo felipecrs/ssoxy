@@ -49,5 +49,5 @@ checked on 2026-12-05 on Windows 11 and Linux up to TLS through ssoxy, without a
   and `server plugin upload` send the server as their `Origin`, which ssoxy's HTTPS proxy takes, but
   they weren't tested.
 - Run `teamcity auth login` and `logout` as `SSOXY_SHIM_BYPASS=1 teamcity auth login`: through the
-  shim they would save ssoxy's token as yours. With ssoxy you don't need
+  shim they would run with ssoxy's token and proxy in place of yours. With ssoxy you don't need
   them.
