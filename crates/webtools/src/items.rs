@@ -496,6 +496,8 @@ mod tests {
         );
         // A word inside a longer one is not that word.
         assert_eq!(search(0, "ab1234", &["Matriz AB12345"]), [true]);
+        // A query of no words matches no title.
+        assert_eq!(search(0, "???", &["Matriz AB1234"]), [true]);
         // A page of results, however few, is all matches.
         assert_eq!(search(1, "ab1234", &["Bastidor de bordado"]), [false]);
         assert_eq!(search(4, "ab1234", &["Bastidor de bordado"]), [false]);

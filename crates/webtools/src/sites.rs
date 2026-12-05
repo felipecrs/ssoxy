@@ -1030,10 +1030,15 @@ impl Site {
         // A store that found nothing for the query, showing other products instead. One whose
         // title holds every word of the query is a match all the same.
         let related = self.kind == Kind::Shop && about.contains_key("related");
-        let wanted = words(query, true);
+        // A query of no words, such as "???", matches no title.
+        let wanted = if related {
+            words(query, true)
+        } else {
+            Vec::new()
+        };
         let matches = |title: &str| {
             let have = words(title, true);
-            wanted.iter().all(|w| have.contains(w))
+            !wanted.is_empty() && wanted.iter().all(|w| have.contains(w))
         };
         for item in &mut items {
             if let Some(u) = item.get_mut("url") {

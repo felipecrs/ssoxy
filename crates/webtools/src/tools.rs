@@ -1598,6 +1598,8 @@ impl<B: Browse> Web<B> {
                     // `total` counts past the ITEMS_MAX kept, so a cap at it shows too.
                     Ok((mut found, total)) => {
                         let truncated = total > per_store;
+                        // A store's matches before the other products it shows, kept in order.
+                        found.sort_by_key(|p| p.related);
                         found.truncate(per_store);
                         (found, truncated, None)
                     }
@@ -2785,6 +2787,40 @@ pub(crate) mod tests {
         // Remembered: straight to the user's browser.
         w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         assert_eq!(loads(&w)[2], (host, Via::User));
+    }
+
+    #[tokio::test]
+    async fn a_match_among_other_products_is_kept_and_counted() {
+        // Mercado Livre with little that matches: six other products, then the one match.
+        let mut titles = vec!["Outro produto"; 6];
+        titles.push("Matriz AB1234 para bordado");
+        let cards: Vec<String> = (titles.iter().enumerate())
+            .map(|(i, t)| {
+                format!(
+                    r#"{{"polycard": {{"metadata": {{"id": "MLB{i}", "url": "www.mercadolivre.com.br/x/up/MLBU{i}"}}, "components": [{{"type": "title", "title": {{"text": "{t}"}}}}]}}}}"#
+                )
+            })
+            .collect();
+        let data = format!(
+            r#"{{"optimizedResponse": {{"results": [{}], "pagination": {{"page_count": 0}}}}}}"#,
+            cards.join(",")
+        );
+        let html = format!(
+            "<script>_n.ctx.s[\"nr\"].q({})</script>",
+            serde_json::to_string(&format!("0:{data}")).unwrap()
+        );
+        let url = "https://lista.mercadolivre.com.br/ab1234";
+        let w = web(vec![(
+            "lista.mercadolivre.com.br",
+            Page::from_html(url, &html),
+        )]);
+        let ml = ["mercadolivre".to_owned()];
+        let got = w.shop("ab1234", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(got.stores[0].found, 1);
+        assert_eq!(got.products.len(), 5);
+        assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
+        assert!(!got.products[0].related);
+        assert!(got.products[1..].iter().all(|p| p.related));
     }
 
     #[tokio::test]
