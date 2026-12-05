@@ -578,6 +578,8 @@ struct FakeTab {
     later: Option<(usize, String)>,
     /// A click inside a frame sends the frame to about:blank.
     blanks_frame: bool,
+    /// What the browser saw rendered inside the frame, when not `challenges`.
+    frame_challenges: Option<Vec<String>>,
 }
 
 impl FakeTab {
@@ -599,6 +601,7 @@ impl FakeTab {
             blank_reads: 0,
             later: None,
             blanks_frame: false,
+            frame_challenges: None,
         }
     }
 
@@ -692,7 +695,7 @@ impl Tab for FakeTab {
         Ok(match &self.frame {
             Some((u, h)) => Snapshot {
                 top: Some(Box::new(top)),
-                challenges: self.challenges.clone(),
+                challenges: self.frame_challenges.clone().or(self.challenges.clone()),
                 ..Snapshot::new(u.clone(), h.clone())
             },
             None => top,
@@ -1067,13 +1070,24 @@ async fn epic_hands_over_a_checkout_that_asks_for_payment() {
         "<iframe src=\"https://payment-website-pci.ol.epicgames.com/purchase?x=1\"></iframe></body>",
     );
     tab.frames
-        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
+        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid.clone()));
     let out = run_epic(&mut tab).await;
     assert!(
         matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("a payment form (payment-website-pci.ol.epicgames.com)") && why.contains("before paying")),
         "{out:?}"
     );
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+
+    // Talon's check shown in the same frame is waited for; the payment, never, so it wins.
+    let mut tab = epic_tab();
+    tab.frames
+        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
+    tab.frame_challenges = Some(vec!["div#talon_error_container_checkout_free_prod".into()]);
+    let out = run_epic(&mut tab).await;
+    assert!(
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("before paying")),
+        "{out:?}"
+    );
 }
 
 /// The sidebar's button shows before its text: the run waits for any of the texts it reads,

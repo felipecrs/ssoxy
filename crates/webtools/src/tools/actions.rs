@@ -1805,11 +1805,12 @@ pub(crate) mod tests {
     /// the user's browser, where the user could pay meanwhile and the item would then pass.
     #[tokio::test(start_paused = true)]
     async fn a_payment_stop_is_never_waited_for() {
-        // Signed out, the shop shows `#login`; fronted, the user "signs in" and it goes.
+        // Signed out, the shop shows `#login`, both a sign-in, which is waited for, and a
+        // payment form; fronted, the user "signs in" and it goes.
         let sites = Sites::parse(
             r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
-            "payment": ["#login"],
+            "signed_out": "#login", "payment": ["#login"],
             "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
             }}}]}"##,
         )
