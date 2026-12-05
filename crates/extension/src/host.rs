@@ -35,6 +35,10 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The same for a page read in a background tab: the extension waits up to 25 s for it to load.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// What a DevTools stream gets from a host the ssoxy extension started, which can't drive the
+/// browser.
+const NO_RELAY: &str = "this ssoxy extension can't drive the browser: install ssoxy actions";
+
 const ALREADY_SERVED: &str = "another browser, browser profile or copy of the ssoxy extension is \
     already serving ssoxy (or another program holds its endpoint). Only one can at a time: close \
     the other one, or turn the other copy off on the extensions page, then click the ssoxy \
@@ -43,7 +47,13 @@ const ALREADY_SERVED: &str = "another browser, browser profile or copy of the ss
 /// Entry point when the browser starts `ssoxy-extension chrome-extension://<id>/`. Stdout carries
 /// the protocol, so diagnostics go to stderr, which the browser writes to its own log.
 pub fn main() -> ! {
-    let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve()));
+    // Only "ssoxy actions" has the DevTools relay; the browser names the caller's origin.
+    let actions = std::env::args().nth(1).as_deref()
+        == Some(&format!(
+            "chrome-extension://{}/",
+            crate::ACTIONS_EXTENSION_ID
+        ));
+    let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve(actions)));
     if let Err(e) = &result {
         ssoxy_core::eprintln!("ssoxy native host: {e:#}");
     }
@@ -51,7 +61,7 @@ pub fn main() -> ! {
     std::process::exit(i32::from(result.is_err()))
 }
 
-async fn serve() -> Result<()> {
+async fn serve(actions: bool) -> Result<()> {
     let (out, mut outgoing) = mpsc::channel::<Value>(16);
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -77,7 +87,7 @@ async fn serve() -> Result<()> {
     let (pending, streams) = (Pending::default(), Streams::default());
     tokio::select! {
         r = read_answers(pending.clone(), streams.clone()) => r,
-        r = accept(listener, pending, streams, out) => r,
+        r = accept(listener, pending, streams, out, actions) => r,
     }
 }
 
@@ -111,6 +121,7 @@ async fn accept(
     pending: Pending,
     streams: Streams,
     out: mpsc::Sender<Value>,
+    actions: bool,
 ) -> Result<()> {
     let mut id = 0;
     loop {
@@ -121,6 +132,7 @@ async fn accept(
             pending.clone(),
             streams.clone(),
             out.clone(),
+            actions,
         ));
         id += 1;
     }
@@ -133,8 +145,12 @@ async fn relay(
     pending: Pending,
     streams: Streams,
     out: mpsc::Sender<Value>,
+    actions: bool,
 ) {
     let answer = match timeout(Duration::from_secs(5), read_frame(&mut conn)).await {
+        Ok(Ok(Some(body))) if body.as_slice() == br#"{"cdp":"open"}"# && !actions => {
+            json!({ "closed": NO_RELAY })
+        }
         Ok(Ok(Some(body))) if body.as_slice() == br#"{"cdp":"open"}"# => {
             return devtools(conn, id, streams, out).await;
         }
@@ -162,8 +178,6 @@ async fn devtools(
     let (mut from_client, mut to_client) = tokio::io::split(conn);
     let (tx, mut from_extension) = mpsc::unbounded_channel();
     streams.lock().unwrap().insert(c, tx);
-    // The ssoxy extension (no `debugger`) answers at once that it can't; one older than the relay
-    // never does, and the caller falls back to remote debugging.
     let opened = match out.send(json!({ "cdp": c, "open": true })).await {
         Ok(()) => timeout(Duration::from_secs(5), from_extension.recv()).await,
         Err(_) => Ok(None),
@@ -171,7 +185,7 @@ async fn devtools(
     let first = match opened {
         Ok(Some(m)) if m["opened"] == true => json!({ "opened": true }),
         Ok(Some(m)) => json!({ "closed": m["closed"] }),
-        _ => json!({ "closed": "the browser extension did not answer: install ssoxy actions" }),
+        _ => json!({ "closed": "the browser extension did not answer" }),
     };
     let go = first["opened"] == true;
     if write(&mut to_client, first).await.is_ok() && go {
@@ -205,7 +219,6 @@ async fn devtools(
                     return;
                 }
             }
-            let _ = out.send(json!({ "cdp": c, "close": true })).await;
         };
         tokio::select! {
             () = to_client => {}
@@ -213,6 +226,9 @@ async fn devtools(
         }
     }
     streams.lock().unwrap().remove(&c);
+    // However it ended, the extension lets go of the connection's tabs: ending one twice does
+    // nothing.
+    let _ = out.send(json!({ "cdp": c, "close": true })).await;
 }
 
 async fn write(w: &mut (impl AsyncWrite + Unpin), v: Value) -> io::Result<()> {
@@ -385,5 +401,36 @@ mod tests {
         assert!(taken(Listener::bind_at(&paths)), "the lock");
         drop(first);
         Listener::bind_at(&paths).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+
+    /// The ssoxy extension has no relay: its host answers a DevTools stream itself, and the
+    /// extension hears nothing of it.
+    #[tokio::test]
+    async fn the_ssoxy_extensions_host_turns_devtools_away() {
+        let (mut client, server) = tokio::io::duplex(1024);
+        let (out, mut to_extension) = mpsc::channel(4);
+        let served = tokio::spawn(relay(
+            server,
+            0,
+            Pending::default(),
+            Streams::default(),
+            out,
+            false,
+        ));
+        client
+            .write_all(&encode(br#"{"cdp":"open"}"#))
+            .await
+            .unwrap();
+        let answer = read_frame(&mut client).await.unwrap().unwrap();
+        let answer: Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(answer, json!({ "closed": NO_RELAY }));
+        drop(client);
+        served.await.unwrap();
+        assert!(to_extension.try_recv().is_err(), "the extension was asked");
     }
 }

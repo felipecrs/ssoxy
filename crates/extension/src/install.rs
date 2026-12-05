@@ -19,19 +19,25 @@ use std::path::{Path, PathBuf};
 pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
 
 /// The extension, built into the binary so a release needs nothing else.
-const EXTENSION_FILES: [(&str, &[u8]); 9] = [
+const EXTENSION_FILES: [(&str, &[u8]); 8] = [
     ("manifest.json", MANIFEST.as_bytes()),
     (
         "background.js",
         include_bytes!("../extension/background.js"),
     ),
-    ("relay.js", include_bytes!("../extension/relay.js")),
     ("popup.html", include_bytes!("../extension/popup.html")),
     ("popup.js", include_bytes!("../extension/popup.js")),
     ("icon-16.png", include_bytes!("../extension/icon-16.png")),
     ("icon-32.png", include_bytes!("../extension/icon-32.png")),
     ("icon-48.png", include_bytes!("../extension/icon-48.png")),
     ("icon-128.png", include_bytes!("../extension/icon-128.png")),
+];
+
+/// What "ssoxy actions" adds to the extension's files: the DevTools relay, and a service worker
+/// that runs it before background.js. Not in the store package, which zips `extension/`.
+const ACTIONS_FILES: [(&str, &[u8]); 2] = [
+    ("relay.js", include_bytes!("../actions/relay.js")),
+    ("actions.js", include_bytes!("../actions/actions.js")),
 ];
 
 /// The public key of "ssoxy actions", which gives it its own ID, [`ACTIONS_EXTENSION_ID`].
@@ -47,6 +53,9 @@ pub fn actions_manifest() -> String {
         allow, and lets it click on them for you, while the browser runs."
         .into();
     m["key"] = ACTIONS_KEY.into();
+    m["background"]["service_worker"] = "actions.js".into();
+    // Child sessions of cross-site frames (`DebuggerSession.sessionId`).
+    m["minimum_chrome_version"] = "125".into();
     let permissions = m["permissions"].as_array_mut().expect("permissions");
     permissions.extend(["debugger".into(), "webNavigation".into()]);
     format!("{m:#}\n")
@@ -482,9 +491,10 @@ pub fn install(args: InstallArgs) -> Result<u8> {
                  {safe}, and run this command from there."
             );
         }
+        let flag = if actions { " --actions" } else { "" };
         println!(
-            "Each user still adds the extension: `ssoxy-extension install --browser {browser}` \
-             does it or says how, unless IT installs it by policy."
+            "Each user still adds the extension: `ssoxy-extension install --browser \
+             {browser}{flag}` does it or says how, unless IT installs it by policy."
         );
     } else if let Some(listing) = from_store {
         let own = listing == args.browser.store();
@@ -562,8 +572,9 @@ pub fn install(args: InstallArgs) -> Result<u8> {
     } else {
         let ext = extension_dir(actions)?;
         let manifest = actions_manifest();
-        for (name, contents) in EXTENSION_FILES {
-            let contents = match (actions, name) {
+        let extra = if actions { &ACTIONS_FILES[..] } else { &[] };
+        for (name, contents) in EXTENSION_FILES.iter().chain(extra) {
+            let contents = match (actions, *name) {
                 (true, "manifest.json") => manifest.as_bytes(),
                 _ => contents,
             };
@@ -786,7 +797,7 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
             continue;
         }
         // Only the files `install` wrote, in case the user keeps something of theirs there.
-        for (name, _) in EXTENSION_FILES {
+        for (name, _) in EXTENSION_FILES.iter().chain(&ACTIONS_FILES) {
             remove(&ext.join(name))?;
         }
         let _ = std::fs::remove_dir(&ext);
@@ -816,6 +827,17 @@ mod tests {
         let icons = [&manifest["icons"], &manifest["action"]["default_icon"]];
         for icon in icons.iter().flat_map(|i| i.as_object().unwrap().values()) {
             assert!(has(icon), "{icon} is not embedded");
+        }
+        // "ssoxy actions" runs its own service worker, which loads the relay and background.js.
+        let actions: serde_json::Value = serde_json::from_str(&actions_manifest()).unwrap();
+        let worker = actions["background"]["service_worker"].as_str();
+        let (_, code) = ACTIONS_FILES
+            .iter()
+            .find(|(n, _)| Some(*n) == worker)
+            .unwrap();
+        let code = std::str::from_utf8(code).unwrap();
+        for file in ["relay.js", "background.js"] {
+            assert!(code.contains(file), "{file} is not loaded");
         }
     }
 
