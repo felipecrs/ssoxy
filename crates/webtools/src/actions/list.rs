@@ -139,11 +139,13 @@ fn ids(list: &PageList, nodes: &[NodeRef], url: &Url) -> Vec<Option<String>> {
 
 /// Where an item's own row is on its list page: the first of the list's `each` elements whose
 /// `id` reads as the item's (rows with the same id show the same thing, as the list read them as
-/// one item, unless the list says they are `distinct`), and how many rows there are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// one item, unless the list says they are `distinct`), how many rows there are, and the row's
+/// text, which the click checks again so a reordered list can't move it to another row.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub index: usize,
     pub count: usize,
+    pub text: String,
 }
 
 /// The row of the item whose `id` is `id` in `doc`, the page at `url`, and the row itself.
@@ -158,11 +160,13 @@ pub fn row<'a>(
     let index = ids(list, nodes, url)
         .iter()
         .position(|i| i.as_deref() == Some(id))?;
+    let here = Selection::from(nodes[index]);
     let row = Row {
         index,
         count: nodes.len(),
+        text: squash(&here.text()),
     };
-    Some((row, Selection::from(nodes[index])))
+    Some((row, here))
 }
 
 /// Whether the page shows the user signed in, by the recipe's `signed_in` or `signed_out` mark.

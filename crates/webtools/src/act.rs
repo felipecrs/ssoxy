@@ -377,7 +377,9 @@ fn args(at: &Locate<'_>) -> Value {
         "css": at.target.css,
         "text": lower(&at.target.text),
         "zero": at.zero.map(|z| json!({ "css": z.css, "text": lower(&z.text) })),
-        "row": at.row.map(|(each, r)| json!({ "each": each, "index": r.index, "count": r.count })),
+        "row": at.row.as_ref().map(|(each, r)| {
+            json!({ "each": each, "index": r.index, "count": r.count, "text": r.text })
+        }),
     })
 }
 
@@ -457,7 +459,8 @@ const READ: &str = r#"(a) => {
 
 /// The start of every script that acts on an element `a` locates: on one of `a.origins`, the
 /// only element matching `a.css` whose text contains `a.text`, as `e`. With `a.row`, only inside
-/// the item's row, found by its place among `a.row.each`, while there are still as many rows.
+/// the item's row, found by its place among `a.row.each`, while there are still as many rows
+/// and that one still reads as it did.
 macro_rules! find {
     () => {
         r#"(a) => {
@@ -470,6 +473,7 @@ macro_rules! find {
             const rows = document.querySelectorAll(a.row.each);
             if (rows.length !== a.row.count) return {why: 'row'};
             root = rows[a.row.index];
+            if (squash(root.textContent) !== a.row.text) return {why: 'row'};
         }
         const all = [...root.querySelectorAll(a.css)].filter(e =>
             a.text === null || squash(e.textContent).toLowerCase().includes(a.text));
@@ -758,8 +762,8 @@ mod tests {
                 <my-btn id="mb"><span id="slot-get">Get</span></my-btn>
                 <a id="broken" href="/broken">Broken</a>
                 <p id="total">R$ 0,00</p>
-                <ul><li class="row"><button class="apply" onclick="this.textContent='On'">Apply</button></li>
-                <li class="row"><button class="apply" onclick="this.textContent='On'">Apply</button></li></ul>
+                <ul><li class="row">Tea <button class="apply" onclick="this.textContent='On'">Apply</button></li>
+                <li class="row">Cake <button class="apply" onclick="this.textContent='On'">Apply</button></li></ul>
                 <script>
                     document.querySelector('#mb').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy for R$ 9,99 <slot></slot></button>';
                     document.querySelector('#wc').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy ' + 'now</button>';
@@ -944,11 +948,29 @@ mod tests {
         let apply = target(".apply");
         let err = tab.click(&at(&apply), pass, false).await.unwrap_err();
         assert!(err.to_string().starts_with("2 elements"), "{err}");
-        let in_row = |count| Locate {
-            row: Some((".row", Row { index: 1, count })),
+        let in_row = |count, text: &str| Locate {
+            row: Some((
+                ".row",
+                Row {
+                    index: 1,
+                    count,
+                    text: text.into(),
+                },
+            )),
             ..at(&apply)
         };
-        assert_eq!(tab.click(&in_row(2), pass, false).await.unwrap(), None);
+        // A row that no longer reads as the list read it, as after a reorder: nothing.
+        let err = tab
+            .click(&in_row(2, "Tea Apply"), pass, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("rows changed"), "{err}");
+        assert_eq!(
+            tab.click(&in_row(2, "Cake Apply"), pass, false)
+                .await
+                .unwrap(),
+            None
+        );
         let read = tab.read().await.unwrap().html;
         assert_eq!(
             (
@@ -958,7 +980,10 @@ mod tests {
             (1, 1)
         );
         assert!(read.find(">Apply<") < read.find(">On<"), "the second row's");
-        let err = tab.click(&in_row(3), pass, false).await.unwrap_err();
+        let err = tab
+            .click(&in_row(3, "Cake On"), pass, false)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("rows changed"), "{err}");
 
         // The `zero` total is read as the click aims: a built-in recipe's veto lets a purchase

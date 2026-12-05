@@ -141,9 +141,10 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   coupon is a card on a page of cards, each with an "Aplicar" button alike. A step's target
   with `"in_item": true` looks only inside the item's row of the list page: the first of the
   list's `each` elements whose `id` field reads as the item's. Before a click, the run reads the
-  page and finds the row's place among the rows; the browser then finds the rows again in the
-  isolated world and clicks nothing when their number changed, so a card added or removed in
-  between can't shift the click to another card. An item no longer on the page fails with
+  page and finds the row's place among the rows and its text; the browser then finds the rows
+  again in the isolated world and clicks nothing when their number changed or that row reads
+  otherwise, so a card added, removed or moved in between can't shift the click to another
+  card. An item no longer on the page fails with
   nothing clicked. Only steps take `in_item`, and only with a list read from a page; ssoxy
   refuses it on a mark, a state or a `needs_you`. Everything else about a click holds: one
   element, found and hit-tested as it acts, with no typing.

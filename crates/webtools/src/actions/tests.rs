@@ -698,12 +698,15 @@ impl FakeTab {
         let doc = dom_query::Document::from(page.html.as_str());
         let want = at.target.text.as_deref().map(str::to_lowercase);
         let mut root = doc.select("html");
-        if let Some((each, r)) = at.row {
+        if let Some((each, r)) = &at.row {
             let rows = doc.select(each);
             if rows.length() != r.count {
                 bail!("the list's rows changed before the click");
             }
             root = dom_query::Selection::from(rows.nodes()[r.index]);
+            if list::squash(&root.text()) != r.text {
+                bail!("the list's rows changed before the click");
+            }
         }
         let found: Vec<_> = root
             .select(&at.target.css)
