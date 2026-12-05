@@ -1,0 +1,172 @@
+// A site definition for `ssoxy web`: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    // Epic turns automated browsers away (Cloudflare), so its actions run in the user's browser.
+    {
+      "id": "epic",
+      "name": "Epic Games Store",
+      "browser": "user",
+      "actions": {
+        "claim_free_games": {
+          "title": "Claim the free games on the Epic Games Store",
+          "effect": "Adds each game to your Epic Games library, for keeps, with the \"Add to library\" button of Epic's checkout for a free game.",
+          // The store refreshes the user's session through Epic's accounts host
+          // (www.epicgames.com/id/api/...), which sends it back: the fence must let that hop
+          // through. A page that stays at www.epicgames.com/id/login is still a sign-in.
+          "origins": [
+            "https://store.epicgames.com",
+            "https://www.epicgames.com"
+          ],
+          "signed_out": "egs-navigation[isloggedin=false]",
+          // Talon, Epic's own security check, keeps its error box in the checkout, hidden, with
+          // "Please complete a security check to continue": shown, the user has to answer it.
+          "challenge": [
+            "[id^=talon_error_container]"
+          ],
+          "needs_you": [
+            {
+              "css": "section[class*='_modalFullSc']",
+              "text": "due to your age",
+              "why": "Epic won't show this game to your account because of its age rating"
+            },
+            {
+              "css": "[data-testid=AgeSelect]",
+              "why": "Epic asks for your age: answer it in your browser"
+            },
+            {
+              "css": ".payment-pin-code",
+              "why": "Epic asks for your parental-controls PIN: enter it in your browser"
+            },
+            {
+              "css": "input#agree",
+              "why": "Epic asks you to accept an end user license agreement: read and accept it in your browser"
+            }
+          ],
+          // Epic's payment form, in a frame of its payment host: a checkout that asks to pay,
+          // whatever its button says.
+          "payment": ["iframe[src*='payment-website-pci']"],
+          "list": {
+            "json": {
+              "url": "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions?locale=en-US",
+              "each": "/data/Catalog/searchStore/elements",
+              "fields": {
+                "id": [
+                  "/id"
+                ],
+                "title": [
+                  "/title"
+                ],
+                "slug": [
+                  "/offerMappings/0/pageSlug",
+                  "/catalogNs/mappings/0/pageSlug",
+                  "/productSlug"
+                ],
+                "until": [
+                  "/promotions/promotionalOffers/0/promotionalOffers/0/endDate"
+                ]
+              },
+              "templates": {
+                "url": "https://store.epicgames.com/p/{slug}?lang=en-US"
+              },
+              "when": [
+                {
+                  "pointer": "/price/totalPrice/discountPrice",
+                  "equals": 0
+                },
+                {
+                  "pointer": "/promotions/promotionalOffers/0/promotionalOffers/0/startDate",
+                  "past": true
+                },
+                {
+                  "pointer": "/promotions/promotionalOffers/0/promotionalOffers/0/endDate",
+                  "past": false
+                }
+              ]
+            }
+          },
+          "steps": [
+            {
+              "goto": "{url}"
+            },
+            // The page's classes are hashed and carry no test id: the main button ("Get", "In
+            // Library", "Requires Base Game") is the buy button in the sidebar, whose other
+            // buttons (an icon-only "Add to Cart", Wishlist, Share, Report) don't read "get".
+            // The editions further down have buttons of their own, outside the sidebar. The button
+            // shows before its text: wait for one of the texts the next steps read.
+            {
+              "wait": [
+                { "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']", "text": "get" },
+                { "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']", "text": "in library" },
+                { "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']", "text": "requires base game" }
+              ]
+            },
+            {
+              "stop_if": {
+                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
+                "text": "in library",
+                "outcome": "done",
+                "why": "already in your Epic library"
+              }
+            },
+            {
+              "stop_if": {
+                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
+                "text": "requires base game",
+                "outcome": "needs_you",
+                "why": "This needs its base game first: get that in your browser"
+              }
+            },
+            {
+              "click": {
+                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
+                "text": "get"
+              }
+            },
+            // The checkout opens in a dialog, as a frame of the store's own: for a free game it says
+            // "This is free" and its one button is "Add to library", which reads as no purchase.
+            // A checkout that asks to pay has no such button, so the run stops there, unclicked.
+            {
+              "wait": "[role=dialog] iframe[src*='/checkout']"
+            },
+            {
+              "frame": "[role=dialog] iframe[src*='/checkout']"
+            },
+            {
+              "wait": {
+                "css": "button",
+                "text": "add to library"
+              }
+            },
+            {
+              "click": {
+                "css": "button",
+                "text": "add to library"
+              }
+            },
+            // The game is added before the page is left: the button goes, or the whole checkout
+            // frame closes.
+            {
+              "expect": {
+                "gone": {
+                  "css": "button",
+                  "text": "add to library"
+                }
+              }
+            },
+            {
+              "goto": "{url}"
+            },
+            {
+              "expect": {
+                "shown": {
+                  "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
+                  "text": "in library"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

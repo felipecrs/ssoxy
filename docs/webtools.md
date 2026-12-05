@@ -1,6 +1,6 @@
 # Web tools for agents: `ssoxy web`
 
-`ssoxy web` gives an agent six tools that load pages in a real browser. It needs no API key
+`ssoxy web` gives an agent tools that load pages in a real browser. It needs no API key
 and no sign-up. Why it works the way it does, with the measurements, is in
 [ADR 0017](adr/0017-web-tools.md).
 
@@ -12,6 +12,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `price` is the lowest a buyer can pay: where Amazon, KaBuM!, Magazine Luiza or Casas Bahia sell for less by PIX, that price, with the card price as `list_price`; `sort: price` sorts by it. `original_price` is a price before a sale, never the card price. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller, brand and installments; Casas Bahia installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
 | `search_stays` | Hotels and other places to stay in a `place` from `checkin` to `checkout` (`yyyy-mm-dd`), from Google Hotels, ten per site (`per_site`, those with a price first): name, a night's `price`, the `total`, stars, rating, reviews, and `sponsored` for ads. `sort: price` puts the cheapest night first. Google Hotels can't be told how many guests: it prices for 2 adults, and when the agent names `adults` the site's answer says so in its `caveats`, as it does when the site priced other nights than asked. An ad comes without a price, which on Google isn't for the dates asked, names its `provider`, and links to Google's page of the hotel rather than the ad click; an ad for a place the results also list is that place. [ADR 0024](adr/0024-stays.md) has the measurements. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
+| `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for the user](#act-for-the-user). |
 
 A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_site` lists 10 results or products per `page`. It finds the site's results page that holds them by what each page before it held, which it remembers until ten minutes pass without a call using it (for up to 500 pages), and says where they stand (`Results 11–20 of 48 or more`). So a later `page` usually loads only its own site page, or none when it is among the 16 pages ssoxy keeps whole for ten minutes after reading them. A page that came back empty is read again next time. Calls that need the same page at once share one load and its result, even an error, and each waiting call tells the MCP host every ten seconds that it waits. One call reads at most five site pages it knows nothing of yet; past them it asks for the same `page` again, and the next call reads on. Results past the 100 it keeps of a site page aren't counted, and the answer says how many there were. When a site has no `paging`, or its OpenSearch template no `{startPage}`, ssoxy can't turn its pages: the tools say so, and say there are no more results past its first page instead of showing it again.
 
@@ -156,7 +157,7 @@ that says which, and what to do: try another source, wait, or ask you to sign in
 
 Every failure is the same object, in `structuredContent` (each tool's output schema describes
 it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
-of `search_products` has its own `error`.
+of `search_products` and each action of `list_actions` has its own `error`.
 
 | Field | What it holds |
 |-------|---------------|
@@ -239,6 +240,56 @@ ssoxy web stay "Belo Horizonte" --checkin 2026-12-30 --checkout 2027-01-02 --by-
 ssoxy web cashback "Magazine Luiza"
 ```
 
+## Act for the user
+
+An action is one thing ssoxy can do for you on one site, written as data in the site's catalog
+entry. Built in: claim the free games on Epic, GOG and Luna (Prime Gaming), and turn on
+Méliuz cashback at a store. Why it works this way is in
+[ADR 0019](adr/0019-agent-actions.md).
+
+The agent finds what it can do with `list_actions`, then asks for a run with `run_action`. ssoxy
+reads the page again, and you confirm the run yourself, seeing every value the agent passed:
+
+1. in a form from your MCP host, when it supports elicitation;
+2. else in ssoxy's dialog;
+3. else the tool refuses and tells the agent that you have to confirm. For MCPProxy, add
+   `"client_features": ["elicitation"]`, or run the action yourself from a terminal.
+
+The agent can't confirm for you through MCP. An agent that has a shell runs as you, though, and
+could run `ssoxy web actions run` and answer its prompt: give such an agent only what you
+would do yourself. The confirmation starts with the sites the action acts on and the browser
+it runs in, and says so when the action isn't built in but added by you, with the file it came
+from.
+
+An action clicks and reads pages; it never types. ssoxy stops at a payment page, a captcha, a
+sign-in page and a card field, and hands that page to you. It refuses a click on a button that
+reads like a purchase ("Buy", "Place order", "Rent HD R$ 14,90", "Pague com Pix"), unless the
+action is built in and its page's order total, as the recipe marks it, reads zero. A built-in
+action never pays. An action you added gets no such promise: the purchase check is a list of
+words and prices that a page can word around, so the action can click any button on its sites,
+including one that pays with a saved card. The confirmation of each run says so.
+
+With the `cookies` or `capture` method, actions run in ssoxy's own browser, with your session
+copied in from your browser at a sign-in, as for any page; a captcha there stops the item. They
+don't run through the extension yet, so with the `extension` method, and on a site that loads
+only in your own browser (Epic, Méliuz), an action fails and says why. Before each page load and
+click, and after each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder.
+Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
+toward the action's daily limit, and the ones not started don't.
+
+From the shell, `run` asks you to type `yes`:
+
+```sh
+ssoxy web actions list
+ssoxy web actions list meliuz --param store=cupom-magazine-luiza
+ssoxy web actions run gog claim_free_games
+ssoxy web actions run meliuz activate_cashback --param store=cupom-magazine-luiza
+```
+
+`ssoxy web actions check` reads every action that takes no params and sends a desktop
+notification when one has something new to do. It changes nothing. Run it from cron, Task
+Scheduler or your agent host's scheduled tasks.
+
 ## Add a site
 
 Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#configuration), one
@@ -247,9 +298,13 @@ Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#c
 `id` of a built-in one replaces it.
 
 To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
-it, shows which hosts will load with your signed-in session, the marks it adds for
-[pages that need you](#pages-that-need-you) and what a built-in site it replaces had that it
-drops (its `session_paths` and `redirects`), and asks before saving it in the folder (`--yes`
+it, shows which hosts will load with your signed-in session, which hosts its actions act on
+when it has any, the marks it adds for [pages that need you](#pages-that-need-you) and what a
+built-in site it replaces had that it drops (its `session_paths`, `redirects` and actions), and
+asks before saving it in the folder. An action's list loads its sites with your session without
+asking you, and what the list picks from the page goes to your agent; in ssoxy's own profile,
+your cookies for those sites are copied there first. An action from such a file can click any
+button on its sites, including one that pays with a saved card (`--yes`
 skips the question; without a terminal to ask in, it's required):
 
 ```sh
@@ -308,6 +363,7 @@ A site file looks like this:
 | `default` | `false` to search it only when named. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
+| `actions` | What ssoxy can do for you on the site (above). A site can have only `actions`, without `kind`, `url` and `items`. The format is in [ADR 0019](adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price`, `currency`,
