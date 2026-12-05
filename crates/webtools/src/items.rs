@@ -110,6 +110,45 @@ pub struct Product {
     pub related: bool,
 }
 
+/// One place to stay, as a lodging site lists it for the trip asked.
+#[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Stay {
+    /// Its name.
+    pub title: String,
+    /// One night, in `currency`, as the site prices it for the trip. Absent when it shows none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+    /// The whole stay, when the site shows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    /// ISO 4217 code, such as BRL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// The lodging site searched (`sites` argument id), such as `google_hotels`.
+    pub site: String,
+    /// Who sells it, a booking site or the hotel itself: only on an ad for a place the results
+    /// don't list, which comes without a price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub url: String,
+    /// Its class, from 1 to 5 stars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u8>,
+    /// What guests rate it, out of 5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f64>,
+    /// How many ratings or reviews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<u64>,
+    /// A paid placement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sponsored: bool,
+    /// The nights the site priced, when it says: checked against the trip's.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub nights: Option<u32>,
+}
+
 /// How much of each product to return.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -176,36 +215,59 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
 
 /// The first [`ITEMS_MAX`] products with a title and a URL, each once, priced as `how` says the
 /// store writes money, and how many there are in all. Products with the same `id`, or else URL,
-/// are one: an ad for a product the results also list on their own becomes that listing, where
-/// the ad was.
+/// are one: an ad for a product the results also list on their own gives way to that listing,
+/// where the listing is.
 pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
-    let mut out: Vec<Product> = Vec::new();
+    once(items, |i| product(i, store, how), |p| p.sponsored)
+}
+
+/// The first [`ITEMS_MAX`] places to stay with a title and a URL, each once, as [`products`]
+/// keeps products, and how many there are in all.
+pub fn stays(items: Vec<Item>, site: &str, how: dom::Style) -> (Vec<Stay>, usize) {
+    once(items, |i| stay(i, site, how), |s| s.sponsored)
+}
+
+/// The first [`ITEMS_MAX`] of `items` that `make` makes, each `id` (or else URL) once, and how
+/// many there are in all. An ad, by `sponsored`, for one the results also list on their own
+/// gives way to that listing, where the listing is: an ad's place on the page is paid for.
+fn once<T>(
+    items: Vec<Item>,
+    make: impl Fn(Item) -> Option<T>,
+    sponsored: impl Fn(&T) -> bool,
+) -> (Vec<T>, usize) {
+    // An ad that gave way leaves `None` behind, so the places `seen` holds stay right.
+    let mut out: Vec<Option<T>> = Vec::new();
+    let mut kept = 0;
     // Where each product is in `out`; `None` past the first ITEMS_MAX.
     let mut seen: HashMap<String, Option<usize>> = HashMap::new();
     for i in items {
         let Some(url) = listed(&i) else { continue };
         let key = i.get("id").cloned().unwrap_or(url);
-        let at = match seen.get(&key) {
-            Some(Some(at)) if out[*at].sponsored && !i.contains_key("sponsored") => Some(*at),
+        let ad = match seen.get(&key) {
+            Some(Some(at))
+                if out[*at].as_ref().is_some_and(&sponsored) && !i.contains_key("sponsored") =>
+            {
+                Some(*at)
+            }
             Some(_) => continue,
-            None if out.len() == ITEMS_MAX => {
+            None if kept == ITEMS_MAX => {
                 seen.insert(key, None);
                 continue;
             }
             None => None,
         };
-        let Some(p) = product(i, store, how) else {
+        let Some(p) = make(i) else {
             continue;
         };
-        match at {
-            Some(at) => out[at] = p,
-            None => {
-                seen.insert(key, Some(out.len()));
-                out.push(p);
-            }
+        if let Some(at) = ad {
+            out[at] = None;
+            kept -= 1;
         }
+        seen.insert(key, Some(out.len()));
+        out.push(Some(p));
+        kept += 1;
     }
-    (out, seen.len())
+    (out.into_iter().flatten().collect(), seen.len())
 }
 
 /// `i` as a product, when it has a title and a URL.
@@ -256,6 +318,39 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         installments: i.remove("installments"),
         sponsored: i.contains_key("sponsored"),
         related: i.contains_key("related"),
+    })
+}
+
+/// `i` as a place to stay, when it has a title and a URL.
+fn stay(i: Item, site: &str, how: dom::Style) -> Option<Stay> {
+    let mut i = capped(i);
+    let (title, url) = (i.remove("title")?, i.remove("url")?);
+    let money = |k: &str| {
+        (i.get(k))
+            .and_then(|t| dom::money(t, how))
+            .filter(|p| p.0 > 0.0)
+    };
+    let (price, total) = (money("price"), money("total"));
+    let number = |k: &str| i.get(k).and_then(|t| dom::number(t));
+    let stars = number("stars")
+        .filter(|s| (1.0..=5.0).contains(s))
+        .map(|s| s as u8);
+    let nights = number("nights").filter(|n| *n >= 1.0).map(|n| n as u32);
+    let rating = i.get("rating").and_then(|t| dom::rating(t));
+    let reviews = i.get("reviews").and_then(|t| dom::count(t, how));
+    Some(Stay {
+        title,
+        price: price.as_ref().map(|p| p.0),
+        total: total.as_ref().map(|p| p.0),
+        currency: (i.remove("currency")).or_else(|| price.or(total).and_then(|p| p.1)),
+        site: site.to_owned(),
+        provider: i.remove("provider"),
+        url,
+        stars,
+        rating,
+        reviews,
+        nights,
+        sponsored: i.contains_key("sponsored"),
     })
 }
 
@@ -394,11 +489,11 @@ mod tests {
         assert_eq!(ad.sold, Some(500));
         // The listing, not the click counter.
         assert_eq!(ad.url, "https://produto.mercadolivre.com.br/MLB-3656361935");
-        // The second ad's listing is also a result of its own: one product, where the ad was.
-        let also = &got[1];
+        // The second ad's listing is also a result of its own, last: one product, there.
+        let also = &got[3];
         assert!(!also.sponsored);
         assert!(also.url.ends_with("/up/MLBU2222222222"), "{}", also.url);
-        let p = &got[2];
+        let p = &got[1];
         assert_eq!(p.title, "Kit 3 Dps Compact 175v 20ka 0,8kv Azul Embrastec");
         assert_eq!(
             p.url,
@@ -409,7 +504,7 @@ mod tests {
         assert_eq!(p.brand.as_deref(), Some("EMBRASTEC"));
         assert_eq!(p.shipping.as_deref(), Some("Grátis"));
         assert!(!p.sponsored);
-        let discounted = &got[3];
+        let discounted = &got[2];
         let (now, was) = (
             discounted.price.unwrap(),
             discounted.original_price.unwrap(),
@@ -473,7 +568,7 @@ mod tests {
             "https://www.magazineluiza.com.br/busca/air+fryer/",
             "air fryer",
         );
-        // An ad listed again further down is one product, where the ad was.
+        // An ad listed again further down is one product, where it is listed.
         assert_eq!(got.len(), 6, "{got:#?}");
         let ad = &got[0];
         assert!(ad.sponsored);
@@ -488,9 +583,9 @@ mod tests {
         assert_eq!(ad.brand.as_deref(), Some("Gallant"));
         assert_eq!((ad.rating, ad.reviews), (Some(4.89), Some(64)));
         assert_eq!(ad.installments.as_deref(), Some("10x sem juros"));
-        assert!(!got[1].sponsored);
-        assert_eq!(got[1].seller.as_deref(), Some("Magalu"));
-        let sale = &got[2];
+        assert!(!got[2].sponsored);
+        assert_eq!(got[2].seller.as_deref(), Some("Magalu"));
+        let sale = &got[1];
         assert_eq!(
             (sale.price, sale.list_price, sale.original_price),
             (Some(511.41), Some(549.9), Some(879.9))
@@ -510,29 +605,29 @@ mod tests {
             "https://www.casasbahia.com.br/air-fryer/b",
             "air fryer",
         );
-        // The first ad's product is also listed further down (by hand): one product, where the
-        // ad was, unsponsored.
+        // The first ad's product is also listed further down (by hand): one product, where it is
+        // listed, unsponsored.
         assert_eq!(got.len(), 5, "{got:#?}");
-        // Its card shows one price for PIX and card alike.
-        let ad = &got[0];
-        assert!(!ad.sponsored);
-        assert!(!ad.url.contains("idLojista"), "{}", ad.url);
+        let it = &got[4];
+        assert!(!it.sponsored);
+        assert!(!it.url.contains("idLojista"), "{}", it.url);
         assert_eq!(
-            ad.title,
+            it.title,
             "Fritadeira Air Fryer Britânia Bfr46Pi 4,6L Analógico 1500W"
         );
-        assert!(got[1].sponsored);
-        assert!(ad.url.starts_with("https://www.casasbahia.com.br/fritadeira-air-fryer-britania-bfr46pi-46l-analogico-1500w/p/1558876004"), "{}", ad.url);
-        assert_eq!((ad.price, ad.list_price), (Some(531.0), None));
-        assert_eq!(ad.original_price, Some(1065.15));
-        assert_eq!(ad.installments.as_deref(), Some("6x de R$ 88,50 sem juros"));
-        assert_eq!((ad.rating, ad.reviews), (None, Some(0)));
-        assert_eq!(ad.currency.as_deref(), Some("BRL"));
+        assert!(it.url.starts_with("https://www.casasbahia.com.br/fritadeira-air-fryer-britania-bfr46pi-46l-analogico-1500w/p/1558876004"), "{}", it.url);
+        // Its card shows one price for PIX and card alike.
+        assert_eq!((it.price, it.list_price), (Some(531.0), None));
+        assert_eq!(it.original_price, Some(1065.15));
+        assert_eq!(it.installments.as_deref(), Some("6x de R$ 88,50 sem juros"));
+        assert_eq!((it.rating, it.reviews), (None, Some(0)));
+        assert_eq!(it.currency.as_deref(), Some("BRL"));
+        assert!(got[0].sponsored);
         assert_eq!(
-            (got[1].price, got[1].list_price),
+            (got[0].price, got[0].list_price),
             (Some(398.05), Some(419.0))
         );
-        let p = &got[2];
+        let p = &got[1];
         assert!(!p.sponsored);
         assert_eq!(
             (p.price, p.list_price, p.original_price),
@@ -540,6 +635,59 @@ mod tests {
         );
         assert_eq!((p.rating, p.reviews), (Some(4.88), Some(894)));
         assert_eq!(p.installments.as_deref(), Some("12x de R$ 53,59"));
+    }
+
+    #[test]
+    fn google_hotels() {
+        let url = "https://www.google.com/travel/search?q=hot%C3%A9is+em+Belo+Horizonte";
+        let (items, _) = read(Kind::Stay, "google_hotels", "google-hotels.html", url, "x");
+        let sites = Sites::built_in().unwrap();
+        let how = sites.get(Kind::Stay, "google_hotels").unwrap().style();
+        let (got, total) = stays(items, "google_hotels", how);
+        let titles: Vec<_> = got.iter().map(|s| s.title.as_str()).collect();
+        // Three ads first, two of them for places the page lists too: those places, where the
+        // page lists them.
+        assert_eq!(
+            titles,
+            [
+                "Hotel Vivenzo",
+                "Ibis Budget Savassi",
+                "Mercure Belo Horizonte Lourdes Hotel",
+                "Hilton Garden Inn Belo Horizonte",
+                "Hotel Angely",
+            ],
+            "{got:#?}"
+        );
+        assert_eq!(total, 5);
+        let hilton = &got[3];
+        assert!(!hilton.sponsored);
+        assert_eq!((hilton.price, hilton.total), (Some(396.0), Some(1187.0)));
+        assert_eq!(hilton.currency.as_deref(), Some("BRL"));
+        assert_eq!(hilton.nights, Some(3));
+        assert_eq!((hilton.rating, hilton.reviews), (Some(4.5), Some(4252)));
+        assert_eq!(hilton.stars, Some(3));
+        assert_eq!(hilton.provider, None);
+        // Google's page of the place for the trip, without its click tracking.
+        assert!(
+            hilton
+                .url
+                .starts_with("https://www.google.com/travel/search?q=")
+                && hilton.url.contains("&ts=")
+                && !hilton.url.contains("ved="),
+            "{}",
+            hilton.url
+        );
+        // An ad alone: who sells, no price, and Google's page of the place, not the ad click.
+        let ad = &got[0];
+        assert!(ad.sponsored);
+        assert_eq!(ad.provider.as_deref(), Some("Booking.com"));
+        assert_eq!((ad.price, ad.total), (None, None));
+        assert_eq!((ad.rating, ad.reviews), (Some(4.4), Some(2833)));
+        assert_eq!(
+            ad.url,
+            "https://www.google.com/travel/hotels/entity/CgoI7-DRm-Wlo-wNEAE?hl=pt-BR&gl=br&curr=BRL"
+        );
+        assert_eq!(got[4].price, Some(115.0));
     }
 
     #[test]
