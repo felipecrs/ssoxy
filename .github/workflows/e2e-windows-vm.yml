@@ -1,6 +1,6 @@
 name: e2e-windows-vm
-# Runs ssoxy-capture's live cases end to end inside a disposable Windows VM (dockur/windows). The VM
-# gives a real Windows console session, where ssoxy-capture's injected keystrokes land; a hosted
+# Runs the capture method's live cases end to end inside a disposable Windows VM (dockur/windows). The VM
+# gives a real Windows console session, where the capture method's injected keystrokes land; a hosted
 # Windows runner foregrounds the launched Chrome window but will not deliver keystrokes to it, so the
 # capture can only be verified this way. See docs/e2e-tests.md.
 #
@@ -31,12 +31,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - run: mise exec -- cargo build --package ssoxy-capture --release --locked
+      - run: mise exec -- cargo build --package ssoxy --release --locked
+      # Microsoft Defender's verdict on the one binary every method ships in (ADR 0025). The runner
+      # image turns real-time protection and cloud lookups off and excludes C:\ and D:\
+      # (Configure-WindowsDefender.ps1 in actions/runner-images), so lift the exclusions, turn cloud
+      # protection on without sample submission, take today's signatures, and check that the scan
+      # flags the EICAR test file before trusting its "no threat". The VM run below scans it again
+      # with real-time protection on.
+      - name: Scan the binary with Microsoft Defender
+        shell: pwsh
+        run: |
+          $prefs = Get-MpPreference
+          if ($prefs.ExclusionPath) { Remove-MpPreference -ExclusionPath $prefs.ExclusionPath }
+          Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent NeverSend
+          try { Update-MpSignature } catch { Write-Warning "signature update failed: $_" }
+          Get-MpComputerStatus | Format-List AMProductVersion, AMRunningMode, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          $eicar = Join-Path $env:RUNNER_TEMP eicar.com
+          # In two pieces, so this file is no EICAR file itself.
+          Set-Content -NoNewline $eicar ('X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-' + 'TEST-FILE!$H+H*')
+          & $mp -Scan -ScanType 3 -File $eicar -DisableRemediation
+          if ($LASTEXITCODE -ne 2) { throw "Defender did not flag the EICAR file (exit $LASTEXITCODE), so its verdict means nothing" }
+          & $mp -Scan -ScanType 3 -File "$PWD\target\release\ssoxy.exe" -DisableRemediation
+          if ($LASTEXITCODE -ne 0) { throw "Defender flagged ssoxy.exe (exit $LASTEXITCODE)" }
       - name: Build the tests and collect the binaries
         shell: bash
         run: |
           mkdir prebuilt
-          cp target/release/ssoxy-capture.exe prebuilt/
+          cp target/release/ssoxy.exe prebuilt/
           # Cargo's build directory layout isn't stable, so the test executable's path comes from its JSON messages.
           test=$(mise exec -- cargo test --package ssoxy-e2e --locked --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.target.name == "screen") | .executable // empty')
@@ -86,7 +108,7 @@ jobs:
           path: prebuilt
       - name: Run the capture cases in the VM
         env:
-          SSOXY_E2E_CAPTURE_EXE: ${{ github.workspace }}/prebuilt/ssoxy-capture.exe
+          SSOXY_E2E_EXE: ${{ github.workspace }}/prebuilt/ssoxy.exe
           SSOXY_E2E_TEST_EXE: ${{ github.workspace }}/prebuilt/e2e.exe
           # The disk lives on /mnt (tens of GB); dockur requires at least 32G for Windows 11, so leave
           # the xtask default rather than sizing it down.
