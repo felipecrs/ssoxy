@@ -7,7 +7,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | Tool | What it does |
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
-| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
+| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org, or a store's product page as its site definition reads it), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. |
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
@@ -256,6 +256,7 @@ A site file looks like this:
 | `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
+| `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`,
@@ -323,4 +324,5 @@ or article text stood beside it, such as `by its HTML "g-recaptcha\"" beside 0 c
 or article text`.
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
-description (its home page links one), and `fetch` reads schema.org products from any page.
+description (its home page links one), and `fetch` reads schema.org products from any page, and a
+store's product page through its definition's `product`.

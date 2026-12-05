@@ -126,6 +126,23 @@ pub struct Site {
     /// on the host, every path gets the session.
     #[serde(default)]
     pub session_paths: Vec<String>,
+    /// Its product pages, whose product it reads with fields of their own.
+    #[serde(default)]
+    pub product: Option<ProductPage>,
+}
+
+/// A site's product pages: where they are, and how to read their product.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductPage {
+    /// Path segments that mark a product page, anywhere in its path: `/dp` is in
+    /// `/Disjuntor-Elgin/dp/B0B2K9M1G4`.
+    paths: Vec<String>,
+    /// How to read each field of the product, under the page. Its URL is the page's.
+    fields: BTreeMap<String, Rules>,
+    /// CSS selectors of what its text leaves out, such as a hidden template its scripts show.
+    #[serde(default)]
+    pub drop: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -686,6 +703,16 @@ impl Sites {
         listed.peek().is_none() || listed.any(|p| crate::page::under_path(p, url.path()))
     }
 
+    /// The site `url` is a product page of.
+    pub fn product_page(&self, url: &Url) -> Option<&Site> {
+        let host = url.host_str()?;
+        let path = crate::page::decode_unreserved(url.path());
+        self.0.iter().find(|s| {
+            (s.product.iter().flat_map(|p| &p.paths)).any(|m| crate::page::at_path(m, &path))
+                && s.session().iter().any(|p| browser::matches(p, host))
+        })
+    }
+
     /// Which browser the site at `host` wants, by its definition; `auto` with none.
     pub fn backend(&self, host: &str) -> Backend {
         self.0
@@ -829,11 +856,21 @@ impl Site {
         if let Items::Css(s) = &self.items {
             css(s).context("items")?;
         }
+        if let Some(product) = &self.product {
+            if product.paths.is_empty() || product.paths.iter().any(|p| !path(p)) {
+                bail!("`product.paths` lists URL paths, such as \"/dp\"");
+            }
+            for d in &product.drop {
+                css(d).context("product.drop")?;
+            }
+        }
         // Result fields read elements when the results are elements, else JSON paths; page
-        // fields always read the page's elements.
+        // and product page fields always read the page's elements.
         let element = !self.items.json();
         let fields = self.fields.iter().map(|f| (f, element));
-        for ((name, rules), element) in fields.chain(self.page.iter().map(|f| (f, true))) {
+        let product = self.product.iter().flat_map(|p| &p.fields);
+        let on_pages = self.page.iter().chain(product).map(|f| (f, true));
+        for ((name, rules), element) in fields.chain(on_pages) {
             for r in &rules.0 {
                 let checked = || -> Result<()> {
                     if let Some(c) = &r.closest {
@@ -876,7 +913,11 @@ impl Site {
     /// How this site writes its prices and counts. Results read from JSON write numbers as
     /// JSON does, whatever the site shows: `261.81`.
     pub fn style(&self) -> dom::Style<'_> {
-        let json = self.items.json();
+        self.style_of(self.items.json())
+    }
+
+    /// How its pages write money: results read from JSON write numbers as JSON does.
+    pub fn style_of(&self, json: bool) -> dom::Style<'_> {
         dom::Style {
             currency: self.currency.as_deref(),
             decimal: if json { Some('.') } else { self.decimal },
@@ -970,6 +1011,25 @@ impl Site {
             }
         }
         Some((items, about))
+    }
+}
+
+impl Site {
+    /// The product on `page`, one of its product pages, read with its `product` fields.
+    pub fn product(&self, page: &Page) -> Option<Item> {
+        let def = self.product.as_ref()?;
+        let doc = Document::from(page.html.as_str());
+        let ctx = Ctx {
+            query: "",
+            caches: Default::default(),
+        };
+        let root = doc.root();
+        let mut item: Item = (def.fields.iter())
+            .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
+            .collect();
+        let url = item.remove("url").unwrap_or_else(|| page.url.to_string());
+        item.insert("url".into(), link(&url, &page.url, def.fields.get("url")));
+        Some(item)
     }
 }
 
