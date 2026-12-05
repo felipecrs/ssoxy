@@ -1133,6 +1133,20 @@ async fn an_active_coupon_is_done_without_a_click() {
     assert!(tab.clicks.is_empty());
 }
 
+/// Signed out, a card that reads "ativado" proves nothing: the run asks to sign in, not "done".
+#[tokio::test(start_paused = true)]
+async fn a_signed_out_page_never_reports_a_coupon_done() {
+    let page = ml_page().replace("nav-header-user-myml", "nav-header-guest");
+    let mut tab = FakeTab::new(&[(ML_CUPONS, page)], |p| p.to_owned());
+    let item = ml_item("5% OFF Seguidor · Em produtos de Loja Exemplo");
+    let out = run_ml(&mut tab, &item).await;
+    assert!(
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("sign in")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
+}
+
 /// A coupon no longer on the page: nothing else is clicked in its place.
 #[tokio::test(start_paused = true)]
 async fn a_coupon_gone_from_the_page_is_not_clicked() {

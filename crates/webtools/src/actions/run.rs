@@ -228,8 +228,12 @@ async fn steps<T: Tab>(
                 let page = tab.read().await?;
                 if shows(action, item, &Parsed::new(&page), &s.target) {
                     return Ok(match s.outcome {
-                        Stop::Done => Outcome::Done {
-                            detail: s.why.clone(),
+                        // A page that hasn't drawn its `signed_in` mark yet can't say "done".
+                        Stop::Done => match guard::settled(action, &page) {
+                            Some(h) => halted(h, &page),
+                            None => Outcome::Done {
+                                detail: s.why.clone(),
+                            },
                         },
                         Stop::NeedsYou => halted(Halt::Wall(s.why.clone()), &page),
                     });
