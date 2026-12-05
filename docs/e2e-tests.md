@@ -197,14 +197,15 @@ their own workflow file, or the three files of core that drive the methods on sc
 `ask.rs` and `browser.rs` (plus `xtask/` for the VM and Wayland, and `.cargo/config.toml` for the
 VM), or `Cargo.lock`, which Renovate's lock file maintenance merges on its own. On every push to
 master they run again for any change they exercise since the last master commit whose ci run passed,
-the rest of core included, so a core change that breaks them fails master's run right after the
-merge instead of its pull request, and they keep running on later pushes until one passes. The VM
-run takes about 21 minutes, longer than any other check, and held every review round of a core pull
-request for 5 to 10 minutes after ci had finished. Each can also be started by hand (`gh workflow
-run e2e-windows-vm.yml --ref <branch>`) before merging a risky core change. A change to ci.yaml
-alone runs none of the five suites, e2e-sso and e2e-store included, so a pull request that changes
-the `changes` job or the calls to the suites should start them by hand. Adding ci.yaml to their
-paths would run the VM suite on about a quarter of pull requests.
+the rest of core included, and for the build setup every suite uses (`mise.toml`, the root
+`Cargo.toml`, `.mbx.toml`, `.cargo/config.toml`), so a core change that breaks them fails master's
+run right after the merge instead of its pull request, and they keep running on later pushes until
+one passes. The VM run takes about 21 minutes, longer than any other check, and held every review
+round of a core pull request for 5 to 10 minutes after ci had finished. Each can also be started by
+hand (`gh workflow run e2e-windows-vm.yml --ref <branch>`) before merging a risky core change. A
+change to ci.yaml alone runs none of the five suites, e2e-sso and e2e-store included, so a pull
+request that changes the `changes` job or the calls to the suites should start them by hand. Adding
+ci.yaml to their paths would run the VM suite on about a quarter of pull requests.
 
 ## macOS
 
