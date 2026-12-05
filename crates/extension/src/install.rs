@@ -743,6 +743,12 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
 mod tests {
     use super::*;
 
+    /// The release build stamps the version over this exact line (`ci.yaml`, build job).
+    #[test]
+    fn manifest_has_the_line_releases_stamp() {
+        assert!(MANIFEST.contains("\n  \"version\": \"0.0.1\",\n"));
+    }
+
     /// act.js and background.js share one global scope, where the later of two functions with
     /// one name replaces the other without a word.
     #[test]
