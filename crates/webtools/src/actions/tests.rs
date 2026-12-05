@@ -574,6 +574,8 @@ struct FakeTab {
     challenges: Option<Vec<String>>,
     /// How many reads of a frame just entered still show its initial about:blank.
     blank_reads: usize,
+    /// What the top page turns into after this many more reads: a page still rendering.
+    later: Option<(usize, String)>,
 }
 
 impl FakeTab {
@@ -593,6 +595,7 @@ impl FakeTab {
             paced: Default::default(),
             challenges: None,
             blank_reads: 0,
+            later: None,
         }
     }
 
@@ -668,6 +671,13 @@ impl Tab for FakeTab {
         Ok(())
     }
     async fn read(&mut self) -> Result<Snapshot> {
+        match self.later.take() {
+            Some((0, html)) => {
+                self.pages.insert(self.url.to_string(), html);
+            }
+            Some((n, html)) => self.later = Some((n - 1, html)),
+            None => {}
+        }
         let top = self.top();
         if self.frame.is_some() && self.blank_reads > 0 {
             self.blank_reads -= 1;
@@ -1042,6 +1052,29 @@ async fn epic_hands_over_a_checkout_that_asks_for_payment() {
         "{out:?}"
     );
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+}
+
+/// The sidebar's button shows before its text: the run waits for any of the texts it reads,
+/// here "In Library", and doesn't take the button's empty first look for a missing "Get".
+#[tokio::test(start_paused = true)]
+async fn epic_waits_for_the_buttons_text() {
+    let mut tab = epic_tab();
+    let page = tab.pages[EPIC_PAGE].clone();
+    tab.pages.insert(
+        EPIC_PAGE.into(),
+        page.replace("<span>Get</span>", "<span></span>"),
+    );
+    tab.later = Some((
+        3,
+        page.replace("<span>Get</span>", "<span>In Library</span>"),
+    ));
+    match run_epic(&mut tab).await {
+        Outcome::Done { detail } => {
+            assert!(detail.contains("already in your Epic library"), "{detail}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(tab.clicks.is_empty());
 }
 
 /// Talon's security check, shown: the user's to answer, nothing clicked.
