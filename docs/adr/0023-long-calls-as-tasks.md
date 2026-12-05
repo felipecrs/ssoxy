@@ -68,6 +68,7 @@ Who supports it, on 2026-12-05:
   after it by the task's.
 - A question that times out stays listed in the task's `inputRequests` until the call ends:
   rmcp 3.12.1 has no way to take one back, and the spec doesn't say how either. A `TODO` in
-  `mcp.rs` waits on an rmcp issue.
+  `mcp.rs` waits on
+  [modelcontextprotocol/rust-sdk#1579](https://github.com/modelcontextprotocol/rust-sdk/issues/1579).
 - Behind MCPProxy nothing changes until MCPProxy passes tasks on, and its two-minute
   `call_tool_timeout` still cuts long waits.

@@ -148,9 +148,8 @@ impl Host {
             requested_schema: schema,
         };
         match &self.1 {
-            // TODO: a question that timed out stays in the task's `inputRequests` until the
-            // call ends. Take this note out once
-            // https://github.com/modelcontextprotocol/rust-sdk/issues/TBD is fixed and released.
+            // A question that timed out stays in the task's `inputRequests` until the call ends.
+            // TODO: remove once https://github.com/modelcontextprotocol/rust-sdk/issues/1579 is fixed and released
             Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(text, params))
                 .await
                 .ok()
