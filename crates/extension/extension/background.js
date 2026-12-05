@@ -131,6 +131,20 @@ async function edit(f) {
 // The tabs kept open for the user: each has an alarm, `keep:<tab id>`, that closes it after
 // KEEP_MS. Alarms outlive this service worker, so a restart neither forgets a tab nor leaves it
 // open. Only these tabs can be brought to the front, looked at again or closed.
+// Every tab this extension makes, and those it is making, so a click can tell them from a tab the
+// page opened by itself (act.js).
+const made = new Set();
+const making = new Set();
+function makeTab(props) {
+  const p = edit(() => chrome.tabs.create(props)).then((t) => {
+    made.add(t.id);
+    return t;
+  });
+  making.add(p);
+  p.catch(() => {}).finally(() => making.delete(p));
+  return p;
+}
+
 // Each kept tab is also in storage.session, `keep:<tab id>`, which is cleared when the browser
 // restarts: alarms may outlive a restart, after which tab ids start over and that id may be one
 // of the user's own tabs, which is never closed or brought up for an old alarm.
@@ -174,7 +188,7 @@ function group(tab) {
       const inGroup = await chrome.tabs.query({ groupId: id });
       let info = inGroup.find((t) => t.url === INFO || t.pendingUrl === INFO);
       if (!info) {
-        info = await edit(() => chrome.tabs.create({ url: INFO, active: false, windowId }));
+        info = await makeTab({ url: INFO, active: false, windowId });
         await edit(() => chrome.tabs.group({ groupId: id, tabIds: info.id }));
       }
       const first = Math.min(...inGroup.map((t) => t.index));
@@ -230,7 +244,7 @@ async function readPage(url, read) {
   let watch = null;
   let keep = false;
   try {
-    tab = await edit(() => chrome.tabs.create({ url: u.href, active: false }));
+    tab = await makeTab({ url: u.href, active: false });
     watch = guard(tab.id, read.scope);
     watch.look(tab);
     await group(tab);
@@ -329,6 +343,7 @@ async function read_(tabId, read, wait, watch) {
 }
 
 chrome.tabs.onRemoved.addListener((id) => {
+  made.delete(id);
   chrome.alarms.clear(KEEP + id);
   chrome.storage.session.remove(KEEP + id);
 });

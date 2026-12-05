@@ -62,8 +62,11 @@ the measurements allow:
   the fetch keeps the page's initiator. A worker's own requests (a background sync, a page of the
   other site asking its worker) have that site as initiator and pass. Both kinds are typed
   `xmlhttprequest`, so `resourceTypes` can't tell them apart (measured below). What it touches of
-  the user's own browsing: a form the user sends from their own tab on one of the run's sites to
-  another site, through that site's worker.
+  the user's own browsing, while a run is open: any POST, PUT, PATCH or DELETE (a form, or a
+  script's `fetch` or XHR) that the user's own tab on one of the run's sites sends through that
+  site's worker to another host, and that worker's own such requests to other hosts (a
+  background sync, a push). The run's sites match by host and their subdomains, so a run on
+  `store.example.com` blocks its worker's POST to `api.example.com`.
 - During a click (not a hand-off), the click rule blocks top-level loads that pages on the run's
   sites start towards other hosts, in tabs that weren't open when the click began
   (`excludedTabIds`). A page whose own listener stops the click before ssoxy's hook sees it gets
@@ -74,26 +77,38 @@ the measurements allow:
   browsing: a new tab the user opens from one of the run's sites to another site during that
   time.
 
-A hand-off click (`leaves`) is the run's one way to another site, for that click only. It aims
-and checks the text first; the tab's rule goes right before the click is dispatched, and comes
-back if the click is refused or fails. A tab that click opens has no rule. Every other click of
-the run, in any tab, keeps its guards.
+A hand-off click (`leaves`) is the run's one way to another site. It aims and checks the text
+first; the tab's rule goes right before the click is dispatched, and comes back if the click is
+refused or fails. Once the click lands, the tab is the user's: it leaves the run and the ssoxy
+group, has no rule, and every later step on it fails ("ssoxy handed this tab to the user"), but
+`close` with `keep`. A tab that click opens is handed over the same way. Every other tab of the
+run keeps its guards.
+
+A tab the page opens by itself during a click is told apart by the `onCreated` snapshot: its
+`openerTabId` is the clicking tab, a tab of the run, or (Chrome 158, for a background tab) the
+window's active tab, and it opens in the clicking tab's group. A tab the user adds to that group
+from the tab strip has no opener, and the tabs this extension makes (a run's, a page read's, the
+group's first tab) are recorded as they are created, so neither is closed (tested).
 
 The hook goes after each click: the page gets its own `window.open` and `_blank` links back, so
 a page handed to the user works as the site meant (a sign-in or 3-D Secure popup).
 
 A run ends, and its rules go, on `close`, after `idle_ms` without a step (6 minutes by default,
 past a 5-minute wait for the user), when its last tab closes, when the native host disconnects,
-and when the extension's service worker starts. Each run tab is listed in `storage.session` as
-`act:<tab id>`. That list outlives the worker but not the browser, whose tab ids start over when
-it restarts, so a new worker closes only the tabs an old one left, never one of the user's, and
-clears every session rule (session rules go with the browser too). Tabs kept for the user to
-answer a captcha are listed the same way (`keep:<tab id>`), since their alarms can outlive a
-browser restart. The tabs close before the rules go, so no tab is left unguarded.
+and when the extension's service worker starts. Each run tab is listed in `storage.local` as
+`act:<tab id>`, which outlives the worker and an update, reload or disabling of the extension
+(`storage.session` doesn't). A new worker closes the tabs an old one left and clears every
+session rule. Tab ids start over when the browser does, so the list is cleared on
+`runtime.onStartup`, and a listed tab closes only while it is still in a group titled ssoxy, so a
+stale id never closes a user's tab. Tabs kept for the user to answer a captcha are listed in
+`storage.session` (`keep:<tab id>`), since their alarms can outlive a browser restart; after an
+update such a tab stays open for the user. The tabs close before the rules go, so no tab is left
+unguarded.
 
-`crates/extension/tests/act.rs` checks each end but a real worker restart: it calls the new
-worker's cleanup in a live worker, with a run open and a user's tab beside it, and checks that an
-old `keep:` alarm leaves a user's tab with that id alone.
+`crates/extension/tests/act.rs` checks each end but a real worker, extension or browser restart:
+it calls the new worker's cleanup in a live worker with a run open and a user's tab beside it,
+again with the user's tab listed as a stale id, and checks that an old `keep:` alarm leaves a
+user's tab with that id alone.
 
 Plain `declarativeNetRequest`, not `declarativeNetRequestWithHostAccess`: the latter acts only on
 hosts the extension has access to, so it can't block the host it needs to block (measured below).
@@ -192,7 +207,7 @@ Install warnings (`management.getPermissionWarningsByManifest`, store manifest, 
 | A background tab is hidden: its animation frames don't run, and timers fire about once a second | Events dispatch at once, so the click lands; a page that updates in an animation frame shows the change only once the user looks at the tab. Measured for DevTools clicks on headed Chrome 159 (0 frames/s); not yet for this path |
 | A rule's domain covers its subdomains, so `example.com` lets `evil.example.com` through | The click's origin check still refuses a page off the action's origins |
 | Once a run's tab is on another site through that site's worker (the first row), a form it sends through the same worker has that site as initiator, so the tab-less rule lets it go | The GET that took the tab there already reached that site, with whatever the page put in its address |
-| The tab-less and click rules touch the user's own browsing while a run is open: a form sent through a worker from the user's tab on one of the run's sites to another site, and a new tab the user opens from one of those sites during a click | Both need the user on one of the action's own sites at that moment; the click rule lasts the click |
+| The tab-less and click rules touch the user's own browsing while a run is open: a POST, PUT, PATCH or DELETE that the user's tab on one of the run's sites sends through that site's worker to another host, that worker's own such requests to other hosts, and a new tab the user opens from one of those sites during a click | All need the user on, or a worker of, one of the action's own sites; the click rule lasts the click |
 
 ## Consequences
 
@@ -201,8 +216,8 @@ Install warnings (`management.getPermissionWarningsByManifest`, store manifest, 
   listings have no users yet, so the cost is the warning alone. The store justification and
   `PRIVACY.md` say what the rules can block of the user's own browsing, and only while the action
   runs.
-- `storage` lists the extension's own tabs for the browser session, so cleanup after a restart
-  never closes a user's tab.
+- `storage` lists the extension's own tabs, so cleanup after a worker restart or an update closes
+  them and never a user's tab.
 - Actions need each of their sites allowed in the extension popup, as page reads do.
 - The extension now clicks, which the store text for `scripting` must say.
 - No bar, no "Allow remote debugging?", and no reach beyond the sites the user allowed.

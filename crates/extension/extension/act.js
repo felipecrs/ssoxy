@@ -17,30 +17,38 @@ const IDLE_MS = 6 * 60 * 1000;
 // empty: a hidden tab's timers run about once a second.
 const OPENS_MS = 1000;
 const ADDRESS_MS = 5000;
-// Rule ids: 1, the tab-less rule; 2 to 999, one per click under way; a tab's own, past 1000.
+// Rule ids: 1, the tab-less rule; 2 to 999, one per click under way, in turn; a tab's own, past 1000.
 const TABLESS_RULE = 1;
 const ruleOf = (tab) => tab + 1000;
 let clickRule = 1;
 const dnr = chrome.declarativeNetRequest;
 
-// Run id (its first tab's id) -> {scope, domains, tabs, idle, timer}.
+// Run id (its first tab's id) -> {scope, domains, tabs, handed, idle, timer}. `handed`: tabs a
+// hand-off gave the user, which the run no longer drives.
 const runs = new Map();
 
-// Each tab of a run is kept in storage.session as `act:<tab id>`. It outlives this service worker
-// and is cleared when the browser restarts (when tab ids start over), so a worker that stopped
-// mid-run leaves a list of its own tabs, which nobody drives any more: the next one closes them,
-// and drops every rule.
+// Each tab of a run is listed in storage.local as `act:<tab id>`, which outlives this service worker
+// and an update, reload or disabling of the extension. A worker that stopped mid-run leaves a list
+// of tabs nobody drives any more: the next one closes them, and drops every rule. Tab ids start
+// over when the browser does, so the list is cleared then, and a listed tab closes only while it
+// is still in an ssoxy group: never one of the user's.
 const ACT = "act:";
-const track = (tab) => chrome.storage.session.set({ [ACT + tab]: true });
-const untrack = (tab) => chrome.storage.session.remove(ACT + tab);
+const track = (tab) => chrome.storage.local.set({ [ACT + tab]: true });
+const untrack = (tab) => chrome.storage.local.remove(ACT + tab);
+const listed = async () => Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith(ACT));
 async function cleanupActs() {
-  const left = Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith(ACT));
-  await Promise.all(left.map((k) => closeTab(Number(k.slice(ACT.length)))));
-  await chrome.storage.session.remove(left);
+  const left = await listed();
+  const ours = async (id) => {
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    return tab && tab.groupId !== -1 && (await chrome.tabGroups.get(tab.groupId)).title === GROUP;
+  };
+  await Promise.all(left.map((k) => Number(k.slice(ACT.length))).map(async (id) => (await ours(id)) && closeTab(id)));
+  await chrome.storage.local.remove(left);
   const old = await dnr.getSessionRules();
   await dnr.updateSessionRules({ removeRuleIds: old.map((r) => r.id) });
 }
 const cleanup = cleanupActs().catch(() => {});
+chrome.runtime.onStartup.addListener(async () => chrome.storage.local.remove(await listed()));
 
 async function act(a) {
   await cleanup;
@@ -53,6 +61,7 @@ async function act(a) {
       await endRun(a.run, a.keep);
       return {};
     }
+    if (r.handed.has(a.tab)) return { error: "ssoxy handed this tab to the user, so it no longer drives it" };
     if (!r.tabs.has(a.tab)) return { error: "the action's tab is gone" };
     switch (a.op) {
       case "goto":
@@ -79,12 +88,13 @@ async function actOpen(a) {
   if (!scope.length || scope.some((p) => !/^(\*\.)?[^*/:]+$/.test(p))) {
     return { error: "an action needs the sites it may use, as hosts or *.domain" };
   }
-  const tab = await edit(() => chrome.tabs.create({ url: "about:blank", active: false }));
+  const tab = await makeTab({ url: "about:blank", active: false });
   const r = {
     scope,
     // `*.d` -> `d`: a rule's domains cover their subdomains.
     domains: scope.map((p) => p.replace(/^\*\./, "")),
     tabs: new Set([tab.id]),
+    handed: new Set(),
     idle: Number(a.idle_ms) || IDLE_MS,
   };
   runs.set(tab.id, r);
@@ -127,6 +137,7 @@ function endAll() {
 
 chrome.tabs.onRemoved.addListener((tab) => {
   for (const [id, r] of runs) {
+    r.handed.delete(tab);
     if (!r.tabs.delete(tab)) continue;
     untrack(tab);
     dnr.updateSessionRules({ removeRuleIds: [ruleOf(tab)] }).catch(() => {});
@@ -149,7 +160,7 @@ function guardTab(tab, r) {
 // so block the top-level loads those start to other hosts, in tabs that weren't open when the
 // click began: the user's own tabs are left alone. Returns the rule's id, for `dropClick`.
 async function guardClick(r) {
-  clickRule = (clickRule % 998) + 2;
+  clickRule = clickRule >= 999 ? 2 : clickRule + 1;
   const before = (await chrome.tabs.query({})).map((t) => t.id);
   const rule = {
     id: clickRule,
@@ -175,8 +186,9 @@ function guardTabless() {
     action: { type: "block" },
     condition: {
       // A worker passing a navigation on fetches it with no tab, but with the initiator of the
-      // page that sent it: only requests the runs' sites start match, so a worker's own requests,
-      // such as a background sync, are left alone (measured, tests/act.rs).
+      // page that sent it: only requests the runs' sites start match, so another site's worker's
+      // own requests, such as a background sync, are left alone (measured, tests/act.rs). The
+      // runs' sites' own workers' requests to other hosts are blocked too.
       tabIds: [chrome.tabs.TAB_ID_NONE],
       initiatorDomains: domains,
       requestMethods: ["post", "put", "patch", "delete"],
@@ -305,10 +317,15 @@ async function actClick(r, a) {
   }
   // A tab the page opens itself, not through the hook, has no rule of its own: it closes. Its
   // `openerTabId` is the window's active tab (Chrome 158), but it opens in the clicking tab's
-  // group; one of a run's own tabs (another run's click) is left alone.
+  // group. A tab the user adds to the group from the tab strip has no opener, and one this
+  // extension made (a run's, a page read's, the group's first tab) isn't the page's.
   const { groupId } = await chrome.tabs.get(a.tab);
   const opened = [];
-  const created = (t) => (t.openerTabId === a.tab || (groupId !== -1 && t.groupId === groupId)) && opened.push(t.id);
+  const created = (t) =>
+    (t.openerTabId === a.tab ||
+      r.tabs.has(t.openerTabId) ||
+      (groupId !== -1 && t.groupId === groupId && t.openerTabId != null)) &&
+    opened.push(t.id);
   let rule = null;
   let unguarded = false;
   let hooked = false;
@@ -323,8 +340,9 @@ async function actClick(r, a) {
     }
     const v = await actAim(a, "click");
     if (v.why) return v;
-    // Clicked: a hand-off tab stays unguarded from here.
     unguarded = false;
+    // The hand-off landed: the tab is the user's from here, with no rule, out of the run and the group.
+    if (a.leaves) await handOff(r, a.tab);
     let got = { urls: [] };
     const start = Date.now();
     while (!got.urls.length && Date.now() < start + (got.empty ? ADDRESS_MS : OPENS_MS)) {
@@ -333,8 +351,8 @@ async function actClick(r, a) {
       got = (await run(here, read, [key], RUN_MS, "MAIN").catch(() => null)) ?? got;
     }
     chrome.tabs.onCreated.removeListener(created);
-    const ours = new Set([...runs.values()].flatMap((x) => [...x.tabs]));
-    const native = opened.filter((t) => !ours.has(t));
+    await Promise.allSettled([...making]);
+    const native = opened.filter((t) => !made.has(t));
     await Promise.all(native.map(closeTab));
     await dropClick(rule);
     rule = null;
@@ -352,15 +370,20 @@ async function actClick(r, a) {
     if (!a.leaves && (!inScope(r.scope, url) || (await allowed(url, "pages", r.scope)).error)) {
       return { opened: null, blocked: true, url };
     }
-    const tab = await edit(() => chrome.tabs.create({ url: "about:blank", active: false, openerTabId: a.tab }));
+    const tab = await makeTab({ url: "about:blank", active: false, openerTabId: a.tab });
     if (runs.get(a.run) !== r) {
       await closeTab(tab.id);
       return { error: "the action's tab is gone" };
     }
-    r.tabs.add(tab.id);
-    await track(tab.id);
-    if (!a.leaves) await guardTab(tab.id, r);
-    await group(tab);
+    if (a.leaves) {
+      // The hand-off's tab is the user's too.
+      r.handed.add(tab.id);
+    } else {
+      r.tabs.add(tab.id);
+      await track(tab.id);
+      await guardTab(tab.id, r);
+      await group(tab);
+    }
     await loaded(tab.id, () => edit(() => chrome.tabs.update(tab.id, { url })));
     return { opened: tab.id };
   } finally {
@@ -371,6 +394,13 @@ async function actClick(r, a) {
     // Pages the user may get keep their own `window.open` and links.
     if (hooked) await run(here, (k) => window[k]?.undo(), [key], RUN_MS, "MAIN").catch(() => {});
   }
+}
+
+async function handOff(r, tab) {
+  r.tabs.delete(tab);
+  r.handed.add(tab);
+  await untrack(tab);
+  await edit(() => chrome.tabs.ungroup(tab)).catch(() => {});
 }
 
 // Runs in the page's own world, before a click: `window.open` gives a stand-in window that hands

@@ -39,21 +39,27 @@ name, directly or through the proxy server your system is configured with.
   outside the action's own. Two more rules reach past those tabs, only while the action runs, so
   a page of the action can't get around the first one:
   - A POST, PUT, PATCH or DELETE request without a tab (a site's service worker passing a form
-    on) that a page on the action's sites starts, to another site. A form you send from your own
-    tab on one of the action's sites to another site through such a worker is blocked too.
+    on) that a page or the service worker of one of the action's sites starts, to another site.
+    The action's sites match by name and their subdomains, so `api.example.com` is another site
+    for an action on `store.example.com`. So while the action runs, these are blocked too: a
+    form or a script's request that you send from your own tab on one of the action's sites
+    through its service worker to another site, and that service worker's own such requests to
+    other sites (a background sync, a push).
   - During each click (usually a second, at most a few), a top-level load that a page on the
     action's sites starts to another site, in a tab opened after the click began. A link from
     one of the action's sites that you open in a new tab during a click is blocked too.
 
-  The rules and the tabs go when the action ends; a page the action hands to you stays open,
-  without rules.
+  The rules and the tabs go when the action ends. A page the action hands to you (the step that
+  goes on to another site) leaves the ssoxy group and the action at once, without rules, and the
+  action does nothing more in it.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
 
-The extension keeps none of this. Its only storage is the numbers of the tabs it opened for an
-action or kept for you, in the browser's session storage, which the browser clears when it
-closes, and an alarm per kept tab; both go with the tab. After the extension restarts, it uses
-that list to close its own leftover tabs and never one of yours; the browser remembers which sites you
+The extension keeps none of this. Its only storage is the numbers of the tabs it opened: those of
+an action in the extension's local storage, cleared when the browser starts, and those kept for
+you in the browser's session storage, with an alarm each; all go with the tab. After the
+extension restarts or updates, it closes the action tabs it left, and only while they are still
+in the ssoxy group, so never one of yours; the browser remembers which sites you
 allowed, and you can remove them from the same popup or from the browser's extension settings.
 It has no content scripts that run on their own: it runs a script only in a tab it opened to read
 an allowed page, and makes no network requests besides loading that page and the search

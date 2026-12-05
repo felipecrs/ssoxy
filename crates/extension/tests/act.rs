@@ -87,6 +87,12 @@ fn lab() -> (u16, Hits) {
                          self.addEventListener('message', (e) => e.waitUntil(fetch('/secret?' + e.data, { method: 'POST', body: 'x' })));"
                             .into()
                     }
+                    // Whether the other site's `/secret?<query>` was reached yet.
+                    "/seen" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        let want = format!("localhost /secret?{query}");
+                        (if log.lock().unwrap().contains(&want) { "yes" } else { "no" }).into()
+                    }
                     "/frameout" => format!("<iframe id=f src='{other}/inner'></iframe>"),
                     "/frame" => format!("<main>outer</main><iframe id=f src='{b}/inner' style='width:300px;height:200px'></iframe>"),
                     "/inner" => "<button id=c onclick=\"this.textContent='Placed'\">Place</button>".into(),
@@ -298,8 +304,12 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
   const left = await act({ op: "open", scope: ["127.0.0.1"] });
   await cleanupActs();
   await until(async () => !(await exists(left.tab)) && (await rules()).length === 0);
-  const listed = Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith("act:"));
+  const listed = Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith("act:"));
   out.restart = { rules: await rules(), run: await exists(left.tab), user: await exists(mine.id), listed };
+  // A listed id that is now a user's tab (a stale list) is out of the ssoxy group: it stays.
+  await chrome.storage.local.set({ [`act:${mine.id}`]: true });
+  await cleanupActs();
+  out.stale = await exists(mine.id);
   // After a browser restart, alarms come back but tab ids start over: an old `keep:` alarm leaves
   // the tab that has its id now alone.
   await chrome.alarms.create(`keep:${mine.id}`, { when: Date.now() + 100 });
@@ -358,6 +368,7 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
         json!({ "rules": [], "run": false, "user": true, "listed": [] })
     );
     assert_eq!(out["oldAlarm"], true, "an old alarm closed the user's tab");
+    assert_eq!(out["stale"], true, "a stale list closed the user's tab");
     assert_eq!(
         lab.leaks(),
         Vec::<String>::new(),
@@ -398,7 +409,17 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   // The user's own tab moves to another site while a click waits: it isn't blocked.
   await at("BASE/hang");
   const user = await chrome.tabs.create({ url: "BASE/userjump", active: false });
-  out.hang = await click("#hang", "Hang");
+  const hanging = click("#hang", "Hang");
+  // A tab the user adds to the group from the tab strip during the click is theirs: it stays.
+  await pause(500);
+  const g = (await chrome.tabs.get(tab)).groupId;
+  const info = (await chrome.tabs.query({ groupId: g })).find((t) => t.url.endsWith("/group.html"));
+  // Between two of the group's tabs, so it is in the group as it opens.
+  const fromInfo = await chrome.tabs.create({ url: "BASE/page", index: info.index + 1, active: false });
+  out.fromInfoGrouped = (await chrome.tabs.get(fromInfo.id)).groupId === g;
+  out.hang = await hanging;
+  out.fromInfo = await exists(fromInfo.id);
+  await chrome.tabs.remove(fromInfo.id);
   // Its jump came 1.5 s after it loaded, while the click waited 5 s for an address.
   await pause(500);
   await chrome.tabs.remove(user.id);
@@ -423,6 +444,9 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   await at("BASE/opener");
   out.left = await click("#out", "Out", tab, true);
   out.leftGuarded = (await rules()).includes(tab + 1000);
+  out.leftGroup = (await chrome.tabs.get(tab)).groupId;
+  // The tab is the user's now: the run no longer drives it.
+  out.afterHandOff = await click("#open", "Open");
   out.newTabs = (await chrome.tabs.query({})).length - tabs;
   await act({ op: "close", run });
   out.closed = await rules();
@@ -446,6 +470,8 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
     assert_eq!(out["coveredGuarded"], true, "{out:#}");
     assert_eq!(out["afterRefused"]["blocked"], true, "{out:#}");
     assert_eq!(out["hang"], json!({ "opened": null }), "{out:#}");
+    assert_eq!(out["fromInfoGrouped"], true, "{out:#}");
+    assert_eq!(out["fromInfo"], true, "{out:#}");
     for (id, query) in [("open", "new"), ("later", "later"), ("link", "link")] {
         assert_eq!(
             out[id],
@@ -464,6 +490,11 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
     assert_eq!(out["sneakyRules"], json!([]), "the click's rule stayed");
     assert_eq!(out["sneakyTabs"], 0, "{out:#}");
     assert_eq!(out["leftGuarded"], false, "{out:#}");
+    assert_eq!(out["leftGroup"], -1, "{out:#}");
+    assert_eq!(
+        out["afterHandOff"]["error"],
+        "ssoxy handed this tab to the user, so it no longer drives it"
+    );
     assert_eq!(out["newTabs"], 1, "{out:#}");
     assert_eq!(out["closed"], json!([]));
     assert_eq!(
@@ -528,8 +559,9 @@ async fn a_worker_passes_no_form_on_but_its_own_posts_go() {
             r##"
   const out = {};
   // The user browsed the other site before: its worker is installed.
+  const seen = (m) => until(async () => (await (await fetch(`BASE/seen?${m}`)).text()) === "yes");
   const warm = await chrome.tabs.create({ url: "OTHER/swgo?m=warm", active: false });
-  await pause(3000);
+  await seen("warm");
   await chrome.tabs.remove(warm.id);
   const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
   await act({ op: "goto", run, tab, url: "BASE/form", challenge: "" });
@@ -538,13 +570,14 @@ async fn a_worker_passes_no_form_on_but_its_own_posts_go() {
   out.post = (await act({ op: "read", run, tab, challenge: "" })).page.blocked ?? false;
   // The user's own tab on that site, while the run is open: its worker's POST goes through.
   const user = await chrome.tabs.create({ url: "OTHER/swgo?m=user", active: false });
-  await pause(3000);
+  await seen("user");
   await chrome.tabs.remove(user.id);
   await act({ op: "close", run });
   return out;
 "##,
         )
         .await;
+    assert_eq!(out["post"], true, "{out:#}");
     assert_eq!(
         lab.leaks(),
         ["localhost /secret?warm", "localhost /secret?user"],
