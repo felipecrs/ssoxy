@@ -600,10 +600,10 @@ differences:
   (the cases print their time only when they fail): the launch case took 12 s in 2 runs of the old
   flow and 7 to 9 s in 3 runs of the AX waits, and `/busy` 6 to 9 s. With the "Preserve log" case
   added, four runs passed all 10 cases each, 20 of 20 capture cases, with no right-click scan. With
-  `/busy` fetching 20 times a second, 1 run in 5 passed: DevTools redraws the row's cells as the log
-  grows, and `AXShowMenu` on an element found a moment earlier answered `kAXErrorInvalidUIElement`,
-  or the row never turned up within the timeout. The case now fetches twice a second, a page
-  polling its API.
+  `/busy` fetching 20 times a second, 1 run in 5 passed: `AXShowMenu` on an element found a moment
+  earlier answered `kAXErrorInvalidUIElement`, or the row never turned up within the timeout. The
+  reading then was that DevTools redraws the row's cells as the log grows; the next bullet shows the
+  row had scrolled off screen instead. The case now fetches twice a second, a page polling its API.
 - Walking the log again during the menu attempts fixed a flake that failed 2 of 75 e2e-macos jobs
   and 3 of 810 probed captures, each as `kAXErrorInvalidUIElement` from `AXShowMenu` and then no row
   at all. Screenshots at two of those failures showed the log scrolled to its newest request with no
