@@ -7,7 +7,12 @@
 //! can sign with it again. Its certificate, `{ca}`, is not secret, but stays private: Chromium's
 //! SPKI flag trusts any chain that holds it. A name constraint limits the CA to the site's host
 //! (and, as RFC 5280 has it, that host's subdomains).
-use super::{Json, State, answer, carries, challenge};
+//!
+//! Before it goes, the key also signs an empty CRL, which the site's certificate names at
+//! [`CRL_ROUTE`] on the proxy's own address. curl on Windows (Schannel) checks the revocation of a
+//! certificate from the CA it was given, and refuses one that names no CRL ("the revocation status
+//! is unknown"): with it, no command needs `--ssl-revoke-best-effort`.
+use super::{Json, State, answer, base_of, carries, challenge};
 use crate::upstream::{RespBody, Upstream};
 use anyhow::{Context, Result};
 use hyper::{
@@ -18,6 +23,10 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use std::{sync::Arc, time::Duration};
 use tokio_rustls::{TlsAcceptor, rustls};
 use url::{Host, Url};
+
+/// Where the CA's CRL is on the proxy's address, followed by a name that is new on every run:
+/// Windows keeps a CRL it fetched by its URL, and the next run on the same `--port` has another CA.
+const CRL_ROUTE: &str = "/.ssoxy/crl/";
 
 /// How long a host passed through may take to connect, and a connection to the site may sit
 /// before its TLS handshake or a request's headers are in.
@@ -70,15 +79,21 @@ pub(super) struct Mitm {
     acceptor: TlsAcceptor,
     /// The CA's certificate, PEM.
     pub(super) ca_pem: String,
+    /// The CA's empty CRL, DER, and its path on the proxy's address.
+    crl: Vec<u8>,
+    crl_path: String,
 }
 
 impl Mitm {
-    /// A CA and a certificate for `target`'s host, when the site is on HTTPS.
-    pub(super) fn new(target: &Url) -> Result<Option<Self>> {
+    /// A CA and a certificate for `target`'s host, when the site is on HTTPS, which names its CRL
+    /// on the proxy at `local_url`.
+    pub(super) fn new(target: &Url, local_url: &str) -> Result<Option<Self>> {
         let (Some(host), "https") = (target.host(), target.scheme()) else {
             return Ok(None);
         };
-        let (ca_pem, chain, key) = certify(&host.to_owned())?;
+        let crl_path = format!("{CRL_ROUTE}{}.crl", crate::run::random_secret());
+        let (ca_pem, chain, key, crl) =
+            certify(&host.to_owned(), &format!("{local_url}{crl_path}"))?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
@@ -91,6 +106,8 @@ impl Mitm {
             port: target.port_or_known_default().unwrap_or(443),
             acceptor: TlsAcceptor::from(Arc::new(config)),
             ca_pem,
+            crl,
+            crl_path,
         }))
     }
 }
@@ -157,16 +174,19 @@ fn valid(params: &mut rcgen::CertificateParams) {
     params.not_after = now + time::Duration::days(365);
 }
 
-/// A CA limited to `host`, and a certificate for `host` that it signed: the CA's PEM, the chain and
-/// the leaf's key. The CA's key goes when this returns.
+/// A CA limited to `host`, and a certificate for `host` that it signed, which names the CA's CRL at
+/// `crl_url`: the CA's PEM, the chain, the leaf's key and the CRL, empty. The CA's key goes when
+/// this returns.
 fn certify(
     host: &Host,
+    crl_url: &str,
 ) -> Result<(
     String,
     Vec<rustls::pki_types::CertificateDer<'static>>,
     rustls::pki_types::PrivateKeyDer<'static>,
+    Vec<u8>,
 )> {
-    use rcgen::{Issuer, KeyPair};
+    use rcgen::{CertificateRevocationListParams, CrlDistributionPoint, Issuer, KeyPair};
     let mut ca = ca_params(host)?;
     valid(&mut ca);
     let ca_key = KeyPair::generate()?;
@@ -175,15 +195,53 @@ fn certify(
     // An IPv6 address without its brackets, which rcgen takes for an address.
     let mut leaf = leaf_params(&host.to_string().replace(['[', ']'], ""))?;
     valid(&mut leaf);
+    leaf.crl_distribution_points = vec![CrlDistributionPoint {
+        uris: vec![crl_url.to_string()],
+    }];
     let leaf_key = KeyPair::generate()?;
-    let leaf_cert = leaf.signed_by(&leaf_key, &Issuer::new(ca, ca_key))?;
+    // Good for as long as the certificates: the CA can't sign a newer one.
+    let crl = CertificateRevocationListParams {
+        this_update: ca.not_before,
+        next_update: ca.not_after,
+        crl_number: 1u64.into(),
+        issuing_distribution_point: None,
+        revoked_certs: Vec::new(),
+        key_identifier_method: rcgen::KeyIdMethod::Sha256,
+    };
+    let issuer = Issuer::new(ca, ca_key);
+    let leaf_cert = leaf.signed_by(&leaf_key, &issuer)?;
+    let crl = crl.signed_by(&issuer)?;
 
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
     Ok((
         ca_cert.pem(),
         vec![leaf_cert.der().clone(), ca_cert.der().clone()],
         key,
+        crl.der().to_vec(),
     ))
+}
+
+/// The CA's CRL, for a `GET` of its path at the proxy's own address; `None` for any other request.
+/// Anyone may read it, as anyone may read a public CA's: it holds nothing but the CA's name.
+pub(super) fn crl<U: Upstream>(
+    state: &State<U>,
+    req: &Request<Incoming>,
+) -> Option<Response<RespBody>> {
+    let mitm = state.mitm.as_ref()?;
+    let authority = req
+        .uri()
+        .authority()
+        .map(|a| a.as_str())
+        .or_else(|| req.headers().get(header::HOST)?.to_str().ok())?;
+    let ours = req.method() == Method::GET
+        && req.uri().path() == mitm.crl_path
+        && base_of(state, authority).as_ref() == Some(&state.local_url);
+    ours.then(|| {
+        Response::builder()
+            .header(header::CONTENT_TYPE, "application/pkix-crl")
+            .body(crate::serve::full(mitm.crl.clone()))
+            .unwrap()
+    })
 }
 
 /// What a request's browser says of where it comes from (Fetch Metadata), lowercased: `None` from
@@ -390,12 +448,37 @@ mod tests {
     /// which strict X.509 checks, Python 3.13's default, refuse to go without.
     #[test]
     fn the_leaf_names_its_issuers_key() {
-        let (_, chain, _) = certify(&Host::Domain("app.test".into())).unwrap();
+        let (_, chain, _, _) = certify(&Host::Domain("app.test".into()), "http://x/c.crl").unwrap();
         assert!(
             chain[0]
                 .windows(5)
                 .any(|w| w == [0x06, 0x03, 0x55, 0x1d, 0x23])
         );
+    }
+
+    /// The site's certificate names the CA's CRL, which the CA signed and which doesn't list it:
+    /// a client that refuses an unknown revocation status, as Windows' TLS does, takes it.
+    #[test]
+    fn the_crl_clears_the_site_s_certificate() {
+        let url = "http://127.0.0.1:1/.ssoxy/crl/x.crl";
+        let (_, chain, _, crl) = certify(&Host::Domain("app.test".into()), url).unwrap();
+        assert!(chain[0].windows(url.len()).any(|w| w == url.as_bytes()));
+        let mut roots = RootCertStore::empty();
+        roots.add(chain[1].clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let verifier = |crls: Vec<Vec<u8>>| {
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots.clone()), provider.clone())
+                .with_crls(crls.into_iter().map(Into::into))
+                .build()
+                .unwrap()
+        };
+        let server = ServerName::try_from("app.test").unwrap();
+        let check =
+            |crls| verifier(crls).verify_server_cert(&chain[0], &[], &server, &[], UnixTime::now());
+        check(vec![crl]).unwrap();
+        // Another run's CRL doesn't clear it.
+        let (_, _, _, other) = certify(&Host::Domain("app.test".into()), url).unwrap();
+        assert!(check(vec![other]).is_err());
     }
 
     /// Whether a TLS client that trusts the CA for `site` takes a certificate for `name` that the
@@ -459,7 +542,9 @@ mod tests {
     #[test]
     fn a_site_at_an_address_gets_a_certificate_for_it() {
         for site in ["https://127.0.0.1:8443", "https://[::1]"] {
-            let mitm = Mitm::new(&Url::parse(site).unwrap()).unwrap().unwrap();
+            let mitm = Mitm::new(&Url::parse(site).unwrap(), "http://127.0.0.1:1")
+                .unwrap()
+                .unwrap();
             assert!(
                 mitm.ca_pem.starts_with("-----BEGIN CERTIFICATE-----"),
                 "{site}"
