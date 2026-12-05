@@ -123,7 +123,6 @@ impl McpArgs {
                 ),
                 (TOKEN_ENV.to_owned(), "{token}".to_owned()),
             ],
-            removed_token_env: None,
             allow_anonymous: false, // the bridge sends the token on every request
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
