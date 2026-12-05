@@ -65,14 +65,16 @@ token ssoxy refuses the call. See [ADR 0013](../adr/0013-proxy-authorization.md)
 
 ## Which method
 
-The cookies method is the one the lab verified, on Linux. Where it cannot read your browser's cookies
-(Chrome and Edge on Windows, see [Supported browsers](../../README.md#supported-browsers)), the
-extension method takes the same arguments; it was not tested with Grafana.
+The lab verified the cookies method, on Linux: add `"--method", "cookies", "--browser", "<name>"`
+to the configs above to run it that way. It can't read Chrome and Edge on Windows (see
+[Supported browsers](../../README.md#supported-browsers)). The configs use the extension method,
+the default, which was not tested with Grafana.
 
 ## The first 30 seconds after you log in
 
-Chrome writes cookies to disk about 30 seconds after they change (28 to 30 seconds in the lab), and
-ssoxy reads them from disk. Until then, ssoxy finds no session and says so. When you log in again
+This applies only with `--method cookies`, which reads cookies from disk; the extension method,
+the default, reads the running browser's cookies at once. Chrome writes cookies to disk about 30
+seconds after they change (28 to 30 seconds in the lab). Until then, ssoxy finds no session and says so. When you log in again
 while it runs, it keeps answering with its "log in" message for those 30 seconds, then works without
 a restart.
 

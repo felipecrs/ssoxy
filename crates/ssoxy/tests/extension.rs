@@ -198,7 +198,8 @@ fn run_fails_fast_when_no_host_is_listening() {
         } else {
             assert_eq!(out.status.code(), Some(70));
             assert!(
-                err.contains("ssoxy native messaging host is not installed")
+                (err.contains("ssoxy native messaging host is not installed")
+                    && err.contains("--method cookies"))
                     || err.contains("which no longer exists"),
                 "stderr: {err}"
             );
@@ -407,6 +408,14 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
     let (code, said) = run();
     assert_eq!(code, Some(70), "{said}");
     assert!(said.contains("host is not installed"), "{said}");
+    assert!(said.contains("--method cookies"), "{said}");
+    // `ssoxy web` gets the same error, and takes its method only from the config file.
+    let web = cli(&["web", "search", "rust"]);
+    let said = stderr(&web);
+    assert!(
+        said.contains("host is not installed") && said.contains(r#""method": "cookies""#),
+        "{said}"
+    );
     for browser in ["chrome", "chromium"] {
         let out = cli(&["install", "--browser", browser, "--unpacked"]);
         assert!(out.status.success(), "{}", stderr(&out));
