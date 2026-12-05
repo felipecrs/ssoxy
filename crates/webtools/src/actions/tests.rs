@@ -1429,8 +1429,6 @@ async fn indiegala_spins_its_wheel_once() {
     assert_eq!(tab.clicks.len(), 1);
 }
 
-/// Signed out, IndieGala's page keeps its "Login" menu, the same page a signed-in user gets
-/// before its script runs: the run says to sign in once its wait runs out, and clicks nothing.
 /// The log names what caused the halt it reports, never another stop on the same page: a
 /// captcha the browser found isn't blamed on a missing `signed_in` mark.
 #[test]
@@ -1441,6 +1439,8 @@ fn the_log_blames_the_halt_it_reports() {
     assert!(why.starts_with("no `signed_in` mark"), "{why}");
 }
 
+/// Signed out, IndieGala's page keeps its "Login" menu, the same page a signed-in user gets
+/// before its script runs: the run says to sign in once its wait runs out, and clicks nothing.
 #[tokio::test(start_paused = true)]
 async fn a_signed_out_wheel_asks_to_sign_in_after_the_wait() {
     let out = r#"<html><body><li class="main-menu-link" id="main-menu-user"><div class="not-logged"><a href="/login"><span>LOGIN</span></a></div></li></body></html>"#;
