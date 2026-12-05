@@ -291,7 +291,7 @@ Hosts stay signed in when `serve` restarts. MCPProxy can connect to `serve`
 released.
 <!-- TODO: say "MCPProxy can start `serve` for you" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
 
-`ssoxy-cookies` has `serve`. See
+`ssoxy-cookies` and `ssoxy-extension` have `serve`. See
 [ADR 0014](docs/adr/0014-serve-over-http.md).
 
 ### Dialogs
@@ -773,7 +773,7 @@ after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
   the clipboard. ssoxy clears the clipboard after every capture, even a failed one, and on Windows
   asks clipboard history (Win+V) to delete the copy, and refuses to run while every copy is synced
   to the cloud clipboard. A program watching the clipboard or a macOS clipboard manager can still
-  see it; see [SECURITY.md](SECURITY.md#the-clipboard-for-the-screen-methods). On Linux it reads the request's
+  see it; see [SECURITY.md](SECURITY.md#the-clipboard-for-ssoxy-capture). On Linux it reads the request's
   `Cookie` header from DevTools over the accessibility bus instead, and the clipboard is never
   involved; see [ADR 0007](docs/adr/0007-visible-cookie-capture.md) and [ADR
   0009](docs/adr/0009-wayland-screen-methods.md).
@@ -907,7 +907,7 @@ the rest: `mise run e2e` runs them in a disposable Windows VM, never against you
 hosted Windows runner won't deliver the keystrokes to a launched window, so the Windows cases run in
 the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness. On
 macOS the same cases run directly on a hosted macOS runner, a real Mac whose image already grants
-Accessibility to the runner. On Linux they run, with a Linux-only one, in Wayland desktop
+Accessibility to the runner. On Linux they run, with two Linux-only ones, in Wayland desktop
 containers, a headless GNOME Shell and linuxserver.io's KDE webtop, through Docker (in WSL on
 Windows) and on an Ubuntu runner. See [docs/e2e-tests.md](docs/e2e-tests.md).
 

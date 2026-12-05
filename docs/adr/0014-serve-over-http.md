@@ -475,7 +475,7 @@ The work lands as two pull requests, in steps: 1 to 5 for `serve`, and 6, stacke
 
 Later, each on its own:
 
-- `serve` for `ssoxy-extension`: the same few lines as `ssoxy-devtools`.
+- `serve` for `ssoxy-extension`: the same few lines as `ssoxy-devtools`. Added with ADR 0025.
 - `serve` for `ssoxy-browser`: `serve` taking any upstream instead of a cookie source, and a 405 to
   the host's GET stream, which the browser can't deliver before it ends (as `mcp` skips it there).
 - Not `ssoxy-capture`: each read takes the screen, and the page re-reads once a minute while it is
