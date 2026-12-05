@@ -116,29 +116,36 @@ impl<B: Browse + 'static> Desk<B> {
     }
 
     /// For a host that can't open ssoxy's page: the window at once, with a desktop notification.
-    /// What the agent should hear.
-    pub fn open_now(self: &Arc<Self>, needs: NeedsUser) -> String {
+    /// What the agent should do, and what to ask the user, if anything.
+    pub fn open_now(self: &Arc<Self>, needs: NeedsUser) -> (String, Option<String>) {
         let since = lock(&self.closed)
             .get(&needs.site)
             .map(Instant::elapsed)
             .filter(|t| *t < CLOSED_FOR);
         if let Some(since) = since {
-            return format!(
+            let agent = format!(
                 "The user closed ssoxy's window at {} {} minute(s) ago without getting through. \
                  Ask them whether to try again: ssoxy opens it again when asked {} minutes after.",
                 needs.site,
                 since.as_secs() / 60,
                 CLOSED_FOR.as_secs() / 60
             );
+            return (agent, None);
         }
-        let text = format!(
+        let agent = format!(
             "A window of ssoxy's browser is open on the user's desktop at {}: ask them to {} \
-             there. It closes by itself once {} lets ssoxy in, or when they close it (at most {} \
-             minutes); then call this tool again.",
+             there (see `user`). It closes by itself once {} lets ssoxy in, or when they close \
+             it (at most {} minutes); then call this tool again.",
             needs.site,
             verb(&needs),
             needs.site,
             SIGN_IN_WITHIN.as_secs() / 60
+        );
+        let user = format!(
+            "{} at {} in the window of ssoxy's browser that just opened on your desktop. It \
+             closes by itself once you're through.",
+            verb(&needs),
+            needs.site
         );
         if self.window(needs.clone(), None) {
             ssoxy_core::notify::tell(
@@ -152,7 +159,7 @@ impl<B: Browse + 'static> Desk<B> {
                 ),
             );
         }
-        text
+        (agent, Some(user))
     }
 
     /// Opens the window for `needs`, unless one is open for its site already; `done` is the

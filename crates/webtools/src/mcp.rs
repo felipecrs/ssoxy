@@ -241,7 +241,7 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
         return Ok(answer(got, failed, None));
     };
     if !failed {
-        return Ok(answer(got, false, Some(alone(&needs))));
+        return Ok(answer(got, false, Some((alone(&needs), None))));
     }
     if modes.contains(&ElicitationMode::Url) {
         return Err(desk.ask(needs, cx.peer).await);
@@ -260,16 +260,21 @@ fn alone(needs: &NeedsUser) -> String {
 
 /// What a tool answers for `got`: its JSON as [`crate::tools::netted`] cuts it, or its
 /// `{"error": Failure}`, cut too; the tool's `output_schema` describes both. Flagged as an error
-/// when it `failed`. `more` is what to do about a page that needed the user: added to the notice
-/// of an answer, or, for an error, what the agent does now in place of the failure's own advice.
+/// when it `failed`. `more` is what to do about a page that needed the user, and what to ask
+/// them: added to the notice of an answer, or, for an error, in place of the failure's own
+/// advice.
 fn answer<T: serde::Serialize>(
     got: anyhow::Result<T>,
     failed: bool,
-    more: Option<String>,
+    more: Option<(String, Option<String>)>,
 ) -> CallToolResult {
     let mut got = match got.and_then(|got| crate::tools::netted(&got)) {
         Ok(mut got) => {
-            if let (Some(more), Some(json)) = (more, got.as_object_mut()) {
+            if let (Some((agent, user)), Some(json)) = (more, got.as_object_mut()) {
+                let more = match user {
+                    Some(user) => format!("{agent} Ask the user: {user}"),
+                    None => agent,
+                };
                 let notice = match json.get("notice").and_then(Value::as_str) {
                     Some(said) => format!("{said} {more}"),
                     None => more,
@@ -280,9 +285,9 @@ fn answer<T: serde::Serialize>(
         }
         Err(e) => {
             let mut f = Failure::of(&e);
-            if let Some(more) = more {
-                // The window is the way now: no waiting out the site, nothing else to ask.
-                (f.agent, f.user, f.retry_after_s) = (Some(more), None, None);
+            if let Some((agent, user)) = more {
+                // The window is the way now: no waiting out the site.
+                (f.agent, f.user, f.retry_after_s) = (Some(agent), user, None);
             }
             let f = serde_json::json!({ "error": f });
             CallToolResult::structured_error(crate::tools::netted(&f).unwrap_or(f))
@@ -832,6 +837,10 @@ mod tests {
                 "A window of ssoxy's browser is open on the user's desktop at \
                                 lista.mercadolivre.com.br"
             ),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("Ask the user: sign in at lista.mercadolivre.com.br in the window"),
             "{notice}"
         );
         let error = &result["structuredContent"]["stores"][0]["error"];

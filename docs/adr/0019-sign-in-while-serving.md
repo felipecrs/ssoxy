@@ -96,8 +96,9 @@ works there.
 - **Any other host**, or a proxy that doesn't pass the capability on: the window opens at once,
   with ssoxy's desktop notification (ADR 0008). The tool's failure keeps its `code` (`sign_in`,
   `captcha` or `consent`); its `agent` says "A window of ssoxy's browser is open on the user's
-  desktop at <site>: ask them to sign in there … then call this tool again", and it drops `user`
-  and `retry_after_s`, which point elsewhere. A product search where every store failed still
+  desktop at <site>: ask them to sign in there … then call this tool again", its `user` says
+  "sign in at <site> in the window of ssoxy's browser that just opened on your desktop", and it
+  drops `retry_after_s`: the window is the way now. A product search where every store failed still
   answers with each store's failure, and that text goes into its `notice`. If the user closes such
   a window without getting through, ssoxy opens none for that site for 10 minutes and says so: an
   agent that retries in a loop must not keep opening windows the user closed.
