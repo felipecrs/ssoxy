@@ -1,0 +1,45 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "kabum",
+      "name": "KaBuM!",
+      "kind": "shop",
+      "currency": "BRL",
+      // Loads in ssoxy's own profile (measured 2026-12-05: HTTP 200, 60 results).
+      "url": "https://www.kabum.com.br/busca/{query:slug}",
+      "paging": { "param": "page_number", "first": 1, "step": 1 },
+      // Its results come as Next.js data, which its schema.org list prices by card only. The
+      // sponsored carousel above them isn't in this data.
+      "items": { "script": "^", "path": "props.pageProps.data.catalogServer.data" },
+      "fields": {
+        "title": "name",
+        "id": "code",
+        "url": { "template": "https://www.kabum.com.br/produto/{code}/{friendlyName}" },
+        // The PIX price, and the card price ("10x de"). A flash offer's prices are the ones its
+        // card shows, in place of the product's own, unless only Prime members or signed-in
+        // shoppers get it.
+        "price": [
+          { "template": "{priceWithDiscount} {offer.isPrimeExclusive}", "matches": "^(\\S+) true$" },
+          { "template": "{priceWithDiscount} {offer.isLoggedUserExclusive}", "matches": "^(\\S+) true$" },
+          "offer.priceWithDiscount",
+          "priceWithDiscount"
+        ],
+        "list_price": [
+          { "template": "{price} {offer.isPrimeExclusive}", "matches": "^(\\S+) true$" },
+          { "template": "{price} {offer.isLoggedUserExclusive}", "matches": "^(\\S+) true$" },
+          "offer.price",
+          "price"
+        ],
+        // The struck-through price; 0 when there is none.
+        "original_price": "oldPrice",
+        "seller": "sellerName",
+        "brand": "manufacturer.name",
+        "rating": "averageRating",
+        "reviews": "ratingCount",
+        "installments": "maxInstallment",
+        "shipping": { "template": "Frete grátis {flags.isFreeShipping}", "matches": "^(.+) true$" }
+      }
+    }
+  ]
+}

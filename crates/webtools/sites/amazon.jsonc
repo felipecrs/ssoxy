@@ -19,7 +19,11 @@
         // same page, without it.
         "url": { "template": "https://www.amazon.com.br/dp/{@data-asin}" },
         "price": ".a-price:not(.a-text-price) .a-offscreen",
+        // A card that sells "à vista no Pix" strikes through the card price (12 installments' total),
+        // not a price before a sale: the price before that note.
+        "list_price": { "select": "[data-cy=price-recipe]", "words": true, "matches": "(R\\$\\s?[\\d.]+,\\d{2})\\s*à vista no Pix" },
         // The struck-through list price; installments use `a-text-price` too, without a strike.
+        // Where it is the card price, it isn't above it, and goes.
         "original_price": ".a-price[data-a-strike=true] .a-offscreen",
         "rating": ".a-icon-alt",
         "reviews": { "select": "[aria-label]", "attr": "aria-label", "matches": "(?:classificações|ratings)$" },

@@ -105,4 +105,4 @@ browser is left.
 - ssoxy-webtools' own browser opens no window, and ssoxy-webtools reaches the user's browser only
   through the extension, or under `capture` through a capture at a sign-in page, which shows it on
   screen. Under `cookies` or `capture`, the search engines and stores that turn automated browsers
-  away (Google, DuckDuckGo, Google Shopping) are left out.
+  away (Google, DuckDuckGo, Google Shopping, Magazine Luiza, Casas Bahia) are left out.
