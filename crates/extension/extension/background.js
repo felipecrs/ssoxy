@@ -260,16 +260,13 @@ async function readPage(url, read) {
     await group(tab);
     // A page started while the blank tab still loads can show no address for a moment, as a page
     // on a host the user didn't allow does: let the blank load end first.
-    for (const t = Date.now(); (await chrome.tabs.get(tab.id)).status !== "complete" && Date.now() < t + 2000; ) {
-      await sleep(20);
-    }
+    await loaded(tab.id, null, 2000, true);
     // Watched from the moment the page starts loading: a hop to a host the user didn't allow (its
     // address hidden) closes the tab at once. Not before: a blank tab's address is hidden too.
-    await loaded(tab.id, async () => {
-      const at = await edit(() => chrome.tabs.update(tab.id, { url: u.href }));
-      watch = guard(tab.id, read.scope);
-      await watch.look(at);
-    });
+    // The read then waits as `read` says, not for the load event.
+    const at = await edit(() => chrome.tabs.update(tab.id, { url: u.href }));
+    watch = guard(tab.id, read.scope);
+    await watch.look(at);
     const page = await read_(tab.id, read, true, watch, since);
     if (read.keep && !page.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
       // The user answers there, wherever that takes them: no rule.
@@ -302,14 +299,15 @@ async function readPage(url, read) {
 // also let every subdomain of a host through, so each host is a regular expression, in an allow
 // rule that outranks the block. One rule per host: Chrome caps a rule's expression at 2 KB of
 // memory, which three or four hosts fill. A host too long even alone (60 characters fit, 120
-// don't) is allowed by domain, subdomains and all. Returns the allow rules' ids, for `dropRead`.
+// don't) is allowed by domain, subdomains and all; matching case-sensitively saves nothing
+// (measured). Returns the allow rules' ids, for `dropRead`.
 async function guardRead(tab, scope) {
   const esc = (h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const on = { tabIds: [tab], resourceTypes: ["main_frame"] };
   const rules = [{ id: ruleOf(tab), priority: 1, action: { type: "block" }, condition: on }];
   const ids = [];
   try {
-    for (const p of scope) {
+    for (const p of new Set(scope)) {
       const host = p.replace(/^\*\./, "");
       const regex = `^https?://${p === host ? "" : "([a-z0-9_-]+\\.)*"}${esc(host)}(:[0-9]+)?/`;
       const fits = (await dnr.isRegexSupported({ regex })).isSupported;
@@ -330,7 +328,7 @@ function dropRead(tab, allow) {
   return dnr.updateSessionRules({ removeRuleIds: [ruleOf(tab), ...(allow ?? [])] }).catch(() => {});
 }
 
-// The ids of the page reads' allow rules under way (500 to 999, act.js).
+// The ids of the allow rules of the page reads under way, one per host (500 to 999, act.js).
 const readIds = new Set();
 function readRuleId() {
   for (let id = 500; id < 1000; id++) {
@@ -339,7 +337,7 @@ function readRuleId() {
       return id;
     }
   }
-  throw new Error("too many pages are being read at once");
+  throw new Error("the pages being read have more than 500 hosts in their scopes, more than the extension can guard at once");
 }
 
 async function keptTab(read) {

@@ -34,9 +34,12 @@ const runs = new Map();
 // over when the browser does, so a list from before a browser start is stale: then nothing is
 // closed by it. (Page reads list their tabs here too: background.js.)
 const ACT = "act:";
+// A list from a worker that can't tell yet whether it is this browser session's (below).
+const UNSURE = "unsure:";
 const track = (tab) => chrome.storage.local.set({ [ACT + tab]: true });
 const untrack = (tab) => chrome.storage.local.remove(ACT + tab);
-const listed = async () => Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith(ACT));
+const listed = async (kind = ACT) =>
+  Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith(kind));
 // Closes the tabs `left` lists (all listed ones by default), with `grouped` only those still in an
 // ssoxy group, and unlists them.
 async function closeListed(left, grouped = false) {
@@ -46,34 +49,35 @@ async function closeListed(left, grouped = false) {
     if (!tab || !grouped) return !!tab;
     return tab.groupId !== -1 && (await chrome.tabGroups.get(tab.groupId).catch(() => null))?.title === GROUP;
   };
-  await Promise.all(left.map((k) => Number(k.slice(ACT.length))).map(async (id) => (await ours(id)) && closeTab(id)));
+  const ids = left.map((k) => Number(k.slice(k.indexOf(":") + 1)));
+  await Promise.all(ids.map(async (id) => (await ours(id)) && closeTab(id)));
   await chrome.storage.local.remove(left);
 }
 // storage.session holds WORKER from the first worker of a browser session (or of this extension's
 // install, update, reload or enabling) on. A worker with it is a restart within this session: the
 // list is this session's, and its tabs close wherever they are. One without it can't tell yet, so
-// it takes the list out of storage (what is listed from then on is this session's) and keeps it in
-// `unsure`: on `onInstalled` (an update or reload, maybe at a browser start) the tabs still in an
-// ssoxy group close, and on `onStartup` (a browser start) none does. The tabs close before the
-// rules go, so none is left unguarded.
+// it lists them as UNSURE instead (what is listed from then on is this session's): on
+// `onInstalled` (an update or reload, maybe at a browser start) the tabs still in an ssoxy group
+// close, and on `onStartup` (a browser start) none does. After a disabling and enabling, neither
+// comes, and they wait for the next. The tabs close before the rules go, so none is left
+// unguarded.
 const WORKER = "worker";
-let unsure = [];
 const cleanup = (async () => {
   const again = WORKER in (await chrome.storage.session.get(WORKER));
   await chrome.storage.session.set({ [WORKER]: true });
   const left = await listed();
   if (again) await closeListed(left);
   else {
-    unsure = left;
+    await chrome.storage.local.set(Object.fromEntries(left.map((k) => [UNSURE + k.slice(ACT.length), true])));
     await chrome.storage.local.remove(left);
   }
   const old = await dnr.getSessionRules();
   await dnr.updateSessionRules({ removeRuleIds: old.map((r) => r.id) });
 })().catch(() => {});
 chrome.runtime.onInstalled.addListener(
-  ({ reason }) => reason === "update" && cleanup.then(() => closeListed(unsure.splice(0), true)),
+  ({ reason }) => reason === "update" && cleanup.then(async () => closeListed(await listed(UNSURE), true)),
 );
-chrome.runtime.onStartup.addListener(() => (unsure = []));
+chrome.runtime.onStartup.addListener(() => cleanup.then(async () => chrome.storage.local.remove(await listed(UNSURE))));
 
 async function act(a) {
   await cleanup;

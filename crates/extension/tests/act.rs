@@ -69,6 +69,18 @@ fn lab() -> (u16, Hits) {
                         extra = format!("Location: {query}\r\n");
                         String::new()
                     }
+                    // Answers after the milliseconds in the query.
+                    "/hold" => {
+                        let ms = path.split_once('?').and_then(|(_, q)| q.parse().ok()).unwrap_or(0);
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        kind = "image/svg+xml";
+                        "<svg xmlns='http://www.w3.org/2000/svg'/>".into()
+                    }
+                    // Ready at once, but loaded only once its image comes, after the query's ms.
+                    "/heavy" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        format!("<main>page</main><img src='/hold?{query}'>")
+                    }
                     // Beacons to its own host every 100 ms while it is open.
                     "/beacons" => "<main>beacons</main><script>setInterval(() => fetch('/beacon'), 100)</script>".into(),
                     // Opens another site's page on load, with no user gesture.
@@ -338,12 +350,12 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
   const left = await act({ op: "open", scope: ["127.0.0.1"] });
   await closeListed();
   await until(async () => !(await exists(left.tab)) && (await rules()).length === 0);
-  const listed = Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith("act:"));
-  out.restart = { rules: await rules(), run: await exists(left.tab), user: await exists(mine.id), listed };
+  out.restart = { rules: await rules(), run: await exists(left.tab), user: await exists(mine.id), listed: await listed() };
   // After an update at a browser start the list may be stale: then only a tab still in an ssoxy
   // group closes, and a user's tab with a listed id stays.
-  await closeListed([`act:${mine.id}`], true);
-  out.stale = await exists(mine.id);
+  await chrome.storage.local.set({ [`unsure:${mine.id}`]: true });
+  await closeListed(await listed(UNSURE), true);
+  out.stale = { tab: await exists(mine.id), listed: await listed(UNSURE) };
   // Within the browser session, a listed tab closes even out of the group (a read's that couldn't
   // be grouped).
   const loose = await chrome.tabs.create({ url: "BASE/page", active: false });
@@ -408,7 +420,11 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
         json!({ "rules": [], "run": false, "user": true, "listed": [] })
     );
     assert_eq!(out["oldAlarm"], true, "an old alarm closed the user's tab");
-    assert_eq!(out["stale"], true, "a stale list closed the user's tab");
+    assert_eq!(
+        out["stale"],
+        json!({ "tab": true, "listed": [] }),
+        "a stale list closed the user's tab"
+    );
     assert_eq!(out["loose"], false, "a listed tab out of the group stayed");
     assert_eq!(
         lab.leaks(),
@@ -732,9 +748,20 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   await pause(1000);
   out.popupTabs = (await chrome.tabs.query({})).length - before;
   // A page in scope reads as before, and so does one without a scope.
+  // A page whose load event comes 3 s after its content, and one whose load never ends in time.
+  out.slow = {};
+  for (const ms of [3000, 30000]) {
+    const t = Date.now();
+    out.slow[ms] = [ok(await readPage(`BASE/heavy?${ms}`, { scope: ["127.0.0.1"], ready: "main" })), Date.now() - t];
+  }
   out.inScope = ok(await readPage("BASE/page", { scope: ["127.0.0.1"] }));
   out.bigScope = ok(await readPage("BASE/page", { scope: big }));
   out.noScope = ok(await readPage("BASE/page", {}));
+  // Two reads at once: each has an allow rule per host of its scope, and gives their ids back.
+  const both = [readPage("BASE/page?a", { scope: big }), readPage("BASE/page?b", { scope: [...big, "127.0.0.1"] })];
+  await until(() => readIds.size === 30);
+  const during = readIds.size;
+  out.overlap = { reads: (await Promise.all(both)).map((r) => ok(r)[0]), during, after: readIds.size };
   // A tab kept for the user (at a stop path) has no rule: they answer wherever it takes them.
   const kept = await readPage("BASE/page", { scope: ["127.0.0.1"], keep: true, stop: ["/page"] });
   out.kept = { rule: (await rules()).includes(kept.page.tab + 1000), grouped: (await chrome.tabs.get(kept.page.tab)).groupId !== -1 };
@@ -778,7 +805,22 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(sub, 0, "the subdomain hop went out: {hits:?}");
     assert_eq!(on("localhost /beacons"), 1, "{hits:?}");
     assert!(beacons <= 2, "the tab ran there: {beacons} beacons");
+    eprintln!(
+        "READ GUARD time to read: load 3 s later {} ms, load 30 s later {} ms",
+        out["slow"]["3000"][1], out["slow"]["30000"][1]
+    );
+    for ms in ["3000", "30000"] {
+        assert_eq!(out["slow"][ms][0], json!([true, false]), "{out:#}");
+        // The content is there at once: the read doesn't wait for the load event.
+        assert!(out["slow"][ms][1].as_u64().unwrap() < 2500, "{out:#}");
+    }
     assert_eq!(out["inScope"], json!([true, false]), "{out:#}");
+    // 15 hosts each, the second's repeated host once.
+    assert_eq!(
+        out["overlap"],
+        json!({ "reads": [true, true], "during": 30, "after": 0 }),
+        "{out:#}"
+    );
     assert_eq!(out["bigScope"], json!([true, false]), "{out:#}");
     assert_eq!(out["noScope"], json!([true, false]), "{out:#}");
     assert_eq!(

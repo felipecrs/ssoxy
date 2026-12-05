@@ -100,14 +100,16 @@ a page handed to the user works as the site meant (a sign-in or 3-D Secure popup
 
 A run ends, and its rules go, on `close`, after `idle_ms` without a step (6 minutes by default,
 past a 5-minute wait for the user), when its last tab closes, when the native host disconnects,
-and when the extension's service worker starts. Each run tab is listed in `storage.local` as
-`act:<tab id>`, which outlives the worker and an update, reload or disabling of the extension
-(`storage.session` doesn't). Every new worker clears every session rule. Tab ids start over
-when the browser does, so it closes tabs by the list only when the list is from this browser
-session: when an earlier worker of this session left a marker in `storage.session`, or when
-`runtime.onInstalled` says the extension was updated or reloaded. On `runtime.onStartup` (a
-browser start) it drops the list and closes nothing. Even then, a listed tab closes only while it
-is still in a group titled ssoxy. Tabs kept for the user to answer a captcha are listed in
+and when the extension's service worker starts. Each run tab, and each page read's tab, is listed
+in `storage.local` as `act:<tab id>`, which outlives the worker and an update, reload or
+disabling of the extension (`storage.session` doesn't). Every new worker clears every session
+rule, after closing the tabs it may. Tab ids start over when the browser does, so it trusts the
+list only when it is from this browser session. When an earlier worker of this session left a
+marker in `storage.session`, the listed tabs close wherever they are: they are all ssoxy's.
+Otherwise the worker relists them as `unsure:<tab id>`, and waits. If `runtime.onInstalled`
+says the extension was updated or reloaded, those still in a group titled ssoxy close. On
+`runtime.onStartup` (a browser start) it drops them and closes nothing. After a disabling and
+enabling neither comes, and the list waits for the next. Tabs kept for the user to answer a captcha are listed in
 `storage.session` (`keep:<tab id>`), since their alarms can outlive a browser restart; after an
 update such a tab stays open for the user. The tabs close before the rules go, so no tab is left
 unguarded.
