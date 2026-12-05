@@ -1,11 +1,12 @@
 //! `list_actions` and `run_action` (ADR 0019). `run_action` never runs on the agent's word: the
 //! user confirms each run in a form from the host (elicitation, or `input_required` on MCP
 //! 2026-07-28), else in ssoxy's own dialog, else the tool refuses and says how to confirm.
-use super::{Host, Server, answer, run};
+use super::{Host, Server, answer, glyph, run};
 use crate::act::Acts;
 use crate::actions::CancellationToken;
 use crate::actions::confirm::{self, Plan};
 use crate::actions::log::Confirmed;
+use crate::failure::{Code, Failure};
 use crate::tools::actions::{Actions, Ran, ask_in_dialog};
 use crate::tools::{ASK, Ask};
 use rmcp::handler::server::tool::{InputResponses, RequestState, schema_for_output};
@@ -67,7 +68,7 @@ pub(super) fn describe(sites: &crate::sites::Sites) -> String {
         "What an agent can do on a site for the user, each run confirmed by them: {}. Without \
          `site`: every action, with its params, and no page loaded. With `site`: what each \
          action could be done to now, each item with its id and state (`open` when it can be \
-         run). Changes nothing.",
+         run). Changes nothing: run one with `run_action`.",
         ids.join(", ")
     )
 }
@@ -79,7 +80,7 @@ impl<B: Acts + 'static> Server<B> {
         description = "What an agent can do on a site for the user. Without `site`: every \
                        action, with its params, and no page loaded. With `site`: what each \
                        action could be done to now, each item with its id and state (`open` \
-                       when it can be run). Changes nothing.",
+                       when it can be run). Changes nothing: run one with `run_action`.",
         annotations(
             title = "List actions",
             read_only_hint = true,
@@ -87,13 +88,15 @@ impl<B: Acts + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Actions>()
+        output_schema = schema_for_output::<Actions>(),
+        // A checklist.
+        icons = glyph(r#"<path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>"#)
     )]
     async fn list_actions(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<ListActionsArgs>,
-    ) -> Result<CallToolResult, String> {
+    ) -> CallToolResult {
         let Some(site) = a.site.as_deref() else {
             return answer(self.web.catalog(None));
         };
@@ -106,8 +109,9 @@ impl<B: Acts + 'static> Server<B> {
 
     #[tool(
         description = "Do an action from `list_actions` in the user's browser, with their \
-                       sign-ins. The user is asked first and sees every param as given; nothing \
-                       runs unless they say yes, and they may leave items out. ssoxy stops and \
+                       sign-ins. It changes the user's account, so the user confirms each run: \
+                       they see every param as given, nothing runs unless they say yes, and \
+                       they may leave items out. ssoxy stops and \
                        hands the page to the user at a captcha, a sign-in or a payment it \
                        recognizes; where the user can answer that page in their browser, ssoxy \
                        may wait for them there. Returns each item's outcome: \
@@ -119,7 +123,9 @@ impl<B: Acts + 'static> Server<B> {
             destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = true
-        )
+        ),
+        // A play button.
+        icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M10 8l6 4-6 4z"/>"#)
     )]
     async fn run_action(
         &self,
@@ -131,16 +137,20 @@ impl<B: Acts + 'static> Server<B> {
         // Waits (the browser's Allow dialog, a page the user answers) go out as progress, and
         // none after the answer. Every answer carries the run's notice: a run's own answer
         // has it already, and a no, a timeout or a refusal ends with it.
-        // Every error, cut as any tool's is: a page's words can reach one.
+        // Every error is a `Failure`, cut as any tool's is: a page's words can reach one.
         let call = async {
-            let answer = self.running(ctx.clone(), state, responses, a).await;
-            answer.map_err(|e| {
-                let e = match self.web.notice() {
-                    Some(notice) => format!("{e} Note: {notice}"),
-                    None => e,
-                };
-                crate::tools::netted_error(&anyhow::anyhow!(e))
-            })
+            let e = match self.running(ctx.clone(), state, responses, a).await {
+                Ok(answer) => return Ok(answer),
+                Err(e) => e,
+            };
+            let mut failed = Failure::of(&e);
+            if let Some(notice) = self.web.notice() {
+                let said = failed.message.trim_end_matches('.');
+                failed.message = format!("{said}. Note: {notice}");
+            }
+            let failed = json!({ "error": failed });
+            let failed = crate::tools::netted(&failed).unwrap_or(failed);
+            Ok(CallToolResult::structured_error(failed).into())
         };
         super::progressed(&ctx, call).await
     }
@@ -153,7 +163,7 @@ impl<B: Acts + 'static> Server<B> {
         state: Option<String>,
         responses: Option<rmcp::model::InputResponses>,
         a: RunActionArgs,
-    ) -> Result<CallToolResponse, String> {
+    ) -> anyhow::Result<CallToolResponse> {
         let host = ctx.client_info().map(|i| i.name);
         let stateless = ctx
             .protocol_version()
@@ -161,7 +171,9 @@ impl<B: Acts + 'static> Server<B> {
         // The answer to an `input_required` round: the plan it was asked about, once.
         if let Some(plan) = state.and_then(|id| self.acting.plans.take(&id)) {
             if (&plan.site, &plan.action, &plan.params) != (&a.site, &a.action, &a.params) {
-                return Err("This answer is for another request: nothing was done.".into());
+                let f = Failure::new(Code::InvalidInput, "this answer is for another request")
+                    .agent("Nothing was done: call `run_action` again as it was asked about.");
+                return Err(f.into());
             }
             let answered = responses
                 .and_then(|mut r| r.remove(CONFIRM))
@@ -174,8 +186,7 @@ impl<B: Acts + 'static> Server<B> {
         let plan = self
             .web
             .plan_action(&a.site, &a.action, &a.params, &a.items)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
+            .await?;
         let form = can_ask(ctx.client_capabilities().as_ref());
         // Multi-select enums came with MCP 2025-11-25: an older host gets checkboxes.
         let multi = ctx
@@ -186,22 +197,22 @@ impl<B: Acts + 'static> Server<B> {
                 "method": "elicitation/create",
                 "params": form_params(&plan, multi),
             });
-            let request: InputRequest =
-                serde_json::from_value(request).map_err(|e| format!("{e:#}"))?;
+            let request: InputRequest = serde_json::from_value(request)?;
             let id = self.acting.plans.add(plan);
             let asks = BTreeMap::from([(CONFIRM.to_owned(), request)]);
             return Ok(InputRequiredResult::new(Some(asks), Some(id)).into());
         }
         if form {
-            let params: ElicitRequestParams =
-                serde_json::from_value(form_params(&plan, multi)).map_err(|e| format!("{e:#}"))?;
+            let params: ElicitRequestParams = serde_json::from_value(form_params(&plan, multi))?;
             // A transport error or a timeout isn't a no: say what happened.
             let asked = ctx
                 .peer
                 .create_elicitation_with_timeout(params, Some(ANSWER_WITHIN))
                 .await
                 .map_err(|e| {
-                    format!("The user's answer never came back ({e}), so nothing was done.")
+                    let why =
+                        format!("the user's answer never came back ({e}), so nothing was done");
+                    Failure::new(Code::Other, why)
                 })?;
             let peer = Some(ctx.peer.clone());
             let stop = ctx.ct.clone();
@@ -217,13 +228,19 @@ impl<B: Acts + 'static> Server<B> {
             }
             Some(false) => Err(declined()),
             // The agent gets no command to run: confirming is the user's to do.
-            None => Err(format!(
-                "{} can't ask the user, and ssoxy can't show its own dialog here, so nothing was \
-                 done: an action runs only after the user says yes. The user has to confirm it: \
-                 in a form from their MCP host once it allows elicitation, in ssoxy's own dialog \
-                 where one can show, or by running the action themselves.",
-                host.as_deref().unwrap_or("This MCP host"),
-            )),
+            None => {
+                let why = format!(
+                    "{} can't ask the user, and ssoxy can't show its own dialog here, so nothing \
+                     was done: an action runs only after the user says yes",
+                    host.as_deref().unwrap_or("This MCP host"),
+                );
+                let f = Failure::new(Code::Unsupported, why).user(
+                    "confirm it yourself: in a form from your MCP host once it allows \
+                     elicitation, in ssoxy's own dialog where one can show, or by running the \
+                     action from a terminal",
+                );
+                Err(f.into())
+            }
         }
     }
 }
@@ -237,7 +254,7 @@ impl<B: Acts + 'static> Server<B> {
         host: Option<&str>,
         peer: Option<Peer<RoleServer>>,
         stop: CancellationToken,
-    ) -> Result<CallToolResponse, String> {
+    ) -> anyhow::Result<CallToolResponse> {
         let Some(ElicitResult {
             action: ElicitationAction::Accept,
             content: Some(content),
@@ -248,7 +265,12 @@ impl<B: Acts + 'static> Server<B> {
         };
         let items = confirm::chosen(&plan, &content);
         if items.is_empty() {
-            return Err("The user left every item out: nothing was done.".into());
+            let f = Failure::new(
+                Code::Other,
+                "the user left every item out, so nothing was done",
+            )
+            .agent("Don't run it again unless the user asks.");
+            return Err(f.into());
         }
         let plan = Plan { items, ..plan };
         self.act(plan, Confirmed::Form, host, peer, stop).await
@@ -265,13 +287,13 @@ impl<B: Acts + 'static> Server<B> {
         host: Option<&str>,
         peer: Option<Peer<RoleServer>>,
         stop: CancellationToken,
-    ) -> Result<CallToolResponse, String> {
+    ) -> anyhow::Result<CallToolResponse> {
         let call = self.web.act(&plan, &self.acting, confirmed, host, &stop);
         let ran = match peer {
             Some(peer) => ASK.scope(Arc::new(Host(peer)) as Arc<dyn Ask>, call).await,
             None => call.await,
         };
-        done(&ran.map_err(|e| format!("{e:#}"))?)
+        done(&ran?)
     }
 }
 
@@ -290,12 +312,14 @@ fn form_params(plan: &Plan, multi: bool) -> serde_json::Value {
     })
 }
 
-fn declined() -> String {
-    "The user didn't confirm, so nothing was done. Don't ask again unless they want to.".into()
+fn declined() -> anyhow::Error {
+    Failure::new(Code::Other, "the user didn't confirm, so nothing was done")
+        .agent("Don't run it again unless the user asks.")
+        .into()
 }
 
-fn done(ran: &Ran) -> Result<CallToolResponse, String> {
-    let v = crate::tools::netted(ran).map_err(|e| crate::tools::netted_error(&e))?;
+fn done(ran: &Ran) -> anyhow::Result<CallToolResponse> {
+    let v = crate::tools::netted(ran)?;
     let mut got = CallToolResult::structured(v);
     // No item done: still the run's answer, flagged as an error the agent can act on.
     got.is_error = Some(ran.failed());
@@ -515,12 +539,17 @@ mod tests {
         let (got, log) = run(ProtocolVersion::V_2025_11_25, None).await;
         assert_eq!(got.is_error, Some(true));
         let t = text(&got);
-        assert!(
-            t.contains("nothing was done") && t.contains("The user has to confirm it"),
-            "{t}"
-        );
+        assert!(t.contains("nothing was done"), "{t}");
         // No command for the agent to run in the user's place.
         assert!(!t.contains("ssoxy-webtools"), "{t}");
+        let failed = &got.structured_content.unwrap()["error"];
+        assert_eq!(failed["code"], "unsupported");
+        assert!(
+            failed["user"]
+                .as_str()
+                .unwrap()
+                .starts_with("confirm it yourself")
+        );
         assert!(log.is_empty());
     }
 
@@ -582,7 +611,7 @@ mod tests {
             .structured_content
             .clone()
             .unwrap_or_else(|| panic!("{}", text(&got)));
-        let error = got["actions"][0]["error"].as_str().unwrap();
+        let error = got["actions"][0]["error"]["message"].as_str().unwrap();
         assert!(
             error.starts_with("this action takes no param `kkk"),
             "{error:.100}"
@@ -596,7 +625,9 @@ mod tests {
         let args = json!({ "site": "shop", "action": "claim" });
         let (got, log) = call_on(claims(html), host(v, None), None, "run_action", args).await;
         assert_eq!(got.is_error, Some(true));
-        let t = text(&got);
+        let failed = &got.structured_content.unwrap()["error"];
+        assert_eq!(failed["code"], "not_found");
+        let t = failed["message"].as_str().unwrap();
         assert!(t.starts_with("nothing to do right now: 0tt"), "{t:.100}");
         assert_eq!(t.chars().count(), net);
         assert!(log.is_empty());

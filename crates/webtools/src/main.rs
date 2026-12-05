@@ -632,7 +632,8 @@ fn web(b: &BrowserArgs, mode: Mode) -> Result<(Web<Browser>, Arc<Browser>)> {
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
     ssoxy_webtools::browser::check_allow(&settings.allow)?;
-    let browser = Browser::new(pick(b.browser)?, settings.lang);
+    let extension = config.method.map(|m| m.0) == Some(Method::Extension);
+    let browser = Browser::new(pick(b.browser)?, settings.lang, extension);
     let web = Web::new(
         browser.clone(),
         mode,
@@ -644,9 +645,9 @@ fn web(b: &BrowserArgs, mode: Mode) -> Result<(Web<Browser>, Arc<Browser>)> {
     // With the extension method, ssoxy's profile can take the user's session on a site that
     // shows it a sign-in wall, without asking them anything. The other methods either ask (a
     // DevTools approval) or read the browser's cookie store, which only `ssoxy-cookies` links.
-    let web = match config.method.map(|m| m.0) {
-        Some(Method::Extension) => web.with_cookies(Arc::new(ssoxy_extension::ExtensionSource)),
-        _ => web,
+    let web = match extension {
+        true => web.with_cookies(Arc::new(ssoxy_extension::ExtensionSource)),
+        false => web,
     };
     Ok((web, browser))
 }

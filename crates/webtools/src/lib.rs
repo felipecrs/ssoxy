@@ -5,6 +5,7 @@ pub mod actions;
 pub mod browser;
 mod dom;
 mod embedded;
+pub mod failure;
 pub mod items;
 pub mod markdown;
 pub mod mcp;

@@ -423,27 +423,22 @@ impl Action {
                 line("a target's `text`", text, 120)?;
             }
         }
-        for (what, css) in self.selectors() {
+        for (what, css, browser) in self.selectors() {
             ensure!(
                 !invisible(css),
                 "{what}: a selector can't hold control or invisible formatting characters"
             );
             dom_query::Matcher::new(css)
                 .map_err(|e| anyhow::anyhow!("{what}: {css:?} is not a selector ({e:?})"))?;
-            // ssoxy reads pages with dom_query, but these go to the browser's querySelector,
-            // which rejects dom_query's own pseudo-classes: what a click aims at, a frame to
-            // enter, the total beside a click, the site's captcha and a list page's `ready`.
+            // ssoxy reads pages with dom_query, but the browser's querySelector, which runs some
+            // selectors too, rejects dom_query's own pseudo-classes.
             // shortcut: a substring check, which escapes get past and a quoted value trips, both
             // failing safe; dom_query keeps its parsed selector private, so walking it needs a
             // second parser.
-            let in_browser = matches!(
-                what,
-                "steps.click" | "steps.frame" | "zero" | "challenge" | "list.ready"
-            );
             let lower = css.to_ascii_lowercase();
             if let Some(p) = DOM_QUERY_ONLY
                 .iter()
-                .find(|p| in_browser && lower.contains(*p))
+                .find(|p| browser && lower.contains(*p))
             {
                 let advice = match what {
                     "steps.click" | "zero" => "; use `text`",
@@ -455,46 +450,62 @@ impl Action {
         Ok(())
     }
 
-    /// Every selector the action uses, with where.
-    fn selectors(&self) -> Vec<(&'static str, &str)> {
-        let mut all: Vec<(&str, &str)> = [
-            ("signed_in", &self.signed_in),
-            ("signed_out", &self.signed_out),
-            ("zero", &self.zero),
+    /// Every selector the action uses, with where, and whether the browser's querySelector runs
+    /// it (what a click aims at, a frame to enter, the total beside a click, the site's captcha,
+    /// a list page's `ready`) or only ssoxy's reader.
+    fn selectors(&self) -> Vec<(&'static str, &str, bool)> {
+        let mut all: Vec<(&str, &str, bool)> = [
+            ("signed_in", &self.signed_in, false),
+            ("signed_out", &self.signed_out, false),
+            ("zero", &self.zero, true),
         ]
         .into_iter()
-        .filter_map(|(what, t)| Some((what, t.as_ref()?.css.as_str())))
+        .filter_map(|(what, t, browser)| Some((what, t.as_ref()?.css.as_str(), browser)))
         .collect();
         all.extend(
             self.needs_you
                 .iter()
-                .map(|w| ("needs_you", w.target.css.as_str())),
+                .map(|w| ("needs_you", w.target.css.as_str(), false)),
         );
-        all.extend(self.challenge.iter().map(|c| ("challenge", c.as_str())));
-        all.extend(self.payment.iter().map(|c| ("payment", c.as_str())));
+        all.extend(
+            self.challenge
+                .iter()
+                .map(|c| ("challenge", c.as_str(), true)),
+        );
+        all.extend(self.payment.iter().map(|c| ("payment", c.as_str(), false)));
         if let Some(List::Page(p)) = &self.list {
-            all.extend(p.ready.iter().map(|r| ("list.ready", r.as_str())));
-            all.push(("list.each", &p.each));
+            all.extend(p.ready.iter().map(|r| ("list.ready", r.as_str(), true)));
+            all.push(("list.each", &p.each, false));
             for f in p.fields.values() {
                 match f {
                     Field::Text(css) | Field::Full { css: Some(css), .. } => {
-                        all.push(("list.fields", css));
+                        all.push(("list.fields", css, false));
                     }
                     Field::Full { css: None, .. } => {}
                 }
             }
-            all.extend(p.states.values().map(|t| ("list.states", t.css.as_str())));
+            all.extend(
+                p.states
+                    .values()
+                    .map(|t| ("list.states", t.css.as_str(), false)),
+            );
         }
         for s in &self.steps {
-            let (what, css): (_, Vec<&str>) = match s {
-                Step::Frame(css) => ("steps.frame", vec![css]),
-                Step::Wait(w) => ("steps.wait", w.0.iter().map(|t| t.css.as_str()).collect()),
-                Step::Click(t) => ("steps.click", vec![&t.css]),
-                Step::StopIf(s) => ("steps.stop_if", vec![&s.target.css]),
-                Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => ("steps.expect", vec![&t.css]),
+            let (what, css, browser): (_, Vec<&str>, _) = match s {
+                Step::Frame(css) => ("steps.frame", vec![css], true),
+                Step::Wait(w) => (
+                    "steps.wait",
+                    w.0.iter().map(|t| t.css.as_str()).collect(),
+                    false,
+                ),
+                Step::Click(t) => ("steps.click", vec![&t.css], true),
+                Step::StopIf(s) => ("steps.stop_if", vec![&s.target.css], false),
+                Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => {
+                    ("steps.expect", vec![&t.css], false)
+                }
                 Step::Goto(_) | Step::Expect(Expect::Away) => continue,
             };
-            all.extend(css.into_iter().map(|c| (what, c)));
+            all.extend(css.into_iter().map(|c| (what, c, browser)));
         }
         all
     }

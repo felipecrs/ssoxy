@@ -232,8 +232,9 @@ pub trait Browse: Send + Sync {
     /// its target loads in an isolated tab instead.
     fn open(&self, url: &Url, load: Load) -> impl Future<Output = Result<Page>> + Send;
     /// Why the user's browser cannot be reached, if it cannot: not running, remote debugging
-    /// off, or the user denied it lately. Asks nothing of the user.
-    fn unreachable(&self) -> impl Future<Output = Option<String>> + Send;
+    /// off, or the user denied it lately. Asks nothing of the user. A `private` tab (an
+    /// [isolated](Load::isolated) load) opens over DevTools only, never through the extension.
+    fn unreachable(&self, private: bool) -> impl Future<Output = Option<String>> + Send;
     /// Adds `cookies`, the user's session on `host`, to ssoxy's own profile. Cookies that don't
     /// belong to `host` are left out.
     fn seed(&self, host: &str, cookies: Vec<Cookie>) -> impl Future<Output = Result<()>> + Send;
@@ -316,12 +317,16 @@ fn outside(scope: &Scope, url: &Url) -> bool {
 /// be reached, if it can't.
 #[derive(Clone)]
 struct Reach {
-    extension: bool,
+    /// Why the extension's host doesn't listen, if it doesn't.
+    extension: Option<String>,
     devtools: Option<String>,
 }
 
 pub struct Browser {
     kind: BrowserKind,
+    /// The config's method is the extension: what keeps it away is what the user needs to hear,
+    /// not how to turn on remote debugging.
+    extension_method: bool,
     /// `--lang` for ssoxy's own browser; the browser's own default without.
     lang: Option<String>,
     dedicated: tokio::sync::Mutex<Option<Arc<Mux>>>,
@@ -352,9 +357,10 @@ enum Held {
 }
 
 impl Browser {
-    pub fn new(kind: BrowserKind, lang: Option<String>) -> Arc<Browser> {
+    pub fn new(kind: BrowserKind, lang: Option<String>, extension_method: bool) -> Arc<Browser> {
         let b = Arc::new(Browser {
             kind,
+            extension_method,
             lang,
             dedicated: Default::default(),
             user: Default::default(),
@@ -412,12 +418,12 @@ impl Browser {
         }
         let kind = self.kind;
         let r = tokio::task::spawn_blocking(move || Reach {
-            extension: ssoxy_extension::reachable().is_ok(),
+            extension: ssoxy_extension::reachable().err().map(|e| format!("{e:#}")),
             devtools: cdp::endpoint(kind).err().map(|e| e.to_string()),
         })
         .await
         .unwrap_or(Reach {
-            extension: false,
+            extension: Some("ssoxy could not look for the extension".into()),
             devtools: Some("ssoxy could not look for the user's browser".into()),
         });
         *lock(&self.reach) = Some((Instant::now(), r.clone()));
@@ -662,7 +668,7 @@ impl Browser {
         let hold = load.hold && load.via == Via::User && !load.isolated;
         if load.via == Via::User && !load.isolated {
             let reach = self.reach().await;
-            if reach.extension {
+            if reach.extension.is_none() {
                 match self.through_extension(url, load, hold, &reach).await {
                     Ok(page) => return Ok(page),
                     Err(e) if e.is::<Escaped>() => return Err(e),
@@ -751,19 +757,27 @@ impl Browse for Browser {
         }
     }
 
-    async fn unreachable(&self) -> Option<String> {
+    async fn unreachable(&self, private: bool) -> Option<String> {
         let reach = self.reach().await;
-        if reach.extension {
+        if reach.extension.is_none() && !private {
             return None;
         }
         if let Some(why) = self.denied() {
             return Some(why);
         }
-        reach.devtools.map(|e| {
-            format!(
-                "{e} Or install the ssoxy browser extension there (`ssoxy-extension install`) and \
-                 allow the site in it."
-            )
+        let devtools = reach.devtools?;
+        Some(match (private, reach.extension) {
+            (false, Some(extension)) if self.extension_method => extension,
+            (false, _) => format!(
+                "{devtools} Or install the ssoxy browser extension there (`ssoxy-extension \
+                 install`) and allow the site in it."
+            ),
+            // How to turn remote debugging on would point the extension's user the wrong way.
+            (true, _) if self.extension_method => "the page loads there in a private tab, \
+                without the user's session, which only DevTools opens, and DevTools is off: the \
+                ssoxy extension can't open one."
+                .into(),
+            (true, _) => devtools,
         })
     }
 
@@ -1383,6 +1397,38 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn why_the_users_browser_is_out_of_reach_follows_the_method() {
+        let devtools = "remote debugging is off: open chrome://inspect/#remote-debugging";
+        let browser = |extension_method: bool| {
+            let b = Browser::new(BrowserKind::Chrome, None, extension_method);
+            let reach = Reach {
+                extension: Some("the browser is closed".into()),
+                devtools: Some(devtools.into()),
+            };
+            *lock(&b.reach) = Some((Instant::now(), reach));
+            b
+        };
+        let unreachable = async |extension_method: bool, private: bool| {
+            browser(extension_method)
+                .unreachable(private)
+                .await
+                .unwrap()
+        };
+        // The extension method: what keeps the extension away.
+        assert_eq!(unreachable(true, false).await, "the browser is closed");
+        // A private tab opens over DevTools only: with the extension, never how to turn it on.
+        let private = unreachable(true, true).await;
+        assert!(private.contains("only DevTools opens") && !private.contains("inspect"));
+        assert_eq!(unreachable(false, true).await, devtools);
+        let other = unreachable(false, false).await;
+        assert!(other.starts_with(devtools) && other.contains("ssoxy-extension install"));
+        // The user's recent Deny stands over both.
+        let b = browser(true);
+        *lock(&b.denied) = Some((Instant::now(), "Deny was clicked".into()));
+        assert_eq!(b.unreachable(true).await.unwrap(), "Deny was clicked");
+    }
 
     fn cookie(domain: &str) -> Cookie {
         Cookie {

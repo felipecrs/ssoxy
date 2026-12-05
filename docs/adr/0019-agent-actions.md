@@ -193,8 +193,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
 
 Before every click, and after every page load, the runner checks the page. It stops the run
 when it finds any of these, and the item comes back as `needs_you`. Signs of payment come first,
-in the page and every frame, so a captcha, a sign-in or a `needs_you` page beside one never
-makes it a page to wait on:
+in the top page and in the one frame a `frame` step entered (other frames count by their `src`,
+or by a `payment` selector on the `<iframe>` itself), so a captcha, a sign-in or a `needs_you`
+page beside one never makes it a page to wait on:
 
 - **Payments.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree, Checkout.com,
   Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe from one; a card
@@ -289,10 +290,11 @@ random id. Then it asks the user:
    or older than 10 minutes asks again.
 3. **ssoxy's native dialog** (ADR 0011) when the host can't elicit, with "Not now" as the default
    button, as for a screen takeover.
-4. Otherwise the tool refuses (`isError`) and says that the user has to confirm: in the host's
-   form once it allows elicitation (for MCPProxy, `client_features: ["elicitation"]`), in
-   ssoxy's dialog, or by running the action themselves (`ssoxy-webtools actions run <site>
-   <action>`, which asks in the terminal). The refusal names no command for the agent to run.
+4. Otherwise the tool refuses (`isError`, code `unsupported`) and says in the failure's `user`
+   that the user has to confirm: in the host's form once it allows elicitation (for MCPProxy,
+   `client_features: ["elicitation"]`), in ssoxy's dialog, or by running the action themselves
+   (`ssoxy-webtools actions run <site> <action>`, which asks in the terminal). The refusal names
+   no command for the agent to run.
 
 There is no `confirm` argument: anything the model can set, a prompt injection can set too. An
 answer of decline, cancel or no time changes nothing, and the tool says so. The agent can't

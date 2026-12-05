@@ -8,8 +8,8 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
 | `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org, or a store's product page as its site definition reads it), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
-| `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. |
-| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; Google Shopping seller and installments. |
+| `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. On the results host of a `search_products` store or a `search` engine, or its domain (`mercadolivre.com.br`), the error names that tool's call instead; the site's other hosts, such as its help pages, are searched as any other site. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for the user](#act-for-the-user). |
 
@@ -35,6 +35,12 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 `browser` in [ssoxy's config file](../README.md#configuration) when that is Chromium-based,
 else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add
 `"--browser", "edge"` to pick one.
+
+The server tells the host which tool to use when in its `instructions`, and again in each tool's
+description, for hosts and proxies that don't pass the instructions on (mcpproxy's
+`retrieve_tools` mode). It lists its tools in a fixed order, by name, so a host's prompt cache
+holds across starts, with an icon for the server and each tool
+([SEP-973](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/973)).
 
 ## Which browser loads the pages
 
@@ -99,14 +105,19 @@ To let more hosts use your session, list them in ssoxy's config file:
 
 `"*"` lets every host load with your session and turns the private context off: any page an
 agent opens could then read what you see signed in. An agent that hits a host outside the list
-is told to ask you; it can't change the list itself.
+is told to ask you only when your session could change the answer (a sign-in or consent page, or
+HTTP 401), not on a bare 403 from an API host; it can't change the list itself.
 
 When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
 again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
 While it waits for you, a tool call tells an MCP host that asked for progress every ten seconds.
-The error says how to turn remote debugging on. Searches leave out the engines and stores that
-need your browser unless the agent names them, and list each one left out under `skipped` with
-the reason.
+The error says what keeps your browser away, by the method in your ssoxy config: with
+`extension`, why the extension doesn't answer (the browser is closed, say), never how to turn
+remote debugging on; with the others, how to turn it on or install the extension. A page that
+loads without your session in your browser opens in a private tab, which only DevTools opens:
+with `extension` and remote debugging off, the error names the site that needed it, and the
+agent goes elsewhere. Searches leave out the engines and stores that need your browser unless
+the agent names them, and list each one left out under `skipped` with the reason.
 
 When another ssoxy-webtools, or `ssoxy-webtools login`, already has ssoxy's profile open, ssoxy
 starts its browser on a temporary profile for this run, deletes it on exit, and
@@ -134,8 +145,23 @@ ssoxy-webtools (an MCP server) keeps that profile open until 5 minutes after its
 
 ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
 you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
-that says which, and what to do: try another engine or store, wait a few minutes, or ask you to
-sign in. A page that found nothing is an error as well when it may not have finished loading:
+that says which, and what to do: try another engine or store, wait, or ask you to sign in.
+
+Every failure is the same object, in `structuredContent` (each tool's output schema describes
+it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
+of `search_products` and each action of `list_actions` has its own `error`.
+
+| Field | What it holds |
+|-------|---------------|
+| `code` | What kind, to branch on: `captcha`, `sign_in`, `consent`, `rate_limited`, `http_status`, `unfinished`, `not_allowed`, `browser_unreachable`, `wrong_tool`, `invalid_input`, `not_found`, `unsupported` or `other`. |
+| `site` | The host that failed. |
+| `message` | What happened, in each browser that tried. |
+| `status` | The HTTP status, with `http_status`. |
+| `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish. |
+| `agent` | What the agent can do now, said once even when both browsers failed: usually another source to try, and for `wrong_tool` the exact call to make. |
+| `user` | What to ask you, when only you can change the answer. |
+
+A page that found nothing is an error as well when it may not have finished loading:
 it shows none of what its site's `wait` selector names and no text of its own (a blank page, a
 footer alone), or it lacks the data its site's `items` `script` reads. A page with text of its
 own and no results, such as "no results for …", is an empty result, and so is a loading screen

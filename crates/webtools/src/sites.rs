@@ -987,7 +987,7 @@ impl Site {
     }
 
     /// The host this site's pages are on.
-    fn host(&self) -> Option<String> {
+    pub fn host(&self) -> Option<String> {
         self.url("x", 1).ok()?.host_str().map(str::to_owned)
     }
 
