@@ -3,6 +3,7 @@
 pub mod act;
 pub mod actions;
 pub mod browser;
+pub mod cli;
 mod dom;
 mod embedded;
 pub mod failure;

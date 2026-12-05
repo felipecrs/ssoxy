@@ -1,6 +1,6 @@
 # MCP server recipes
 
-MCP host configs for servers tested through `ssoxy-cookies` against a running app:
+MCP host configs for servers tested through ssoxy's cookies method against a running app:
 
 - [Alertmanager](alertmanager.md): alertmanager-mcp-server lists alerts and manages silences.
 - [Argo CD](argocd.md): argocd-mcp reads and syncs applications, verified in the

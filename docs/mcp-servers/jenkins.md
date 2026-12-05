@@ -1,13 +1,13 @@
 # Jenkins
 
-[mcp-jenkins](https://github.com/lanbaoshen/mcp-jenkins) works through `ssoxy-cookies` with
+[mcp-jenkins](https://github.com/lanbaoshen/mcp-jenkins) works through ssoxy with
 your Jenkins login, for writes as well as reads: it can list jobs and start builds.
 
 ```json
 {
   "mcpServers": {
     "jenkins": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://jenkins.example.org", "--mcp", "--browser", "chrome", "--env", "JENKINS_PASSWORD={token}",
         "--env", "JENKINS_URL={url}", "--env", "JENKINS_USERNAME=ssoxy", "--",
@@ -45,7 +45,7 @@ it with your Jenkins login:
 {
   "mcpServers": {
     "jenkins": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": ["mcp", "https://jenkins.example.org/mcp-server/mcp", "--browser", "chrome"]
     }
   }

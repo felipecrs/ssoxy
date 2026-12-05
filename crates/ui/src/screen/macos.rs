@@ -1,4 +1,4 @@
-//! macOS helpers for `ssoxy-capture`: launch a browser window to drive and find the running
+//! macOS helpers for the capture method: launch a browser window to drive and find the running
 //! browser's processes. See ADR 0007.
 use anyhow::{Context, Result};
 use ssoxy_core::browser::mac_app;

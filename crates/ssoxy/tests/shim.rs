@@ -1,4 +1,4 @@
-//! Shims: the real `ssoxy-cookies`, linked into a shim directory under another name, runs the real
+//! Shims: the real `ssoxy`, linked into a shim directory under another name, runs the real
 //! program of that name through ssoxy. The "real program" is another copy of the binary that runs
 //! the hidden `probe` client against core's fake upstream.
 use ssoxy_core::testkit;
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 
 /// A user with their own ssoxy home and a directory of programs on PATH behind the shims.
@@ -33,7 +33,7 @@ impl User {
         self.home.path().join("config.jsonc")
     }
 
-    /// Put a copy of ssoxy-cookies in the programs directory under `name`.
+    /// Put a copy of ssoxy in the programs directory under `name`.
     fn install(&self, name: &str) {
         let to = self
             .bin
@@ -72,7 +72,7 @@ impl User {
         self.add_from(Path::new(BIN), name, up, extra)
     }
 
-    /// [`Self::add`] with the ssoxy-cookies at `bin`.
+    /// [`Self::add`] with the ssoxy at `bin`.
     fn add_from(
         &self,
         bin: &Path,
@@ -81,7 +81,16 @@ impl User {
         extra: &[&str],
     ) -> Output {
         let site = up.origin();
-        let mut args = vec!["shim", "add", name, &site, "--browser", "chrome"];
+        let mut args = vec![
+            "shim",
+            "add",
+            name,
+            &site,
+            "--method",
+            "cookies",
+            "--browser",
+            "chrome",
+        ];
         args.extend(["--env", "T={token}", "--env", "SSOXY_PROBE_URL={url}"]);
         args.extend_from_slice(extra);
         self.cmd(bin).args(&args).run()
@@ -143,7 +152,16 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
         "{}",
         text(&bad.stderr)
     );
-    let first = user.ssoxy(&["shim", "add", "tool", "--browser", "chrome", &up.origin()]);
+    let first = user.ssoxy(&[
+        "shim",
+        "add",
+        "tool",
+        "--method",
+        "cookies",
+        "--browser",
+        "chrome",
+        &up.origin(),
+    ]);
     assert!(
         text(&first.stderr).contains("give the site's URL first"),
         "{}",
@@ -250,7 +268,7 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
     let list = user.ssoxy(&["shim", "list"]);
     let listed = text(&list.stdout);
     assert!(
-        listed.starts_with("tool: ssoxy-cookies run tool -- realprobe"),
+        listed.starts_with("tool: ssoxy run tool -- realprobe"),
         "{listed}"
     );
     assert!(!listed.contains('!'), "nothing stops it: {listed}");
@@ -277,8 +295,8 @@ fn a_copy_left_by_an_upgrade_hands_the_call_to_its_source() {
     let user = User::new();
     user.install("realprobe");
     // A source of the test's own, whose file can change.
-    user.install("ssoxy-cookies");
-    let source = user.bin.path().join(format!("ssoxy-cookies{EXE}"));
+    user.install("ssoxy");
+    let source = user.bin.path().join(format!("ssoxy{EXE}"));
     let added = user.add_from(&source, "tool", &up, &["--", "realprobe"]);
     assert!(added.status.success(), "{}", text(&added.stderr));
     // The shim made as a copy, then the source upgraded. Removed first: a copy onto the link would
@@ -512,8 +530,10 @@ fn shims_change_only_their_member_of_a_hand_written_file() {
     assert_eq!(std::fs::read_to_string(user.config()).unwrap(), mine);
 }
 
+/// A site keeps the method typed, whatever the file's default; one of the capture method, which
+/// takes the keyboard on every read, can't be a shim.
 #[test]
-fn a_shim_names_its_binary_when_the_file_s_default_is_another() {
+fn a_shim_keeps_the_method_typed_and_refuses_capture() {
     let up = testkit::start();
     let user = User::new();
     let read = || std::fs::read_to_string(user.config()).unwrap();
@@ -521,9 +541,8 @@ fn a_shim_names_its_binary_when_the_file_s_default_is_another() {
     let added = user.add("tool", &up, &[]);
     assert!(added.status.success(), "{}", text(&added.stderr));
     assert!(read().contains("\"method\": \"cookies\""), "{}", read());
-    // An existing site without a method is the file default's, which takes it.
     let site = format!(
-        "{{\"method\": \"extension\", \"sites\": {{\"other\": {{\"url\": \"{}\", \"browser\": \"chrome\"}}}}}}",
+        "{{\"sites\": {{\"other\": {{\"url\": \"{}\", \"method\": \"capture\", \"browser\": \"chrome\", \"attach\": true}}}}}}",
         up.origin()
     );
     std::fs::write(user.config(), &site).unwrap();
@@ -531,23 +550,33 @@ fn a_shim_names_its_binary_when_the_file_s_default_is_another() {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(70), "{stderr}");
     assert!(
-        stderr
-            .contains("other is a site for ssoxy-extension: run `ssoxy-extension shim add other`"),
+        stderr.contains("other: the capture method cannot back a shim"),
         "{stderr}"
     );
-    assert_eq!(read(), site, "the site stays the extension's");
-    // With no method anywhere, it says to name one.
-    let site = site.replace("\"method\": \"extension\", ", "");
+    assert_eq!(read(), site, "the site stays as it was");
+}
+
+/// A shim of the cookies method needs the browser it reads, from the site or the top of the file.
+#[test]
+fn a_cookies_shim_needs_a_browser() {
+    let up = testkit::start();
+    let user = User::new();
+    let site = format!(
+        "{{\"sites\": {{\"tool\": {{\"url\": \"{}\", \"method\": \"cookies\"}}}}}}",
+        up.origin()
+    );
     std::fs::write(user.config(), &site).unwrap();
-    let out = user.ssoxy(&["shim", "add", "other"]);
+    let out = user.ssoxy(&["shim", "add", "tool"]);
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("other: no method"), "{stderr}");
-    assert_eq!(read(), site);
-    // A file whose default is this binary needs no method in the site.
-    std::fs::write(user.config(), "{\"method\": \"cookies\"}").unwrap();
-    let added = user.add("tool", &up, &[]);
-    assert!(added.status.success(), "{}", text(&added.stderr));
-    assert_eq!(read().matches("\"method\"").count(), 1, "{}", read());
+    assert_eq!(out.status.code(), Some(70), "{stderr}");
+    assert!(
+        stderr.contains(
+            "tool: the cookies method reads one browser: give the site a \"browser\" \
+             (--browser), or the file one at the top"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(user.config()).unwrap(), site);
 }
 
 /// `shim add` saves only the flags typed: what the file gives at the top stays there.
@@ -562,6 +591,8 @@ fn shim_add_takes_what_the_file_gives_and_saves_only_what_was_typed() {
         "add",
         "tool",
         &site,
+        "--method",
+        "cookies",
         "--env",
         "T={token}",
         "--",

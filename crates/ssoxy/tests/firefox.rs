@@ -1,4 +1,4 @@
-//! `ssoxy-cookies --browser firefox` against a real headless Firefox on a throwaway profile, driven
+//! `ssoxy --browser firefox` against a real headless Firefox on a throwaway profile, driven
 //! over WebDriver BiDi, against the fake upstream from core's test harness. Firefox logs in to the
 //! upstream in a normal tab, in a container tab, and in a frame under another site; ssoxy must send
 //! only what the normal tab would: the persistent cookie from `cookies.sqlite` and the session-only
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 
 fn firefox() -> Option<PathBuf> {
     if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
@@ -47,7 +47,7 @@ fn profiles_root(home: &Path) -> PathBuf {
     }
 }
 
-/// `ssoxy-cookies <args>` with its own state, reading the profiles in `home`.
+/// `ssoxy <args>` with its own state, reading the profiles in `home`.
 fn ssoxy(home: &Path, args: &[&str]) -> Output {
     let state = tempfile::tempdir().unwrap();
     at_home(&mut Command::new(BIN), home)
@@ -57,12 +57,22 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .env("SSOXY_STATE_DIR", state.path())
         .stdin(Stdio::null())
         .output()
-        .expect("spawn ssoxy-cookies")
+        .expect("spawn ssoxy")
 }
 
-/// The cookie names `ssoxy-cookies cookies` reads for `target`, sorted, or its error.
+/// The cookie names `ssoxy cookies` reads for `target`, sorted, or its error.
 fn names(home: &Path, target: &str) -> Result<Vec<String>, String> {
-    let out = ssoxy(home, &["cookies", target, "--browser", "firefox"]);
+    let out = ssoxy(
+        home,
+        &[
+            "cookies",
+            target,
+            "--method",
+            "cookies",
+            "--browser",
+            "firefox",
+        ],
+    );
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     if !out.status.success() {
         return Err(text(&out.stderr));
@@ -299,7 +309,7 @@ fn sends_what_a_normal_firefox_tab_sends_while_firefox_runs() {
     let env = "SSOXY_PROBE_URL={url}";
     #[rustfmt::skip]
     let run = [
-        "run", &target, "--browser", "firefox", "--env", "SSOXY_TOKEN={token}", "--no-open",
+        "run", &target, "--method", "cookies", "--browser", "firefox", "--env", "SSOXY_TOKEN={token}", "--no-open",
         "--env", env, "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN", "--path", "/echo",
     ];
     let out = ssoxy(home.path(), &run);

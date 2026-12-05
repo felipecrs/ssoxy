@@ -53,7 +53,7 @@ No account was signed in, nothing was claimed and no cashback was activated.
 
 ## Decision
 
-ssoxy adds **actions**: recipes for one thing on one site, run by ssoxy-webtools in the user's
+ssoxy adds **actions**: recipes for one thing on one site, run by `ssoxy web` in the user's
 session. The agent can ask for an action, but only the user can say yes to it. For open-ended
 browsing ssoxy points to Playwright MCP and Chrome DevTools MCP and builds no generic tools of
 its own.
@@ -62,7 +62,7 @@ its own.
 
 An action lives in a site's file in the catalog of ADR 0017, next to its extractors: a built-in
 file under `crates/webtools/sites/`, or one in the user's `sites` folder, which
-`ssoxy-webtools add` fills from a path or URL, after listing the hosts the file's actions act
+`ssoxy web add` fills from a path or URL, after listing the hosts the file's actions act
 on and asking. There is one catalog, not a second one for actions. An action's origins aren't
 among the catalog's session hosts: they get the user's session only while one of its actions
 runs or reads its list, and `fetch` loads them in a private context like any other host. A site can have only actions, with no search. The built-in Méliuz action
@@ -216,7 +216,7 @@ page beside one never makes it a page to wait on:
   For a built-in recipe, reviewed with ssoxy's code, "never pays" is a guarantee. For a recipe
   the user added it isn't: the purchase check is a word list and a price pattern that a page
   can word around, so such a recipe can click any button on its hosts, including a one-click buy
-  with a saved card. `ssoxy-webtools add` and the confirmation of every run of such a recipe
+  with a saved card. `ssoxy web add` and the confirmation of every run of such a recipe
   say so. The check fails safe the other way too: a built-in recipe stops if its claim button
   also shows a price or one of those words ("Join the giveaway", "Get (was R$ 59,99)", "Ativar
   até R$ 30 de cashback", a game named "Rent-a-Hero" or "Book of Hours"), and the user sees
@@ -244,7 +244,7 @@ ssoxy never types, so such a field is never filled.
 
 ssoxy never solves, fills or works around any of them. When the run is in the user's own
 browser and the page is one they can answer there (a captcha, a sign-in, or a `needs_you` page
-the recipe names), ssoxy waits for them in that tab, as ssoxy-webtools does for any page that
+the recipe names), ssoxy waits for them in that tab, as `ssoxy web` does for any page that
 needs them: it brings the tab to the front, asks through the host's form (or opens it with
 `--show-challenges`), and looks at the tab until the guard no longer stops there. Then, if the
 tab is back on the action's origins and no guard stops there, it runs that item and the ones
@@ -297,7 +297,7 @@ random id. Then it asks the user:
 4. Otherwise the tool refuses (`isError`, code `unsupported`) and says in the failure's `user`
    that the user has to confirm: in the host's form once it allows elicitation (for MCPProxy,
    `client_features: ["elicitation"]`), in ssoxy's dialog, or by running the action themselves
-   (`ssoxy-webtools actions run <site> <action>`, which asks in the terminal). The refusal names
+   (`ssoxy web actions run <site> <action>`, which asks in the terminal). The refusal names
    no command for the agent to run.
 
 There is no `confirm` argument: anything the model can set, a prompt injection can set too. An
@@ -309,12 +309,12 @@ at a terminal, not as a wall between the user and their own agent.
 ### Which browser runs it
 
 Actions run where the config's method loads pages (ADR 0025). With `cookies` or `capture`,
-ssoxy-webtools runs the steps over DevTools in its own headless browser: one tab on its
-throwaway profile, opened and closed per run. With the extension method they run in the user's
-browser, through the extension (below). A site whose `browser` key is `user` (Epic, Méliuz) runs
-its actions only in the user's browser, so in ssoxy's own they fail with `browser_unreachable`.
-ssoxy starts or reaches the browser before it asks the user, so nothing fails for want of it
-once they said yes.
+`ssoxy web` runs the steps over DevTools in its own headless browser: one tab on its throwaway
+profile, opened and closed per run. With the extension method they run in the user's browser,
+through the extension (below). A site whose `browser` key is `user` (Epic, Méliuz) runs its
+actions only in the user's browser, so in ssoxy's own they fail with `browser_unreachable`. ssoxy
+starts or reaches the browser before it asks the user, so nothing fails for want of it once they
+said yes.
 
 An action's origins get the user's session only inside the action: while it reads its list and
 while it runs. They are not the catalog's search hosts, so `fetch` loads a page there in a
@@ -325,7 +325,7 @@ before the user adds a file.
 
 ssoxy's own browser has the user's session only where ssoxy copied it in. When a list read
 shows the recipe's signed-out mark there, or a run stops at a sign-in, ssoxy copies the origins'
-cookies from the user's browser, as ssoxy-webtools does at any sign-in wall (ADR 0017), and
+cookies from the user's browser, as `ssoxy web` does at any sign-in wall (ADR 0017), and
 reads again or runs that item and the rest once more. A sign-in that is still there tells the
 user to sign in to the site in their own browser. ssoxy's browser has no window, so a captcha
 there stops the item rather than waiting for the user.
@@ -351,11 +351,11 @@ the item. When the extension can't be reached, the action fails.
 ### Pace, limits and log
 
 - A recipe sets `limits.pace_ms` (time between page loads and clicks on one site, 3 s by
-  default, never under 1 s, shared with ssoxy-webtools' own page loads there) and
+  default, never under 1 s, shared with `ssoxy web`'s own page loads there) and
   `limits.per_day` (items per site per day, 20 by default, never over 50). ssoxy refuses a recipe
   outside those bounds. Méliuz uses 10 a day: nobody activates cashback at more stores than
   that. A loop can't keep acting or retrying. The day's count and the run happen under a lock
-  file per site (`std::fs::File::lock`), so two ssoxy-webtools can't both take the last one.
+  file per site (`std::fs::File::lock`), so two ssoxy processes can't both take the last one.
 - `webtools/actions.jsonl` in ssoxy's data directory gets an `acting` line before every page
   load and click, saying which, and a line per item with its outcome: the time, site, action,
   item, params, how the user confirmed and the host's name. When a captcha or sign-in stopped
@@ -395,7 +395,7 @@ that the format can't cut, since `strip` only cuts a suffix.
 
 ssoxy runs no scheduler. An unattended action would mean acting without the user, and the steps
 that change an account are where sites put captchas (Epic's checkout, free-games-claimer's
-issues #183 and #2). A periodic check is `ssoxy-webtools actions check`, from the
+issues #183 and #2). A periodic check is `ssoxy web actions check`, from the
 host's own scheduler (Claude Code's scheduled tasks) or the OS's (cron, Task Scheduler). It is
 read-only: it sends one desktop notification (ADR 0008) when an action has new `open` items, and
 the user then asks their agent, or runs `actions run`. It reads as any read does, in the browser

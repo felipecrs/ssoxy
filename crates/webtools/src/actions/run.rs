@@ -37,7 +37,7 @@ pub struct Aimed {
 /// Says whether a click on what was aimed at may go ahead: `Some` stops it.
 pub type Veto<'a> = &'a (dyn Fn(&Aimed) -> Option<Halt> + Sync);
 
-/// A browser tab the steps drive: ssoxy-webtools' DevTools tab in use, a scripted fake in tests.
+/// A browser tab the steps drive: ssoxy's DevTools tab in use, a scripted fake in tests.
 /// It does only what a recipe may do: load a page, read the DOM, click an element.
 pub trait Tab: Send {
     /// Waits until `host` has had `gap` since its last page load or click.

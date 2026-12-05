@@ -1,7 +1,7 @@
 //! ssoxy, extension method: cookies from the running browser, through the ssoxy browser extension
 //! (`extension/`). See docs/adr/0002-browser-extension.md.
 //!
-//! The browser starts `ssoxy-extension chrome-extension://<id>/` as the extension's native
+//! The browser starts `ssoxy chrome-extension://<id>/` as the extension's native
 //! messaging host ([`host`]). The host listens on a local endpoint only the current user can open:
 //! a Unix socket in a 0700 directory, or a named pipe whose ACL names only that user. `ssoxy run`
 //! connects there with the target URL; the host asks the extension, and relays the extension's
@@ -188,7 +188,7 @@ pub fn reachable() -> Result<()> {
 }
 
 /// Asks the extension to load `target` in a background tab of the user's browser, wait and read
-/// it as `read` says (`{ready, scroll, state, linked, stop}`, see ssoxy-webtools), and close the
+/// it as `read` says (`{ready, scroll, state, linked, stop}`, see `ssoxy web`), and close the
 /// tab, or keep it with `keep` (the page then has its `tab`). With `tab` and `op` (`front`, `read`
 /// or `close`), acts on a tab it keeps instead. The page as `{url, title, html, status, type,
 /// state, linked}`. Only for a site the user allowed in the extension. Blocking; call from
@@ -255,7 +255,7 @@ fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
     // A std File on a named pipe has no read timeout, so read on a worker thread and give up after
     // the same window the Unix socket uses, rather than hanging forever on a host that never
     // answers or closes. Then cancel the worker's read, so a long-lived caller (the
-    // ssoxy-webtools MCP server) doesn't collect blocked threads.
+    // `ssoxy web` MCP server) doesn't collect blocked threads.
     use std::os::windows::io::AsRawHandle;
     let (tx, rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -353,7 +353,7 @@ fn not_connected(e: io::Error) -> anyhow::Error {
             .map(|b| b.name())
             .collect();
         return anyhow::anyhow!(
-            "the ssoxy native messaging host is not installed. Run `ssoxy-extension install \
+            "the ssoxy native messaging host is not installed. Run `ssoxy install \
              --browser <{}>` once, add the extension to the browser as it says, then try again \
              ({e})",
             browsers.join("|")
@@ -366,7 +366,7 @@ fn not_connected(e: io::Error) -> anyhow::Error {
             let system = if r.system { " --system" } else { "" };
             Some(format!(
                 "the ssoxy native messaging host registered for {} starts {}, which no longer \
-                 exists (it moved, or an upgrade removed that version). Run `ssoxy-extension \
+                 exists (it moved, or an upgrade removed that version). Run `ssoxy \
                  install --browser {0}{system}` to register this one; the extension reconnects \
                  within a minute",
                 r.browser.name(),

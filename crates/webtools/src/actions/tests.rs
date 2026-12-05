@@ -1,4 +1,4 @@
-//! The built-in recipes, as ssoxy-webtools' site catalog holds them, against pages saved signed
+//! The built-in recipes, as `ssoxy web`'s site catalog holds them, against pages saved signed
 //! out on 2026-12-04 (headless Chrome, a throwaway profile), and their steps against a scripted
 //! tab. No test reaches a site.
 use crate::actions::guard::{self, Halt, Snapshot};

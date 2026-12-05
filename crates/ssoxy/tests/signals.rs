@@ -1,13 +1,13 @@
-//! Ctrl-C or a SIGTERM ends `ssoxy-webtools mcp` at once, while its MCP host still holds stdin
+//! Ctrl-C or a SIGTERM ends `ssoxy web mcp` at once, while its MCP host still holds stdin
 //! open: the server's read of stdin must not keep the process alive.
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-webtools");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 
-/// `ssoxy-webtools mcp` on a run of its own (`dir` for its home, config, state and temporary
+/// `ssoxy web mcp` on a run of its own (`dir` for its home, config, state and temporary
 /// files), once it has answered `initialize`, so it listens for signals. Its stdin stays open
 /// while the returned handle lives, as an MCP host's does.
 fn mcp(dir: &Path, cmd: &mut Command) -> (Child, ChildStdin) {
@@ -15,7 +15,7 @@ fn mcp(dir: &Path, cmd: &mut Command) -> (Child, ChildStdin) {
     // ssoxy's own browser, which starts only for a page: nothing reaches the extension.
     std::fs::write(&config, r#"{ "method": "cookies" }"#).unwrap();
     let mut child = cmd
-        .args(["mcp", "--browser", "chrome"])
+        .args(["web", "mcp", "--browser", "chrome"])
         .env("SSOXY_HOME", dir.join("home"))
         .env("SSOXY_CONFIG", &config)
         .env("SSOXY_STATE_DIR", dir.join("state"))
@@ -55,7 +55,7 @@ fn exits_within_5s(child: &mut Child, what: &str) -> ExitStatus {
         }
         if start.elapsed() > Duration::from_secs(5) {
             let _ = child.kill();
-            panic!("ssoxy-webtools mcp still ran 5 s after {what}");
+            panic!("ssoxy web mcp still ran 5 s after {what}");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -81,7 +81,7 @@ fn ctrl_c_ends_the_mcp_server_with_stdin_open() {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     // A process ignores Ctrl-C when its parent did, as a test runner may. One started from a
-    // terminal does not, so neither does ssoxy-webtools here.
+    // terminal does not, so neither does ssoxy here.
     // SAFETY: a plain call with no pointers.
     unsafe { windows::Win32::System::Console::SetConsoleCtrlHandler(None, false) }.unwrap();
     let dir = tempfile::tempdir().unwrap();

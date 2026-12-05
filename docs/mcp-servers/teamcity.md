@@ -9,7 +9,7 @@ so you need no access token:
 {
   "mcpServers": {
     "teamcity": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": ["mcp", "https://teamcity.example.org/app/mcp", "--browser", "chrome"]
     }
   }
@@ -25,13 +25,13 @@ so you need no access token:
   refusal, as TeamCity's pages do, and sends it with every later message (see
   [CSRF tokens](../../SECURITY.md#csrf-tokens)). Its stderr says so once.
 - `teamcity_rest_post` queued a personal build: TeamCity added `"personal": true` to the request.
-- Commands that call TeamCity's REST API through `ssoxy-cookies run` get the same token on their
+- Commands that call TeamCity's REST API through `ssoxy run` get the same token on their
   writes.
 - TeamCity's own OAuth sign-in also gives an MCP host access without a token, if the host supports
   it and nothing in front of TeamCity blocks it. ssoxy is for TeamCity behind a login proxy such as
   Google IAP or oauth2-proxy, or for a host without OAuth.
-- Where `ssoxy-cookies` can't read your browser's cookies (Chrome and Edge on Windows, see
-  [Supported browsers](../../README.md#supported-browsers)), `ssoxy-extension` takes
+- Where the cookies method can't read your browser's cookies (Chrome and Edge on Windows, see
+  [Supported browsers](../../README.md#supported-browsers)), the extension method takes
   the same arguments; it was not tested with TeamCity.
 
 Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium) and
@@ -43,17 +43,17 @@ projects and the build queue, and `teamcity_rest_post` to queue a build.
 An administrator can turn TeamCity's MCP server off with the `teamcity.ai.mcp.enabled=false`
 internal property (see the Configuration table in the README of
 [JetBrains' TeamCity MCP plugin](https://github.com/JetBrains/teamcity-mcp#configuration)).
-`/app/mcp` then answers `503`, so `ssoxy-cookies mcp` fails when the host connects. The property
+`/app/mcp` then answers `503`, so `ssoxy mcp` fails when the host connects. The property
 turns off only `/app/mcp`: TeamCity's REST API stays open to your account, so check that your
 organization allows agents to use it.
 Daghis' [teamcity-mcp](https://github.com/Daghis/teamcity-mcp), a separate project, runs on your
-machine and calls that REST API, which works through `ssoxy-cookies run` with your login:
+machine and calls that REST API, which works through `ssoxy run` with your login:
 
 ```json
 {
   "mcpServers": {
     "teamcity": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://teamcity.example.org", "--mcp", "--browser", "chrome", "--env", "TEAMCITY_TOKEN={token}",
         "--env", "TEAMCITY_URL={url}", "--env", "MCP_MODE=dev", "--",

@@ -1,6 +1,6 @@
 // The SSO lab's runner: logs in to the lab's sites in a real Chromium over CDP (or Firefox over
 // WebDriver BiDi, with SSOXY_LAB_BROWSER=firefox), the way a user would, then runs the official MCP
-// servers through ssoxy-cookies and checks what comes back. SSOXY_LAB
+// servers through ssoxy and checks what comes back. SSOXY_LAB
 // names the lab that is up (`argocd` or `vault`, from compose.<lab>.yaml; the Grafanas' without it). Arguments
 // name the scenarios to run; with none, it runs that lab's scenarios not marked slow. See SCENARIOS
 // below and docs/e2e-tests.md#the-sso-lab.
@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
-// The browser the lab logs in with, as `ssoxy-cookies --browser` names it: chromium or firefox.
+// The browser the lab logs in with, as `ssoxy --browser` names it: chromium or firefox.
 const BROWSER = process.env.SSOXY_LAB_BROWSER ?? 'chromium';
 const FIREFOX_PROFILES = `${process.env.HOME}/.mozilla/firefox`;
 const PROFILE = BROWSER === 'firefox' ? `${FIREFOX_PROFILES}/lab` : `${process.env.HOME}/.config/chromium`;
@@ -71,17 +71,17 @@ const VAULT = {
   mcp: (url) => [...vaultEnv(url), '--', 'vault-mcp-server', 'stdio'],
   probe: ['read_secret', { mount: 'secret', path: 'lab/database' }, 'lab-db-password'],
   // Vault's client prints only the "errors" list of an error body, where ssoxy puts its message,
-  // and `ssoxy-cookies mcp` answers with the message alone: the session_expired code shows in neither.
+  // and `ssoxy mcp` answers with the message alone: the session_expired code shows in neither.
   expiredAnswer: /session for \S+ expired; log in/,
   useTools: useVaultTools,
   ready: waitForVault,
 };
 // The same tools, from the Vault MCP server deployed behind the IAP stand-in (compose.vault.yaml),
-// through `ssoxy-cookies mcp`.
+// through `ssoxy mcp`.
 const VAULT_MCP = {
   ...VAULT,
   loggedIn: async (page, site) => (await page.status(`${site.url}/health`)) === 200,
-  ssoxy: (site) => ['mcp', `${site.url}/mcp`, '--browser', BROWSER],
+  ssoxy: (site) => ['mcp', `${site.url}/mcp`, '--method', 'cookies', '--browser', BROWSER],
 };
 
 /**
@@ -313,7 +313,7 @@ class Firefox extends RemoteBrowser {
       const ca = '/usr/local/share/ca-certificates/ssoxy-lab.crt'; // entrypoint.sh
       await run('certutil', ['-d', db, '-A', '-t', 'C,,', '-n', 'ssoxy-lab', '-i', ca]);
     }
-    // Firefox's list of profiles. With no [Install...] section, ssoxy-cookies reads every profile in
+    // Firefox's list of profiles. With no [Install...] section, ssoxy reads every profile in
     // it, here just the lab's.
     const ini = '[Profile0]\nName=lab\nIsRelative=1\nPath=lab\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n';
     await writeFile(`${FIREFOX_PROFILES}/profiles.ini`, ini);
@@ -442,9 +442,9 @@ function run(cmd, args, env = {}) {
   );
 }
 
-/** The cookie names `ssoxy-cookies cookies` reads from the browser's store, or null with its error. */
+/** The cookie names `ssoxy cookies` reads from the browser's store, or null with its error. */
 async function onDisk(site) {
-  const r = await run('ssoxy-cookies', ['cookies', site.url, '--browser', BROWSER]);
+  const r = await run('ssoxy', ['cookies', site.url, '--method', 'cookies', '--browser', BROWSER]);
   return r.code === 0 ? { names: r.stdout.split('\n').filter(Boolean) } : { error: r.stderr.trim() };
 }
 
@@ -461,14 +461,14 @@ async function waitOnDisk(site, timeout = 90_000) {
 }
 
 /**
- * Starts the site's MCP server through `ssoxy-cookies run <site> --mcp` (or the app's own ssoxy
+ * Starts the site's MCP server through `ssoxy run <site> --mcp` (or the app's own ssoxy
  * command), as an MCP host set up by the recipes would, over stdio, with `env` added to the host's
  * environment.
  */
 async function appMcp(site, env = {}) {
   const transport = new StdioClientTransport({
-    command: 'ssoxy-cookies',
-    args: site.app.ssoxy?.(site) ?? ['run', site.url, '--browser', BROWSER, '--mcp', ...site.app.mcp(site.url)],
+    command: 'ssoxy',
+    args: site.app.ssoxy?.(site) ?? ['run', site.url, '--method', 'cookies', '--browser', BROWSER, '--mcp', ...site.app.mcp(site.url)],
     env: { ...process.env, ...env },
     stderr: 'pipe',
   });
@@ -486,7 +486,7 @@ async function appMcp(site, env = {}) {
       const text = (r.content ?? []).map((c) => c.text ?? '').join('\n');
       return { ok: !r.isError, text };
     } catch (e) {
-      // `ssoxy-cookies mcp` answers a call it can't pass on with a JSON-RPC error.
+      // `ssoxy mcp` answers a call it can't pass on with a JSON-RPC error.
       if (typeof e.code !== 'number') throw e;
       return { ok: false, text: e.message };
     }
@@ -740,7 +740,7 @@ async function toolsAndExpiry(site) {
 
 /**
  * Where a session-only cookie is, with and without "Continue where you left off": while the browser
- * runs, after it quits, and after it starts again. ssoxy-cookies needs it on disk while the browser
+ * runs, after it quits, and after it starts again. ssoxy needs it on disk while the browser
  * runs and after it quits (Windows reads only a closed browser's store), and session restore to keep
  * it across a restart. Without session restore, the restart deletes it; that is only recorded.
  */
@@ -924,14 +924,14 @@ const outcome = (r) =>
   `exit ${r.code}: ${`${r.stdout}\n${r.stderr}`.split('\n').filter((l) => l.trim() && !l.startsWith('ssoxy')).join(' ').slice(0, 400)}`;
 
 /**
- * Runs `command` through `ssoxy-cookies run <site>` with `ssoxyArgs` and `env` added to the environment,
+ * Runs `command` through `ssoxy run <site>` with `ssoxyArgs` and `env` added to the environment,
  * and waits for it to end.
  */
 const ssoxyRun = (site, ssoxyArgs, command, env) =>
-  run('ssoxy-cookies', ['run', site.url, '--browser', BROWSER, ...ssoxyArgs, '--', ...command], env);
+  run('ssoxy', ['run', site.url, '--method', 'cookies', '--browser', BROWSER, ...ssoxyArgs, '--', ...command], env);
 
 /**
- * The vault CLI through `ssoxy-cookies run`, with ssoxy's token in VAULT_HEADERS: a read, a write, a list,
+ * The vault CLI through `ssoxy run`, with ssoxy's token in VAULT_HEADERS: a read, a write, a list,
  * and a read Vault's policy denies; without VAULT_HEADERS, the CLI must print ssoxy's refusal. Then
  * `vault login -method=oidc` through ssoxy against Dex, finished in the same Chromium, must give a token
  * that reads the lab's secrets. Last, after logging out, the CLI must print ssoxy's word to log in.
@@ -963,8 +963,8 @@ async function vaultCli(site) {
   // back from Dex, and trades the code for a Vault token, all its calls to Vault going through ssoxy.
   const loginArgs = ['vault', 'login', '-method=oidc', '-token-only', 'skip_browser=true'];
   const cli = spawn(
-    'ssoxy-cookies',
-    ['run', site.url, '--browser', BROWSER, '--env', `VAULT_ADDR=${proxied(site.url)}`, '--env', VAULT_HEADERS, '--', ...loginArgs],
+    'ssoxy',
+    ['run', site.url, '--method', 'cookies', '--browser', BROWSER, '--env', `VAULT_ADDR=${proxied(site.url)}`, '--env', VAULT_HEADERS, '--', ...loginArgs],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
   let stdout = '';

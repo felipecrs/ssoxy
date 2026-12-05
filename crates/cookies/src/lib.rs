@@ -191,8 +191,8 @@ fn cannot_decrypt(browser: &str, host: &str) -> String {
         // ssoxy never does.
         return format!(
             "could not decrypt the cookies for {host}, likely Chrome 127+ App-Bound (v20) \
-             encryption, which ssoxy-cookies does not read. Use ssoxy-extension, or pick another \
-             browser with --browser."
+             encryption, which the cookies method does not read. Use --method extension, or pick \
+             another browser with --browser."
         );
     }
     if cfg!(target_os = "macos") {

@@ -1,4 +1,4 @@
-//! `ssoxy-extension install` and `uninstall`: tell one browser where the native messaging host is,
+//! `ssoxy install` and `uninstall`: tell one browser where the native messaging host is,
 //! and add the extension from its store (see `store.rs`) or write it for the browser to load
 //! unpacked. The host's paths and registry keys are the ones from each
 //! browser's native messaging docs: per user by default, machine-wide with `--system`
@@ -42,7 +42,7 @@ pub struct HostArgs {
     /// Register the host for every user of this machine, where the browser looks for hosts an
     /// administrator installed, instead of for you. Needs administrator rights (root on macOS and
     /// Linux). For a browser whose NativeMessagingUserLevelHosts policy is off. Run it on an
-    /// ssoxy-extension that only administrators can change, such as one in Program Files.
+    /// ssoxy that only administrators can change, such as one in Program Files.
     #[arg(long)]
     pub system: bool,
 }
@@ -264,7 +264,7 @@ impl Registration {
                 "the ssoxy native messaging host registered for every user of this machine for \
                  {0} doesn't accept the extension {id}, and {0} uses that one when your own \
                  registration is missing or a policy turns those off. An administrator updates it \
-                 with `ssoxy-extension install --system --browser {1}` from this version",
+                 with `ssoxy install --system --browser {1}` from this version",
                 self.browser.kind().name(),
                 self.browser.name()
             )
@@ -437,12 +437,12 @@ pub fn install(args: InstallArgs) -> Result<u8> {
             println!(
                 "Someone other than an administrator can change that program or a folder it is \
                  in, and every user's browser would run what they put there. On a machine others \
-                 use, put ssoxy-extension in a folder only administrators can change, such as \
+                 use, put ssoxy in a folder only administrators can change, such as \
                  {safe}, and run this command from there."
             );
         }
         println!(
-            "Each user still adds the extension: `ssoxy-extension install --browser {browser}` \
+            "Each user still adds the extension: `ssoxy install --browser {browser}` \
              does it or says how, unless IT installs it by policy."
         );
     } else if let Some(listing) = from_store {
@@ -672,7 +672,7 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
     if let Some(other) = shares.filter(|_| args.system && !cfg!(windows)) {
         println!(
             "{0} reads that same file, so {0} no longer finds the host either. If {0} still needs \
-             it, run `sudo ssoxy-extension install --system --browser {1}`.",
+             it, run `sudo ssoxy install --system --browser {1}`.",
             other.kind().name(),
             other.name()
         );
@@ -694,7 +694,7 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
         let told = if let Some(other) = shared {
             println!(
                 "{name} keeps the ssoxy extension from {0}: it reads the same entry as {1}, which \
-                 still uses it. Remove the extension on {2}, or run `ssoxy-extension uninstall \
+                 still uses it. Remove the extension on {2}, or run `ssoxy uninstall \
                  --browser {3}` too.",
                 args.browser.store().name(),
                 other.kind().name(),

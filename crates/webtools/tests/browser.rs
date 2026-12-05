@@ -1,4 +1,4 @@
-//! ssoxy-webtools' own browser against a local cookie lab: a real headless Chrome over its pipe,
+//! `ssoxy web`'s own browser against a local cookie lab: a real headless Chrome over its pipe,
 //! on its throwaway profile, never a window, and the plain request that stands in for the user's
 //! browser outside their session. It needs Chrome and runs only when `SSOXY_REQUIRE_BROWSER` is
 //! set (as it is in CI), so a routine check never starts a browser.

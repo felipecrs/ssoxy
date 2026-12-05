@@ -5,7 +5,7 @@ It does what a person does at the desktop before and during a read, and nothing 
 
 - On GNOME, a new session opens in the Activities overview, whose search box has the keyboard. A
   user leaves it before working; this presses Escape through Mutter's own remote-desktop interface.
-- `ssoxy-capture` asks the RemoteDesktop portal for keyboard control, and the desktop shows its
+- ssoxy asks the RemoteDesktop portal for keyboard control, and the desktop shows its
   own dialog for that. A user allows it; this does the same through the dialog's accessibility
   tree, the way a screen reader user would, and logs every dialog it answers, so a test can tell
   whether a run was asked at all (a restored session is not).

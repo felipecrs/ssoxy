@@ -4,13 +4,13 @@ HashiCorp's `vault` CLI works through a shim with a Vault behind an identity-awa
 IAP, where the browser's session gets you past the proxy and Vault's own token does the rest:
 
 ```sh
-ssoxy-cookies shim add vault https://vault.example.org --browser chrome --env 'VAULT_ADDR={url}' \
+ssoxy shim add vault https://vault.example.org --browser chrome --env 'VAULT_ADDR={url}' \
   --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault
 ```
 
 The part from `--` on has mise fetch the CLI on first use; leave it out when `vault` is already
-installed. On Windows, where `ssoxy-cookies` reads only a closed browser, use
-`ssoxy-extension shim add` with the same options except `--browser`, in `pwsh`: Windows PowerShell
+installed. On Windows, where the cookies method reads only a closed browser, ssoxy uses the
+extension method by default, so leave out `--browser` there, and run it in `pwsh`: Windows PowerShell
 5.1 drops the double quotes inside `VAULT_HEADERS`. Then use `vault` with your Vault token as usual,
 in `VAULT_TOKEN` or from `vault login`:
 
