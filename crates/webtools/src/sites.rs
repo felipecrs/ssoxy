@@ -89,7 +89,9 @@ pub struct Site {
     /// schema.org items.
     #[serde(default)]
     pub fields: BTreeMap<String, Rules>,
-    /// Fields of the whole page, such as the store a cashback page is about.
+    /// Fields of the whole page, such as the store a cashback page is about, read from the data
+    /// the results come from when they come from a script's. A shop's `related` says the store
+    /// found nothing for the query: its results are other products.
     #[serde(default)]
     pub page: BTreeMap<String, Rules>,
     #[serde(default)]
@@ -864,12 +866,18 @@ impl Site {
                 css(d).context("product.drop")?;
             }
         }
-        // Result fields read elements when the results are elements, else JSON paths; page
-        // and product page fields always read the page's elements.
+        // Result fields read elements when the results are elements, else JSON paths. Page
+        // fields read the data the results come from, when they come from a script's data, else
+        // the page's elements; product page fields always read its elements.
         let element = !self.items.json();
         let fields = self.fields.iter().map(|f| (f, element));
-        let product = self.product.iter().flat_map(|p| &p.fields);
-        let on_pages = self.page.iter().chain(product).map(|f| (f, true));
+        let product = self
+            .product
+            .iter()
+            .flat_map(|p| &p.fields)
+            .map(|f| (f, true));
+        let page = !matches!(self.items, Items::Script { .. });
+        let on_pages = self.page.iter().map(|f| (f, page)).chain(product);
         for ((name, rules), element) in fields.chain(on_pages) {
             for r in &rules.0 {
                 let checked = || -> Result<()> {
@@ -960,10 +968,19 @@ impl Site {
             caches: Default::default(),
         };
         let root = doc.root();
-        let about = self
-            .page
-            .iter()
-            .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
+        let data = match &self.items {
+            Items::Script { script, path } => Some(embedded::data(&doc, script, path)?),
+            _ => None,
+        };
+        // Page fields read the data the results come from, when they come from data.
+        let about: Item = (self.page.iter())
+            .filter_map(|(k, r)| {
+                let v = match &data {
+                    Some(d) => r.on_json(d, &ctx),
+                    None => r.on_node(&root, &ctx),
+                };
+                Some((k.clone(), v?))
+            })
             .collect();
         // Field by field, so each rule's search cache serves every result before the next.
         let mut items: Vec<Item> = match &self.items {
@@ -981,7 +998,11 @@ impl Site {
             }
             Items::Schema(_) | Items::Script { .. } => {
                 let (objects, defaults): (_, &[(&str, &[&str])]) = match &self.items {
-                    Items::Script { script, path } => (embedded::items(&doc, script, path)?, &[]),
+                    Items::Script { path, .. } => {
+                        let data = data.as_ref().expect("read above");
+                        let list = lookup(data, path).and_then(Value::as_array);
+                        (list.cloned().unwrap_or_default(), &[])
+                    }
                     Items::Schema(ty) => (
                         schema::objects(&doc, ty),
                         match self.kind {
@@ -1005,9 +1026,14 @@ impl Site {
             }
         };
         let url_rules = self.fields.get("url");
+        // A store that found nothing for the query, showing other products instead.
+        let related = self.kind == Kind::Shop && about.contains_key("related");
         for item in &mut items {
             if let Some(u) = item.get_mut("url") {
                 *u = link(u, &page.url, url_rules);
+            }
+            if related {
+                item.insert("related".into(), "true".into());
             }
         }
         Ok((items, about))

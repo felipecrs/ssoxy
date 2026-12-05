@@ -100,6 +100,9 @@ pub struct Product {
     /// A paid placement.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sponsored: bool,
+    /// Not a match: the store found nothing for the query and shows other products.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub related: bool,
 }
 
 /// How much of each product to return.
@@ -234,6 +237,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         shipping: i.remove("shipping"),
         installments: i.remove("installments"),
         sponsored: i.contains_key("sponsored"),
+        related: i.contains_key("related"),
     })
 }
 
@@ -432,6 +436,37 @@ mod tests {
                 "https://click1.mercadolivre.com.br/count?a=3",
             ]
         );
+    }
+
+    #[test]
+    fn mercadolivre_marks_what_it_shows_for_no_match_as_related() {
+        // Its results state as a search with no match leaves it: products, on a page of no pages.
+        let search = |pages: u32| {
+            let data = format!(
+                r#"{{"optimizedResponse": {{"results": [{{"polycard": {{"metadata": {{"id": "MLB1", "url": "www.mercadolivre.com.br/x/up/MLBU1"}}, "components": [{{"type": "title", "title": {{"text": "Something else"}}}}]}}}}], "pagination": {{"page_count": {pages}, "first_page": {}, "selected_page": {}}}}}}}"#,
+                pages.min(1),
+                pages.min(1)
+            );
+            let html = format!(
+                "<script>_n.ctx.s[\"nr\"].q({})</script>",
+                serde_json::to_string(&format!("0:{data}")).unwrap()
+            );
+            let sites = Sites::built_in().unwrap();
+            let ml = sites.get(Kind::Shop, "mercadolivre").unwrap();
+            let page = Page::from_html("https://lista.mercadolivre.com.br/x", &html);
+            products(ml.read(&page, "x").unwrap().0, "mercadolivre", ml.style()).0
+        };
+        assert!(search(0)[0].related);
+        assert!(!search(1)[0].related);
+        assert!(!search(4)[0].related);
+        // A page that says nothing of its pages is a match.
+        let plain = shop(
+            "mercadolivre",
+            "mercadolivre.html",
+            "https://lista.mercadolivre.com.br/dps-175v-sinalizacao-remota",
+            "dps 175v sinalizacao remota",
+        );
+        assert!(plain.iter().all(|p| !p.related));
     }
 
     #[test]

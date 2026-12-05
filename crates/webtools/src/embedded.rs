@@ -5,14 +5,14 @@ use dom_query::Document;
 use regex_automata::{Input, meta::Regex};
 use serde_json::Value;
 
-/// The entries of the array at `path` in the data that starts where `pattern` matches in the
-/// page's inline scripts: right after the match, a quoted string holds the data as text (from
+/// The data that starts where `pattern` matches in the page's inline scripts and holds an array
+/// at `path`, the page's entries: right after the match, a quoted string holds the data as text (from
 /// its first `{` or `[`), or the data follows as it is (a `{` or `[`), read as [`lenient`] reads
 /// it. Each match reads one value, never the rest of the script. Every match is tried, and a list
 /// with entries wins over an empty one. [`Unread::Missing`] when no match leads to such an array:
 /// the page lacks the data (or holds it where it can't be read), which is not an empty list.
 /// Reading stops after [`BUDGET`] bytes over every match, with [`Unread::TooLong`].
-pub fn items(doc: &Document, pattern: &Regex, path: &str) -> Result<Vec<Value>, Unread> {
+pub fn data(doc: &Document, pattern: &Regex, path: &str) -> Result<Value, Unread> {
     let mut cache = pattern.create_cache();
     let mut empty = Err(Unread::Missing);
     let mut left = BUDGET;
@@ -29,8 +29,8 @@ pub fn items(doc: &Document, pattern: &Regex, path: &str) -> Result<Vec<Value>, 
                 got.as_ref().and_then(|v| crate::sites::lookup(v, path))
             {
                 match all.is_empty() {
-                    true => empty = Ok(Vec::new()),
-                    false => return Ok(all.clone()),
+                    true => empty = got.ok_or(Unread::Missing),
+                    false => return got.ok_or(Unread::Missing),
                 }
             }
             // A list with entries may lie past what was read: an empty one is no answer.
@@ -194,6 +194,13 @@ mod tests {
             .map(|s| format!("<script>{s}</script>"))
             .collect();
         Document::from(format!("<script src=\"x.js\"></script>{html}").as_str())
+    }
+
+    /// The entries [`data`] finds.
+    fn items(doc: &Document, pattern: &Regex, path: &str) -> Result<Vec<Value>, Unread> {
+        let data = data(doc, pattern, path)?;
+        let list = crate::sites::lookup(&data, path).and_then(Value::as_array);
+        Ok(list.cloned().unwrap_or_default())
     }
 
     fn call(json: &str) -> String {

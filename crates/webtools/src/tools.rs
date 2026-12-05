@@ -405,6 +405,8 @@ pub struct StoreAnswer {
     pub store: String,
     /// The results page searched.
     pub url: String,
+    /// How many of its products match the query: none when it found nothing and shows
+    /// `related` products instead.
     pub found: usize,
     /// Why the store gave no answer, and what to do about it; "the same as" another store when
     /// that one's is the same. A store that found nothing has none: that is its answer.
@@ -1388,7 +1390,7 @@ impl<B: Browse> Web<B> {
                 stores.push(StoreAnswer {
                     store: s.id.clone(),
                     url: url.into(),
-                    found: found.len(),
+                    found: found.iter().filter(|p| !p.related).count(),
                     error,
                 });
                 lists.push(found);
@@ -1727,6 +1729,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         facts.extend(p.installments.as_deref().map(net));
         if p.sponsored {
             facts.push("sponsored".into());
+        }
+        if p.related {
+            facts.push("related, not a match".into());
         }
         out += &format!(": {}\n", facts.join(" · "));
     }

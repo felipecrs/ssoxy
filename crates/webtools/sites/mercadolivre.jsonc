@@ -20,6 +20,11 @@
         "script": "_n\\.ctx\\.s\\[\"nr\"\\]\\.q\\(",
         "path": "optimizedResponse.results"
       },
+      // With nothing that matches the query, it still lists other products, on a page of 0
+      // pages (`page_count` 0, `selected_page` 0). Matches come on page 1 of some.
+      "page": {
+        "related": { "path": "optimizedResponse.pagination.page_count", "matches": "^0$" }
+      },
       "fields": {
         "title": "polycard.components.title.text",
         // The listing's own id: an ad and a result for the same listing are one product.
