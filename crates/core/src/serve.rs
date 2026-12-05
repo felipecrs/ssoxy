@@ -8,7 +8,7 @@
 //! session expires, the host gets a 401 again and a refresh is refused, so it signs in again.
 //! Tokens outlast a restart, so a host that starts `serve` again stays signed in. Connections from
 //! other users' programs are refused (`peer`).
-pub(crate) mod peer;
+pub mod peer;
 
 use crate::{
     ask::{self, Ask},

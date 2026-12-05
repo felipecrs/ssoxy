@@ -119,9 +119,13 @@ To let more hosts use your session, list them in ssoxy's config file:
 ```
 
 `"*"` lets every host load with your session and turns the private context off: any page an
-agent opens could then read what you see signed in. An agent that hits a host outside the list
-is told to ask you only when your session could change the answer (a sign-in or consent page, or
-HTTP 401), not on a bare 403 from an API host; it can't change the list itself.
+agent opens could then read what you see signed in. An agent can't change the list. When a host
+outside it sends ssoxy to a sign-in or consent page and your MCP host can ask you questions (form
+elicitation), ssoxy asks you whether that host may load with your session: **Allow once** (this
+tool call), **Always allow** (ssoxy adds it to `allow` in your config file, keeping its comments
+and layout, and uses it at once) or **No** (not asked again until ssoxy-webtools restarts). Only
+your answer in the host counts, never anything the agent passes. Other hosts tell the agent to ask
+you, and so does HTTP 401; a bare 403 from an API host doesn't.
 
 When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
 again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
@@ -145,16 +149,34 @@ says so once in a tool answer.
 Some sites show their content only to a signed-in visitor: Mercado Livre sends every browser
 without its session to a sign-in page. If your ssoxy config uses the `extension` method, ssoxy
 copies your cookies for that site from your browser into its own profile the first time it hits
-the wall, and tries again. Otherwise the page loads in your browser, as above. To sign ssoxy's
-profile in by hand instead:
+the wall, and tries again. Otherwise the page loads in your browser, as above.
+
+When the wall, a captcha or a consent page is still there in ssoxy's own profile, the MCP server
+shows you that profile in a window at the page, for you to answer it
+([ADR 0021](adr/0021-sign-in-while-serving.md)):
+
+- An MCP host that opens links for servers (URL elicitation, MCP 2025-11-25) shows you a link to a
+  page that ssoxy serves on `127.0.0.1`. Opening it opens the window. Once you're through, the
+  host hears so and can run the tool call again.
+- Any other host: ssoxy opens the window at once, with a desktop notification, and the agent hears
+  that a window is open on your desktop.
+
+The window closes by itself once the site shows its own page again, or when you close it, and in
+10 minutes at the most. Pages for ssoxy's profile wait for it meanwhile, then load without a window
+again, on the same profile; pages in your own browser don't wait. One window shows at a time: a
+second site's opens once you're done with the first, and each message says which comes first. If
+you close a window that opened by itself without getting through, ssoxy opens none for that site
+for 10 minutes.
+
+Without an MCP server running, sign ssoxy's profile in by hand:
 
 ```sh
 ssoxy-webtools login https://www.mercadolivre.com.br
 ```
 
 It opens ssoxy-webtools' own profile in a window. Sign in, then close the window. A running
-ssoxy-webtools (an MCP server) keeps that profile open until 5 minutes after its last page, and
-`login` can't open it until then: it says so instead of opening a window.
+ssoxy-webtools (an MCP server) holds that profile until 5 minutes after its last page, and `login`
+can't open it until then: it says which process holds it instead of opening a window.
 
 ## When a site says no
 
