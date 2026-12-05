@@ -177,7 +177,8 @@ when it finds any of these, and the item comes back as `needs_you`:
 
 - **Payments.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree, Checkout.com,
   Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe from one; a card
-  field (`autocomplete="cc-*"`, card number or CVV names); or a recipe's `zero` total that reads
+  field (`autocomplete="cc-*"`, card number or CVV names); what the recipe names in `payment`,
+  the site's own payment form (Epic's payment frame); or a recipe's `zero` total that reads
   anything but zero. Before each click ssoxy reads what the click activates (the button or link
   around the spot it hits, the control a label is for, across open shadow roots) with its text,
   image alt text, `aria-label`, `aria-labelledby` and labels, and refuses the click when that
@@ -207,8 +208,8 @@ when it finds any of these, and the item comes back as `needs_you`:
   terms checkbox;
 - something else on top of the element a click would land on, such as a dialog.
 
-Inside a frame, ssoxy checks the top page too: captchas, `needs_you`, payment pages and fields
-and the origins on both, and the sign-in marks on the top page.
+Inside a frame, ssoxy checks the top page too: captchas, `needs_you`, `payment`, payment pages
+and fields and the origins on both, and the sign-in marks on the top page.
 
 There is no page-wide "a password field means sign-in" check. Méliuz keeps a hidden sign-up form
 with a password field on every page, signed in or not, so that check would stop every run.
@@ -368,8 +369,8 @@ in at a sign-in wall as for any read.
     (measured above), so its entry says `"browser": "user"`. For a free game its checkout, a
     frame of the store's own in a dialog, says "This is free" and offers "Add to library", which
     reads as no purchase; a checkout that asks to pay has no such button, so the run stops there,
-    with only "Get" clicked, and one that holds Epic's payment frame is the user's to check. It
-    then checks the library.
+    with only "Get" clicked, and one that holds Epic's payment frame (its `payment`) stops at
+    once, never waited for. It then checks the library.
   - **Méliuz**: activate cashback at a store, an action that isn't a claim and takes a param.
     It shows that the language covers more than free games: a param, a state the recipe names
     and a hand-off to another site. Tests use saved pages only: ssoxy's tests never activate

@@ -1793,6 +1793,54 @@ pub(crate) mod tests {
         assert_eq!(reads, 1, "the step's own load, then nothing");
     }
 
+    /// A recipe's `payment` stops the item at once: never fronted, held or waited for, even in
+    /// the user's browser, where the user could pay meanwhile and the item would then pass.
+    #[tokio::test(start_paused = true)]
+    async fn a_payment_stop_is_never_waited_for() {
+        // Signed out, the shop shows `#login`; fronted, the user "signs in" and it goes.
+        let sites = Sites::parse(
+            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
+            "payment": ["#login"],
+            "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
+            }}}]}"##,
+        )
+        .unwrap();
+        let w = Web::new(
+            Arc::new(SignsIn::default()),
+            Mode::Running,
+            sites,
+            Memory::default(),
+            &[],
+        )
+        .showing_challenges(true);
+        let plan = w
+            .plan_action("shop", "save", &BTreeMap::new(), &[])
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let ran = w
+            .act(
+                &plan,
+                &acting,
+                Confirmed::Form,
+                None,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        match &ran.results[0].outcome {
+            Outcome::NeedsYou { why, .. } => assert!(why.contains("before paying"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            *w.browser.held.lock().unwrap(),
+            ["close"],
+            "not fronted or held"
+        );
+    }
+
     /// A hand-off to the store, with the user signed in already or after a wait: the store's
     /// tab stays open for the user both ways. Outside their browser, it isn't offered at all.
     #[tokio::test(start_paused = true)]

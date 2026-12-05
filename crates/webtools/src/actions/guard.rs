@@ -374,6 +374,17 @@ fn where_it_is(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt
 /// What only the user may deal with, and signs of money.
 fn what_it_shows(action: &Action, page: &Snapshot, doc: &Document) -> Option<Halt> {
     let root = doc.select("html");
+    // Before `needs_you`, which is waited for: a payment never is.
+    for css in &action.payment {
+        if let Some(n) = doc.select(css).nodes().first() {
+            let src = n.attr("src").and_then(|s| page.url.join(&s).ok());
+            let host = src.as_ref().and_then(|u| u.host_str());
+            return Some(Halt::Payment(host.map_or_else(
+                || "a payment form".into(),
+                |h| format!("a payment form ({h})"),
+            )));
+        }
+    }
     for w in &action.needs_you {
         if matches(&root, &w.target) > 0 {
             return Some(Halt::Wall(w.why.clone()));

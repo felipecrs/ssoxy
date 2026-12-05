@@ -1038,7 +1038,7 @@ async fn epic_hands_over_a_checkout_that_asks_for_payment() {
         .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
     let out = run_epic(&mut tab).await;
     assert!(
-        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("payment")),
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("a payment form (payment-website-pci.ol.epicgames.com)") && why.contains("before paying")),
         "{out:?}"
     );
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");

@@ -52,6 +52,11 @@ pub struct Action {
     /// hidden, until it needs it. A page read without a browser to judge that counts none.
     #[serde(default)]
     pub challenge: Vec<String>,
+    /// The site's own payment form or page, as selectors, for what the built-in signs of
+    /// payment miss: a match stops the item there, with nothing more clicked, and is never
+    /// waited for.
+    #[serde(default)]
+    pub payment: Vec<String>,
     /// The order total, which must read zero: any other amount halts. In a built-in recipe, a
     /// button that reads like a purchase ("Place order", "Comprar") is clicked only while it
     /// shows zero; a recipe the user added never clicks one.
@@ -414,6 +419,7 @@ impl Action {
                 .map(|w| ("needs_you", w.target.css.as_str())),
         );
         all.extend(self.challenge.iter().map(|c| ("challenge", c.as_str())));
+        all.extend(self.payment.iter().map(|c| ("payment", c.as_str())));
         if let Some(List::Page(p)) = &self.list {
             all.extend(p.ready.iter().map(|r| ("list.ready", r.as_str())));
             all.push(("list.each", &p.each));
