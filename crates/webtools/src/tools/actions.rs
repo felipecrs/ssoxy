@@ -9,7 +9,7 @@ use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::list::{self, Item, Listed};
 use crate::actions::log::{Confirmed, Log};
 use crate::actions::recipe::{Action, List};
-use crate::actions::run::{self, Outcome, Tab};
+use crate::actions::run::{Outcome, Tab};
 use crate::actions::{Acted, CancellationToken, Job};
 use crate::browser::{Gone, Load, Mode, Peek, Scope, Via};
 use crate::failure::{Code, Failure};
@@ -579,10 +579,24 @@ impl<B: Acts> Web<B> {
                 // on: a redirect elsewhere (read without the session) lists nothing.
                 let on_origins = |(got, page): (Listed, Page)| {
                     if sign_in_page(&page) {
-                        let login = (backend == Backend::Dedicated).then(|| login(action));
-                        let why = run::sign_in(&site.name, &page.url, login.as_deref());
+                        let name = &site.name;
+                        let short = guard::short(&page.url);
+                        let what = format!("{name} sent the list page to a sign-in page ({short})");
+                        // In ssoxy's own profile, signing in to the user's browser wouldn't help.
+                        let user = match backend {
+                            Backend::Dedicated => format!(
+                                "run `{}` and sign in to {name} in the window it opens, in \
+                                 ssoxy's own browser profile, where this action runs",
+                                login(action)
+                            ),
+                            _ => format!("sign in to {name} in your browser"),
+                        };
                         let host = page.url.host_str().unwrap_or_default();
-                        return Err(Failure::new(Code::SignIn, why).site(host).into());
+                        let f = Failure::new(Code::SignIn, what)
+                            .site(host)
+                            .agent("Ask the user (see `user`), then call `list_actions` again.")
+                            .user(user);
+                        return Err(f.into());
                     }
                     ensure!(
                         action.allows(&page.url),
@@ -717,7 +731,7 @@ fn pick(listed: Vec<Item>, ids: &[String]) -> Result<Vec<Item>> {
             match (named.next(), named.next()) {
                 // Two ids cut alike: running either could be the wrong one.
                 (Some(_), Some(_)) => Err(Failure::new(
-                    Code::Other,
+                    Code::InvalidInput,
                     format!("`{id}` names more than one item in the list, so nothing was run"),
                 )),
                 (Some(i), None) if i.is_open() => Ok(i.clone()),
@@ -1014,10 +1028,22 @@ pub(crate) mod tests {
             let got = w.list_actions("shop", None, &none).await.unwrap();
             let error = got.actions[0].error.as_ref().unwrap();
             assert_eq!(error.code, Code::SignIn);
-            let error = error.message.as_str();
+            assert_eq!(error.site.as_deref(), Some("www.shop.test"));
+            assert_eq!(
+                error.message,
+                "Shop sent the list page to a sign-in page (https://www.shop.test/login)"
+            );
+            // The person's part is in `user`, and the agent is told to ask them.
             assert!(
-                error.starts_with("Shop wants you to sign in") && error.contains(how),
-                "{mode:?}: {error}"
+                error.user.as_deref().unwrap().contains(how),
+                "{mode:?}: {error:?}"
+            );
+            assert!(
+                error
+                    .agent
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("Ask the user (see `user`)")
             );
             let e = w
                 .plan_action("shop", "claim", &none, &[])
@@ -1069,6 +1095,11 @@ pub(crate) mod tests {
             Memory::default(),
             &[],
         )
+    }
+
+    /// The code an agent branches on for `e`.
+    fn code(e: &anyhow::Error) -> Code {
+        Failure::of(e).code
     }
 
     pub(crate) fn store(s: &str) -> BTreeMap<String, String> {
@@ -1148,6 +1179,7 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("no_cashback"), "{e:#}");
+        assert_eq!(code(&e), Code::NotFound);
 
         let magalu = web("meliuz-magazine-luiza.html", Mode::Auto);
         let plan = magalu
@@ -1167,20 +1199,39 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("not in the list"), "{e:#}");
+        assert_eq!(code(&e), Code::NotFound);
 
         // Without its param, the list isn't read and the agent is told what's missing.
         let got = magalu
             .list_actions("meliuz", None, &BTreeMap::new())
             .await
             .unwrap();
-        let error = &got.actions[0].error.as_ref().unwrap().message;
-        assert!(error.contains("store"));
-        assert!(
-            magalu
-                .list_actions("nowhere", None, &BTreeMap::new())
-                .await
-                .is_err()
-        );
+        let error = got.actions[0].error.as_ref().unwrap();
+        assert!(error.message.contains("store"));
+        assert_eq!(error.code, Code::InvalidInput);
+        let none = BTreeMap::new();
+        let e = magalu
+            .list_actions("nowhere", None, &none)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(code(&e), Code::InvalidInput, "{e:#}");
+        let e = magalu
+            .list_actions("meliuz", Some("nope"), &none)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(code(&e), Code::InvalidInput, "{e:#}");
+        let e = magalu
+            .plan_action("meliuz", "nope", &none, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), Code::InvalidInput, "{e:#}");
+        let e = magalu
+            .plan_action("meliuz", "activate_cashback", &none, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), Code::InvalidInput, "{e:#}");
     }
 
     #[test]
@@ -1762,6 +1813,7 @@ pub(crate) mod tests {
         let listed = vec![item("1"), item("2")];
         let err = pick(listed.clone(), &["https://shop.test/g…".into()]).unwrap_err();
         assert!(err.to_string().contains("more than one item"), "{err}");
+        assert_eq!(code(&err), Code::InvalidInput);
         assert_eq!(pick(listed, &[]).unwrap().len(), 2);
     }
 
@@ -1903,6 +1955,7 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("Nothing was done"), "{e:#}");
+        assert_eq!(code(&e), Code::BrowserUnreachable);
 
         let dir = tempfile::tempdir().unwrap();
         let acting = Acting::new(dir.path().join("actions.jsonl"));

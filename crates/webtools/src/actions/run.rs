@@ -89,7 +89,7 @@ pub(crate) const SAID: usize = 600;
 
 /// What the user is told when `site` wants them to sign in at `url`. In ssoxy's own profile
 /// (`login` is the command that opens it), signing in to the user's browser wouldn't help.
-pub(crate) fn sign_in(site: &str, url: &Url, login: Option<&str>) -> String {
+fn sign_in(site: &str, url: &Url, login: Option<&str>) -> String {
     let Some(cmd) = login else {
         return Halt::SignIn.message(site, url);
     };

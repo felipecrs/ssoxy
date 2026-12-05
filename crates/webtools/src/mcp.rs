@@ -17,7 +17,7 @@ use rmcp::model::{
     ProgressNotificationParam,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
-use rmcp::{Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 mod actions;
+mod prompts;
 
 pub struct Server<B: Acts + 'static> {
     web: Arc<Web<B>>,
@@ -453,22 +454,36 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's
     product page's `products`. Compare a product's prices across stores with `search_products`, \
     not `search`. Search inside one website with `search_site`: the stores and engines of the \
     other tools are searched there instead. Check what cashback sites pay at a store with \
-    `cashback`. To act for the user on a site (claim a free game, turn on cashback), call     `list_actions` with `site` to see what is open and run it with `run_action`: it changes the     user's accounts and always asks them first. When a site shows a captcha or a sign-in page in the user's browser, a tool may \
+    `cashback`. To act for the user on a site (claim a free game, turn on cashback), call \
+    `list_actions` with `site` to see what is open and run it with `run_action`: it changes the \
+    user's accounts and always asks them first. When a site shows a captcha or a sign-in page in \
+    the user's browser, a tool may \
     ask the user to answer it there and wait for them; ssoxy never solves captchas. A failed call \
     answers `isError` with an `error` object: branch on its `code`, do what its `agent` says, \
     ask the user what its `user` says, and leave its `site` alone for `retry_after_s` seconds.";
 
 #[tool_handler(router = self.tool_router)]
+#[prompt_handler]
 impl<B: Acts + 'static> ServerHandler for Server<B> {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         let tools = rmcp::model::ServerCapabilities::builder()
             .enable_tools()
+            .enable_prompts()
+            .enable_completions()
             .build();
         let server = rmcp::model::Implementation::new("ssoxy-webtools", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
         rmcp::model::ServerConfig::new(tools)
             .with_server_info(server)
             .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn complete(
+        &self,
+        request: rmcp::model::CompleteRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CompleteResult, rmcp::ErrorData> {
+        Ok(self.completions(&request))
     }
 }
 
@@ -675,6 +690,10 @@ mod tests {
         assert!(described("fetch").contains("`products` gives"));
         assert!(described("list_actions").contains("with `run_action`"));
         assert!(described("run_action").contains("from `list_actions`"));
+        for t in &tools {
+            let text = described(&t.name);
+            assert!(!text.contains("  "), "{}: {text}", t.name);
+        }
         let fetch = tools.iter().find(|t| t.name == "fetch").unwrap();
         assert_eq!(fetch.input_schema["properties"]["max_length"]["minimum"], 1);
         let shop = tools.iter().find(|t| t.name == "search_products").unwrap();
@@ -686,6 +705,8 @@ mod tests {
             assert!(said.contains(&format!("`{name}`")), "{name}");
         }
         assert!(said.contains("`retry_after_s`"));
+        // Every line break is a `\` continuation: no run of spaces from the source's indent.
+        assert!(!said.contains("  "), "{said}");
     }
 
     #[test]
