@@ -1,0 +1,36 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "magalu",
+      "name": "Magazine Luiza",
+      "kind": "shop",
+      "currency": "BRL",
+      // ssoxy's own profile gets HTTP 403 ("Não é possível acessar a página"); the user's browser
+      // gets the results (measured 2026-12-05: 40 and 52 items for two searches).
+      "browser": "user",
+      "url": "https://www.magazineluiza.com.br/busca/{query}/",
+      "paging": { "param": "page", "first": 1, "step": 1 },
+      // Its results come as Next.js data. Each ad is listed again as itself further down.
+      "items": { "script": "^", "path": "props.pageProps.data.search.items" },
+      "fields": {
+        "title": "title",
+        "id": "id",
+        "url": { "template": "https://www.magazineluiza.com.br{path}" },
+        // The PIX price ("no Pix"), and the card price.
+        "price": "offers.bestPrice.totalAmount",
+        "list_price": "offers.price",
+        // The struck-through price: the card price when there is none.
+        "original_price": "offers.listPrice",
+        "seller": "itemFallback.offers.seller.description",
+        "brand": "brand.label",
+        "rating": "reviewRating",
+        "reviews": "reviewCount",
+        "installments": {
+          "template": "{offers.bestInstallmentPlan.installment}x de R$ {offers.bestInstallmentPlan.installmentAmount} {offers.bestInstallmentPlan.paymentMethodDescription}"
+        },
+        "sponsored": "ads.sponsored"
+      }
+    }
+  ]
+}

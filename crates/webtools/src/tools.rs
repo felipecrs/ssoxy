@@ -3687,12 +3687,9 @@ pub(crate) mod tests {
         // Left out unless named, and said so, and then never loaded in ssoxy's profile.
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        assert_eq!(
-            got.skipped,
-            [format!(
-                "google_shopping: it needs the user's browser. {OFF}"
-            )]
-        );
+        let skipped = ["magalu", "casasbahia", "google_shopping"]
+            .map(|s| format!("{s}: it needs the user's browser. {OFF}"));
+        assert_eq!(got.skipped, skipped);
         let gs = ["google_shopping".to_owned()];
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         assert!(got.failed());

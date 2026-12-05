@@ -458,6 +458,80 @@ mod tests {
     }
 
     #[test]
+    fn magalu() {
+        let got = shop(
+            "magalu",
+            "magalu.html",
+            "https://www.magazineluiza.com.br/busca/air+fryer/",
+            "air fryer",
+        );
+        // An ad listed again further down is one product, where the ad was.
+        assert_eq!(got.len(), 5, "{got:#?}");
+        let ad = &got[0];
+        assert!(ad.sponsored);
+        assert_eq!(
+            ad.url,
+            "https://www.magazineluiza.com.br/fritadeira-eletrica-air-fryer-oven-12l-gallant-gfe12-super-family-127v/p/gghf849hj5/ep/efso/"
+        );
+        // By PIX, and by card; its "list" price is the card price, no discount.
+        assert_eq!((ad.price, ad.list_price), (Some(605.0), Some(711.77)));
+        assert_eq!(ad.original_price, None);
+        assert_eq!(ad.seller.as_deref(), Some("Webcontinental"));
+        assert_eq!(ad.brand.as_deref(), Some("Gallant"));
+        assert_eq!((ad.rating, ad.reviews), (Some(4.89), Some(64)));
+        assert_eq!(
+            ad.installments.as_deref(),
+            Some("10x de R$ 71.18 sem juros")
+        );
+        assert!(!got[1].sponsored);
+        assert_eq!(got[1].seller.as_deref(), Some("Magalu"));
+        let sale = &got[2];
+        assert_eq!(
+            (sale.price, sale.list_price, sale.original_price),
+            (Some(511.41), Some(549.9), Some(879.9))
+        );
+        assert_eq!(got[3].rating, None);
+        // One price by PIX and by card alike.
+        assert_eq!((got[4].price, got[4].list_price), (Some(559.19), None));
+    }
+
+    #[test]
+    fn casasbahia() {
+        let got = shop(
+            "casasbahia",
+            "casasbahia.html",
+            "https://www.casasbahia.com.br/air-fryer/b",
+            "air fryer",
+        );
+        assert_eq!(got.len(), 5, "{got:#?}");
+        // An ad whose card shows one price for PIX and card alike.
+        let ad = &got[0];
+        assert!(ad.sponsored);
+        assert_eq!(
+            ad.title,
+            "Fritadeira Air Fryer Britânia Bfr46Pi 4,6L Analógico 1500W"
+        );
+        assert!(ad.url.starts_with("https://www.casasbahia.com.br/fritadeira-air-fryer-britania-bfr46pi-46l-analogico-1500w/p/1558876004"), "{}", ad.url);
+        assert_eq!((ad.price, ad.list_price), (Some(531.0), None));
+        assert_eq!(ad.original_price, Some(1065.15));
+        assert_eq!(ad.installments.as_deref(), Some("6x de R$ 88,50 sem juros"));
+        assert_eq!((ad.rating, ad.reviews), (None, Some(0)));
+        assert_eq!(ad.currency.as_deref(), Some("BRL"));
+        assert_eq!(
+            (got[1].price, got[1].list_price),
+            (Some(398.05), Some(419.0))
+        );
+        let p = &got[2];
+        assert!(!p.sponsored);
+        assert_eq!(
+            (p.price, p.list_price, p.original_price),
+            (Some(499.0), Some(567.05), Some(660.45))
+        );
+        assert_eq!((p.rating, p.reviews), (Some(4.88), Some(894)));
+        assert_eq!(p.installments.as_deref(), Some("12x de R$ 53,59"));
+    }
+
+    #[test]
     fn mercadolivre_ads_go_to_their_listing_however_they_name_it() {
         let card = |id: &str, url: &str, params: &str| {
             format!(
