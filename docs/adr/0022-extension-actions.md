@@ -113,7 +113,7 @@ Requests from the action's tab to the other site:
 |---|---|---|---|---|---|
 | `location.href` from the page | 9 reached | 10 reached | 0 | 0 | 0 |
 | A 302 from the allowed site | | 10 | 0 | | 0 |
-| A frame sent to the other site | | 10 | 0 | | 0 |
+| A frame sent to the other site (a lab rule that also covered `sub_frame`) | | 10 | 0 | | 0 |
 | A form POST | | 10 | 0 | | 0 |
 | A form POST through the other site's pass-through service worker | | | 10 reached | 0 | 0 |
 | A GET navigation through that worker | | | 10 reached | 10 reached | 0 |
@@ -149,7 +149,7 @@ Install warnings (`management.getPermissionWarningsByManifest`, store manifest, 
 | Anything else gated on user activation (clipboard, fullscreen, Payment Request) | Payment Request failing is safe |
 | A blocked address is often unknown (`url: null`) | The run stops at "left the action's sites" |
 | A tab opened through a `window.open` the page saved before the hook, a form with `target=_blank`, or a link whose click the page stops before the hook | Without user activation the popup blocker stops the first; the click rule stops the load of any other, and the extension closes the tab and fails the click (tested) |
-| A frame on a host the user didn't allow can't be read | The step fails |
+| Frames aren't guarded: the tab rule covers `main_frame` only, as `act.rs`'s guard does, since a checkout frame from another site has to load. A frame on a host the user didn't allow can't be read | Reading or clicking in a frame needs its host allowed, and the click's origin check applies there too |
 | A background tab is hidden: its animation frames don't run, and timers fire about once a second | Events dispatch at once, so the click lands; a page that updates in an animation frame shows the change only once the user looks at the tab. Measured for DevTools clicks on headed Chrome 159 (0 frames/s); not yet for this path |
 | A rule's domain covers its subdomains, so `example.com` lets `evil.example.com` through | The click's origin check still refuses a page off the action's origins |
 
