@@ -55,6 +55,44 @@ fn lab() -> (u16, Hits) {
                         extra = format!("Location: {other}/secret?redirect\r\n");
                         String::new()
                     }
+                    // Page reads leaving the read's hosts, `?<try>` each: a 302, a script, a meta refresh.
+                    "/rd" => {
+                        status = "302 Found";
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        extra = format!("Location: {other}/secret?rd{query}\r\n");
+                        String::new()
+                    }
+                    // A 302 to the address in the query.
+                    "/rto" => {
+                        status = "302 Found";
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        extra = format!("Location: {query}\r\n");
+                        String::new()
+                    }
+                    // Answers after the milliseconds in the query.
+                    "/hold" => {
+                        let ms = path.split_once('?').and_then(|(_, q)| q.parse().ok()).unwrap_or(0);
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        kind = "image/svg+xml";
+                        "<svg xmlns='http://www.w3.org/2000/svg'/>".into()
+                    }
+                    // Ready at once, but loaded only once its image comes, after the query's ms.
+                    "/heavy" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        format!("<main>page</main><img src='/hold?{query}'>")
+                    }
+                    // Beacons to its own host every 100 ms while it is open.
+                    "/beacons" => "<main>beacons</main><script>setInterval(() => fetch('/beacon'), 100)</script>".into(),
+                    // Opens another site's page on load, with no user gesture.
+                    "/popup" => format!("<main>page</main><script>window.open('{other}/secret?pop')</script>"),
+                    "/rj" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        format!("<script>location.href = '{other}/secret?rj{query}'</script>")
+                    }
+                    "/rm" => {
+                        let query = path.split_once('?').map_or("", |(_, q)| q);
+                        format!("<meta http-equiv=refresh content='0;url={other}/secret?rm{query}'>")
+                    }
                     "/jump" => format!("<script>location.href = '{other}/secret?jump'</script>"),
                     "/form" => format!(
                         "<form method=post action='{other}/secret?post'><button id=go>Go</button></form>"
@@ -159,7 +197,7 @@ async fn start() -> Option<Lab> {
     let flags = [
         "--headless",
         "--enable-unsafe-extension-debugging",
-        "--host-resolver-rules=MAP b.test 127.0.0.1",
+        "--host-resolver-rules=MAP b.test 127.0.0.1, MAP *.b.test 127.0.0.1",
     ];
     let mux = Mux::launch(&exe, &home.path().join("profile"), &flags).unwrap();
     let params = json!({ "path": extension });
@@ -219,7 +257,8 @@ impl Lab {
         let code = format!("(async () => {{ {COMMON}\n{scenario} }})()")
             .replace("BASE", &format!("http://127.0.0.1:{}", self.port))
             .replace("BTEST", &format!("http://b.test:{}", self.port))
-            .replace("OTHER", &format!("http://localhost:{}", self.port));
+            .replace("OTHER", &format!("http://localhost:{}", self.port))
+            .replace("PORT", &self.port.to_string());
         let params = json!({ "expression": code, "awaitPromise": true, "returnByValue": true });
         let r = self
             .mux
@@ -311,12 +350,18 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
   const left = await act({ op: "open", scope: ["127.0.0.1"] });
   await closeListed();
   await until(async () => !(await exists(left.tab)) && (await rules()).length === 0);
-  const listed = Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith("act:"));
-  out.restart = { rules: await rules(), run: await exists(left.tab), user: await exists(mine.id), listed };
-  // A listed id that is now a user's tab (a stale list) is out of the ssoxy group: it stays.
-  await chrome.storage.local.set({ [`act:${mine.id}`]: true });
+  out.restart = { rules: await rules(), run: await exists(left.tab), user: await exists(mine.id), listed: await listed() };
+  // After an update at a browser start the list may be stale: then only a tab still in an ssoxy
+  // group closes, and a user's tab with a listed id stays.
+  await chrome.storage.local.set({ [`unsure:${mine.id}`]: true });
+  await closeListed(await listed(UNSURE), true);
+  out.stale = { tab: await exists(mine.id), listed: await listed(UNSURE) };
+  // Within the browser session, a listed tab closes even out of the group (a read's that couldn't
+  // be grouped).
+  const loose = await chrome.tabs.create({ url: "BASE/page", active: false });
+  await track(loose.id);
   await closeListed();
-  out.stale = await exists(mine.id);
+  out.loose = await exists(loose.id);
   // After a browser restart, alarms come back but tab ids start over: an old `keep:` alarm leaves
   // the tab that has its id now alone.
   await chrome.alarms.create(`keep:${mine.id}`, { when: Date.now() + 100 });
@@ -375,7 +420,12 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
         json!({ "rules": [], "run": false, "user": true, "listed": [] })
     );
     assert_eq!(out["oldAlarm"], true, "an old alarm closed the user's tab");
-    assert_eq!(out["stale"], true, "a stale list closed the user's tab");
+    assert_eq!(
+        out["stale"],
+        json!({ "tab": true, "listed": [] }),
+        "a stale list closed the user's tab"
+    );
+    assert_eq!(out["loose"], false, "a listed tab out of the group stayed");
     assert_eq!(
         lab.leaks(),
         Vec::<String>::new(),
@@ -662,4 +712,123 @@ async fn a_tab_the_page_opens_itself_closes_with_noopener_too() {
         }
     }
     assert_eq!(lab.leaks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_page_read_never_reaches_a_host_outside_its_scope() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = { pages: {}, left: [] };
+  const ok = (r) => [r.page?.html?.includes("<main>page</main>") ?? r, r.page?.escaped ?? false];
+  for (const way of ["rd", "rj", "rm"]) {
+    for (let i = 0; i < 10; i++) {
+      const r = await readPage(`BASE/${way}?${i}`, { scope: ["127.0.0.1"] });
+      out.pages[`${way}${i}`] = r.page?.escaped ?? r;
+    }
+  }
+  // A hop to a subdomain of a scope host the scope doesn't list is blocked too.
+  // As large as the catalog's scope, with a host too long for a rule's expression.
+  const big = ["127.0.0.1", "b.test", `${"x".repeat(112)}.example`];
+  for (let i = 0; i < 12; i++) big.push(i % 2 ? `*.shop${i}.example.com.br` : `www.shop${i}.example.com.br`);
+  out.sub = [];
+  for (let i = 0; i < 10; i++) {
+    const r = await readPage(`BASE/rto?http://sub.b.test:${PORT}/secret?sub${i}`, { scope: big });
+    out.sub.push(r.page?.escaped ?? r);
+  }
+  // A hop to a host in the scope that the user didn't allow in the extension goes out (it is in
+  // scope), but its address is hidden, so the tab closes as soon as it starts loading there.
+  out.hidden = (await readPage(`BASE/rto?OTHER/beacons`, { scope: ["127.0.0.1", "localhost"] })).page?.escaped;
+  await pause(1500);
+  // A page that opens another site's page on load, with no gesture: the popup blocker stops it.
+  const before = (await chrome.tabs.query({})).length;
+  out.popup = ok(await readPage("BASE/popup", { scope: ["127.0.0.1"] }));
+  await pause(1000);
+  out.popupTabs = (await chrome.tabs.query({})).length - before;
+  // A page in scope reads as before, and so does one without a scope.
+  // A page whose load event comes 3 s after its content, and one whose load never ends in time.
+  out.slow = {};
+  for (const ms of [3000, 30000]) {
+    const t = Date.now();
+    out.slow[ms] = [ok(await readPage(`BASE/heavy?${ms}`, { scope: ["127.0.0.1"], ready: "main" })), Date.now() - t];
+  }
+  out.inScope = ok(await readPage("BASE/page", { scope: ["127.0.0.1"] }));
+  out.bigScope = ok(await readPage("BASE/page", { scope: big }));
+  out.noScope = ok(await readPage("BASE/page", {}));
+  // Two reads at once: each has an allow rule per host of its scope, and gives their ids back.
+  const both = [readPage("BASE/page?a", { scope: big }), readPage("BASE/page?b", { scope: [...big, "127.0.0.1"] })];
+  await until(() => readIds.size === 30);
+  const during = readIds.size;
+  out.overlap = { reads: (await Promise.all(both)).map((r) => ok(r)[0]), during, after: readIds.size };
+  // A tab kept for the user (at a stop path) has no rule: they answer wherever it takes them.
+  const kept = await readPage("BASE/page", { scope: ["127.0.0.1"], keep: true, stop: ["/page"] });
+  out.kept = { rule: (await rules()).includes(kept.page.tab + 1000), grouped: (await chrome.tabs.get(kept.page.tab)).groupId !== -1 };
+  await letGo(kept.page.tab);
+  // Each read's rule and tab go with it.
+  await until(async () => (await rules()).length === 0);
+  out.rules = await rules();
+  out.left = (await chrome.tabs.query({})).filter((t) => (t.url ?? "").startsWith("BASE")).length;
+  return out;
+"##,
+        )
+        .await;
+    let leaks = lab.leaks();
+    let count = |way: &str| {
+        leaks
+            .iter()
+            .filter(|h| h.contains(&format!("?{way}")))
+            .count()
+    };
+    eprintln!(
+        "READ GUARD reached: 302 {}/10, script {}/10, meta {}/10",
+        count("rd"),
+        count("rj"),
+        count("rm")
+    );
+    for (k, v) in out["pages"].as_object().unwrap() {
+        assert_eq!(v, &json!(true), "{k}: {out:#}");
+    }
+    assert_eq!(out["sub"], json!(vec![true; 10]), "{out:#}");
+    assert_eq!(out["hidden"], true, "{out:#}");
+    assert_eq!(out["popup"], json!([true, false]), "{out:#}");
+    assert_eq!(out["popupTabs"], 0, "{out:#}");
+    let hits = lab.hits.lock().unwrap().clone();
+    let on = |what: &str| hits.iter().filter(|h| h.as_str() == what).count();
+    let beacons = on("localhost /beacon");
+    let sub = hits.iter().filter(|h| h.starts_with("sub.b.test")).count();
+    eprintln!(
+        "READ GUARD hidden: document {}, beacons {beacons}; subdomain reached {sub}/10",
+        on("localhost /beacons")
+    );
+    assert_eq!(sub, 0, "the subdomain hop went out: {hits:?}");
+    assert_eq!(on("localhost /beacons"), 1, "{hits:?}");
+    assert!(beacons <= 2, "the tab ran there: {beacons} beacons");
+    eprintln!(
+        "READ GUARD time to read: load 3 s later {} ms, load 30 s later {} ms",
+        out["slow"]["3000"][1], out["slow"]["30000"][1]
+    );
+    for ms in ["3000", "30000"] {
+        assert_eq!(out["slow"][ms][0], json!([true, false]), "{out:#}");
+        // The content is there at once: the read doesn't wait for the load event.
+        assert!(out["slow"][ms][1].as_u64().unwrap() < 2500, "{out:#}");
+    }
+    assert_eq!(out["inScope"], json!([true, false]), "{out:#}");
+    // 15 hosts each, the second's repeated host once.
+    assert_eq!(
+        out["overlap"],
+        json!({ "reads": [true, true], "during": 30, "after": 0 }),
+        "{out:#}"
+    );
+    assert_eq!(out["bigScope"], json!([true, false]), "{out:#}");
+    assert_eq!(out["noScope"], json!([true, false]), "{out:#}");
+    assert_eq!(
+        out["kept"],
+        json!({ "rule": false, "grouped": false }),
+        "{out:#}"
+    );
+    assert_eq!(out["rules"], json!([]), "{out:#}");
+    assert_eq!(out["left"], 0, "{out:#}");
+    assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
 }

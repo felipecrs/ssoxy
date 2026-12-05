@@ -250,6 +250,12 @@ mod tests {
         // A match every few bytes: each match reads one value, never the rest of the script,
         // and values that overlap or never close stop at the page's budget.
         let nested = format!("{}1{}", r#"{"items":"#.repeat(20_000), "}".repeat(20_000));
+        // Each case takes under 2 s in a debug build on a desktop, and up to 6 s on a busy CI
+        // runner; reading the rest of the script at every match would take minutes.
+        let limit = match std::env::var_os("CI") {
+            Some(_) => std::time::Duration::from_secs(20),
+            None => std::time::Duration::from_secs(5),
+        };
         for (script, pattern) in [
             ("a=1;".repeat(250_000), "a="),
             (r#""items":{"x":[1]},"#.repeat(60_000), r#""items":"#),
@@ -262,10 +268,7 @@ mod tests {
             let start = std::time::Instant::now();
             assert!(items(&doc, &Regex::new(pattern).unwrap(), "list").is_err());
             let took = start.elapsed();
-            assert!(
-                took < std::time::Duration::from_secs(5),
-                "{pattern}: {took:?}"
-            );
+            assert!(took < limit, "{pattern}: {took:?}");
         }
     }
 
