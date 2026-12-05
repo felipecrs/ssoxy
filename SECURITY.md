@@ -665,10 +665,15 @@ nothing.
 
 ssoxy-webtools loads pages either in the user's browser, through the extension, or in its own
 headless browser, as the config's `method` says, and never switches between them. Its own browser
-starts on a new, private temporary profile that ssoxy deletes when it exits, and talks to ssoxy
-only over the DevTools pipe, so no other program can connect to it. ssoxy copies the user's
-cookies into it only for a host in its site catalog or in `webtools.allow`, and only after that
-host showed a sign-in page; they go away with the profile. It opens no window.
+starts on a new, private temporary profile that ssoxy deletes when it exits, on Ctrl-C and on
+SIGTERM, and talks to ssoxy only over the DevTools pipe, so no other program can connect to it. A
+run that is killed can't delete its profile: the next run does, for any profile whose lock file no
+live process holds. ssoxy copies the user's cookies into it only for a host in its site catalog or
+in `webtools.allow`, or one the user let in for one call, and only after that host showed a
+sign-in page or, under `cookies`, answered 401 or 403. They go away with the profile; a host let in
+once has them deleted when its call ends. ssoxy's own browser opens no window. Under `capture`,
+each copy is a capture: it asks for the user's screen and shows their browser with DevTools for a
+few seconds, as `ssoxy-capture` does.
 
 A page on any other host loads without the user's session: as a plain HTTP request under the
 extension, or in a private browser context with no cookies in ssoxy's own browser. When the user

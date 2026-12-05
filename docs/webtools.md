@@ -68,7 +68,8 @@ switches to the other ([ADR 0025](adr/0025-consolidate-the-methods.md#webtools-b
   closed, say), and nothing else loads the page.
 - `cookies` or `capture` (`cookies` is the default on macOS and Linux): **ssoxy's own browser**,
   started without a window on the first request, on a new temporary profile that ssoxy deletes
-  when it exits, and closed after five idle minutes. Nothing shows on screen. It is an automated
+  when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
+  and closed after five idle minutes. Nothing shows on screen. It is an automated
   browser and ssoxy does not hide that, so the sites marked `"browser": "user"` (Google,
   DuckDuckGo, Google Shopping) never load in it: searches leave them out and list each under
   `skipped`, and an agent that names one gets a `browser_unreachable` error that says how to
@@ -126,12 +127,19 @@ Some sites show their content only to a signed-in visitor: Mercado Livre sends e
 without its session to a sign-in page. With `extension` your browser already has your session.
 ssoxy's own browser starts with none: when a site in the catalog (or in `webtools.allow`) shows
 it a sign-in page, ssoxy reads your cookies for that site's host from your browser, by your
-config's method, copies them into its browser and loads the page once more. It reads them again
-each time it meets the wall, so it never keeps a stale copy. With `capture`, that read shows
-your browser on screen for a moment, as `ssoxy-capture` does.
+config's method, copies them into its browser and loads the page once more. With `cookies`, an
+HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so
+it never keeps a stale copy.
+
+With `capture`, each read is a capture: ssoxy asks for your screen (in a dialog, or through your
+MCP host), then opens a window of your browser with DevTools for a few seconds, as
+`ssoxy-capture` does. So only a sign-in page starts one, never a bare 401 or 403, which a store
+also sends to turn bots away. Your MCP host shows the call waiting meanwhile.
 
 When the wall is still there, ssoxy opens no window: the answer tells you to sign in to the site
-in your own browser, and the next call copies your session from there.
+in your own browser, and the next call copies your session from there. When your cookies can't be
+read (a locked keyring, a capture you declined), the answer says why instead. A host you let in
+for one call has its cookies deleted from ssoxy's browser when the call ends.
 
 ## When a site says no
 
