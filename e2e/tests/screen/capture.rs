@@ -267,6 +267,104 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
     assert_replayed(&out);
 }
 
+/// The user already has DevTools open in a window of its own, for another tab. Attach mode must
+/// drive the DevTools it opened, not theirs, which shows another tab's requests.
+#[cfg(target_os = "macos")]
+#[test]
+fn attach_drives_its_own_devtools_not_one_already_open() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let origin = up.origin();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let mut chrome = Command::new(CHROME)
+        .arg(format!("--user-data-dir={dir}"))
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--remote-debugging-port=0",
+        ])
+        .arg(format!("{origin}/login"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Chrome");
+    // The user's DevTools: the DevTools front end in a window of its own, inspecting the /login
+    // tab, as undocked DevTools is. Its window is titled "DevTools - <the tab's URL>".
+    let port = wait_for_debugging_port(profile.path());
+    let page = page_id(port, "/login");
+    let opened = Command::new(CHROME)
+        .arg(format!("--user-data-dir={dir}"))
+        .arg("--new-window")
+        .arg(format!(
+            "devtools://devtools/bundled/devtools_app.html?ws=127.0.0.1:{port}/devtools/page/{page}"
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("open DevTools in the running Chrome");
+    assert!(
+        opened.success(),
+        "the hand-off to the running Chrome failed"
+    );
+    wait_for_login_window();
+    let out = capture_and_post(&origin, "/redirect", &["--attach", "--user-data-dir", dir]);
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    assert_replayed(&out);
+}
+
+/// The port Chrome's remote debugging listens on, from the file it writes into the profile.
+#[cfg(target_os = "macos")]
+fn wait_for_debugging_port(profile: &std::path::Path) -> u16 {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(port) = std::fs::read_to_string(profile.join("DevToolsActivePort"))
+            .ok()
+            .and_then(|t| t.lines().next()?.trim().parse().ok())
+        {
+            return port;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "Chrome never wrote DevToolsActivePort"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// The id of the page whose URL contains `path`, from the remote debugging target list.
+#[cfg(target_os = "macos")]
+fn page_id(port: u16, path: &str) -> String {
+    use std::io::{Read, Write};
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let mut list = String::new();
+        if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            let _ = s.write_all(b"GET /json/list HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+            let _ = s.read_to_string(&mut list);
+        }
+        // Each target is an object with "id" before "url"; take the id of the one on `path`.
+        let found = list.split('{').find(|t| t.contains(path)).and_then(|t| {
+            let rest = &t[t.find("\"id\": \"")? + 7..];
+            Some(rest[..rest.find('"')?].to_owned())
+        });
+        if let Some(id) = found {
+            return id;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "Chrome never listed a page on {path}:\n{list}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 #[test]
 fn a_browser_with_no_session_stops_with_a_clear_error() {
     if !require_harness() {

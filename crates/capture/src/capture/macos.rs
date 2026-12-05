@@ -114,17 +114,21 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     })?;
 
     // Cmd+Option+I opens DevTools. It is found by its web area's `devtools://` URL, docked in this
-    // window or in a window of its own; that also tells ssoxy DevTools is allowed.
+    // window or in a window of its own; that also tells ssoxy DevTools is allowed. A window of its
+    // own must be new: in attach mode the user may have DevTools open for another tab, undocked.
+    let known = windows_of(front.pid);
     front.ensure()?;
     command(&[Key::Meta, Key::Option], 'i')?;
-    let devtools = wait_for(Instant::now() + step, || find_devtools(front.pid, &window))
-        .ok_or_else(|| {
-            anyhow!(
-                "DevTools did not open in {name} within {}s. It may be turned off by policy \
+    let devtools = wait_for(Instant::now() + step, || {
+        find_devtools(front.pid, &window, &known)
+    })
+    .ok_or_else(|| {
+        anyhow!(
+            "DevTools did not open in {name} within {}s. It may be turned off by policy \
                  (DeveloperToolsAvailability), which this method needs",
-                opts.timeout
-            )
-        })?;
+            opts.timeout
+        )
+    })?;
     // Chrome reports each element's CSS classes as `AXDOMClassList`, so DevTools' parts are found
     // by the classes DevTools gives them, as on Windows. It has loaded once its panel tabs are in.
     wait_for(Instant::now() + step, || {
@@ -433,16 +437,19 @@ fn menu_items(app: &AXUIElement) -> Option<Vec<CFRetained<AXUIElement>>> {
     (!items.is_empty()).then_some(items)
 }
 
-/// DevTools' web area, in the capture window when docked, or in a window titled "DevTools" when
-/// not.
-fn find_devtools(pid: i32, window: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
-    let windows = copy_attr(&app(pid), "AXWindows")
-        .and_then(|v| v.downcast::<CFArray>().ok())
-        .map(|a| unsafe { a.cast_unchecked::<AXUIElement>() }.to_vec())
-        .unwrap_or_default();
-    windows
+/// DevTools' web area, in the capture window when docked, or when not in a window titled "DevTools"
+/// that is not one of the `known` windows from before ssoxy opened it.
+fn find_devtools(
+    pid: i32,
+    window: &AXUIElement,
+    known: &[CFRetained<AXUIElement>],
+) -> Option<CFRetained<AXUIElement>> {
+    windows_of(pid)
         .into_iter()
-        .filter(|w| **w == *window || title(w).is_some_and(|t| t.starts_with("DevTools")))
+        .filter(|w| {
+            **w == *window
+                || (!known.contains(w) && title(w).is_some_and(|t| t.starts_with("DevTools")))
+        })
         .find_map(|w| web_areas(&w).into_iter().find(is_devtools))
 }
 
