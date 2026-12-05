@@ -553,14 +553,14 @@ impl Browser {
         };
         let m = Arc::new(self.launch(&dir).await?);
         let d = Arc::new(disguise(&m).await?);
-        let kept = lock(&self.kept).clone();
+        // Taken out first: a batch the browser refuses is dropped, not tried at every start.
+        let kept = std::mem::take(&mut *lock(&self.kept));
         let kept: Vec<Value> = (kept.iter())
             .filter_map(|c| cookie_param(c, c.domain.trim_start_matches('.')))
             .collect();
         if !kept.is_empty() {
             let params = json!({ "cookies": kept });
             (m.call("Storage.setCookies", params, None, COMMAND)).await?;
-            lock(&self.kept).clear();
         }
         *own = Some((m.clone(), d.clone()));
         Ok((m, d))
@@ -836,19 +836,20 @@ impl Browse for Browser {
     }
 
     async fn forget(&self, host: &str) -> Result<()> {
-        let live = self
-            .own
-            .lock()
-            .await
-            .clone()
-            .filter(|(m, _)| !m.is_closed());
-        let deleted = match live {
-            Some((mux, _)) => Self::expire(&mux, host).await,
+        // Held while it deletes, so an idle quit can't keep the host's session cookies meanwhile.
+        let own = self.own.lock().await;
+        let deleted = match own.as_ref().filter(|(m, _)| !m.is_closed()) {
+            Some((mux, _)) => Self::expire(mux, host).await,
             // Quit since, idle: the cookies wait in its profile for its next start.
             None => Err(anyhow!("ssoxy's browser had quit")),
         };
+        if deleted.is_ok() {
+            lock(&self.kept).retain(|c| cookie_param(c, host).is_none());
+            return Ok(());
+        }
+        drop(own);
         // Else the whole profile goes, and the host's cookies with it.
-        if deleted.is_ok() || self.drop_profile().await {
+        if self.drop_profile().await {
             return Ok(());
         }
         deleted.context("and its profile could not be deleted either")
@@ -1565,8 +1566,6 @@ pub(crate) mod tests {
         assert!(b.profile_dir().is_none());
     }
 
-    /// Only what a sweep sees once it is made. That it never saw the file unlocked, while it was
-    /// made, no test can catch in the moment between the two.
     #[test]
     fn each_target_takes_the_disguise_its_own_way() {
         let set = |kind: &str| override_for(kind).unwrap();
@@ -1687,6 +1686,13 @@ pub(crate) mod tests {
         assert_eq!(restarted().await, ["forgotten", "kept"]);
         browser.forget("b.example").await.unwrap();
         assert_eq!(restarted().await, ["kept"]);
+        // Kept by an idle quit's snapshot that raced the forget: it doesn't come back either.
+        let late = cookie("forgotten", "b.example");
+        browser.seed("b.example", vec![late.clone()]).await.unwrap();
+        lock(&browser.kept).push(late);
+        browser.forget("b.example").await.unwrap();
+        assert!(lock(&browser.kept).is_empty());
+        assert_eq!(restarted().await, ["kept"]);
         // Forgotten while it had quit: the whole profile goes, the kept cookies with it.
         browser.close_own(CLOSE).await;
         browser.forget("a.example").await.unwrap();
@@ -1725,6 +1731,8 @@ pub(crate) mod tests {
         }
     }
 
+    /// Only what a sweep sees once it is made. That it never saw the file unlocked, while it was
+    /// made, no test can catch in the moment between the two.
     #[test]
     fn a_new_profile_holds_only_its_locked_lock_file() {
         let p = Profile::new().unwrap();
