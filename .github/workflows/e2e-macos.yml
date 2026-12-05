@@ -56,4 +56,4 @@ jobs:
           wait $la $lb $lc $ld
           kill $busy
           ls out | head -50
-          for f in out/*.log; do [ -e "$f" ] || continue; echo "=== $f"; grep -E "panicked|did not exit|GOT-INT|shown|terminal showed" "$f" | cut -c1-1500 || true; p=${f%.log}.ps; [ -e "$p" ] && { echo "--- ps"; cat "$p"; }; done
+          for f in out/*.log; do [ -e "$f" ] || continue; echo "=== $f"; grep -E "panicked|did not exit|GOT-INT|shown|terminal showed" "$f" | cut -c1-1500 || true; tail -8 "$f" | cut -c1-600; p=${f%.log}.ps; [ -e "$p" ] && { echo "--- ps"; cat "$p"; }; done
