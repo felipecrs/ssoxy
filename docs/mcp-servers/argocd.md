@@ -14,7 +14,7 @@ accounts only, and API tokens belong to accounts an admin sets up
     "argocd": {
       "command": "ssoxy",
       "args": [
-        "run", "https://argocd.example.com", "--mcp", "--browser", "chrome",
+        "run", "https://argocd.example.com", "--mcp",
         "--env", "ARGOCD_API_TOKEN={token}", "--env", "ARGOCD_BASE_URL={url}", "--",
         "mise", "x", "npm:argocd-mcp", "--", "argocd-mcp", "stdio"
       ]
@@ -26,6 +26,10 @@ accounts only, and API tokens belong to accounts an admin sets up
 `argocd-mcp` sends `ARGOCD_API_TOKEN` as a bearer token, so ssoxy's random token goes there, and
 ssoxy puts its local URL in `ARGOCD_BASE_URL`. Add `"env": {"MCP_READ_ONLY": "true"}` to hide the
 tools that change things (sync, create, update, delete, resource actions).
+
+The configs here use the extension method, the default, which hasn't been tried against Argo CD.
+The [SSO lab](../e2e-tests.md#argo-cd) verified them with the cookies method: add
+`"--method", "cookies", "--browser", "<name>"` to run them that way.
 
 ## With an API token of your own
 
@@ -39,7 +43,7 @@ token, so it takes ssoxy as its HTTP proxy instead, and its own token stays in t
     "argocd": {
       "command": "ssoxy",
       "args": [
-        "run", "https://argocd.example.com", "--mcp", "--browser", "chrome",
+        "run", "https://argocd.example.com", "--mcp",
         "--env", "HTTP_PROXY={proxy}", "--env", "NO_PROXY=", "--env", "no_proxy=",
         "--env", "NODE_USE_ENV_PROXY=1",
         "--env", "ARGOCD_BASE_URL=http://ssoxy.invalid", "--",
@@ -105,8 +109,8 @@ treats it as a session cookie. In the lab, Chromium handled it like this:
 
 For ssoxy, that means:
 
-- Wait about 30 seconds after logging in before you start the MCP server, or ssoxy won't find the
-  session on disk yet.
+- With `--method cookies`, wait about 30 seconds after logging in before you start the MCP server,
+  or ssoxy won't find the session on disk yet.
 - Turn on "Continue where you left off" (`chrome://settings/onStartup`). Without it, every browser
   restart logs you out of Argo CD. A running ssoxy keeps its copy of the session in memory, but once
   that session ends, logging in again is the only way back.
@@ -115,8 +119,7 @@ For ssoxy, that means:
   [Supported browsers](../../README.md#supported-browsers)). Log in, wait 30 seconds, quit the
   browser, then start the MCP server. You can open the browser again afterwards: ssoxy already has
   the session. After each new login, quit the browser once more so ssoxy can read it.
-  The extension method, the default there, takes the same arguments and reads a running browser, but it hasn't been tried
-  against Argo CD.
+  The extension method, which the configs above use, reads the running browser instead.
 
 ## When the session ends
 

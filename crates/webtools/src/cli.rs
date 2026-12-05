@@ -467,9 +467,14 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
     crate::browser::check_allow(&settings.allow)?;
-    let kind = pick(b.browser, &config)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
     let method = config.method.map_or_else(Method::default, |m| m.0);
+    // Only ssoxy's own browser needs one installed: the extension's loads the pages, so `kind`
+    // goes unused there.
+    let kind = match method {
+        Method::Extension => b.browser.unwrap_or(BrowserKind::Chrome),
+        Method::Cookies | Method::Capture => pick(b.browser, &config)?,
+    };
     let (via, cookies): (Via, Option<Arc<dyn CookieSource>>) = match method {
         Method::Extension => (Via::User, None),
         Method::Cookies => {

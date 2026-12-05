@@ -72,7 +72,9 @@ by the arguments the shim got:
 
 ```sh
 ssoxy-extension shim add teamcity https://teamcity.example.org \
-  --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}'
+  --env 'TEAMCITY_TOKEN={token}' --env TEAMCITY_URL=https://teamcity.example.org \
+  --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'SSL_CERT_FILE={ca}' \
+  --env GODEBUG=x509sslcertoverrideplatform=1
 teamcity run list
 # runs: ssoxy-extension run teamcity --quiet --verbatim-args 2 --read-on-request \
 #         --env SSOXY_SHIM=teamcity --env PATH=<PATH without the shim directory> \

@@ -16,31 +16,32 @@ nothing more. See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-ssoxy reads your session one of three ways, which `--method` picks (see [Methods](#methods)). On
-macOS and Linux the default is `cookies`, which reads the browser's cookie store. On Windows it is
-`extension`, which gets the cookies through a browser extension, because ssoxy can't read the store
-of Chrome or Edge there (³ in [Supported browsers](#supported-browsers)). Install ssoxy with
-[mise](https://mise.jdx.dev):
+ssoxy reads your session one of three ways, which `--method` picks (see [Methods](#methods)). The
+default is `extension`, which gets the cookies from your running browser through the ssoxy browser
+extension, the same way on every OS. `--method cookies` reads the browser's cookie store instead,
+with nothing to install, except Chrome's and Edge's on Windows (³ in
+[Supported browsers](#supported-browsers)). Install ssoxy with [mise](https://mise.jdx.dev):
 
 ```sh
 mise use -g packslip:github.com/felipecrs/ssoxy
 ```
 
-On Windows, [set up the extension](#set-up-the-extension-method) once. ssoxy then reads the browser
-the extension answers from, so it needs no `--browser` there.
+[Set up the extension](#set-up-the-extension-method) once. ssoxy then reads the browser the
+extension answers from, so it needs no `--browser`. With `--method cookies`, add `--browser` to
+name the browser to read.
 
-Name the site and the browser to read, then give the command after `--`. Two placeholders wire
+Name the site, then give the command after `--`. Two placeholders wire
 the command to ssoxy: `{url}` where it takes the site's URL, and `{token}` in the variable it
 reads its API token from:
 
 ```sh
-ssoxy run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
 ```
 
 When it starts, ssoxy:
 
-1. reads the cookies Chrome would send to `https://app.example.org`, and prints which profile
-   it used and the cookie names (never values);
+1. reads the cookies your browser would send to `https://app.example.org`, and prints the cookie
+   names (never values);
 2. starts a proxy on `http://127.0.0.1:<port>` and puts that URL in place of `{url}`, in the
    command's arguments and `--env` values;
 3. puts a random token in `APP_TOKEN`, in place of `{token}`, and starts the command.
@@ -75,7 +76,7 @@ When a tool reads its URL, user name or token from environment variables, set th
 `--env`:
 
 ```sh
-ssoxy run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
+ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
 ```
 
 `{token}` can also sit inside a longer value, such as a variable of extra headers. ssoxy
@@ -83,7 +84,7 @@ replaces every `{token}` in `--env` values, and refuses one in the command's arg
 users on the machine can read those:
 
 ```sh
-ssoxy run https://vault.example.org --browser chrome --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- vault kv get secret/app
+ssoxy run https://vault.example.org --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- vault kv get secret/app
 ```
 
 Quote the placeholders in PowerShell, which reads `{...}` as a script block, and in fish, which
@@ -103,7 +104,7 @@ instead, in the same forms. ssoxy accepts it there, never sends it on, and passe
 `GRAFANA_SERVICE_ACCOUNT_TOKEN`:
 
 ```sh
-ssoxy run https://grafana.example.org --mcp --browser chrome --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
+ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
 ```
 
 A command that can't add a header can use ssoxy as its HTTP proxy. In an `--env` value, `{proxy}`
@@ -119,7 +120,7 @@ yt-dlp, curl_cffi) can land in any of these, depending on the fingerprint they p
 yours sends. The Argo CD MCP server, with its own token in `ARGOCD_API_TOKEN`:
 
 ```sh
-ssoxy run https://argocd.example.org --mcp --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
+ssoxy run https://argocd.example.org --mcp --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
 ```
 
 A command that needs the site's own `https://` URL, such as a scraper or a browser, can take
@@ -136,7 +137,7 @@ browser that uses `{proxy}` must leave `ssoxy.invalid` out of it: see
 curl on Windows passes its revocation check too:
 
 ```sh
-ssoxy run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
+ssoxy run https://en.wikipedia.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
 ```
 
 [docs/scrapers.md](docs/scrapers.md) has tested recipes for Python, Node.js, Scrapy, Playwright,
@@ -183,7 +184,7 @@ picks the session up once you have logged in.
 To see which cookies would be sent, names only:
 
 ```sh
-ssoxy cookies https://app.example.org --browser chrome
+ssoxy cookies https://app.example.org
 ```
 
 ## Try it with Wikipedia
@@ -191,12 +192,12 @@ ssoxy cookies https://app.example.org --browser chrome
 Wikipedia's API accepts the session cookie of a logged-in user, and anyone can create an
 account, so it is a quick way to check that ssoxy works.
 
-1. Log in at <https://en.wikipedia.org> in your browser. On Windows, allow the site in the ssoxy
-   extension (see [Set up the extension method](#set-up-the-extension-method)).
+1. Log in at <https://en.wikipedia.org> in your browser, and allow the site in the ssoxy extension
+   (see [Set up the extension method](#set-up-the-extension-method)).
 2. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
-   ssoxy run https://en.wikipedia.org --browser brave --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'
+   ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'
    ```
 
    The answer has your user name. If it says `"anon"`, the browser had cookies for
@@ -212,7 +213,7 @@ Put ssoxy in front of the server's command in the host's configuration:
     "app": {
       "command": "ssoxy",
       "args": [
-        "run", "https://app.example.org", "--mcp", "--browser", "chrome", "--env", "APP_TOKEN={token}", "--",
+        "run", "https://app.example.org", "--mcp", "--env", "APP_TOKEN={token}", "--",
         "mise", "x", "npm:some-mcp-server", "--",
         "some-mcp-server", "--url", "{url}"
       ]
@@ -254,7 +255,7 @@ on stdio that sends every message on to the remote one, with your session attach
   "mcpServers": {
     "app": {
       "command": "ssoxy",
-      "args": ["mcp", "https://app.example.org/mcp", "--browser", "chrome"]
+      "args": ["mcp", "https://app.example.org/mcp"]
     }
   }
 }
@@ -281,7 +282,7 @@ the deprecated HTTP+SSE transport. Every method has `mcp`. See
 replaces ssoxy's dialogs and notifications:
 
 ```sh
-ssoxy serve https://app.example.org/mcp --port 8931 --browser chrome
+ssoxy serve https://app.example.org/mcp --port 8931
 ```
 
 Add `http://127.0.0.1:8931/mcp` to the host as a Streamable HTTP server, for example with
@@ -592,8 +593,8 @@ ssoxy defends against callers that do not share your access:
   must carry the random token ssoxy put in place of `{token}`. ssoxy removes it before
   forwarding. With `--allow-anonymous`, a request with no token at all goes to the site
   without your session.
-- ssoxy reads only the browser you name with `--browser`, and sends cookies only to the site
-  you name.
+- ssoxy reads only the browser the extension runs in, or the one you name with `--browser`, and
+  sends cookies only to the site you name.
 - Cookie values never go to disk, logs or error messages, and the command never sees the
   site's `Set-Cookie` headers.
 
@@ -705,8 +706,8 @@ would without ssoxy.
 ## Install
 
 ssoxy is one binary, `ssoxy`, with three methods for borrowing your browser's session, which
-`--method` picks: `cookies` (read the browser's cookie store directly) is the default on macOS and
-Linux, and `extension` on Windows. The methods are listed [below](#methods).
+`--method` picks: `extension` (ask the ssoxy browser extension) is the default on every OS. The
+methods are listed [below](#methods).
 
 [mise](https://mise.jdx.dev) (2026.9.16 or later) is the primary path, through its
 [packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html). Every release publishes
@@ -757,9 +758,9 @@ Each method borrows the session a different way, with different trade-offs in re
 what it does on your machine. `--method` picks one, and so does `method` in the
 [config file](#configuration), at the top or for one site:
 
-- `cookies` (default on macOS and Linux): read and decrypt the browser's own cookie store, which
+- `cookies`: read and decrypt the browser's own cookie store, which
   `--browser` names. The only method that also reads Firefox.
-- `extension` (default on Windows): a browser extension and a small native helper hand the
+- `extension` (the default): a browser extension and a small native helper hand the
   cookies over.
 - `capture` (experimental, `run` and `mcp` only): copy the session once on screen, in your own
   browser, through its DevTools (the page's request, copied as cURL or, on Linux, read from the
@@ -779,7 +780,8 @@ what it does on your machine. `--method` picks one, and so does `method` in the
   [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 [ADR 0025](docs/adr/0025-consolidate-the-methods.md) records why these three are the ones left, and
-why they ship as one binary.
+why they ship as one binary; [ADR 0027](docs/adr/0027-extension-by-default.md) why `extension` is
+the default.
 
 ## Set up the extension method
 
@@ -819,10 +821,10 @@ store the cookies method cannot read. You add the extension once per browser pro
 3. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
    piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
    domain too; the popup lists them.
-4. Run your command as with any other method, with `--method extension` where it isn't the default:
+4. Run your command. `extension` is the default method, so it needs no `--method`:
 
    ```sh
-   ssoxy run https://app.example.org --mcp --method extension --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+   ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
    ```
 
 The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When

@@ -5,7 +5,7 @@ shim with a TeamCity you log in to in the browser. It reads the server from `TEA
 `TEAMCITY_TOKEN` as `Authorization: Bearer`:
 
 ```sh
-ssoxy shim add teamcity https://teamcity.example.org --browser chrome \
+ssoxy shim add teamcity https://teamcity.example.org \
   --env 'TEAMCITY_TOKEN={token}' --env TEAMCITY_URL=https://teamcity.example.org \
   --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'SSL_CERT_FILE={ca}' \
   --env GODEBUG=x509sslcertoverrideplatform=1 \
@@ -14,8 +14,7 @@ ssoxy shim add teamcity https://teamcity.example.org --browser chrome \
 
 The part from `--` on has mise fetch the CLI on first use; leave it out when `teamcity` is already
 installed (winget, Homebrew, Scoop, `mise use -g github:JetBrains/teamcity-cli`), which also saves
-mise's start on every command (about 0.1 s on Linux). On Windows, where the cookies method reads only a
-closed browser, ssoxy uses the extension method by default, so leave out `--browser` there. Then
+mise's start on every command (about 0.1 s on Linux). Then
 `teamcity` works as usual:
 
 ```sh

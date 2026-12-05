@@ -31,7 +31,7 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
 - The proxy adds no stealth and gets around no captchas: the site sees whatever the scraper's
   framework sends. (Only `ssoxy web`'s own browser hides its automation marks, ADR 0026.)
 
-The recipes use `https://shop.example.org` and `--browser brave`; any method works,
+The recipes use `https://shop.example.org` and the default extension method; any method works,
 though after the session expires, a page's requests read it again only with Firefox's cookies or the
 extension. In the tunnel, `Sec-Fetch-Site` decides which requests are a page's;
 at `http://ssoxy.invalid`, a request with `Sec-Fetch-Site` gets `403`, and a `User-Agent` that names
@@ -45,11 +45,13 @@ from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY
 ## curl
 
 ```sh
-ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' https://shop.example.org/account
+ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' https://shop.example.org/account
 ```
 
 Windows' own curl checks revocation: the site's certificate names a CRL that ssoxy serves on its
-own address, so that check passes. On Windows, `--cacert` replaces the system's roots, so a curl
+own address, so that check passes. Windows fetches that CRL with its own proxy settings, not the
+command's: a company proxy there must leave out `127.0.0.1`, or curl can fail with "the revocation
+server was offline". On Windows, `--cacert` replaces the system's roots, so a curl
 that needs other HTTPS hosts too reaches them in a second run without it. Debian's and Ubuntu's
 curl still check `/etc/ssl/certs` as well.
 
@@ -59,7 +61,7 @@ Node 24 and later use `HTTPS_PROXY` for `fetch` once `NODE_USE_ENV_PROXY=1` is s
 `NODE_EXTRA_CA_CERTS` to their own roots:
 
 ```sh
-ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x node -- node scrape.mjs
+ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x node -- node scrape.mjs
 ```
 
 ## Python
@@ -67,14 +69,14 @@ ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' -
 Scrapy uses `HTTPS_PROXY` and doesn't check certificates unless told to, so it needs no `{ca}`:
 
 ```sh
-ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- mise x pipx:scrapy -- scrapy runspider spider.py -o items.jsonl
+ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- mise x pipx:scrapy -- scrapy runspider spider.py -o items.jsonl
 ```
 
 `requests` takes the CA from `REQUESTS_CA_BUNDLE`, which replaces its roots: the site works and
 every other HTTPS host fails. A script that needs both loads `{ca}` into its own SSL context.
 
 ```sh
-ssoxy run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'REQUESTS_CA_BUNDLE={ca}' -- mise x uv -- uv run --with requests scrape.py
+ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'REQUESTS_CA_BUNDLE={ca}' -- mise x uv -- uv run --with requests scrape.py
 ```
 
 ## Playwright and other Chromium scrapers
@@ -107,7 +109,7 @@ with sync_playwright() as p:
 ```
 
 ```sh
-ssoxy run https://shop.example.org --browser brave --env 'PROXY={url}' --env 'TOKEN={token}' --env 'CA={ca}' -- mise x uv -- uv run --with playwright --with cryptography scrape.py
+ssoxy run https://shop.example.org --env 'PROXY={url}' --env 'TOKEN={token}' --env 'CA={ca}' -- mise x uv -- uv run --with playwright --with cryptography scrape.py
 ```
 
 ## Other ways to trust `{ca}`
@@ -193,7 +195,7 @@ process.exit(run.status ?? 1);
 
 ```sh
 cd actor-scraper/packages/actor-scraper/cheerio-scraper
-ssoxy run https://shop.example.org --browser brave --env 'SSOXY_PROXY={proxy}' --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x npm:apify-cli npm:pnpm -- node run-actor.mjs
+ssoxy run https://shop.example.org --env 'SSOXY_PROXY={proxy}' --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x npm:apify-cli npm:pnpm -- node run-actor.mjs
 ```
 
 The items land in `storage/datasets/default/`. `apify run` also writes its input, the token in

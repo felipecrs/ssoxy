@@ -2646,6 +2646,8 @@ mod tests {
     }
 
     /// A client for https:// through `proxy`'s tunnel, trusting its CA, that follows no redirect.
+    /// Its tests run on `multi_thread`: on Windows its verifier fetches the CRL from the proxy, which a
+    /// single thread can't answer while the client blocks on it.
     fn tunneled(proxy: &Proxy) -> reqwest::Client {
         let ca = proxy.ca_pem.as_deref().expect("a CA for an https site");
         http_client()

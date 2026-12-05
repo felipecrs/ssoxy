@@ -55,7 +55,7 @@ pub struct Config {
     #[serde(rename = "$schema", default, skip_serializing)]
     pub schema: Option<String>,
     /// How ssoxy reads your session for the sites without a `method` of their own, and for
-    /// `web`: `extension` on Windows and `cookies` elsewhere when not set.
+    /// `web`: `extension` when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
     /// The browser for the methods that take `--browser`, unless a site names its own.
@@ -381,26 +381,16 @@ impl<T, F: FnOnce(&str) -> Result<T, String>> serde::de::Visitor<'_> for Checked
     }
 }
 
-/// How ssoxy reads your session: `--method`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+/// How ssoxy reads your session: `--method`. The extension by default, on every OS (ADR 0027).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Method {
     /// Read the browser's cookie store.
     Cookies,
     /// Ask the ssoxy extension in your running browser.
+    #[default]
     Extension,
     /// Copy the session on screen through the browser's DevTools (experimental).
     Capture,
-}
-
-/// The extension on Windows, where Chrome and Edge keep their cookies from other programs, else the
-/// browser's cookie store.
-impl Default for Method {
-    fn default() -> Self {
-        match cfg!(windows) {
-            true => Self::Extension,
-            false => Self::Cookies,
-        }
-    }
 }
 
 impl Method {
@@ -906,9 +896,19 @@ pub fn expand(
                 // The top of the file sets it for the sites whose method takes it.
                 Some((name, _)) if own_keys.contains_key(flag) => {
                     let at = places.at(&["sites", name, flag]);
+                    let hint = match typed_method.or(settings.get("method").and_then(Value::as_str))
+                    {
+                        // Sites written when `cookies` was the default on macOS and Linux.
+                        None if Method::Cookies.takes(flag) => format!(
+                            ". The default method is now extension (ADR 0027): set \"method\": \
+                             \"cookies\" on the site to keep reading the cookie store, or remove \
+                             \"{flag}\" to use the extension"
+                        ),
+                        _ => String::new(),
+                    };
                     bail!(
                         "{file}: the site {name} has \"{flag}\"{at}, which the {m} method doesn't \
-                         take"
+                         take{hint}"
                     )
                 }
                 _ => continue,
@@ -1866,6 +1866,8 @@ mod tests {
                 browser: Option<Browser>,
                 #[arg(long)]
                 profile: Option<String>,
+                #[arg(long)]
+                attach: bool,
             },
             Mcp(crate::bridge::McpArgs),
             Shim,
@@ -2095,6 +2097,28 @@ mod tests {
         assert!(
             e.starts_with("config.jsonc: the site own has \"profile\" on line 4")
                 && e.ends_with("which the extension method doesn't take"),
+            "{e}"
+        );
+        // With no method anywhere, the error says the default changed and how to keep cookies.
+        let text = r#"{"sites": {"old": {"url": "https://d.test", "browser": "chrome"}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let e = super::expand("ssoxy", &cli(), strings(&["ssoxy", "run", "old"]), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("which the extension method doesn't take. The default method is now")
+                && e.contains("set \"method\": \"cookies\" on the site")
+                && e.ends_with("or remove \"browser\" to use the extension"),
+            "{e}"
+        );
+        // A capture-only key gets no cookies advice: cookies doesn't take it either.
+        let text = r#"{"sites": {"cap": {"url": "https://e.test", "attach": true}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let e = super::expand("ssoxy", &cli(), strings(&["ssoxy", "run", "cap"]), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.ends_with("which the extension method doesn't take"),
             "{e}"
         );
     }
