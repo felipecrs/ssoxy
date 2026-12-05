@@ -314,21 +314,38 @@ fn attach_drives_its_own_devtools_not_one_already_open() {
     );
     let session = json_str(&attached, "sessionId")
         .unwrap_or_else(|| panic!("could not attach to DevTools: {attached}"));
+    // DevTools docks itself again as it starts, so undock until it sits in a window of its own.
+    let window_of = |cdp: &mut Cdp, target: &str| {
+        let reply = cdp.call(
+            "Browser.getWindowForTarget",
+            &format!(r#"{{"targetId":"{target}"}}"#),
+            None,
+        );
+        let id = reply.find("\"windowId\":").map(|i| {
+            reply[i + 11..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        });
+        (id, reply)
+    };
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let undocked = cdp.call(
+        cdp.call(
             "Runtime.evaluate",
-            r#"{"expression":"InspectorFrontendHost.setIsDocked(false, () => {}); 'undocked'"}"#,
+            r#"{"expression":"InspectorFrontendHost.setIsDocked(false, () => {})"}"#,
             Some(&session),
         );
-        if undocked.contains("\"value\":\"undocked\"") {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let (tab, tab_reply) = window_of(&mut cdp, &page);
+        let (own, own_reply) = window_of(&mut cdp, &devtools);
+        if tab.is_some() && own.is_some() && tab != own {
             break;
         }
         assert!(
             std::time::Instant::now() < end,
-            "could not undock the user's DevTools: {undocked}"
+            "could not undock the user's DevTools:\n{tab_reply}\n{own_reply}"
         );
-        std::thread::sleep(std::time::Duration::from_millis(500));
     }
     wait_for_login_window();
     let out = capture_and_post(&origin, "/redirect", &["--attach", "--user-data-dir", dir]);
