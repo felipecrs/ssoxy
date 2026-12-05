@@ -312,8 +312,9 @@ pub fn cause(action: &Action, page: &Snapshot) -> Option<String> {
 }
 
 fn judge(action: &Action, p: &Parsed) -> Option<(Halt, String)> {
-    // Payment first, in every frame: it is never waited for, so a captcha, a sign-in or a
-    // `needs_you` beside it mustn't make it a wait that ends with the item run again.
+    // Payment first, in the top page and the frame a step entered (other frames by their
+    // `src`): it is never waited for, so a captcha, a sign-in or a `needs_you` beside it
+    // mustn't make it a wait that ends with the item run again.
     if let Some(h) = p.all().find_map(|(page, doc)| paying(action, page, doc)) {
         return Some(h);
     }

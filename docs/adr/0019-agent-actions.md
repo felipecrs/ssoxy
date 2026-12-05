@@ -176,8 +176,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
 
 Before every click, and after every page load, the runner checks the page. It stops the run
 when it finds any of these, and the item comes back as `needs_you`. Signs of payment come first,
-in the page and every frame, so a captcha, a sign-in or a `needs_you` page beside one never
-makes it a page to wait on:
+in the top page and in the one frame a `frame` step entered (other frames count by their `src`,
+or by a `payment` selector on the `<iframe>` itself), so a captcha, a sign-in or a `needs_you`
+page beside one never makes it a page to wait on:
 
 - **Payments.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree, Checkout.com,
   Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe from one; a card
