@@ -100,10 +100,10 @@ impl<B: Acts + 'static> Server<B> {
         let Some(site) = a.site.as_deref() else {
             let got = self.web.catalog(None);
             let failed = got.is_err();
-            return Ok(answer(got, failed, None));
+            return Ok(answer(got, failed));
         };
         let call = self.web.list_actions(site, a.action.as_deref(), &a.params);
-        run(&self.desk, cx, call, |_| false).await
+        run(cx, call, |_| false).await
     }
 
     #[tool(
@@ -134,19 +134,14 @@ impl<B: Acts + 'static> Server<B> {
         Parameters(a): Parameters<RunActionArgs>,
     ) -> CallToolResponse {
         // Waits (the browser's Allow dialog, a page the user answers) go out as progress, and
-        // none after the answer. Every answer carries the run's notice: a run's own answer
-        // has it already, and a no, a timeout or a refusal ends with it.
+        // none after the answer.
         // Every error is a `Failure`, cut as any tool's is: a page's words can reach one.
         let call = async {
             let e = match self.running(ctx.clone(), state, responses, a).await {
                 Ok(answer) => return answer,
                 Err(e) => e,
             };
-            let mut failed = Failure::of(&e);
-            if let Some(notice) = self.web.notice() {
-                let said = failed.message.trim_end_matches('.');
-                failed.message = format!("{said}. Note: {notice}");
-            }
+            let failed = Failure::of(&e);
             let failed = serde_json::json!({ "error": failed });
             let failed = crate::tools::netted(&failed).unwrap_or(failed);
             CallToolResult::structured_error(failed).into()
@@ -339,9 +334,9 @@ fn done(ran: &Ran) -> anyhow::Result<CallToolResponse> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser::Mode;
+    use crate::browser::Via;
     use crate::tools::actions::Acting;
-    use crate::tools::actions::tests::{Fake, claims, noting, web};
+    use crate::tools::actions::tests::{Fake, claims, web};
     use rmcp::model::{
         CallToolRequestParams, ErrorData, Implementation, InitializeRequestParams,
         InitializeResult, NumberOrString, ProgressNotificationParam, ProgressToken,
@@ -422,7 +417,7 @@ mod tests {
     /// Calls `run_action` on Méliuz as a host on `version` that can ask (`ask`) or not, and
     /// returns the result and the audit log.
     async fn run(version: ProtocolVersion, ask: Option<bool>) -> (CallToolResult, String) {
-        let web = web("meliuz-magazine-luiza.html", Mode::Auto);
+        let web = web("meliuz-magazine-luiza.html", Via::User);
         run_on(web, host(version, ask), None).await
     }
 
@@ -509,7 +504,7 @@ mod tests {
             assert!(log.is_empty());
 
             // Yes with every item left out: nothing runs either.
-            let web = web("meliuz-magazine-luiza.html", Mode::Auto);
+            let web = web("meliuz-magazine-luiza.html", Via::User);
             let unticked = Host {
                 content: Some(json!({ "item_0": false })),
                 ..host(version.clone(), Some(true))
@@ -527,26 +522,6 @@ mod tests {
         }
     }
 
-    /// A no carries the run's notice (a temporary profile, say) as a run would, and only once.
-    #[tokio::test]
-    async fn a_no_carries_the_runs_notice_once() {
-        for version in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
-            let notice = Arc::new(std::sync::Mutex::new(Some("A temporary profile.".into())));
-            let fixture = "meliuz-magazine-luiza.html";
-            for noted in [true, false] {
-                let web = noting(fixture, Mode::Auto, notice.clone());
-                let (got, _) = run_on(web, host(version.clone(), Some(false)), None).await;
-                let t = text(&got);
-                assert!(t.contains("didn't confirm"), "{t}");
-                assert_eq!(
-                    t.contains("Note: A temporary profile."),
-                    noted,
-                    "{version:?}: {t}"
-                );
-            }
-        }
-    }
-
     /// The browser's wait for the user's Allow goes to a host that sent a progress token,
     /// before the answer.
     #[tokio::test]
@@ -555,7 +530,7 @@ mod tests {
         let heard = host.heard.clone();
         let token = ProgressToken(NumberOrString::Number(1));
         let meta = RequestMetaObject::with_progress_token(token);
-        let web = web("meliuz-magazine-luiza.html", Mode::Auto);
+        let web = web("meliuz-magazine-luiza.html", Via::User);
         let (got, _) = run_on(web, host, Some(meta)).await;
         assert!(text(&got).contains("didn't confirm"), "{}", text(&got));
         assert_eq!(*heard.lock().unwrap(), ["Waiting for Allow"]);
@@ -565,7 +540,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_for_another_request_runs_nothing() {
         let store = BTreeMap::from([("store".to_owned(), "cupom-magazine-luiza".to_owned())]);
-        let plan = web("meliuz-magazine-luiza.html", Mode::Auto)
+        let plan = web("meliuz-magazine-luiza.html", Via::User)
             .plan_action("meliuz", "activate_cashback", &store, &[])
             .await
             .unwrap();

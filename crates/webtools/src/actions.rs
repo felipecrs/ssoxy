@@ -40,9 +40,6 @@ pub struct Job<'a> {
     /// Whether the recipe is ssoxy's own: only then may a purchase button be clicked, and only
     /// at a total of zero.
     pub built_in: bool,
-    /// The command that signs the user in to the site where the run happens, when that is
-    /// ssoxy's own profile rather than the user's browser.
-    pub login: Option<String>,
 }
 
 /// What came of one item.

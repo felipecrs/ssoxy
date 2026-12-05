@@ -560,11 +560,7 @@ fn check(
     let program = site.command(key).swap_remove(0);
     let line: Vec<OsString> = [own, "run", key, "--", &program].map(Into::into).into();
     let line = settings::expand(own, &cli(), line, config)?;
-    let strings: Vec<String> = line
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    if let Some(why) = refused(own, &strings) {
+    if let Some(why) = refused(own) {
         bail!("{own} cannot back a shim: {why}");
     }
     cli()
@@ -573,21 +569,10 @@ fn check(
     Ok(())
 }
 
-/// Why the method `own`, with the `run` arguments `run`, cannot back a shim, which runs once per
-/// command: these ask you, or take the keyboard, on every run or read (ADRs 0003, 0004, 0006, 0007).
-fn refused(own: &str, run: &[String]) -> Option<&'static str> {
-    let running = run.iter().any(|a| a == "--devtools=running")
-        || run
-            .windows(2)
-            .any(|w| w[0] == "--devtools" && w[1] == "running");
-    match own {
-        "ssoxy-browser" => Some("you click Allow once per run, and a shim runs at every command"),
-        "ssoxy-ui" | "ssoxy-capture" => Some("it takes the keyboard on every read"),
-        "ssoxy-devtools" if running => {
-            Some("your running browser asks you to Allow every read; use `--devtools dedicated`")
-        }
-        _ => None,
-    }
+/// Why the method `own` cannot back a shim, which runs once per
+/// command: it takes the keyboard on every read (ADR 0007).
+fn refused(own: &str) -> Option<&'static str> {
+    (own == "ssoxy-capture").then_some("it takes the keyboard on every read")
 }
 
 /// Make `shim` run `target`: a symlink, or on Windows without the right to make one, a hard link,
@@ -992,15 +977,9 @@ mod tests {
 
     #[test]
     fn methods_that_ask_on_every_run_cannot_back_a_shim() {
-        assert_eq!(refused("ssoxy-cookies", &[]), None);
-        assert_eq!(refused("ssoxy-extension", &[]), None);
-        for own in ["ssoxy-browser", "ssoxy-ui", "ssoxy-capture"] {
-            assert!(refused(own, &[]).is_some(), "{own}");
-        }
-        let devtools = |run: &[&str]| refused("ssoxy-devtools", &strings(run));
-        assert!(devtools(&["--devtools", "running"]).is_some());
-        assert!(devtools(&["--devtools=running"]).is_some());
-        assert_eq!(devtools(&["--devtools", "dedicated"]), None);
+        assert_eq!(refused("ssoxy-cookies"), None);
+        assert_eq!(refused("ssoxy-extension"), None);
+        assert!(refused("ssoxy-capture").is_some());
     }
 
     #[test]

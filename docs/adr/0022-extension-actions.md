@@ -4,11 +4,11 @@ Status: accepted (2026-12-05).
 
 ## Context
 
-Actions (#91, #118) load a site's pages, read them, and click, in the user's own browser so they
-run signed in. Today they drive it over the DevTools protocol (`act.rs`), which needs remote
-debugging on and an "Allow remote debugging?" click each time ssoxy-webtools connects. ssoxy
-already has an extension in that browser and a native messaging channel to it (ADR 0002), and it
-reads pages that way (ADR 0017).
+Actions (#91, #118) load a site's pages, read them, and click. They drive a browser over the
+DevTools protocol (`act.rs`), and since ADR 0025 ssoxy reaches only its own browser that way: the
+user's browser, where they are signed in, would need remote debugging on and an "Allow remote
+debugging?" click each time ssoxy-webtools connects. ssoxy already has an extension in that
+browser and a native messaging channel to it (ADR 0002), and it reads pages that way (ADR 0017).
 
 What an action needs from the browser (`actions::run::Tab` and `Acts`): open a tab, load a URL,
 read the page or one of its frames, click one element after checking what it is, follow a tab the
@@ -229,6 +229,6 @@ Install warnings (`management.getPermissionWarningsByManifest`, store manifest, 
 - The extension now clicks, which the store text for `scripting` must say.
 - No bar, no "Allow remote debugging?", and no reach beyond the sites the user allowed.
 - ssoxy-webtools runs actions in the user's browser through this protocol when the config's method
-  is the extension (ADR 0019); ssoxy's own profile stays on DevTools. A hand-off click whose tab
+  is the extension (ADR 0019); ssoxy's own browser stays on DevTools. A hand-off click whose tab
   stays on the action's sites answers `stayed: true`, so the run fails rather than reporting the
   hand-off done.

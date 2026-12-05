@@ -524,7 +524,7 @@ mod tests {
     }
 
     /// A source that counts its reads, takes `delay` for each, finds the session `sid=<reads>`, and
-    /// wants its reads a minute apart, like ssoxy-devtools and ssoxy-capture.
+    /// wants its reads a minute apart, like ssoxy-capture.
     fn sid(target: &Url, value: &str) -> Cookie {
         Cookie {
             name: "sid".into(),

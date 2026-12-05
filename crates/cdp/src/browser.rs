@@ -1,30 +1,18 @@
-//! Finding a Chromium browser and reaching its running DevTools endpoint. Shared by the methods
-//! that talk to the browser over CDP (DevTools cookie reads and the browser-backend relay), so
-//! neither carries its own copy of the executable paths, the policy check, or the endpoint file.
-use crate::{Browser, ConnectError, Stop};
+//! Finding a Chromium browser and checking that policy lets ssoxy drive it over CDP.
+use crate::{Browser, Stop};
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use ssoxy_core::browser::scheme;
 use ssoxy_core::config::BrowserKind;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// How long the user has to answer the browser's "Allow remote debugging?" dialog.
-pub const APPROVAL: Duration = Duration::from_secs(120);
 
 /// How long a started browser has to come up and answer (cold starts can be slow).
 pub const ANSWER: Duration = Duration::from_secs(60);
 
-/// Chromium's exit code when another process holds the profile
-/// (chrome/common/chrome_result_codes.h, `RESULT_CODE_PROFILE_IN_USE`).
-pub const PROFILE_IN_USE: i32 = 21;
-
-/// Hidden overrides for tests and unusual installs.
-pub const USER_DATA_DIR_ENV: &str = "SSOXY_USER_DATA_DIR";
 pub use ssoxy_core::browser::{BROWSER_PATH_ENV, executable};
 
-pub const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";
-pub const DEVTOOLS: &str = "DeveloperToolsAvailability";
+const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";
+const DEVTOOLS: &str = "DeveloperToolsAvailability";
 
 /// For every browser ssoxy (or a test) starts in the background, so no updater rewrites the
 /// browser's app while it or a later one runs from it. Google Chrome otherwise installs and wakes
@@ -37,35 +25,6 @@ pub const DEVTOOLS: &str = "DeveloperToolsAvailability";
 /// started from the app can't load its resources. The second switch turns Sparkle off
 /// (`brave::UpdateEnabled` in brave-core's browser/update_util.cc); other browsers ignore it.
 pub const UPDATER_OFF: [&str; 2] = ["--disable-updater-scheduler", "--disable-brave-update"];
-
-/// The running browser's debugging server, from the `DevToolsActivePort` file Chromium writes
-/// while it listens (chrome/browser/devtools/remote_debugging_server.cc). The file can outlive
-/// the server, so a refused connection means the same as a missing file.
-pub fn endpoint(browser: BrowserKind) -> Result<(u16, String)> {
-    let dir = user_data_dir(browser)?;
-    std::fs::read_to_string(dir.join("DevToolsActivePort"))
-        .ok()
-        .and_then(|s| parse_active_port(&s))
-        .ok_or_else(|| connect_error(browser, ConnectError::NotListening))
-}
-
-/// The error for a running-browser connection that never came up.
-pub fn connect_error(browser: BrowserKind, e: ConnectError) -> anyhow::Error {
-    let name = browser.name();
-    match e {
-        ConnectError::NotListening => anyhow!(
-            "{name} is not accepting DevTools connections: it is not running, or remote debugging \
-             is off. In {name}, open {}://inspect/#remote-debugging and allow remote debugging, \
-             then try again.",
-            scheme(browser)
-        ),
-        ConnectError::Refused(e) => anyhow!(
-            "{name} did not allow the DevTools connection: Deny was clicked, or nobody answered \
-             within {} seconds ({e})",
-            APPROVAL.as_secs()
-        ),
-    }
-}
 
 /// Fails when an enterprise policy disables remote debugging or DevTools for `browser`.
 ///
@@ -121,10 +80,10 @@ fn attach_allowed(attached: Result<Value>) -> Result<bool> {
     }
 }
 
-pub fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
+fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
     anyhow!(
-        "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot read cookies \
-         through DevTools, and does not work around it. See {}://policy.",
+        "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot load pages \
+         in its own browser, and does not work around it. See {}://policy.",
         if policy == DEVTOOLS {
             "DevTools"
         } else {
@@ -133,30 +92,6 @@ pub fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
         browser.name(),
         scheme(browser)
     )
-}
-
-/// The browser's default user data directory, where its `DevToolsActivePort` file appears.
-pub fn user_data_dir(browser: BrowserKind) -> Result<PathBuf> {
-    if let Some(d) = std::env::var_os(USER_DATA_DIR_ENV) {
-        return Ok(d.into());
-    }
-    ssoxy_core::browser::default_user_data_dir(browser).context("no data directory for this user")
-}
-
-/// Opens `login_url` in `browser` (see [`ssoxy_core::browser::open`]), on the profile ssoxy talks
-/// to: the test override's `--user-data-dir` when it is set, so the tab lands in that browser
-/// instance and not the user's everyday one.
-pub fn open_login(browser: BrowserKind, login_url: &url::Url) {
-    let profile = std::env::var_os(USER_DATA_DIR_ENV);
-    ssoxy_core::browser::open(browser, login_url, profile.as_deref().map(Path::new));
-}
-
-/// Line 1 is the port, line 2 the browser endpoint path (`/devtools/browser/<id>`).
-fn parse_active_port(s: &str) -> Option<(u16, String)> {
-    let mut lines = s.lines().map(str::trim).filter(|l| !l.is_empty());
-    let port = lines.next()?.parse().ok().filter(|p| *p != 0)?;
-    let path = lines.next().filter(|p| p.starts_with('/'))?.to_owned();
-    Some((port, path))
 }
 
 #[cfg(test)]
@@ -171,22 +106,5 @@ mod tests {
         for stop in [Stop::TimedOut, Stop::Closed] {
             assert!(attach_allowed(Err(stop.into())).is_err());
         }
-    }
-
-    #[test]
-    fn parses_devtools_active_port() {
-        let ok = "54321\n/devtools/browser/0b8c-41\n";
-        assert_eq!(
-            parse_active_port(ok),
-            Some((54321, "/devtools/browser/0b8c-41".to_owned()))
-        );
-        assert_eq!(
-            parse_active_port("\r\n9222\r\n/devtools/browser/x\r\n").map(|e| e.0),
-            Some(9222)
-        );
-        assert_eq!(parse_active_port(""), None);
-        assert_eq!(parse_active_port("0\n/devtools/browser/x"), None);
-        assert_eq!(parse_active_port("9222\n"), None);
-        assert_eq!(parse_active_port("x\n/devtools/browser/x"), None);
     }
 }

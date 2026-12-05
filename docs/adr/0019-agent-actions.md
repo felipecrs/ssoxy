@@ -254,7 +254,9 @@ with a captcha or sign-in beside it, or a page off the action's origins is never
 catalog's markers, and reads the whole page, as the action reads it, once those are clear, or
 when a captcha's script with no widget is all that set them off (read again only once that
 look changes, and never off the action's origins); a tab the user closed ends the wait. Otherwise the result says
-which page to open, and the agent runs the action again once the user has dealt with it.
+which page to open, and the agent runs the action again once the user has dealt with it. For
+now no run can wait: ssoxy's own browser has no window, and a run through the extension can't
+bring its tab to the user (see "Which browser runs it"), so such a page stops the item.
 
 ### Each action is confirmed by the user, not the agent
 
@@ -306,13 +308,13 @@ at a terminal, not as a wall between the user and their own agent.
 
 ### Which browser runs it
 
-ssoxy-webtools runs the steps over the same DevTools connection as its other tools: one tab in
-the browser ssoxy picks, opened and closed per run. Actions run in the user's own browser when
-ssoxy can drive it over DevTools, since that is where they are signed in, and in ssoxy's profile
-otherwise; the extension only reads pages, so it doesn't count. `--devtools` and a site's
-`browser` key override that, as for reads; Epic says `"browser": "user"`. ssoxy picks the browser
-and connects to it before it asks the user, so the browser's own "Allow remote debugging?"
-comes first, and nothing more is asked once they said yes.
+Actions run where the config's method loads pages (ADR 0025). With `cookies` or `capture`,
+ssoxy-webtools runs the steps over DevTools in its own headless browser: one tab on its
+throwaway profile, opened and closed per run. With the extension method they run in the user's
+browser, through the extension (below). A site whose `browser` key is `user` (Epic, Méliuz) runs
+its actions only in the user's browser, so in ssoxy's own they fail with `browser_unreachable`.
+ssoxy starts or reaches the browser before it asks the user, so nothing fails for want of it
+once they said yes.
 
 An action's origins get the user's session only inside the action: while it reads its list and
 while it runs. They are not the catalog's search hosts, so `fetch` loads a page there in a
@@ -321,20 +323,21 @@ loads the origins with their session and returns what the list picks from the pa
 agent, and in ssoxy's own profile it copies the user's cookies for them first. `add` says so
 before the user adds a file.
 
-In ssoxy's own profile the user may not be signed in. When a list read shows the recipe's
-signed-out mark there, ssoxy copies the origins' cookies from the user's browser, as
-ssoxy-webtools does at any sign-in wall (ADR 0017), and reads again. A run that still meets a
-sign-in tells the user to run `ssoxy-webtools login <origin>` and sign in in the window it
-opens: signing in to their own browser wouldn't reach ssoxy's profile.
+ssoxy's own browser has the user's session only where ssoxy copied it in. When a list read
+shows the recipe's signed-out mark there, or a run stops at a sign-in, ssoxy copies the origins'
+cookies from the user's browser, as ssoxy-webtools does at any sign-in wall (ADR 0017), and
+reads again or runs that item and the rest once more. A sign-in that is still there tells the
+user to sign in to the site in their own browser. ssoxy's browser has no window, so a captcha
+there stops the item rather than waiting for the user.
 
 A `frame` step attaches to the iframe's own target when it is cross-site and works in an isolated
 world of the frame when it isn't. A click that opens a tab moves the run to that tab, so
 Méliuz's hand-off to the store is followed.
 
-With the extension as the config's method, actions in the user's browser run through the
-extension instead, never over DevTools: its act protocol (ADR 0022) opens each run's tabs in
-ssoxy's tab group, guards them with `declarativeNetRequest` rules, and reads and aims with the
-same scripts in its isolated world. ssoxy's own profile is still driven over DevTools. ssoxy
+With the extension as the config's method, actions run through the extension, never over
+DevTools: its act protocol (ADR 0022) opens each run's tabs in ssoxy's tab group, guards them
+with `declarativeNetRequest` rules, and reads and aims with the same scripts in its isolated
+world. ssoxy
 still paces, judges every page with the guards above and vets what a click would activate, and
 the extension clicks only if that text still reads the same. Its clicks aren't trusted input,
 and an address the guard stopped on a host the user never allowed is hidden from it: the run
@@ -343,8 +346,7 @@ nothing, and the item fails. A hand-off is done once its click lands: the extens
 page to the user and reads it no more. If the page is still on the action's sites then (a dialog,
 or a click the site ignored), the item fails, and the user checks the page in that tab. A
 cancelled call ends its run at once, so the extension's rules go with the action. A run there can't wait for the user yet, so a captcha or
-a sign-in stops the item. The config picks one backend: when the extension can't be reached,
-the action fails rather than moving to ssoxy's own profile.
+a sign-in stops the item. When the extension can't be reached, the action fails.
 
 ### Pace, limits and log
 
@@ -396,10 +398,8 @@ that change an account are where sites put captchas (Epic's checkout, free-games
 issues #183 and #2). A periodic check is `ssoxy-webtools actions check`, from the
 host's own scheduler (Claude Code's scheduled tasks) or the OS's (cron, Task Scheduler). It is
 read-only: it sends one desktop notification (ADR 0008) when an action has new `open` items, and
-the user then asks their agent, or runs `actions run`. Nobody watches it, so it reads in ssoxy's
-own profile only and never opens a DevTools connection to the user's browser, which would show
-the "Allow remote debugging?" dialog; with the extension method, the user's cookies are copied
-in at a sign-in wall as for any read.
+the user then asks their agent, or runs `actions run`. It reads as any read does, in the browser
+the config's method picks.
 
 ## Consequences
 
@@ -408,7 +408,7 @@ in at a sign-in wall as for any read.
     spinner, "Adding..."), so each run loads the page again and checks that it shows the game as
     the user's, as Epic's does. Luna's games delivered on Epic need the user to link their
     accounts once, a step ssoxy only signals.
-  - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser
+  - **Epic**: the list comes from its public JSON. Its pages turn away an automated browser
     (measured above), so its entry says `"browser": "user"`. For a free game its checkout, a
     frame of the store's own in a dialog, says "This is free" and offers "Add to library", which
     reads as no purchase; a checkout that asks to pay has no such button, so the run stops there,

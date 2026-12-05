@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Minimal Chrome DevTools Protocol client, shared by ssoxy's DevTools and browser-backend methods"
+description = "Minimal Chrome DevTools Protocol client, for the browser ssoxy-webtools starts"
 
 [lib]
 name = "ssoxy_cdp"
@@ -14,18 +14,13 @@ path = "src/lib.rs"
 ssoxy-core = { path = "../core" }
 anyhow = "1.0.105"
 serde_json = "1.0.154"
-url = "2.5.9"
-# The DevTools protocol is JSON; for a running browser it travels over a WebSocket (loopback, no TLS).
-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # A private, uniquely named throwaway profile for the policy check.
 tempfile = "3.27.0"
 # `mux`: the async client that carries many commands over one connection (ssoxy-webtools).
-tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros"], optional = true }
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
-futures-util = { version = "0.3.34", default-features = false, features = ["sink"], optional = true }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"], optional = true }
 
 [features]
-mux = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
+mux = ["dep:tokio"]
 
 # Passing the DevTools pipe to the browser: fds 3 and 4 on Unix, inheritable handles on Windows.
 [target.'cfg(unix)'.dependencies]

@@ -94,7 +94,6 @@ async fn run(host: Arc<Fake>, recipe: &crate::actions::recipe::Action) -> Outcom
         confirmed: crate::actions::log::Confirmed::Form,
         host: None,
         built_in: false,
-        login: None,
     };
     let item = crate::actions::list::Item::once(recipe);
     let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
@@ -344,11 +343,13 @@ async fn a_tab_the_page_opens_off_the_sites_fails_the_click() {
 #[tokio::test]
 async fn the_browser_acts_through_the_extension_once_given_its_host() {
     use crate::act::{ActTab, Acts};
-    let b = crate::browser::Browser::new(ssoxy_core::config::BrowserKind::Chrome, None, true);
+    let b = crate::browser::Browser::new(
+        ssoxy_core::config::BrowserKind::Chrome,
+        None,
+        crate::browser::Via::User,
+    );
     let host = Fake::new(shop);
     b.act_through(host.clone());
-    // No DevTools at all: nothing to say about it, and the run's tab is the extension's.
-    assert_eq!(Acts::no_devtools(&*b), None);
     let scope = Scope::new(["shop.test".to_owned()]);
     let tab = b
         .tab(crate::browser::Via::User, scope, vec![])
@@ -549,7 +550,6 @@ async fn runs_through_the_real_extension() {
             confirmed: crate::actions::log::Confirmed::Form,
             host: None,
             built_in: false,
-            login: None,
         };
         let item = crate::actions::list::Item::once(&recipe);
         let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
@@ -703,7 +703,11 @@ async fn a_call_cancelled_while_its_run_opens_ends_the_run() {
 #[tokio::test]
 async fn a_host_out_of_reach_is_the_answer_for_the_users_browser() {
     use crate::act::Acts;
-    let b = crate::browser::Browser::new(ssoxy_core::config::BrowserKind::Chrome, None, true);
+    let b = crate::browser::Browser::new(
+        ssoxy_core::config::BrowserKind::Chrome,
+        None,
+        crate::browser::Via::User,
+    );
     let host = Fake::new(|op| match op["op"].as_str().unwrap() {
         "reachable" => json!({ "error": "the ssoxy native messaging host is not installed" }),
         _ => shop(op),
