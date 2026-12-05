@@ -30,15 +30,18 @@
         // The listing's own id: an ad and a result for the same listing are one product.
         "id": "polycard.metadata.id",
         // An ad's address is its click counter, whose query names the listing: go to the listing.
-        // An ad that names it some other way keeps its counter and query. Any other address
-        // comes without its scheme.
+        // An ad that names it some other way keeps its counter and the query that tells it apart.
+        // Any other address comes without its scheme, and without its query.
         "url": [
           {
             "path": "polycard.metadata.url_params",
-            "matches": "pdp_filters=item_id(?:%3[Aa]|:)MLB(\\d+)",
+            "matches": "item_id(?:%3[Aa]|:)MLB(\\d+)",
             "prefix": "https://produto.mercadolivre.com.br/MLB-"
           },
-          { "template": "https://{polycard.metadata.url}{polycard.metadata.url_params}" },
+          {
+            "template": "https://{polycard.metadata.url}{polycard.metadata.url_params}",
+            "matches": "^https://click1\\.mercadolivre\\.com\\.br/"
+          },
           { "template": "https://{polycard.metadata.url}" }
         ],
         "price": "polycard.components.price.current_price.value",

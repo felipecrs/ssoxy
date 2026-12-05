@@ -404,15 +404,22 @@ mod tests {
 
     #[test]
     fn mercadolivre_ads_go_to_their_listing_however_they_name_it() {
-        let card = |id: &str, params: &str| {
+        let card = |id: &str, url: &str, params: &str| {
             format!(
-                r#"{{"polycard": {{"metadata": {{"id": "{id}", "url": "click1.mercadolivre.com.br/count", "signal": {{"ads": true}}, "url_params": "{params}"}}, "components": [{{"type": "title", "title": {{"text": "Ad {id}"}}}}]}}}}"#
+                r#"{{"polycard": {{"metadata": {{"id": "{id}", "url": "{url}", "url_params": "{params}"}}, "components": [{{"type": "title", "title": {{"text": "Card {id}"}}}}]}}}}"#
             )
         };
+        let ad = "click1.mercadolivre.com.br/count";
         let cards = [
-            card("MLB1", "?a=1&pdp_filters=item_id%3AMLB1"),
-            card("MLB2", "?a=2&pdp_filters=item_id:MLB2"),
-            card("MLB3", "?a=3"),
+            card("MLB1", ad, "?a=1&pdp_filters=item_id%3AMLB1"),
+            card("MLB2", ad, "?a=2&pdp_filters=item_id:MLB2"),
+            card("MLB3", ad, "?a=3"),
+            card("MLB4", ad, "?a=4&pdp_filters=category:MLB5672,item_id:MLB4"),
+            card(
+                "MLB5",
+                "www.mercadolivre.com.br/x/up/MLBU5",
+                "?attributes=COLOR",
+            ),
         ];
         let data = format!(
             r#"{{"optimizedResponse": {{"results": [{}]}}}}"#,
@@ -434,6 +441,9 @@ mod tests {
                 "https://produto.mercadolivre.com.br/MLB-2",
                 // No listing named: the click counter, with the query that tells the ad apart.
                 "https://click1.mercadolivre.com.br/count?a=3",
+                "https://produto.mercadolivre.com.br/MLB-4",
+                // Not an ad: its own address, without the query.
+                "https://www.mercadolivre.com.br/x/up/MLBU5",
             ]
         );
     }
