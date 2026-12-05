@@ -3165,6 +3165,16 @@ pub(crate) mod tests {
         lock(&w.browser.windows).clone()
     }
 
+    /// Google with a captcha in the user's browser, until they answer it.
+    pub(crate) fn captcha_web() -> Web<Fake> {
+        web_with(Mode::Running, captcha_then_results())
+    }
+
+    /// The tabs ssoxy let go of.
+    pub(crate) fn released(w: &Web<Fake>) -> Vec<u64> {
+        lock(&w.browser.released).clone()
+    }
+
     /// What keeps the fake's sign-in windows open while a test holds it.
     pub(crate) fn gate(w: &Web<Fake>) -> Arc<tokio::sync::Mutex<()>> {
         w.browser.gate.clone()

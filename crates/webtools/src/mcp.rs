@@ -14,8 +14,8 @@ use crate::tools::{
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ElicitRequestParams, ElicitationAction, ElicitationSchema, EnumSchema,
-    ErrorData, Icon, JsonObject, ProgressNotificationParam,
+    CallToolResult, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema,
+    EnumSchema, ErrorData, Icon, JsonObject, ProgressNotificationParam,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
@@ -27,11 +27,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod prompts;
+mod tasks;
 
 pub struct Server<B: Browse + 'static> {
     web: Arc<Web<B>>,
     /// The windows that let the user sign in while this runs.
     desk: Arc<Desk<B>>,
+    /// The calls that turned into tasks: see [`tasks`].
+    tasks: rmcp::task_manager::TaskManager,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
 }
 
@@ -40,6 +43,7 @@ impl<B: Browse + 'static> Clone for Server<B> {
         Server {
             web: self.web.clone(),
             desk: self.desk.clone(),
+            tasks: self.tasks.clone(),
             tool_router: self.tool_router.clone(),
         }
     }
@@ -130,8 +134,25 @@ fn per_store() -> usize {
 const ASK_WITHIN: Duration = Duration::from_secs(300);
 
 /// Asks the user through the MCP host, with a form that has nothing to fill: accepting says they
-/// will answer the page. It doesn't say they have: the tool watches the page for that.
-struct Host(Peer<RoleServer>);
+/// will answer the page. It doesn't say they have: the tool watches the page for that. In a
+/// call that may turn into a task, the question goes through the task.
+struct Host(Peer<RoleServer>, Option<Arc<tasks::Handoff>>);
+
+impl Host {
+    async fn elicit(&self, params: ElicitRequestParams) -> Option<ElicitResult> {
+        match &self.1 {
+            Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(params))
+                .await
+                .ok()
+                .flatten(),
+            None => self
+                .0
+                .create_elicitation_with_timeout(params, Some(ASK_WITHIN))
+                .await
+                .ok(),
+        }
+    }
+}
 
 impl Ask for Host {
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
@@ -141,11 +162,8 @@ impl Ask for Host {
                 message: text.to_owned(),
                 requested_schema: ElicitationSchema::new(Default::default()),
             };
-            let asked = self
-                .0
-                .create_elicitation_with_timeout(params, Some(ASK_WITHIN))
-                .await;
-            matches!(asked, Ok(r) if r.action == ElicitationAction::Accept)
+            let asked = self.elicit(params).await;
+            matches!(asked, Some(r) if r.action == ElicitationAction::Accept)
         })
     }
 
@@ -172,12 +190,8 @@ impl Ask for Host {
                 message: text.to_owned(),
                 requested_schema: schema,
             };
-            let asked = self
-                .0
-                .create_elicitation_with_timeout(params, Some(ASK_WITHIN))
-                .await;
-            match asked {
-                Ok(r) if r.action == ElicitationAction::Accept => {
+            match self.elicit(params).await {
+                Some(r) if r.action == ElicitationAction::Accept => {
                     match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
                         Some("once") => Allow::Once,
                         Some("always") => Allow::Always,
@@ -192,9 +206,10 @@ impl Ask for Host {
 
 /// Runs `call` for the request `cx`: it may ask the user through the host when the host can
 /// (form elicitation), reports its waits when the host sent a progress token, and it stops when
-/// the host cancels the request. When a page in ssoxy's own profile needed the user and the call
-/// `failed` for it, `desk` lets them answer it in a window: through the host's URL elicitation
-/// (`-32042`) when it has one, else at once.
+/// the host cancels the request. In a call that may turn into a task, its first wait turns it
+/// into one, its waits are the task's status, and its owner stops it ([`tasks`]). When a page in
+/// ssoxy's own profile needed the user and the call `failed` for it, `desk` lets them answer it
+/// in a window: through the host's URL elicitation (`-32042`) when it has one, else at once.
 async fn run<B: Browse + 'static, T: serde::Serialize>(
     desk: &Arc<Desk<B>>,
     cx: RequestContext<RoleServer>,
@@ -204,8 +219,13 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     // On the heap: in a debug build, `search_site`'s future, moved through the blocks below,
     // overflowed a tokio worker's 2 MiB stack.
     let call = Box::pin(call);
+    let task = tasks::TASK.try_with(Arc::clone).ok();
     let cancelled = cx.ct.clone();
+    let in_task = task.is_some();
     let call = async {
+        if in_task {
+            return call.await;
+        }
         tokio::select! {
             got = call => got,
             () = cancelled.cancelled() => Err(anyhow::anyhow!("cancelled")),
@@ -213,7 +233,12 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     };
     let token = cx.meta.get_progress_token();
     let peer = cx.peer.clone();
+    let waits = task.clone();
     let call = async {
+        if let Some(task) = waits {
+            let wait: Progress = Arc::new(move |what: &str| task.wait(what));
+            return PROGRESS.scope(wait, call).await;
+        }
         let Some(token) = token else {
             return call.await;
         };
@@ -227,11 +252,15 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
         };
         reported(call, send).await
     };
-    let modes = cx.peer.supported_elicitation_modes();
+    // A 2026-07-28 host names them in each request, not once at the start.
+    let modes = match &task {
+        Some(_) => modes(cx.client_capabilities().and_then(|c| c.elicitation)),
+        None => cx.peer.supported_elicitation_modes(),
+    };
     let call = async {
         match modes.contains(&ElicitationMode::Form) {
             true => {
-                let host = Arc::new(Host(cx.peer.clone())) as Arc<dyn Ask>;
+                let host = Arc::new(Host(cx.peer.clone(), task)) as Arc<dyn Ask>;
                 ASK.scope(host, call).await
             }
             false => call.await,
@@ -262,6 +291,24 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     }
     let (agent, user) = desk.open_now(needs);
     Ok(answer(got, true, Some(Help { site, agent, user })))
+}
+
+/// The elicitation modes a host with `elicitation` takes: form alone when it names none.
+fn modes(
+    elicitation: Option<rmcp::model::ElicitationCapability>,
+) -> std::collections::HashSet<ElicitationMode> {
+    let Some(e) = elicitation else {
+        return Default::default();
+    };
+    let form = e.form.is_some() || e.url.is_none();
+    let both = [
+        (form, ElicitationMode::Form),
+        (e.url.is_some(), ElicitationMode::Url),
+    ];
+    both.into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, m)| m)
+        .collect()
 }
 
 /// What to do about a page of `site` in ssoxy's profile that needed the user, and what to ask
@@ -446,6 +493,7 @@ impl<B: Browse + 'static> Server<B> {
         Server {
             desk: Desk::new(web.clone()),
             web,
+            tasks: Default::default(),
             tool_router,
         }
     }
@@ -596,12 +644,53 @@ impl<B: Browse + 'static> ServerHandler for Server<B> {
             .enable_tools()
             .enable_prompts()
             .enable_completions()
+            .enable_tasks()
             .build();
         let server = rmcp::model::Implementation::new("ssoxy-webtools", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
         rmcp::model::ServerConfig::new(tools)
             .with_server_info(server)
             .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        if context
+            .client_capabilities()
+            .is_some_and(|c| c.supports_tasks())
+        {
+            return self.tasked(request, context).await;
+        }
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(call).await
+    }
+
+    async fn get_task(
+        &self,
+        request: rmcp::model::GetTaskParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
+        let task = self.tasks.get_task(&request.task_id)?;
+        Ok(rmcp::model::GetTaskResult::new(task))
+    }
+
+    async fn update_task(
+        &self,
+        request: rmcp::model::UpdateTaskParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        (self.tasks).update_task(&request.task_id, request.input_responses)
+    }
+
+    async fn cancel_task(
+        &self,
+        request: rmcp::model::CancelTaskParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.tasks.cancel_task(&request.task_id)
     }
 
     async fn complete(
