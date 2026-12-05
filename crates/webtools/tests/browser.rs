@@ -186,6 +186,20 @@ Content-Length: 0
             }
             return;
         }
+        "/doc.pdf" => {
+            let pdf = std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/bread.pdf"
+            ));
+            let pdf = pdf.unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nConnection: close\r\n\
+                 Content-Length: {}\r\n\r\n",
+                pdf.len()
+            );
+            let _ = conn.write_all(&[head.as_bytes(), &pdf].concat());
+            return;
+        }
         _ => page("", "<title>none</title>"),
     };
     let _ = conn.write_all(reply.as_bytes());
@@ -342,6 +356,30 @@ async fn the_session_stays_on_its_hosts() {
         .unwrap();
     assert!(page.html.contains("cookie=[]"), "{}", page.html);
     assert_eq!(lab.sent("localhost", "/echo"), [""]);
+
+    // A PDF comes with its bytes, which the tab asks for with the session as it did the page.
+    let page = browser
+        .open(
+            &lab.url("127.0.0.1", "/doc.pdf"),
+            Load {
+                ready: None,
+                ..load(Via::Dedicated, false, &["127.0.0.1"])
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.content_type, "application/pdf");
+    let want = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/bread.pdf"
+    ));
+    assert!(
+        page.pdf == Some(want.unwrap()),
+        "{:?}",
+        page.pdf.map(|p| p.len())
+    );
+    let sent = lab.sent("127.0.0.1", "/doc.pdf");
+    assert!(sent.iter().all(|c| c == "secret=127.0.0.1"), "{sent:?}");
 
     // A redirect from the session's host to another is stopped before it goes out, and the
     // target loads isolated: it never sees its cookie.

@@ -1118,10 +1118,13 @@ async fn extension(url: &Url, read: Value) -> Result<Value> {
     tokio::task::spawn_blocking(move || ssoxy_extension::read_page(&target, &read)).await?
 }
 
-/// The [`Page`] a tab read, as `{url, title, html, status, type, linked}`.
+/// The [`Page`] a tab read, as `{url, title, html, status, type, linked, pdf}`, `pdf` in base64.
 fn page_from(v: &Value, asked: &Url) -> Page {
+    use base64::Engine as _;
+    let pdf = v["pdf"].as_str();
     Page {
         linked: v["linked"].as_str().map(str::to_owned),
+        pdf: pdf.and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()),
         url: v["url"]
             .as_str()
             .and_then(|u| Url::parse(u).ok())
@@ -1445,6 +1448,18 @@ impl Tab {
                  return r.ok ? await r.text() : null }} catch {{ return null }} }})()"
             );
             v["linked"] = self.eval(&read).await?;
+        }
+        // A PDF's bytes, as the page's own request for them gets them: with the tab's cookies.
+        if v["type"] == "application/pdf" {
+            let read = format!(
+                "(async () => {{ try {{ const r = await fetch(location.href); if (!r.ok) return null; \
+                 const b = await r.blob(); if (b.size > {}) return null; \
+                 return await new Promise(ok => {{ const f = new FileReader(); \
+                 f.onload = () => ok(f.result.split(',')[1] ?? ''); f.onerror = () => ok(null); \
+                 f.readAsDataURL(b) }}) }} catch {{ return null }} }})()",
+                crate::pdf::MAX_BYTES
+            );
+            v["pdf"] = self.eval(&read).await?;
         }
         Ok(page_from(&v, url))
     }

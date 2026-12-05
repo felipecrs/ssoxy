@@ -24,6 +24,9 @@ pub struct Page {
     pub html: String,
     /// The text of [`Load::linked`](crate::browser::Load)'s target, when the page fetched it.
     pub linked: Option<String>,
+    /// A PDF's bytes, when the page is one and ssoxy got them: not past
+    /// [`MAX_BYTES`](crate::pdf::MAX_BYTES).
+    pub pdf: Option<Vec<u8>>,
     /// The tab, left open in the user's browser because the page needs them: see
     /// [`Browse::front`](crate::browser::Browse::front).
     pub held: Option<u64>,
@@ -42,6 +45,7 @@ impl Page {
             content_type: "text/html".into(),
             html: html.into(),
             linked: None,
+            pdf: None,
             held: None,
             state: String::new(),
         }

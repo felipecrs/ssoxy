@@ -9,6 +9,7 @@ pub mod markdown;
 pub mod mcp;
 pub mod memory;
 pub mod page;
+mod pdf;
 mod plain;
 mod schema;
 pub mod signin;

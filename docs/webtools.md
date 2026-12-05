@@ -7,7 +7,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | Tool | What it does |
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
-| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org, or a store's product page as its site definition reads it), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
+| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). A PDF of up to 20 MB comes as its text, read by [pdf-extract](https://crates.io/crates/pdf-extract), titled by its file name; a scan has no text to read. The first part also lists up to ten products described on the page (schema.org, or a store's product page as its site definition reads it), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. On the results host of a `search_products` store or a `search` engine, or its domain (`mercadolivre.com.br`), the error names that tool's call instead; the site's other hosts, such as its help pages, are searched as any other site. |
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
@@ -92,11 +92,11 @@ so.
 
 `fetch` asks for such a page (outside the catalog and `webtools.allow`) over plain HTTP first, with
 no browser and no cookies, in a request that looks like Chrome's down to its TLS and HTTP/2
-handshakes. When the server answers 200 with a page that has text of its own before any script runs,
-that is the page, in well under a second ([ADR
+handshakes. When the server answers 200 with a PDF, or with a page that has text of its own before
+any script runs, that is the page, in well under a second ([ADR
 0023](adr/0023-own-browser-looks-regular.md#public-pages-over-plain-http-first)). Otherwise (another
-status, a captcha or sign-in page, a script's empty shell, a `<noscript>` wall, not HTML, a redirect
-to a catalog site) a browser loads it as above. With `--devtools running` nothing goes out but your
+status, a captcha or sign-in page, a script's empty shell, a `<noscript>` wall, neither HTML nor a
+PDF, a redirect to a catalog site) a browser loads it as above. With `--devtools running` nothing goes out but your
 browser. To send a public site to the browser every time, add it to `webtools.allow`, which also
 gives it your session.
 

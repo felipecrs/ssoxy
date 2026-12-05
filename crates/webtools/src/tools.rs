@@ -1467,7 +1467,9 @@ impl<B: Browse> Web<B> {
             _ if page.status != 200 => format!("HTTP {}", page.status),
             _ if !public(page.host()) => format!("went to {}, a site of the session", page.host()),
             Err(e) => Failure::from(&e).message,
-            Ok(()) if !crate::page::has_content(&page.html) => "no content before scripts".into(),
+            Ok(()) if page.pdf.is_none() && !crate::page::has_content(&page.html) => {
+                "no content before scripts".into()
+            }
             Ok(()) => {
                 trace_plain(host, "loaded");
                 return Ok((got, page));
@@ -1541,7 +1543,7 @@ impl<B: Browse> Web<B> {
             let found = doc.markdown.chars().count() > 1500;
             (Some(doc), Ok(found))
         };
-        let (doc, page) = match self.plain(url, &read).await {
+        let (doc, mut page) = match self.plain(url, &read).await {
             Ok(got) => got,
             Err(paced) => {
                 let load = Load {
@@ -1553,13 +1555,32 @@ impl<B: Browse> Web<B> {
         };
         let short = crate::page::short(url.as_str());
         let host = page.host().to_owned();
-        let Some(doc) = doc else {
-            let f = Failure::new(
-                Code::Unsupported,
-                format!("{short} is a PDF, which ssoxy-webtools cannot read yet"),
-            )
-            .agent("Read it with a tool that reads PDFs, or use another source.");
-            return Err(f.site(host).into());
+        let doc = match doc {
+            Some(doc) => doc,
+            None => {
+                let unread = |why: String| {
+                    let f = Failure::new(Code::Unsupported, format!("{short} is a PDF {why}"))
+                        .agent("Read it with a tool that reads PDFs, or use another source.");
+                    anyhow::Error::from(f.site(host.clone()))
+                };
+                let max = crate::pdf::MAX_BYTES >> 20;
+                let Some(bytes) = page.pdf.take() else {
+                    return Err(unread(format!(
+                        "that ssoxy didn't get to read: it weighs more than {max} MB, or the \
+                         site didn't send it again"
+                    )));
+                };
+                let text = (crate::pdf::text(bytes).await)
+                    .map_err(|e| unread(format!("that ssoxy can't read: {e:#}")))?;
+                if text.is_empty() {
+                    return Err(unread("with no text in it, as a scan has none".into()));
+                }
+                let name = page.url.path_segments().and_then(|mut s| s.next_back());
+                markdown::Doc {
+                    title: name.unwrap_or_default().to_owned(),
+                    markdown: text,
+                }
+            }
         };
         if matches!(page.status, 404 | 410) {
             let f = Failure {
@@ -4082,14 +4103,47 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_pdf_says_what_to_do() {
-        let mut pdf = Page::from_html("https://example.org/manual.pdf", "");
-        pdf.content_type = "application/pdf".into();
-        let w = web(vec![("example.org", pdf)]);
-        let got = w.fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100);
-        let f = Failure::of(&got.await.err().unwrap());
-        assert_eq!(f.code, Code::Unsupported);
-        assert!(f.agent.unwrap().contains("another source"));
+    async fn a_pdf_reads_as_its_text() {
+        let url = "https://example.org/docs/bread.pdf";
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/bread.pdf"
+        ));
+        let pdf = Page {
+            content_type: "application/pdf".into(),
+            pdf: Some(bytes.unwrap()),
+            ..Page::from_html(url, "")
+        };
+        // Over plain HTTP, and from a catalog site's tab.
+        let fake = Fake {
+            plain: [("example.org", pdf.clone())].into(),
+            pages: [("www.amazon.com.br", pdf.clone())].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        for url in [url, "https://www.amazon.com.br/manual.pdf"] {
+            let got = w.fetch(url, Extract::Auto, 0, 5000).await.unwrap();
+            assert_eq!(got.title, "bread.pdf");
+            assert!(
+                got.content.contains("Farinha de trigo: 1000 g"),
+                "{}",
+                got.content
+            );
+        }
+        assert_eq!(loads(&w).len(), 1, "{:?}", loads(&w));
+        // A PDF whose bytes ssoxy didn't get says what to do, and so does one with no text.
+        for bytes in [None, Some(b"%PDF-1.7".to_vec())] {
+            let pdf = Page {
+                pdf: bytes,
+                ..pdf.clone()
+            };
+            let w = web(vec![("example.org", pdf)]);
+            let got = w.fetch(url, Extract::Auto, 0, 100);
+            let f = Failure::of(&got.await.err().unwrap());
+            assert_eq!(f.code, Code::Unsupported);
+            assert!(f.message.contains("bread.pdf is a PDF"), "{f}");
+            assert!(f.agent.unwrap().contains("another source"));
+        }
     }
 
     #[tokio::test]

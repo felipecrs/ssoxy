@@ -46,7 +46,9 @@ impl Plain {
         })
     }
 
-    /// `url` as its server sends it, after redirects, or `None` when it isn't an HTML page.
+    /// `url` as its server sends it, after redirects, or `None` when it is neither an HTML page
+    /// nor a PDF. A PDF comes with its bytes in [`Page::pdf`], unless it weighs more than
+    /// [`crate::pdf::MAX_BYTES`].
     pub async fn get(&self, url: &Url) -> Result<Option<Page>> {
         let mut request = self.client.get(url.as_str());
         if let Some(l) = &self.languages {
@@ -62,16 +64,40 @@ impl Plain {
         let mime = (header.split(';').next().unwrap_or_default())
             .trim()
             .to_ascii_lowercase();
-        if !matches!(mime.as_str(), "text/html" | "application/xhtml+xml") {
-            return Ok(None);
-        }
+        let max = match mime.as_str() {
+            "text/html" | "application/xhtml+xml" => MAX_BYTES,
+            "application/pdf" => crate::pdf::MAX_BYTES,
+            _ => return Ok(None),
+        };
         let mut body = Vec::new();
         let mut chunks = response.bytes_stream();
+        let mut whole = true;
         while let Some(chunk) = chunks.next().await {
             body.extend_from_slice(&chunk?);
-            if body.len() > MAX_BYTES {
-                return Ok(None);
+            if body.len() > max {
+                whole = false;
+                break;
             }
+        }
+        let page = Page {
+            url: at,
+            status,
+            title: String::new(),
+            content_type: mime,
+            html: String::new(),
+            linked: None,
+            pdf: None,
+            held: None,
+            state: String::new(),
+        };
+        if page.content_type == "application/pdf" {
+            return Ok(Some(Page {
+                pdf: whole.then_some(body),
+                ..page
+            }));
+        }
+        if !whole {
+            return Ok(None);
         }
         let html = decode(&body, &header);
         let title = (dom_query::Document::from(html.as_str()))
@@ -82,14 +108,9 @@ impl Plain {
             .collect::<Vec<_>>()
             .join(" ");
         Ok(Some(Page {
-            url: at,
-            status,
             title,
-            content_type: mime,
             html,
-            linked: None,
-            held: None,
-            state: String::new(),
+            ..page
         }))
     }
 }
@@ -159,6 +180,10 @@ mod tests {
                     b.extend(seen.to_ascii_lowercase().bytes());
                     ("200 OK\r\nContent-Type: text/html; charset=iso-8859-1", b)
                 }
+                "/f" => (
+                    "200 OK\r\nContent-Type: application/pdf",
+                    b"%PDF-1.7".to_vec(),
+                ),
                 _ => ("200 OK\r\nContent-Type: application/json", b"{}".to_vec()),
             };
             let reply = format!(
@@ -190,6 +215,10 @@ mod tests {
         assert!(page.html.contains("accept-encoding: gzip"), "{}", page.html);
         assert!(!page.html.contains("cookie"), "{}", page.html);
         assert!(plain.get(&at("/j")).await.unwrap().is_none());
+        // A PDF comes as its bytes.
+        let pdf = plain.get(&at("/f")).await.unwrap().unwrap();
+        assert_eq!(pdf.content_type, "application/pdf");
+        assert_eq!(pdf.pdf.as_deref(), Some(&b"%PDF-1.7"[..]));
     }
 
     #[test]
