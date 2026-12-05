@@ -1,7 +1,7 @@
 # ADR 0025: Keep three methods
 
-Status: accepted (2026-12-05). Supersedes ADR 0003 (`ssoxy-devtools`), ADR 0004 (`ssoxy-browser`)
-and ADR 0006 (`ssoxy-ui`).
+Status: accepted (2026-12-05). Supersedes ADR 0003 (`ssoxy-devtools`), ADR 0004 (`ssoxy-browser`),
+ADR 0006 (`ssoxy-ui`) and ADR 0021 (ssoxy-webtools' sign-in window).
 
 ## Context
 
@@ -39,8 +39,50 @@ It drops `ssoxy-devtools`, `ssoxy-browser` and `ssoxy-ui` with their CI, docs an
 `--token-env`. ssoxy is pre-1.0, so no migration is owed. A config file that names a dropped method
 or the `devtools` key fails to load with the usual unknown-value error.
 
-What is left of `crates/devtools` is ssoxy-webtools' own profile (`login`, `dedicated_dir` and the
-policy check), which goes once webtools reads pages only through the extension.
+## Webtools backends
+
+ssoxy-webtools had its own ways into a browser: its own persistent profile of the user's browser,
+signed in with `ssoxy-webtools login` or a sign-in window it opened while serving (ADR 0021), and
+DevTools into the user's running browser (`--devtools running`), an Allow click per start. With
+`--devtools auto` it tried its own profile first and fell back to the user's browser, remembering
+per site which one worked. A fallback hides which browser read a page, and with whose session.
+
+ssoxy-webtools now has two backends, and the config's `method` picks one:
+
+- `extension`: the user's running browser, through the extension.
+- `cookies` or `capture`: ssoxy's own headless browser on a throwaway profile, a new temporary
+  directory per run, deleted on exit. It starts with no cookies. When a host in the site catalog or
+  in `webtools.allow` shows it a sign-in page, ssoxy reads the user's cookies for that host by the
+  same method the proxy uses, copies them in over CDP and loads the page once more. It reads them
+  again at each wall, so a sign-in in the user's browser counts on the next call. When the wall
+  stays, it opens no window: the answer tells the user to sign in in their own browser.
+
+Nothing falls back, between the backends or inside one. When the extension doesn't answer, the
+tool fails with `browser_unreachable` and says why; a site that turns automated browsers away
+(`"browser": "user"`) fails the same way under ssoxy's own browser, saying how to switch to the
+extension.
+
+A page outside the catalog and `webtools.allow` must not load with the user's session. In ssoxy's
+own browser it loads in a private context, as before. Under the extension, it used to need a
+private tab, which only DevTools opens; it now loads as a plain HTTP request with a Chrome user
+agent, read by the same Markdown converter. Measured on 30 public pages on Windows 11 (plain
+request against Chrome headless on a fresh profile, both through `markdown::convert`):
+
+| Outcome | Pages |
+|---|---|
+| Same text, within 10% | 20 |
+| Plain request read more (headless was bot-checked: x.com, openai.com, linkedin.com, nytimes.com) | 4 |
+| Headless read more (crates.io renders in script; theverge.com) | 2 |
+| Both refused (Cloudflare bot checks: stackoverflow.com, npmjs.com, reddit.com, cloudflare.com) | 4 |
+| Neither (amazon.com 404) | 1 |
+
+All 30 took 19 s as plain requests and 256 s headless. The "Let this host load with your session?"
+question still covers a host where the session would help.
+
+This removes `crates/devtools`, the persistent profile and `login`, the sign-in window and its
+local page (ADR 0021, superseded), the per-site memory of which browser worked, and `--devtools`.
+`crates/cdp` keeps only the pipe to a browser ssoxy starts: no WebSocket client for a running
+browser is left.
 
 ## Consequences
 
@@ -49,3 +91,6 @@ policy check), which goes once webtools reads pages only through the extension.
 - Windows users reading Chrome or Edge need the extension. Firefox and the other Chromium browsers
   still work through `ssoxy-cookies`.
 - The windows-vm, macOS and Wayland e2e suites stay, for `ssoxy-capture`.
+- ssoxy-webtools opens no window, and reaches the user's browser only through the extension. Under
+  `cookies` or `capture`, the search engines and stores that turn automated browsers away
+  (Google, DuckDuckGo, Google Shopping) are left out.

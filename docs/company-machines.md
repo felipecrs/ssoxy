@@ -227,8 +227,8 @@ on Macs managed by MDM. Where IT allows neither, use `ssoxy-cookies` or `ssoxy-c
 
 ### DevTools
 
-`ssoxy-webtools` checks these before it starts its own browser profile, and stops with the
-policy's name:
+`ssoxy-webtools` checks these before it starts its own browser (`method` `cookies` or `capture`),
+and stops with the policy's name:
 
 | Policy | What IT changes |
 |---|---|
@@ -241,15 +241,15 @@ policy's name:
 
 `UserDataDir` moves the browser's profiles on Windows and macOS
 ([definition](https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/Miscellaneous/UserDataDir.yaml),
-[variables](https://support.google.com/chrome/a/answer/9866158)). ssoxy follows it to find a
-running browser's DevTools port and, on macOS, to place the extension's host manifest.
+[variables](https://support.google.com/chrome/a/answer/9866158)). On macOS, ssoxy follows it to
+place the extension's host manifest.
 
 Two things don't follow it yet:
 
 - `ssoxy-cookies`: its cookie library looks only in the default folders.
   <!-- TODO: link the rookie-cookies issue once it is filed (upstream issue drafted, to be filed by the owner). -->
 - The policy beats `--user-data-dir`, so the headless browser `ssoxy-webtools` starts to check the
-  policies, and its own profile, open the managed profile instead of a throwaway one, as Chrome 158 did on a macOS 26.7 runner.
+  policies, and its own browser, open the managed profile instead of their throwaway ones, as Chrome 158 did on a macOS 26.7 runner.
 
 Under `UserDataDir`, use `ssoxy-extension`.
 
@@ -463,7 +463,7 @@ boolean stops that user from running programs in their home folder and `/tmp`, a
 
 ## Remote debugging and security software
 
-`ssoxy-webtools`'s own profile and its policy check start the browser with `--user-data-dir` and `--remote-debugging-pipe`. Infostealers use the same
+`ssoxy-webtools`' own browser and its policy check start the browser with `--user-data-dir` and `--remote-debugging-pipe`. Infostealers use the same
 switches to take cookies, so Chrome restricts them
 ([Chrome](https://developer.chrome.com/blog/remote-debugging-port)) and endpoint products look for
 them, such as Elastic's
