@@ -1770,8 +1770,18 @@ pub(crate) mod tests {
         assert!(live.join("Default").join("Cookies").exists());
         assert!(new.exists() && other.exists());
         drop(held);
-        sweep(tmp.path());
-        assert!(!live.exists());
+        // On Unix the lock goes only when every copy of its descriptor closes, and a process
+        // another test starts holds one from its fork until its exec. Measured: 81 of 5000
+        // sweeps right after the drop kept the profile, with four threads starting processes.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            sweep(tmp.path());
+            if !live.exists() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the profile stayed locked");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
