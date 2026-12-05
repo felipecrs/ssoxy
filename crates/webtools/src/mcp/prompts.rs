@@ -51,9 +51,13 @@ impl<B: Browse + 'static> Server<B> {
              \"full\"`{args}.\n\
              2. Leave out results that are another product (an accessory, another model or \
              size) and repeated listings.\n\
-             3. Call `cashback` for the stores of the three cheapest offers left.\n\
-             4. Answer with a table, cheapest first: store, product, price, shipping, seller, \
-             cashback and link. Then say which stores failed and why.",
+             3. Call `fetch` on the cheapest offer left at each store, and use the price its \
+             page shows: a results page can be out of date. Leave out an offer whose page \
+             shows another product or no stock.\n\
+             4. Call `cashback` for the stores of the three cheapest offers left, with each \
+             store's id as `store`.\n\
+             5. Answer with a table, cheapest first: store, product, price, shipping, seller, \
+             cashback and link. Then say which stores or pages failed and why.",
             serde_json::json!(product),
         );
         Ok(
@@ -173,6 +177,10 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("`cashback`"), "{text}");
+        assert!(
+            text.contains("Call `fetch` on the cheapest offer"),
+            "{text}"
+        );
         let all = server.compare_prices(args(None)).await.unwrap();
         assert!(!serde_json::to_string(&all).unwrap().contains("stores:"));
         let e = server.compare_prices(args(Some("nope"))).await.unwrap_err();

@@ -132,6 +132,10 @@ pub struct Site {
     /// Its product pages, whose product it reads with fields of their own.
     #[serde(default)]
     pub product: Option<ProductPage>,
+    /// A cashback site's names for the catalog's stores, by their id: `{"mercadolivre":
+    /// "Mercado Livre"}`, so `cashback` takes a store's id as well as its name.
+    #[serde(default)]
+    pub stores: BTreeMap<String, String>,
 }
 
 /// A site's product pages: where they are, and how to read their product.
@@ -285,6 +289,8 @@ pub struct Rule {
     strip_params: Vec<String>,
     /// Text to put before the value, once `matches` has cut it: a site's address before an id.
     prefix: Option<String>,
+    /// Text to put after it: `.html` after an id.
+    suffix: Option<String>,
 }
 
 /// Where a redirect link carries its target: the query parameter `param`, whose value is the
@@ -1225,7 +1231,9 @@ impl Rule {
             }
             None => s,
         };
-        (!s.is_empty()).then(|| self.prefix.clone().unwrap_or_default() + &s)
+        let (before, after) = (self.prefix.as_deref(), self.suffix.as_deref());
+        (!s.is_empty())
+            .then(|| [before.unwrap_or_default(), &s, after.unwrap_or_default()].concat())
     }
 }
 

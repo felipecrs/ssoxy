@@ -170,7 +170,7 @@ impl From<&Refusal> for Failure {
                     ),
                 )
                 .agent(format!(
-                    "Don't retry {site} for {} minutes: use another engine or store.",
+                    "Don't retry {site} for {} minutes: use another source.",
                     CAPTCHA_WAIT_S / 60
                 ))
             },

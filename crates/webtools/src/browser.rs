@@ -16,6 +16,7 @@
 //!
 //! [`Mode`] says which of them ssoxy-webtools may use; `tools` picks one per site.
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
+use crate::failure::{Code, Failure};
 use crate::page::{Marks, Page};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -645,6 +646,8 @@ impl Browser {
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
         let hold = load.hold && load.via == Via::User && !load.isolated;
+        // Why the extension didn't read the page, when it was asked to.
+        let mut by_extension = None;
         if load.via == Via::User && !load.isolated {
             let reach = self.reach().await;
             if reach.extension.is_none() {
@@ -652,14 +655,17 @@ impl Browser {
                     Ok(page) => return Ok(page),
                     Err(e) if e.is::<Escaped>() => return Err(e),
                     // A site not allowed in the extension: DevTools, when the browser takes it.
-                    Err(e) if reach.devtools.is_some() || self.denied().is_some() => {
-                        return Err(e);
-                    }
-                    Err(_) => {}
+                    Err(e) => match reach.devtools.or_else(|| self.denied()) {
+                        Some(off) => return Err(self.unreached(url, &e, &off)),
+                        None => by_extension = Some(e),
+                    },
                 }
             }
         }
-        let mux = self.mux(load.via).await?;
+        let mux = match (self.mux(load.via).await, by_extension) {
+            (Err(e), Some(first)) => return Err(self.unreached(url, &first, &format!("{e:#}"))),
+            (mux, _) => mux?,
+        };
         let tab = Tab::open(mux, load.via, load.isolated).await?;
         let page = tab.load(url, load).await;
         *lock(&self.last_use) = Instant::now();
@@ -675,6 +681,24 @@ impl Browser {
                 page
             }
         }
+    }
+
+    /// The user's browser read nothing of `url`: the extension failed (`extension`), and DevTools
+    /// is out of reach (`devtools`). What to ask the user follows the config's method: allowing
+    /// the site in the extension, or turning on remote debugging.
+    fn unreached(&self, url: &Url, extension: &anyhow::Error, devtools: &str) -> anyhow::Error {
+        let host = url.host_str().unwrap_or_default();
+        let user = match self.extension_method {
+            true => format!(
+                "allow {host} in the ssoxy extension: open {host} in your browser, click the                  ssoxy icon in the toolbar (under the puzzle piece) and allow the site."
+            ),
+            false => devtools.to_owned(),
+        };
+        let message = format!("{extension:#}. Nor over DevTools: {devtools}");
+        Failure::new(Code::BrowserUnreachable, message)
+            .agent("Ask the user (see `user`), or use another source.")
+            .user(user)
+            .into()
     }
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
@@ -1305,6 +1329,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn what_to_ask_when_the_users_browser_reads_nothing_follows_the_method() {
+        let url = Url::parse("https://html.duckduckgo.com/html/?q=x").unwrap();
+        let extension = anyhow!("the ssoxy browser extension could not read the page");
+        let devtools = "remote debugging is off: open chrome://inspect/#remote-debugging";
+        for (method, ask) in [
+            (true, "allow html.duckduckgo.com in the ssoxy extension"),
+            (false, "chrome://inspect"),
+        ] {
+            let b = Browser::new(BrowserKind::Chrome, None, method);
+            let f = Failure::of(&b.unreached(&url, &extension, devtools));
+            assert_eq!(f.code, Code::BrowserUnreachable);
+            assert!(f.user.as_deref().unwrap().contains(ask), "{f:?}");
+            assert!(f.message.contains("remote debugging is off"), "{f:?}");
+        }
+    }
 
     #[tokio::test]
     async fn why_the_users_browser_is_out_of_reach_follows_the_method() {

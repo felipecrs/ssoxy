@@ -15,6 +15,12 @@
       },
       "page": {
         "store": { "select": "h1", "matches": " n[ao] (.+)$" }
+      },
+      // The catalog's stores, by id, as its pages name them.
+      "stores": {
+        "aliexpress": "AliExpress",
+        "amazon": "Amazon",
+        "mercadolivre": "Mercado Livre"
       }
     }
   ]
