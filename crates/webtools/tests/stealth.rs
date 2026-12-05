@@ -72,8 +72,10 @@ const PROBE: &str = r#"<!doctype html><title>probe</title><body><script>
 /// A service worker that answers a message with what it reads.
 const SW: &str = "self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(clients.claim()));
-self.addEventListener('message', e => e.ports[0].postMessage({ ua: navigator.userAgent,
-  brands: navigator.userAgentData?.brands.map(b => b.brand) ?? null }));";
+self.addEventListener('fetch', e => e.respondWith(fetch(e.request)));
+self.addEventListener('message', e => e.waitUntil(fetch('/ua').then(r => r.json()).then(h =>
+  e.ports[0].postMessage({ ua: navigator.userAgent, header: h['user-agent'],
+    brands: navigator.userAgentData?.brands.map(b => b.brand) ?? null }))));";
 
 /// The frame of another site, on `127.0.0.1` under the probe on `localhost`: what it reads, sent
 /// to the page.
@@ -112,6 +114,10 @@ fn answer(mut conn: TcpStream, port: u16) {
     let mut kind = "text/html";
     let body = match first.split(' ').nth(1) {
         Some("/frame") => FRAME.to_owned(),
+        Some("/ua") => {
+            kind = "application/json";
+            Value::Object(headers).to_string()
+        }
         Some("/sw.js") => {
             kind = "text/javascript";
             SW.to_owned()
@@ -200,11 +206,12 @@ async fn ssoxys_own_browser_shows_no_automation_marks() {
         let inner = |i: usize| r["inner"][i].as_u64().unwrap();
         assert!(inner(0) > 1800 && inner(0) <= 1920, "{r}");
         assert!(inner(1) > 800 && inner(1) < 1040, "{r}");
-        // Service and shared workers start as before: still as `HeadlessChrome`, a known gap
-        // (ADR 0026), but they run.
+        // Service and shared workers run, their `navigator.userAgent` still `HeadlessChrome`, a
+        // known gap (ADR 0026); a service worker's requests carry the disguise.
         for w in ["serviceWorker", "sharedWorker"] {
             assert!(r[w]["ua"].is_string(), "{w}: {r}");
         }
+        assert_eq!(r["serviceWorker"]["header"], r["ua"], "{r}");
     }
     browser.shutdown().await;
 }

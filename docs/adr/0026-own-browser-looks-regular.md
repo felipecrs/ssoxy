@@ -18,13 +18,14 @@ What gives the dedicated browser away, measured on a local lab page (`crates/web
 with Chrome 158.0.8127.108 on Windows 11, headless over the pipe, on a throwaway profile, through
 `Browser::open` as ssoxy-webtools loads pages. The page reads each mark in the main frame, an
 iframe, another site's iframe (a captcha's is one), a dedicated worker, a shared worker and a
-service worker, and the headers its request carried:
+service worker, and the headers its requests carried:
 
 | Mark | Before | After |
 |------|--------|-------|
 | `navigator.webdriver`, page and iframes | `true` | `false` |
 | User agent: `navigator`, `User-Agent` header, iframes, dedicated worker | `HeadlessChrome/158.0.0.0` | `Chrome/158.0.0.0` |
-| User agent in a shared or service worker | `HeadlessChrome/158.0.0.0` | the same |
+| User agent: a service worker's `User-Agent` header | `HeadlessChrome/158.0.0.0` | `Chrome/158.0.0.0` |
+| User agent: `navigator` in a shared or service worker | `HeadlessChrome/158.0.0.0` | the same |
 | Client hints: `brands`, `fullVersionList`, `Sec-CH-UA` | Chromium, Google Chrome | the same |
 | Screen, its available area, window | 800x600, 800x600, 780x580 | 1920x1080, 1920x1040, 1920x1040 |
 | Page in the window (`innerWidth`, `innerHeight`) | smaller than the window | 1904x945 |
@@ -74,12 +75,16 @@ service workers (below). It changes only the marks above, by Chrome's own flags 
   and the tab's load fails, naming the target's type; so does a type ssoxy doesn't know. One that
   went away while ssoxy dealt with it (`Session with given id not found`) ran nothing and doesn't
   count.
-- A service worker is resumed without the override. Measured: paused, it answers no command, so
-  waiting for the override's answer kept it from ever starting; and once it runs it keeps
-  `HeadlessChrome` whatever it is told. A shared worker isn't auto-attached to a tab at all.
+- A service worker gets `Network.setUserAgentOverride` sent ahead of its resume, without waiting
+  for the answer. Measured: paused, it answers no command, so waiting kept it from ever
+  starting; once it runs, the override reaches the `User-Agent` header of its requests, but its
+  `navigator.userAgent` keeps `HeadlessChrome`. A shared worker isn't auto-attached to a tab at
+  all.
 - No `--restore-last-session`: on a throwaway profile it only matters after a crash, when it
-  would load the tabs open then again, undisguised and outside the pace. A session cookie copied
-  in gets a day to live instead, so the profile keeps it across a restart after an idle quit.
+  would load the tabs open then again, undisguised and outside the pace. Instead ssoxy reads
+  the browser's session cookies (`Storage.getCookies`) when it quits after five idle minutes and
+  sets them again at its next start, so both those copied in and those sites set or changed
+  during the run survive the restart.
 - No script injected into pages (`Page.addScriptToEvaluateOnNewDocument`): no mark is left that
   needs one, and patched JavaScript is a mark of its own (an overridden
   `Function.prototype.toString`, a getter where the browser has none).
@@ -112,7 +117,8 @@ What stays, whatever the browser looks like:
   check shows it passes them; the owner runs those.
 - Shared and service workers still say `HeadlessChrome` in `navigator.userAgent` (their
   `userAgentData` brands are already Google Chrome's), and so do pages a page opens in new
-  windows. ssoxy reads none of them, but a bot check that reads them sees it. A `--user-agent`
+  windows. A shared worker's request headers aren't measured. ssoxy reads none of them, but a
+  bot check that reads them sees it. A `--user-agent`
   flag would fix the workers (measured: both then say `Chrome/158.0.0.0`) but empties the page's
   `fullVersionList` (measured: `[]`), a mark every page shows; see Alternatives.
 - Pages lay out for a 1920-pixel-wide window, as on most desktops, so a scroll reads more of them.

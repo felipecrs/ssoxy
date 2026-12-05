@@ -300,6 +300,9 @@ pub struct Browser {
     /// The throwaway profile it runs on: made at its first start, deleted at
     /// [`Browser::shutdown`]. It keeps the cookies copied into it across idle restarts.
     profile: Mutex<Option<Profile>>,
+    /// The session cookies it had when it last quit, which its profile doesn't keep: set again
+    /// when it starts.
+    kept: Mutex<Vec<Cookie>>,
     tabs: Semaphore,
     /// When each site's last page load started.
     paced: Mutex<HashMap<String, Instant>>,
@@ -397,6 +400,7 @@ impl Browser {
             lang,
             own: Default::default(),
             profile: Default::default(),
+            kept: Default::default(),
             tabs: Semaphore::new(TABS),
             paced: Default::default(),
             last_use: Mutex::new(Instant::now()),
@@ -478,6 +482,15 @@ impl Browser {
         };
         let m = Arc::new(self.launch(&dir).await?);
         let d = Arc::new(disguise(&m).await?);
+        let kept = lock(&self.kept).clone();
+        let kept: Vec<Value> = (kept.iter())
+            .filter_map(|c| cookie_param(c, c.domain.trim_start_matches('.')))
+            .collect();
+        if !kept.is_empty() {
+            let params = json!({ "cookies": kept });
+            (m.call("Storage.setCookies", params, None, COMMAND)).await?;
+            lock(&self.kept).clear();
+        }
         *own = Some((m.clone(), d.clone()));
         Ok((m, d))
     }
@@ -490,8 +503,8 @@ impl Browser {
         let lang = self.lang.as_ref().map(|l| format!("--lang={l}"));
         // No `navigator.webdriver`, which the pipe turns on, and a desktop's screen less a
         // taskbar rather than headless mode's 800x600 (ADR 0026). No `--restore-last-session`:
-        // tabs open at a crash would come back undisguised and unpaced ([`Browse::seed`] keeps
-        // the session cookies instead).
+        // tabs open at a crash would come back undisguised and unpaced ([`Browser::close_own`]
+        // keeps the session cookies instead).
         let mut flags = vec![
             "--headless",
             "--disable-blink-features=AutomationControlled",
@@ -537,9 +550,18 @@ impl Browser {
         tokio::time::sleep(wait).await;
     }
 
-    /// Quits ssoxy's own browser; the user's is theirs and stays as it is.
+    /// Quits ssoxy's own browser, keeping its session cookies for its next start; the user's
+    /// is theirs and stays as it is.
     async fn close_own(&self, within: Duration) {
-        if let Some((m, _)) = self.own.lock().await.take() {
+        let mut own = self.own.lock().await;
+        if let Some((m, _)) = own.take() {
+            // If it doesn't answer, its session cookies go with it.
+            if let Ok(got) = m.call("Storage.getCookies", json!({}), None, COMMAND).await {
+                *lock(&self.kept) = (got["cookies"].as_array().into_iter().flatten())
+                    .filter(|c| c["session"] == true && c.get("partitionKey").is_none())
+                    .map(stored)
+                    .collect();
+            }
             m.close(within).await;
         }
     }
@@ -722,23 +744,11 @@ impl Browse for Browser {
     }
 
     async fn seed(&self, host: &str, cookies: Vec<Cookie>) -> Result<()> {
-        // A session cookie gets a day to live, so the profile keeps it on disk across a restart
-        // after an idle quit; the profile goes when the run ends.
-        let day = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64)
-            + 86_400;
         // Partitioned (CHIPS) cookies belong to another top-level site's embeds: left out.
         let params: Vec<Value> = cookies
             .iter()
             .filter(|c| c.partition_key.is_none())
             .filter_map(|c| cookie_param(c, host))
-            .map(|mut p| {
-                if p.get("expires").is_none() {
-                    p["expires"] = json!(day);
-                }
-                p
-            })
             .collect();
         if params.is_empty() {
             return Ok(());
@@ -755,6 +765,7 @@ impl Browse for Browser {
     }
 
     async fn forget(&self, host: &str) -> Result<()> {
+        lock(&self.kept).retain(|c| cookie_param(c, host).is_none());
         let own = self.own.lock().await.clone();
         let Some((mux, _)) = own.filter(|(m, _)| !m.is_closed()) else {
             return Ok(());
@@ -762,19 +773,13 @@ impl Browse for Browser {
         let got = mux
             .call("Storage.getCookies", json!({}), None, COMMAND)
             .await?;
-        let text = |c: &Value, k: &str| c[k].as_str().unwrap_or_default().to_owned();
         // Each one set again, already expired, which deletes it.
         let gone: Vec<Value> = (got["cookies"].as_array().into_iter().flatten())
             .filter_map(|c| {
                 let expired = Cookie {
-                    name: text(c, "name"),
                     value: String::new(),
-                    domain: text(c, "domain"),
-                    path: text(c, "path"),
-                    secure: c["secure"].as_bool() == Some(true),
-                    http_only: c["httpOnly"].as_bool() == Some(true),
                     expires: Some(1),
-                    partition_key: None,
+                    ..stored(c)
                 };
                 cookie_param(&expired, host)
             })
@@ -900,6 +905,21 @@ fn page_from(v: &Value, asked: &Url) -> Page {
         html: v["html"].as_str().unwrap_or_default().to_owned(),
         held: None,
         state: v["state"].as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+/// A cookie as `Storage.getCookies` gives it, without its expiry and partition.
+fn stored(c: &Value) -> Cookie {
+    let text = |k: &str| c[k].as_str().unwrap_or_default().to_owned();
+    Cookie {
+        name: text("name"),
+        value: text("value"),
+        domain: text("domain"),
+        path: text("path"),
+        secure: c["secure"] == true,
+        http_only: c["httpOnly"] == true,
+        expires: None,
+        partition_key: None,
     }
 }
 
@@ -1220,6 +1240,10 @@ impl Tab {
         let (mut last_len, mut stable) = (None, 0);
         while Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(400)).await;
+            // A frame or worker that couldn't take the disguise stays paused: the load fails.
+            if lock(&self.open.frames.failed).is_some() {
+                return Ok(());
+            }
             // A navigation in flight destroys the context the probe runs in; try again.
             let Ok(v) = self.eval(&probe).await else {
                 continue;
@@ -1275,17 +1299,16 @@ impl Frames {
     }
 }
 
-/// How a target of `kind` (`Target.TargetInfo.type`) takes its tab's disguise: `Ok(None)` for
-/// one that can't take it before it runs and starts without it (ADR 0026), and an error for a
-/// kind ssoxy doesn't know.
-fn override_for(kind: &str) -> Result<Option<&'static str>> {
+/// How a target of `kind` (`Target.TargetInfo.type`) takes its tab's disguise, and whether it
+/// answers before it runs (ADR 0026); an error for a kind ssoxy doesn't know.
+fn override_for(kind: &str) -> Result<(&'static str, bool)> {
     match kind {
-        "page" | "iframe" => Ok(Some("Emulation.setUserAgentOverride")),
-        "worker" => Ok(Some("Network.setUserAgentOverride")),
-        // Measured: a service worker answers no command until it runs, and then keeps
-        // `HeadlessChrome` whatever it is told.
-        "service_worker" | "shared_worker" => Ok(None),
-        _ => bail!("a {kind} target, which ssoxy can't disguise"),
+        "page" | "iframe" => Ok(("Emulation.setUserAgentOverride", true)),
+        "worker" => Ok(("Network.setUserAgentOverride", true)),
+        // Measured: a service worker answers no command until it runs, and the override then
+        // reaches its requests but not its `navigator.userAgent`.
+        "service_worker" => Ok(("Network.setUserAgentOverride", false)),
+        _ => bail!("ssoxy can't disguise a target of type {kind}"),
     }
 }
 
@@ -1308,7 +1331,7 @@ async fn disguise_frames(
     frames: Arc<Frames>,
 ) -> Result<()> {
     if !listen(&mux, &session, disguise, frames) {
-        return Ok(());
+        bail!("its tab closed");
     }
     let params = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true });
     (mux.call("Target.setAutoAttach", params, Some(&session), COMMAND)).await?;
@@ -1368,7 +1391,9 @@ async fn disguise_target(
     let call =
         |method: &'static str, params: Value| mux.call(method, params, Some(&session), COMMAND);
     let disguised = async {
-        if let Some(set) = override_for(&kind)? {
+        let (set, answers) = override_for(&kind)?;
+        let resume = call("Runtime.runIfWaitingForDebugger", json!({}));
+        if answers {
             call(set, (*disguise).clone()).await?;
             disguise_frames(
                 mux.clone(),
@@ -1377,16 +1402,18 @@ async fn disguise_target(
                 frames.clone(),
             )
             .await?;
+            let _ = resume.await;
+        } else {
+            // Sent ahead of the resume, and answered once it runs.
+            tokio::join!(call(set, (*disguise).clone()), resume).0?;
         }
         anyhow::Ok(())
     };
     match disguised.await {
-        Ok(()) => {
-            let _ = call("Runtime.runIfWaitingForDebugger", json!({})).await;
-        }
+        Ok(()) => {}
         Err(e) if gone(&e) => {}
         Err(e) => {
-            let why = format!("a {kind} the page started couldn't take ssoxy's disguise: {e:#}");
+            let why = format!("its {kind} target couldn't take ssoxy's disguise: {e:#}");
             lock(&frames.failed).get_or_insert(why);
         }
     }
@@ -1461,9 +1488,13 @@ pub(crate) mod tests {
     #[test]
     fn each_target_takes_the_disguise_its_own_way() {
         let set = |kind: &str| override_for(kind).unwrap();
-        assert_eq!(set("iframe"), Some("Emulation.setUserAgentOverride"));
-        assert_eq!(set("worker"), Some("Network.setUserAgentOverride"));
-        assert_eq!(set("service_worker"), None);
+        assert_eq!(set("iframe"), ("Emulation.setUserAgentOverride", true));
+        assert_eq!(set("worker"), ("Network.setUserAgentOverride", true));
+        assert_eq!(
+            set("service_worker"),
+            ("Network.setUserAgentOverride", false)
+        );
+        assert!(override_for("shared_worker").is_err());
         // A kind ssoxy doesn't know stays paused, and the load fails naming it.
         let e = override_for("auction_worklet").unwrap_err();
         assert!(format!("{e:#}").contains("auction_worklet"), "{e:#}");
@@ -1475,6 +1506,94 @@ pub(crate) mod tests {
         assert!(gone(&protocol(-32001)));
         assert!(!gone(&protocol(-32000)));
         assert!(!gone(&anyhow!("timed out")));
+    }
+
+    /// The way out when a frame can't take the disguise, on a real browser: a cross-site frame
+    /// whose override Chrome refuses stays paused, and the load fails saying so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_frame_that_cant_take_the_disguise_fails_the_load() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let _ = conn.read(&mut [0; 4096]);
+                let body = format!("<p>top</p><iframe src='http://localhost:{port}/'></iframe>");
+                let reply = format!(
+                    "HTTP/1.1 200 OK
+Content-Type: text/html
+Connection: close
+                     Content-Length: {}
+
+{body}",
+                    body.len()
+                );
+                let _ = conn.write_all(reply.as_bytes());
+            }
+        });
+        let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let (mux, _) = browser.own().await.unwrap();
+        let tab = Tab::open(mux.clone(), false, None).await.unwrap();
+        let params = json!({ "targetId": &tab.target, "flatten": true });
+        let v = mux.call("Target.attachToTarget", params, None, COMMAND);
+        let watch = v.await.unwrap()["sessionId"].as_str().unwrap().to_owned();
+        // A user agent that isn't a string: Chrome refuses it (-32602).
+        let refused = Arc::new(json!({ "userAgent": 1 }));
+        (disguise_frames(mux, watch, refused, tab.open.frames.clone()).await).unwrap();
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let load = Load {
+            isolated: true,
+            ..Load::default()
+        };
+        let got = tab.load(&url, &load).await;
+        tab.close().await;
+        browser.shutdown().await;
+        let Err(e) = got else {
+            panic!("the load succeeded")
+        };
+        assert!(
+            format!("{e:#}").contains("its iframe target couldn't take ssoxy's disguise"),
+            "{e:#}"
+        );
+    }
+
+    /// Session cookies, which the profile doesn't keep, come back after an idle quit, except
+    /// those of a host forgotten meanwhile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn session_cookies_outlive_an_idle_quit() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let cookie = |name: &str, domain: &str| Cookie {
+            name: name.into(),
+            value: "v".into(),
+            domain: domain.into(),
+            path: "/".into(),
+            secure: true,
+            http_only: false,
+            expires: None,
+            partition_key: None,
+        };
+        let seeded = [("kept", "a.example"), ("forgotten", "b.example")];
+        for (name, host) in seeded {
+            browser.seed(host, vec![cookie(name, host)]).await.unwrap();
+        }
+        browser.close_own(CLOSE).await;
+        browser.forget("b.example").await.unwrap();
+        let (mux, _) = browser.own().await.unwrap();
+        let got = mux.call("Storage.getCookies", json!({}), None, COMMAND);
+        let got = got.await.unwrap();
+        browser.shutdown().await;
+        let names: Vec<&str> = (got["cookies"].as_array().unwrap().iter())
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["kept"], "{got}");
     }
 
     #[test]
