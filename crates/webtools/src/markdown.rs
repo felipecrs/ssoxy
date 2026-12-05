@@ -43,7 +43,8 @@ const MIN_ARTICLE: usize = 500;
 
 /// `html` as Markdown, without what `drop`'s selectors match.
 pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc {
-    let doc = Document::from(html);
+    // As the browser that rendered it: a `noscript`'s text stays in it, to go with it.
+    let doc = crate::page::scripted(html);
     // The document's own title comes first; SVG icons in the body carry `<title>`s of their own.
     let title = doc.select("title").first().text().trim().to_owned();
     doc.select(NOISE).remove();
@@ -253,6 +254,18 @@ mod tests {
             );
         }
         assert!(!doc.markdown.contains("Menu"));
+    }
+
+    #[test]
+    fn drops_what_shows_only_without_scripts() {
+        let doc = convert(
+            "<html><head><noscript>Ative o JavaScript</noscript></head><body><p>Texto</p></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        );
+        assert!(!doc.markdown.contains("JavaScript"), "{}", doc.markdown);
+        assert!(doc.markdown.contains("Texto"), "{}", doc.markdown);
     }
 
     #[test]
