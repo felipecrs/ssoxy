@@ -1,0 +1,106 @@
+---
+title: Supported browsers
+description: Which browsers each method reads or drives, on Linux, macOS and Windows, and the limits of each.
+sidebar:
+  order: 3
+---
+
+The extension method reads the Chromium-based browser it runs in: Chrome, Edge, Brave and Chromium.
+The cookies method also reads Firefox. The capture method drives a Chromium-based browser's window.
+
+## The cookies method
+
+ssoxy reads the cookie store with [`rookie-cookies`](https://github.com/teng-lin/rookie-cookies).
+
+| Browser  | Linux | macOS | Windows |
+|----------|:-----:|:-----:|:-------:|
+| Chrome   | yes   | yes¹  | no³     |
+| Edge     | yes   | yes¹  | no³     |
+| Brave    | yes   | yes¹  | only closed² |
+| Chromium | yes   | yes¹  | only closed² |
+| Vivaldi  | yes   | yes¹  | only closed² |
+| Firefox  | yes⁴  | yes⁴  | yes⁴    |
+
+¹ macOS asks for your login password to let `security` use the browser's key in the login Keychain,
+the key that also protects its saved passwords and card numbers. The dialog names only `security`,
+so it looks the same when another program asks. Allow covers one read, so macOS asks again on the
+next. Always Allow lasts across ssoxy updates, but it also lets any process running as you read
+that key without asking (see
+[macOS Keychain prompts](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#macos-keychain-prompts)).
+
+² On Windows, a running Chromium browser keeps its cookie database locked, so ssoxy can only read
+it while that browser is closed. ssoxy stops with an error saying so. Closing the browser also
+deletes session-only cookies unless it is set to continue where you left off, so use the site's
+"remember me" option if it has one.
+
+³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption ("v20").
+Reading them means injecting code into a browser to ask its elevation service for the key, which is
+what infostealers do, so ssoxy doesn't. Use the extension method for them.
+
+⁴ Firefox keeps its cookies unencrypted, so ssoxy reads them with no key and no prompt, while
+Firefox runs, on every OS (see [Firefox](#firefox)).
+
+When the cookies method finds no session, it lists every profile it checked and what went wrong
+with each on stderr. Run `ssoxy cookies <url> --method cookies --browser <browser>` to see that list
+without starting anything.
+
+### Firefox
+
+ssoxy reads the profile Firefox opens, unless `--profile` names another. Firefox, ESR, Beta,
+Developer Edition and Nightly share one list of profiles, `profiles.ini`, where each installation
+that has run names the profile it opens, even after it is removed. When the list names more than
+one, or none, ssoxy reads every profile and needs exactly one logged in to the site. It sends the
+cookies a normal window sends: not those of containers or private windows, and a partitioned cookie
+only to the site it was set under. See
+[Firefox](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#firefox) in the security model.
+
+- Session-only cookies reach the disk with Firefox's next session save, at most 15 seconds after a
+  page load or other tab change, or up to an hour after one once Firefox has been
+  [idle for 3 minutes](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/browser/app/profile/firefox.js#L1594-L1598).
+- After Firefox quits, its session store still holds them, so ssoxy keeps sending them, though
+  Firefox drops them at its next start unless it restores the previous session.
+- If the session store can't be read, ssoxy sends only the persistent cookies, with no warning:
+  `rookie-cookies` 0.6 skips that file silently.
+- With "Never remember history", Firefox keeps cookies only in memory, so ssoxy finds none, and its
+  error says so.
+- On Linux, ssoxy finds profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not yet in
+  `~/.config/mozilla/firefox`, where Firefox 147 and later
+  [create new ones](https://bugzilla.mozilla.org/show_bug.cgi?id=259356) when `~/.mozilla` doesn't
+  exist.
+  <!-- TODO: link the rookie-cookies issue for ~/.config/mozilla/firefox and remove this limit once it is fixed and released. The issue is drafted, to be filed by the owner. -->
+
+## The capture method
+
+The capture method copies the session out of DevTools in the browser's window instead of reading
+the cookie store. It runs on Windows, macOS and Linux (Wayland), and can drive any of the
+Chromium-based browsers, though its end-to-end tests drive only Chrome, and Chromium on KDE.
+
+The shortcuts it sends need a keyboard layout with Latin letters; with a Russian, Greek or other
+non-Latin layout active, switch layouts first.
+
+### macOS
+
+The capture method needs the Accessibility permission for the app you run it from (your terminal,
+or the app that starts ssoxy), and macOS asks for it the first time. That grant covers everything
+the app runs, not only ssoxy.
+
+### Linux
+
+The capture method runs on Wayland desktops whose portal offers remote control: GNOME and KDE
+Plasma, not Sway, Hyprland or other wlroots compositors, and not X11. It types through the
+desktop's RemoteDesktop portal, so the first capture shows the desktop's own dialog: on GNOME turn
+on "Allow Remote Interaction" and choose Share, on KDE choose Approve. Both remember the choice by
+default, and later runs start without asking.
+
+It reads DevTools over the accessibility bus, never the clipboard, so launch mode starts the browser
+with accessibility on. Attach mode drives the browser you already run, which has to have started
+with accessibility on: start it with `ACCESSIBILITY_ENABLED=1` in its environment, or turn
+accessibility on for the session, then restart the browser:
+
+- GNOME: `gsettings set org.gnome.desktop.interface toolkit-accessibility true`
+- KDE Plasma and others: `busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true`
+
+ssoxy refuses otherwise, before it asks for the keyboard. As on macOS, the keyboard layout needs
+Latin letters (KDE is not tested). Before each burst of keys it checks that the browser's window is
+the active one, and stops if it is not. See
+[ADR 0009](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0009-wayland-screen-methods.md).

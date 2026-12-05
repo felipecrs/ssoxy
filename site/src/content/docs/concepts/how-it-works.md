@@ -1,0 +1,125 @@
+---
+title: How it works
+description: How ssoxy reads your session, forwards requests, notices an expired session, and rewrites what the tool sees.
+sidebar:
+  order: 1
+---
+
+```mermaid
+sequenceDiagram
+    participant Tool as MCP server (child)
+    participant Proxy as ssoxy on 127.0.0.1
+    participant Store as Your browser's session
+    participant Site as https://app.example.org
+
+    Proxy->>Store: Read the cookies for the site (once, at start)
+    Proxy->>Tool: Start the command with the local URL and a token
+    Tool->>Proxy: GET /api/json with the token in Authorization
+    Proxy->>Site: GET /api/json with your cookies, Origin and Referer set for the site, no token
+    Site-->>Proxy: 200, maybe with Set-Cookie
+    Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
+    Note over Proxy,Site: The site answers 401, redirects to a login site, or serves a login page
+    Proxy->>Store: Read the cookies again, unless read moments ago, and retry once
+    Proxy-->>Tool: Still failing: 401, and the login page opens in your browser
+```
+
+ssoxy is a wrapper you run per command, not a background service;
+[ADR 0001](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0001-process-model.md) explains
+why.
+
+## When ssoxy reads your session again
+
+ssoxy keeps the cookies in memory and reads the browser's session again only after an
+authentication failure, at most once every 3 seconds, counting the read at startup (once a minute
+for the capture method, whose reads take over a window). A failure within that time skips the read:
+ssoxy retries only if the last read came after the request went out, and otherwise answers 401 and
+opens the login page. When that read is older than the request, the 401 says when ssoxy reads
+again, in its message and in `Retry-After`.
+
+## How soon a new login counts
+
+How soon ssoxy sees a new login depends on where the method finds it:
+
+| Method | Where it reads | A new login shows up |
+|--------|----------------|----------------------|
+| `extension` | The browser's live cookies | At the next read after the login |
+| `cookies`, Chromium-based | The cookie store on disk, which the browser writes [30 seconds later](https://github.com/chromium/chromium/blob/c34b04e4fd834e5abbfe57bd879315ea3d5e01e5/net/extras/sqlite/sqlite_persistent_cookie_store.cc#L1239-L1242) (at once only when 512 changes are waiting) | In the SSO lab, the first call that worked came 24 to 30 seconds after the login |
+| `cookies`, Firefox | A persistent cookie at once; a session-only one with the next session save, at most [15 seconds](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/modules/libpref/init/StaticPrefList.yaml#L2090-L2092) after the page load (see [Firefox](/reference/browsers/#firefox)) | In ssoxy's tests, 12 to 15 seconds after the login |
+| `capture` | A copy from DevTools | At its next read, up to a minute after the last one |
+
+The [`mcp`](/guides/remote-mcp/) bridge waits for the next read and sends the call again when that
+read is 3 seconds away or less, so with the extension method a login that finishes in those seconds
+works on the same call.
+
+## What counts as an expired session
+
+An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
+client that asked for JSON.
+
+A `403` that is not JSON may be a refused permission or a sign-in page (Jenkins and oauth2-proxy
+answer a logged-out browser with a `403` page), so ssoxy reads the session again and retries once.
+If the `403` stays, ssoxy passes it on unchanged and opens no login page, but says where to log in
+in case you are logged out. A JSON `403`, a `404` or a `5xx` page always passes straight through.
+
+Grafana's `401` with `session.token.rotate` is not an expiry either: the session is valid and
+Grafana wants its token rotated, so ssoxy rotates it the way Grafana's web page does and retries
+once (see [the Grafana recipe](/recipes/mcp-servers/grafana/#session-token-rotation)).
+
+When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in the
+server's status, and opens the login page and shows a
+[dialog](/reference/dialogs-and-notifications/#dialogs) (or a
+[notification](/reference/dialogs-and-notifications/#notifications)), once even if several ssoxy
+processes hit the same site. A method that takes `--browser` opens it in that browser, since logging
+in to another one would not help. It then answers `401` and keeps running, so a call works again
+once ssoxy sees your new login, with no restart.
+
+## What ssoxy changes in a request
+
+- It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
+  cookie-authenticated writes, and it turns `Location` headers that point at the site back into
+  local URLs. For `mcp` it sends no `Origin`, since MCP servers check it against DNS rebinding and
+  refuse one they don't expect.
+- Writes also get the CSRF token the site's own pages send: its `XSRF-TOKEN` or Django `csrftoken`
+  cookie copied into `X-XSRF-TOKEN` or `X-CSRFToken`, and, after a `403`, Jenkins' crumb or
+  TeamCity's `X-TC-CSRF-Token`, which ssoxy fetches with your session and then sends with every
+  write (see [CSRF tokens](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#csrf-tokens)).
+- Response bodies stream through, so SSE, long polling and streamable HTTP MCP work. WebSocket
+  connections are not supported: ssoxy answers them `501`.
+
+## Errors ssoxy answers itself
+
+The `401` for an expired session and ssoxy's other answers of its own are JSON, such as
+`{"error": "session_expired", "message": "ssoxy: the session for … expired; log in at …"}`, for a
+client that accepts JSON or sends no `Accept`, and plain text otherwise. API clients read error
+bodies as JSON, so the message reaches the model instead of a parse error. Vault's clients, which
+send `X-Vault-Request: true` and print only an `errors` list, get the message in `errors` too.
+
+## Links show the site's URL
+
+What the command prints names the site, not the proxy: in its stdout and stderr, ssoxy turns
+`http://127.0.0.1:<port>` and `http://ssoxy.invalid` into `https://app.example.org`, JSON-escaped
+and percent-encoded forms included, so a link that a CLI prints or an MCP server returns to an agent
+works outside the run.
+
+With `--mcp`, for a stdio MCP server, ssoxy also maps the site's URLs in what the host sends back to
+the address the server was given, so its calls still go through ssoxy, unless it was given `{ca}` or
+`HTTPS_PROXY={proxy}`: it then uses the site's own URLs through the tunnel. Without `--mcp`, the
+command reads ssoxy's stdin itself.
+
+`--no-rewrite`, or a site's `"no-rewrite": true`, turns all this off, for messages that count their
+bytes, such as a language server's. See
+[ADR 0016](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0016-show-the-sites-own-urls.md).
+
+## Behind a corporate proxy
+
+ssoxy's own requests to the site follow `HTTPS_PROXY` and `NO_PROXY`.
+
+When the command gets `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` (in either case), ssoxy adds
+`127.0.0.1` and `localhost` to whichever of `NO_PROXY` and `no_proxy` it gets, after any hosts
+already there, or sets both when it gets neither, so its HTTP client reaches the local proxy
+directly.
+
+A proxy set only in the system settings (the Windows Internet settings, macOS network settings) is
+left alone: a `no_proxy` on its own makes Python ignore the system proxy for every host. If a client
+sends `127.0.0.1` to that proxy, add `127.0.0.1` to the proxy exceptions in the system settings. See
+[Proxies and TLS inspection](/guides/company-machines/#proxies-and-tls-inspection).

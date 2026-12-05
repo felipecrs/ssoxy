@@ -2,9 +2,16 @@
 const statusEl = document.getElementById("status");
 const siteEl = document.getElementById("site");
 
-chrome.runtime.sendMessage("status", ({ status }) => {
+// The names `ssoxy --browser` takes, as the user knows them.
+const NAMES = { chrome: "Chrome", edge: "Edge", brave: "Brave", chromium: "Chromium" };
+
+chrome.runtime.sendMessage("status", ({ status, browser }) => {
   statusEl.textContent =
-    status === "ready" ? "Connected to ssoxy." : `Not connected to ssoxy: ${status}`;
+    status !== "ready"
+      ? `Not connected to ssoxy: ${status}`
+      : browser
+        ? `Connected to ssoxy as ${NAMES[browser] ?? browser}: --browser ${browser} picks this browser.`
+        : "Connected to ssoxy.";
 });
 
 chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {

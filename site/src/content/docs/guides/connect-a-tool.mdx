@@ -1,0 +1,193 @@
+---
+title: Connect a tool
+description: Wire a CLI, MCP server or scraper to ssoxy with the {url}, {token}, {proxy} and {ca} placeholders.
+sidebar:
+  order: 1
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+`ssoxy run` starts a proxy on `127.0.0.1` and runs your command against it. The command has to
+reach the proxy and prove it is the command ssoxy started. Placeholders in its arguments and
+`--env` values do both:
+
+| Placeholder | Becomes | Where |
+|-------------|---------|-------|
+| `{url}` | The proxy's origin, `http://127.0.0.1:<port>`, with no path and no trailing slash | Arguments and `--env` values |
+| `{token}` | A random token for this run | `--env` values only |
+| `{proxy}` | `http://ssoxy:<token>@127.0.0.1:<port>`, for a tool's HTTP or HTTPS proxy | `--env` values only |
+| `{ca}` | The path of a CA certificate made for this run | Arguments and `--env` values |
+
+ssoxy changes nothing else in the command's arguments and environment, so the site's own URL there
+would bypass the proxy. A site at `https://example.org/grafana` is `'{url}/grafana'`. The
+placeholders need ssoxy 0.5.0 or later.
+
+## Send the token
+
+The command has to send the token on every request, the way it would send an API token: as
+`Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another scheme, or as the
+password of `Authorization: Basic`. ssoxy rejects requests without it and removes the header before
+forwarding, so the site sees only your cookies and other programs on your machine can't use the
+proxy.
+
+```sh
+ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+```
+
+When a tool reads its URL, user name or token from environment variables, set them with `--env`:
+
+```sh
+ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
+```
+
+`{token}` can also sit inside a longer value, such as a variable of extra headers. ssoxy replaces
+every `{token}` in `--env` values, and refuses one in the command's arguments, since other users on
+the machine can read those:
+
+```sh
+ssoxy run https://vault.example.org --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- vault kv get secret/app
+```
+
+A tool that calls a public endpoint without the token, such as a status check, needs
+`--allow-anonymous`. ssoxy then passes on requests with no `Authorization` or `Proxy-Authorization`
+header at all without your session, as if the tool called the site itself (see
+[Calls without the token](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#calls-without-the-token)).
+
+### Quoting the placeholders
+
+<Tabs syncKey="shell">
+  <TabItem label="bash, zsh">
+    Single quotes keep the braces as they are: `--env 'APP_TOKEN={token}'`.
+  </TabItem>
+  <TabItem label="PowerShell">
+    Quote the placeholders: PowerShell reads `{...}` as a script block. Windows PowerShell 5.1 also
+    drops double quotes inside an argument, which breaks JSON such as `VAULT_HEADERS`; PowerShell 7.3
+    and later pass it whole.
+  </TabItem>
+  <TabItem label="fish">
+    Quote the placeholders: fish expands `{...}`.
+  </TabItem>
+  <TabItem label="MCP host JSON">
+    No quotes needed: each argument is a JSON string.
+  </TabItem>
+</Tabs>
+
+A variable that must hold the text `{url}` or `{token}` itself can be set before ssoxy starts: the
+command inherits it unchanged. An argument can't hold them: ssoxy replaces `{url}` anywhere in the
+arguments (curl's `-w '%{url}'` becomes `%http://127.0.0.1:<port>`) and refuses `{token}` there.
+Write a tool's own `{url}` or `{token}` another way: curl's `-w '%{url_effective}'`, or a format
+file read with `-w @file`, instead of `%{url}`, and another variable name instead of curl's
+`{{token}}`.
+
+## When the tool sends its own Authorization
+
+When the command sends its own `Authorization`, such as an API token for the app behind an
+identity-aware proxy that lets your browser session in, put ssoxy's token in `Proxy-Authorization`
+instead, in the same forms. ssoxy accepts it there, never sends it on, and passes the command's own
+`Authorization` to the site. mcp-grafana, with a service account token of its own in
+`GRAFANA_SERVICE_ACCOUNT_TOKEN`:
+
+```sh
+ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
+```
+
+## When the tool can't add a header
+
+A command that can't add a header can use ssoxy as its HTTP proxy. In an `--env` value, `{proxy}`
+becomes `http://ssoxy:<token>@127.0.0.1:<port>`, and the command's HTTP client sends the token in
+`Proxy-Authorization` by itself. Give the command `http://ssoxy.invalid` as the site's URL, followed
+by the site's path as with `{url}`: ssoxy sends the request on to the site over HTTPS with your
+session. The Argo CD MCP server, with its own token in `ARGOCD_API_TOKEN`:
+
+```sh
+ssoxy run https://argocd.example.org --mcp --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
+```
+
+`.invalid` names don't resolve, so a command that skips its proxy fails at the DNS lookup and sends
+nothing, unless your resolver answers for them anyway: a search domain with a wildcard record, or a
+resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name over plain HTTP.
+
+A request there with `Sec-Fetch-Site` gets `403`, and one whose `User-Agent` names a browser counts
+as a page's: an expired session doesn't open the login page or read Chromium's cookies again. Tools
+that imitate a browser (got-scraping, impit, yt-dlp, curl_cffi) can land in any of these, depending
+on the fingerprint they pick, so check what yours sends.
+
+## When the tool needs the site's own https:// URL
+
+A command that needs the site's own `https://` URL, such as a scraper or a browser, can take
+`{proxy}` as its HTTPS proxy. ssoxy answers its `CONNECT` to the site's host itself, with a
+certificate from a CA it makes for the run, and sends each request on with your session. A
+`CONNECT` to any other host, and `http://` to any host but ssoxy's own names (`{url}` and
+`ssoxy.invalid`), go through without it.
+
+The command has to trust that CA: `{ca}` becomes the path of its certificate, in an argument or an
+`--env` value, such as `NODE_EXTRA_CA_CERTS={ca}` for Node.js. ssoxy drops the CA's key once it has
+signed the site's certificate, and a name constraint limits the CA to the site's host and its
+subdomains. Another site's page never gets the session through the tunnel, and a browser that uses
+`{proxy}` must leave `ssoxy.invalid` out of it: see
+[HTTPS through the proxy](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#https-through-the-proxy)
+and the [scraper recipes](/guides/scrapers/).
+
+The site's certificate names a CRL that ssoxy serves, so curl on Windows passes its revocation
+check too:
+
+```sh
+ssoxy run https://en.wikipedia.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
+```
+
+## Proxy variables
+
+ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, and the same
+for `HTTPS_PROXY`, unless `--env` sets it too. curl, Python and Node.js prefer the lowercase name
+and Go the uppercase one, so a proxy your shell sets in the other spelling would get the command's
+requests, its own token included, in plain text.
+
+- Clear `NO_PROXY` and `no_proxy` so an inherited `*` doesn't send the command around ssoxy.
+- Node.js's `fetch` needs `NODE_USE_ENV_PROXY=1`, from v22.21.0 and v24.0.0 on. Older versions
+  ignore proxy variables, so their requests fail at the DNS lookup.
+- .NET sends a proxy's password only when asked, and ssoxy asks.
+- `kubectl` and `gh` send their token only over HTTPS, so they can't use either way.
+
+[ADR 0013](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0013-proxy-authorization.md)
+lists which tools take which way.
+
+## What stops ssoxy before it starts
+
+ssoxy stops before it starts the command, with an error that says what to do, when:
+
+- no argument or `--env` value has `{url}` or `{proxy}`, so the command would never reach the
+  proxy;
+- no `--env` value has `{token}` or `{proxy}`, so the command could not send the token, or an
+  argument has one of them, where other users could read the token;
+- the browser's cookie store can't be read, or more than one of its profiles has cookies for the
+  site (choose one with `--profile`), with the cookies method. The error lists every profile it
+  checked. A [shim](/guides/cli-shims/) reads at its first request instead, which gets the error as
+  a `401`.
+
+## When you're signed out
+
+When the browser has no session for the site yet, ssoxy opens the login page, asks you in a
+[dialog](/reference/dialogs-and-notifications/#dialogs) to sign in and click Continue, and starts
+the command anyway. An MCP host then lists the server as connected instead of failed: hosts give a
+server little time to start (Claude Code 30 seconds), often less than a login through SSO takes.
+
+Until it has read your session, ssoxy answers the command's requests with `401` instead of sending
+them without your cookies; in a terminal, a request waits for the dialog instead. Continue reads
+your session right away, with no restart, and the dialog comes back if the session is still
+missing. Some methods need one more step after the login, which the dialog names:
+
+- The cookies method on Windows with a Chromium-based browser: quit the browser, since ssoxy can
+  read its cookies only while it is closed (see [Supported browsers](/reference/browsers/)).
+  Firefox can stay open.
+- The capture method stops instead of starting signed out where no dialog can show (with
+  `--ask never`, or with `CI` set), since each of its reads takes the keyboard.
+
+Without a dialog, ssoxy tells you in a
+[notification](/reference/dialogs-and-notifications/#notifications) instead, and a later request
+picks the session up once you have signed in.
+
+## Apps ssoxy can't help with
+
+Some apps refuse cookie-only calls to their API, for example by answering anything under their API
+path without an `Authorization` header with an empty result. ssoxy can't help with those, because
+it sends only your cookies.

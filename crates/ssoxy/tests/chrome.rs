@@ -289,6 +289,26 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let echo: Value = serde_json::from_str(body.trim()).unwrap();
     assert_eq!(echo["cookie"], "session=from-chrome");
 
+    // The extension said it runs in Chrome (its brands), so the host serves Chrome's endpoint:
+    // --browser chrome reaches it, and --browser edge doesn't.
+    let with = |b: &'static str| {
+        let mut r = run.to_vec();
+        r.splice(4..4, ["--browser", b]);
+        r
+    };
+    let out = ssoxy(home.path(), &with("chrome"));
+    assert!(
+        out.status.success(),
+        "--browser chrome: {}",
+        text(&out.stderr)
+    );
+    let out = ssoxy(home.path(), &with("edge"));
+    assert!(
+        text(&out.stderr).contains("not connected in Edge, only in Chrome"),
+        "--browser edge: {}",
+        text(&out.stderr)
+    );
+
     // ssoxy reads a page of an allowed site in a background tab, with the session, and
     // the tab closes. The tabs counted are web pages: the first read also opens the ssoxy group's
     // explainer tab (group.html), which stays.

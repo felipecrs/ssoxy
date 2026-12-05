@@ -14,15 +14,37 @@
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
+// The browser this extension runs in, as `ssoxy --browser` names it, from its brands
+// (https://developer.mozilla.org/en-US/docs/Web/API/WorkerNavigator/userAgentData): Brave lists
+// "Brave" and has `navigator.brave` (https://github.com/brave/brave-browser/wiki/Detecting-Brave-(for-Websites)),
+// Edge "Microsoft Edge", Chrome "Google Chrome", and Chromium only "Chromium". null for any other.
+function browserId(nav = navigator) {
+  const brands = (nav.userAgentData?.brands ?? []).map((b) => b.brand);
+  if (brands.includes("Brave") || nav.brave) return "brave";
+  if (brands.includes("Microsoft Edge")) return "edge";
+  if (brands.includes("Google Chrome")) return "chrome";
+  if (brands.includes("Chromium")) return "chromium";
+  return null;
+}
+
 let port = null;
 // "connecting", "ready", or why the host is not serving.
 let status = "not connected";
+// The browser the host serves ssoxy as, once ready: null when it doesn't know (an older host, or a
+// browser `browserId` doesn't know).
+let servedAs = null;
 
 function connect() {
   if (port) return;
   status = "connecting";
+  servedAs = null;
   port = chrome.runtime.connectNative(HOST);
   port.onMessage.addListener(onMessage);
+  // First, so the host listens on this browser's endpoint: one per browser. A port whose host is
+  // missing may already be closed, and a throw here would stop the rest of this script.
+  try {
+    port.postMessage({ browser: browserId() });
+  } catch {}
   port.onDisconnect.addListener(() => {
     // A host that was serving: no client can drive an action without it.
     if (status === "ready") endAll();
@@ -37,6 +59,7 @@ function connect() {
 async function onMessage(msg) {
   if (msg.ready) {
     status = "ready";
+    servedAs = msg.browser ?? null;
   } else if (msg.error) {
     status = msg.error;
   } else if (typeof msg.id === "number") {
@@ -550,7 +573,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg !== "status") return;
   connect();
   // A missing host only shows up as a disconnect a moment later.
-  setTimeout(() => reply({ status }), 500);
+  setTimeout(() => reply({ status, browser: servedAs }), 500);
   return true;
 });
 connect();

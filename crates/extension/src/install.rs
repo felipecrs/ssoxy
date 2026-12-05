@@ -67,6 +67,14 @@ pub enum HostBrowser {
 }
 
 impl HostBrowser {
+    /// The browser of `kind`, if the ssoxy extension runs in it.
+    pub fn of(kind: BrowserKind) -> Option<Self> {
+        Self::value_variants()
+            .iter()
+            .copied()
+            .find(|b| b.kind() == kind)
+    }
+
     pub(crate) fn kind(self) -> BrowserKind {
         match self {
             Self::Chrome => BrowserKind::Chrome,
@@ -742,6 +750,12 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The release build stamps the version over this exact line (`ci.yaml`, build job).
+    #[test]
+    fn manifest_has_the_line_releases_stamp() {
+        assert!(MANIFEST.contains("\n  \"version\": \"0.0.1\",\n"));
+    }
 
     /// act.js and background.js share one global scope, where the later of two functions with
     /// one name replaces the other without a word.

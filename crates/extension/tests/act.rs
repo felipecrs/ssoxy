@@ -832,3 +832,39 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(out["left"], 0, "{out:#}");
     assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
 }
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_extension_names_the_browser_it_runs_in() {
+    let Some(lab) = start().await else { return };
+    // The brand lists each browser reports, as measured: Brave 1.92 and Chromium 150
+    // (https://github.com/brave/brave-browser/issues/45608), Edge, and Opera, which ssoxy
+    // doesn't know and which reads as the Chromium it is built on.
+    let out = lab
+        .run(
+            r#"
+  const as = (...brands) => browserId({ userAgentData: { brands: brands.map((brand) => ({ brand })) } });
+  return {
+    here: browserId(),
+    brands: navigator.userAgentData.brands.map((b) => b.brand),
+    brave: as("Not;A=Brand", "Chromium", "Brave"),
+    braveHidden: browserId({ userAgentData: { brands: [{ brand: "Google Chrome" }] }, brave: {} }),
+    edge: as("Not_A Brand", "Microsoft Edge", "Chromium"),
+    chrome: as("Google Chrome", "Chromium", "Not(A:Brand"),
+    chromium: as("Not;A=Brand", "Chromium"),
+    opera: as("Opera", "Chromium", "Not?A_Brand"),
+    none: browserId({}),
+  };
+"#,
+        )
+        .await;
+    eprintln!("the browser's brands: {}", out["brands"]);
+    assert_eq!(
+        out,
+        json!({
+            "here": "chrome", "brands": out["brands"], "brave": "brave", "braveHidden": "brave",
+            "edge": "edge", "chrome": "chrome", "chromium": "chromium", "opera": "chromium",
+            "none": null,
+        })
+    );
+}

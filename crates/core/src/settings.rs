@@ -55,10 +55,11 @@ pub struct Config {
     #[serde(rename = "$schema", default, skip_serializing)]
     pub schema: Option<String>,
     /// How ssoxy reads your session for the sites without a `method` of their own, and for
-    /// `web`: `extension` on Windows and `cookies` elsewhere when not set.
+    /// `web`: `extension` when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
-    /// The browser for the methods that take `--browser`, unless a site names its own.
+    /// The browser for every site that doesn't name its own: the one `cookies` reads and `capture`
+    /// drives, and the one whose extension `extension` asks when it runs in more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
     /// Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through
@@ -99,7 +100,7 @@ pub struct Config {
     warnings: Vec<String>,
 }
 
-/// `ssoxy web`'s settings (docs/webtools.md).
+/// `ssoxy web`'s settings (https://ssoxy.felipecrs.com/web-tools/browsers/).
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
@@ -137,7 +138,7 @@ pub struct Site {
     /// How ssoxy reads your session for this site; see the top-level `method`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
-    /// The browser to read or drive, for the methods that take `--browser`.
+    /// The browser `cookies` reads, `capture` drives, or whose extension `extension` asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
     /// The `cookies` method: the browser profile to read, by directory name ("Default", "Profile 2"),
@@ -381,26 +382,16 @@ impl<T, F: FnOnce(&str) -> Result<T, String>> serde::de::Visitor<'_> for Checked
     }
 }
 
-/// How ssoxy reads your session: `--method`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+/// How ssoxy reads your session: `--method`. The extension by default, on every OS (ADR 0027).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Method {
     /// Read the browser's cookie store.
     Cookies,
     /// Ask the ssoxy extension in your running browser.
+    #[default]
     Extension,
     /// Copy the session on screen through the browser's DevTools (experimental).
     Capture,
-}
-
-/// The extension on Windows, where Chrome and Edge keep their cookies from other programs, else the
-/// browser's cookie store.
-impl Default for Method {
-    fn default() -> Self {
-        match cfg!(windows) {
-            true => Self::Extension,
-            false => Self::Cookies,
-        }
-    }
 }
 
 impl Method {
@@ -414,7 +405,6 @@ impl Method {
     /// Whether this method takes the flag (and site key) `key`. The others are for every method.
     pub fn takes(self, key: &str) -> bool {
         match key {
-            "browser" => self != Self::Extension,
             "profile" => self == Self::Cookies,
             "attach" | "launch" | "user-data-dir" | "capture-url" | "timeout" => {
                 self == Self::Capture
@@ -906,35 +896,60 @@ pub fn expand(
                 // The top of the file sets it for the sites whose method takes it.
                 Some((name, _)) if own_keys.contains_key(flag) => {
                     let at = places.at(&["sites", name, flag]);
+                    let hint = match typed_method.or(settings.get("method").and_then(Value::as_str))
+                    {
+                        // Sites written when `cookies` was the default on macOS and Linux.
+                        None if Method::Cookies.takes(flag) => format!(
+                            ". The default method is now extension (ADR 0027): set \"method\": \
+                             \"cookies\" on the site to keep reading the cookie store, or remove \
+                             \"{flag}\" to use the extension"
+                        ),
+                        _ => String::new(),
+                    };
                     bail!(
                         "{file}: the site {name} has \"{flag}\"{at}, which the {m} method doesn't \
-                         take"
+                         take{hint}"
                     )
                 }
                 _ => continue,
             }
         }
         // Checked here, or clap would name a flag the user never typed and not the file. The
-        // capture method drives a browser's DevTools, which Firefox doesn't have.
-        let capture_browser = method == Method::Capture && flag == "browser";
+        // capture method drives a browser's DevTools, which Firefox doesn't have, and the
+        // extension runs in neither Firefox nor Vivaldi.
+        let not = match (method, flag.as_str()) {
+            (Method::Capture, "browser") => &[Browser::Firefox][..],
+            (Method::Extension, "browser") => &[
+                Browser::Firefox,
+                Browser::Chromium(crate::config::BrowserKind::Vivaldi),
+            ],
+            _ => &[],
+        };
         let choices: Vec<_> = arg
             .get_possible_values()
             .into_iter()
-            .filter(|c| !(capture_browser && c.get_name() == Browser::Firefox.id()))
+            .filter(|c| !not.iter().any(|b| c.get_name() == b.id()))
             .collect();
         if let Value::String(s) = value
             && !choices.is_empty()
             && !choices.iter().any(|c| c.matches(s, false))
         {
+            // The extension needs no browser, so the top's is only for the sites it suits.
+            if method == Method::Extension && !own_keys.contains_key(flag) {
+                continue;
+            }
             let names: Vec<&str> = choices
                 .iter()
                 .filter(|c| !c.is_hide_set())
                 .map(|c| c.get_name())
                 .collect();
             let names = names.join(", ");
-            let takes = match capture_browser {
-                true => format!("`{own} {sub} --method capture --{flag}` takes {names}"),
-                false => format!("`{own} {sub} --{flag}` takes {names}"),
+            let takes = match not.is_empty() {
+                false => format!(
+                    "`{own} {sub} --method {} --{flag}` takes {names}",
+                    method.id()
+                ),
+                true => format!("`{own} {sub} --{flag}` takes {names}"),
             };
             let top = places.at(&[flag]);
             bail!(match site {
@@ -1866,6 +1881,8 @@ mod tests {
                 browser: Option<Browser>,
                 #[arg(long)]
                 profile: Option<String>,
+                #[arg(long)]
+                attach: bool,
             },
             Mcp(crate::bridge::McpArgs),
             Shim,
@@ -2081,7 +2098,7 @@ mod tests {
             ),
             "{e}"
         );
-        // The extension method takes no browser: the top's is for the other sites.
+        // The extension doesn't run in the Firefox the top gives: that is for the other sites.
         let got = expand(&["ssoxy", "run", "ext"]).unwrap();
         assert!(!got.iter().any(|a| a == "--browser"), "{got:?}");
         // Typed, the method decides whether the top's applies.
@@ -2095,6 +2112,53 @@ mod tests {
         assert!(
             e.starts_with("config.jsonc: the site own has \"profile\" on line 4")
                 && e.ends_with("which the extension method doesn't take"),
+            "{e}"
+        );
+        // With no method anywhere, the error says the default changed and how to keep cookies.
+        let text = r#"{"sites": {"old": {"url": "https://d.test", "profile": "Default"}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let e = super::expand("ssoxy", &cli(), strings(&["ssoxy", "run", "old"]), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("which the extension method doesn't take. The default method is now")
+                && e.contains("set \"method\": \"cookies\" on the site")
+                && e.ends_with("or remove \"profile\" to use the extension"),
+            "{e}"
+        );
+        // A capture-only key gets no cookies advice: cookies doesn't take it either.
+        let text = r#"{"sites": {"cap": {"url": "https://e.test", "attach": true}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let e = super::expand("ssoxy", &cli(), strings(&["ssoxy", "run", "cap"]), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.ends_with("which the extension method doesn't take"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_extension_takes_a_browser_it_runs_in_from_the_site_or_the_top() {
+        let text = "{\"browser\": \"brave\",
+ \"sites\": {\"top\": {\"url\": \"https://a.test\"},
+ \"own\": {\"url\": \"https://b.test\", \"browser\": \"edge\"},
+ \"ff\": {\"url\": \"https://c.test\", \"browser\": \"firefox\"}}}";
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let expand = |args: &[&str]| expand("ssoxy", &cli(), strings(args), &config);
+        let browser = |site: &str| {
+            let got = expand(&["ssoxy", "run", site]).unwrap();
+            let at = got.iter().position(|a| a == "--browser").unwrap();
+            got[at + 1].clone()
+        };
+        assert_eq!(browser("top"), "brave");
+        assert_eq!(browser("own"), "edge");
+        let e = expand(&["ssoxy", "run", "ff"]).unwrap_err().to_string();
+        assert!(
+            e.starts_with("config.jsonc: the site ff has \"browser\": \"firefox\" on line 4")
+                && e.ends_with(
+                    "`ssoxy run --method extension --browser` takes chrome, edge, brave, chromium"
+                ),
             "{e}"
         );
     }

@@ -112,7 +112,7 @@ pub enum Command {
         out: Out,
     },
     /// Add a site definition to your catalog, from a file or an https URL, after checking it.
-    /// See docs/webtools.md for the format.
+    /// See https://ssoxy.felipecrs.com/web-tools/sites/ for the format.
     Add {
         /// A path, or an https URL such as a file's raw link on GitHub.
         source: String,
@@ -184,7 +184,7 @@ pub struct BrowserArgs {
     /// ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods.
     /// Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of
     /// these that is installed. Under the `extension` method, pages load in the browser that
-    /// runs the extension.
+    /// runs the extension: this one, or the config file's, when it runs in more than one.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
     /// When a captcha, sign-in or consent page stops a page in your own browser, bring its tab
@@ -728,11 +728,19 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
     crate::browser::check_allow(&settings.allow)?;
-    let kind = pick(b.browser, &config)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
     let method = config.method.map_or_else(Method::default, |m| m.0);
+    // Only ssoxy's own browser needs one installed: the extension's loads the pages, so `kind`
+    // goes unused there.
+    let kind = match method {
+        Method::Extension => b.browser.unwrap_or(BrowserKind::Chrome),
+        Method::Cookies | Method::Capture => pick(b.browser, &config)?,
+    };
     let (via, cookies): (Via, Option<Arc<dyn CookieSource>>) = match method {
-        Method::Extension => (Via::User, None),
+        Method::Extension => {
+            ssoxy_extension::use_browser(extension_browser(b.browser, &config)?);
+            (Via::User, None)
+        }
         Method::Cookies => {
             let src = ssoxy_cookies::SourceArgs {
                 // Unread: each read names its own target.
@@ -816,6 +824,33 @@ fn json_printable(json: &str) -> String {
         .collect()
 }
 
+/// The browser whose extension loads the pages: `--browser`, else the config file's `browser` when
+/// the extension runs in it, else none, for the one that is connected. Never the first installed.
+fn extension_browser(
+    flag: Option<BrowserKind>,
+    config: &Config,
+) -> Result<Option<ssoxy_extension::HostBrowser>> {
+    use ssoxy_extension::HostBrowser;
+    let Some(kind) = flag else {
+        return Ok(match config.browser.map(|b| b.0) {
+            Some(AnyBrowser::Chromium(kind)) => HostBrowser::of(kind),
+            _ => None,
+        });
+    };
+    let names: Vec<_> = HostBrowser::value_variants()
+        .iter()
+        .filter_map(|b| Some(b.to_possible_value()?.get_name().to_owned()))
+        .collect();
+    HostBrowser::of(kind).map(Some).with_context(|| {
+        format!(
+            "the ssoxy extension doesn't run in {}: pass --browser with one of {}, or set \
+             another \"method\" in the config file",
+            kind.name(),
+            names.join(", ")
+        )
+    })
+}
+
 /// `--browser`, else the config file's `browser` when it is Chromium-based, else the first
 /// Chromium-based browser installed.
 fn pick(flag: Option<BrowserKind>, config: &Config) -> Result<BrowserKind> {
@@ -840,6 +875,41 @@ fn pick(flag: Option<BrowserKind>, config: &Config) -> Result<BrowserKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_extension_loads_pages_in_the_browser_given_if_it_runs_there() {
+        use ssoxy_extension::HostBrowser;
+        let config = |b: Option<AnyBrowser>| {
+            let mut c = Config::default();
+            c.browser = b.map(ssoxy_core::settings::Choice);
+            c
+        };
+        let none = config(None);
+        assert_eq!(extension_browser(None, &none).unwrap(), None);
+        let brave = Some(BrowserKind::Brave);
+        assert_eq!(
+            extension_browser(brave, &none).unwrap(),
+            Some(HostBrowser::Brave)
+        );
+        let e = extension_browser(Some(BrowserKind::Vivaldi), &none).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("the ssoxy extension doesn't run in Vivaldi"),
+            "{e}"
+        );
+        let edge = config(Some(AnyBrowser::Chromium(BrowserKind::Edge)));
+        assert_eq!(
+            extension_browser(None, &edge).unwrap(),
+            Some(HostBrowser::Edge)
+        );
+        assert_eq!(
+            extension_browser(brave, &edge).unwrap(),
+            Some(HostBrowser::Brave)
+        );
+        // The config's Firefox is for the cookies method.
+        let firefox = config(Some(AnyBrowser::Firefox));
+        assert_eq!(extension_browser(None, &firefox).unwrap(), None);
+    }
 
     #[test]
     fn json_cannot_drive_the_terminal() {
