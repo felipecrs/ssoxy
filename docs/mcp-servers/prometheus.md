@@ -1,14 +1,14 @@
 # Prometheus
 
 [prometheus-mcp-server](https://github.com/pab1it0/prometheus-mcp-server) works through
-`ssoxy-cookies` when Prometheus sits behind a login proxy such as
+ssoxy when Prometheus sits behind a login proxy such as
 [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/).
 
 ```json
 {
   "mcpServers": {
     "prometheus": {
-      "command": "ssoxy-cookies",
+      "command": "ssoxy",
       "args": [
         "run", "https://prometheus.example.org", "--mcp", "--browser", "chrome", "--env", "PROMETHEUS_TOKEN={token}",
         "--env", "PROMETHEUS_URL={url}", "--env", "PROMETHEUS_DISABLE_LINKS=true", "--",

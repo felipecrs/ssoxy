@@ -1,5 +1,5 @@
 //! Actions: things an agent does in the user's signed-in session, each one confirmed by the user.
-//! A recipe, as data, says how to do one thing on one site; ssoxy-webtools keeps recipes in its
+//! A recipe, as data, says how to do one thing on one site; `ssoxy web` keeps recipes in its
 //! site catalog and drives the browser. See docs/adr/0019-agent-actions.md.
 //!
 //! - [`recipe`]: the format, data only: no script and no typing.

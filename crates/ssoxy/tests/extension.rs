@@ -1,6 +1,6 @@
 //! End-to-end tests of the extension method, with no browser. The test process plays the
 //! extension: it starts the native host the way the browser does and answers the host's requests
-//! over the host's stdio, while `ssoxy-extension run` reaches the host over its local endpoint and
+//! over the host's stdio, while `ssoxy run` reaches the host over its local endpoint and
 //! proxies to the fake upstream from core's test harness.
 use serde_json::{Value, json};
 use ssoxy_core::testkit as common;
@@ -9,7 +9,7 @@ use std::io::Write;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-extension");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 
 /// A private endpoint per test, so a test never meets a real host or another test's.
 fn endpoint(dir: &tempfile::TempDir) -> String {
@@ -67,10 +67,11 @@ impl FakeExtension {
     }
 }
 
-/// Starts `ssoxy-extension run <target> --env SSOXY_TOKEN={token} ... -- ssoxy-extension probe` without waiting.
+/// Starts `ssoxy run <target> --method extension --env SSOXY_TOKEN={token} ... -- ssoxy probe`
+/// without waiting.
 fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir) -> Child {
     Command::new(BIN)
-        .args(["run", target, "--no-open"])
+        .args(["run", target, "--method", "extension", "--no-open"])
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
         .args(["--env", "SSOXY_TOKEN={token}"])
@@ -90,7 +91,7 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir) -> Child {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn ssoxy-extension run")
+        .expect("spawn ssoxy run")
 }
 
 fn stderr(o: &Output) -> String {
@@ -240,6 +241,8 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
         let out = cli(&[
             "run",
             target,
+            "--method",
+            "extension",
             "--no-open",
             "--env",
             "T={token}",
@@ -272,7 +275,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
     let break_host = |browser: &std::path::Path| {
         let manifest = browser.join("NativeMessagingHosts/io.github.felipecrs.ssoxy.json");
         let mut m: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-        m["path"] = json!(home.join("removed/ssoxy-extension"));
+        m["path"] = json!(home.join("removed/ssoxy"));
         std::fs::write(&manifest, m.to_string()).unwrap();
     };
 

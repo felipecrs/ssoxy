@@ -1,4 +1,4 @@
-//! End-to-end tests: the real `ssoxy-cookies` binary wraps the hidden `probe` client, pointed at
+//! End-to-end tests: the real `ssoxy` binary wraps the hidden `probe` client, pointed at
 //! the fake upstream from core's shared test harness. No browser is involved: the jar is seeded
 //! with `--seed-cookie`.
 use ssoxy_core::testkit as common;
@@ -7,7 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 
 /// Run `ssoxy <args>` with an isolated state dir.
 fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
@@ -24,7 +24,9 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
 }
 
 /// The flags every `run` needs. `--browser` is required even though `--seed-cookie` skips it.
-const REQUIRED: [&str; 7] = [
+const REQUIRED: [&str; 9] = [
+    "--method",
+    "cookies",
     "--browser",
     "chrome",
     "--env",
@@ -120,6 +122,8 @@ fn replaces_url_in_child_args() {
     let (out, _s) = run(&[
         "run",
         &target,
+        "--method",
+        "cookies",
         "--browser",
         "chrome",
         "--env",
@@ -225,6 +229,8 @@ fn passes_the_token_inside_an_env_value() {
     let (out, _s) = run(&[
         "run",
         &target,
+        "--method",
+        "cookies",
         "--browser",
         "chrome",
         "--no-open",

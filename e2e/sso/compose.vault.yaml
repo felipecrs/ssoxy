@@ -3,7 +3,7 @@
 # HashiCorp Vault behind the IAP stand-in at https://vault.lab.test, the way a company puts it behind
 # Google IAP, with Vault's own auth behind that: a token for the MCP server and the CLI, and OIDC
 # against Dex for people (vault/init.sh). And HashiCorp's Vault MCP server deployed behind the IAP
-# stand-in too, at https://vault-mcp.lab.test/mcp, for `ssoxy-cookies mcp`.
+# stand-in too, at https://vault-mcp.lab.test/mcp, for `ssoxy mcp`.
 x-vault: &vault
   image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
 

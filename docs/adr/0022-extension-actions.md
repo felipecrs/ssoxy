@@ -156,7 +156,7 @@ allowed has no visible address, so `url` is the address only when the extension 
 
 ### Page reads
 
-The same tab rule guards the extension's page reads (`read_page`, ssoxy-webtools' `extension`
+The same tab rule guards the extension's page reads (`read_page`, `ssoxy web`'s `extension`
 backend). Before, the tab opened at the page's URL, and the extension only watched it: a
 redirect, a script navigation or a meta refresh to a host outside the read's scope had already
 sent the request with the user's cookies when the extension closed the tab. Now the tab opens

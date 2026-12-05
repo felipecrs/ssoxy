@@ -3593,6 +3593,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssoxy"
+version = "0.0.0-development"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "rookie-cookies",
+ "rusqlite",
+ "serde_json",
+ "ssoxy-capture",
+ "ssoxy-cdp",
+ "ssoxy-cookies",
+ "ssoxy-core",
+ "ssoxy-extension",
+ "ssoxy-webtools",
+ "tempfile",
+ "tungstenite",
+ "url",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "ssoxy-capture"
 version = "0.0.0-development"
 dependencies = [
@@ -3629,15 +3651,10 @@ version = "0.0.0-development"
 dependencies = [
  "anyhow",
  "clap",
- "libc",
  "rookie-cookies",
- "rusqlite",
- "serde_json",
  "ssoxy-core",
  "tempfile",
- "tungstenite",
  "url",
- "windows 0.101.0",
 ]
 
 [[package]]
@@ -3745,7 +3762,6 @@ dependencies = [
  "html5ever",
  "jiff",
  "jsonc-parser",
- "libc",
  "psl",
  "regex",
  "regex-automata",
@@ -3764,7 +3780,6 @@ dependencies = [
  "tokio-util",
  "unicode-normalization",
  "url",
- "windows 0.101.0",
 ]
 
 [[package]]

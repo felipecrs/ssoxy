@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The screen helpers ssoxy-capture drives the browser with: keys, window focus, and the clipboard (Windows, macOS) or AT-SPI (Linux)"
+description = "The screen helpers the capture method drives the browser with: keys, window focus, and the clipboard (Windows, macOS) or AT-SPI (Linux)"
 categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 

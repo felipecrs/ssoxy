@@ -547,7 +547,7 @@ mod tests {
         let t = text(&got);
         assert!(t.contains("nothing was done"), "{t}");
         // No command for the agent to run in the user's place.
-        assert!(!t.contains("ssoxy-webtools"), "{t}");
+        assert!(!t.contains("ssoxy web"), "{t}");
         let failed = &got.structured_content.unwrap()["error"];
         assert_eq!(failed["code"], "unsupported");
         assert!(

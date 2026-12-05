@@ -1,4 +1,4 @@
-//! Windows helpers for `ssoxy-capture`: type into the browser's address bar with `enigo`, find and
+//! Windows helpers for the capture method: type into the browser's address bar with `enigo`, find and
 //! focus the window it launched, and keep its copies out of clipboard history. See ADR 0007.
 use crate::screen::{arm_sentinel, uploads_every_copy, wait_for_copy};
 use anyhow::{Context, Result, anyhow, bail};

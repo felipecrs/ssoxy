@@ -1,4 +1,4 @@
-//! The audit log, in a file the caller names (`actions.jsonl` in ssoxy-webtools' data folder):
+//! The audit log, in a file the caller names (`webtools/actions.jsonl` in ssoxy's data folder):
 //! an `acting` line before each page load and click, and one line per item an action ran on,
 //! whatever came of it (a cancelled one too: it counts toward the daily limit). It holds no
 //! cookies and none of the keys or codes a store hands out: those go only to the user, in the
@@ -17,7 +17,7 @@ pub enum Confirmed {
     Form,
     /// ssoxy's own dialog.
     Dialog,
-    /// A prompt in the terminal that ran `ssoxy-webtools actions run`.
+    /// A prompt in the terminal that ran `ssoxy web actions run`.
     Terminal,
 }
 
@@ -81,7 +81,7 @@ impl Log {
     }
 
     /// Holds `site`'s lock until the file is dropped, so that one process at a time counts the
-    /// day's items and acts: two ssoxy-webtools can't both take the last one.
+    /// day's items and acts: two ssoxy processes can't both take the last one.
     pub async fn lock(&self, site: &str) -> Result<std::fs::File> {
         let path = self.path.with_file_name(format!("actions-{site}.lock"));
         if let Some(dir) = path.parent() {

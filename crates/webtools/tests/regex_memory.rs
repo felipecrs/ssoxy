@@ -2,7 +2,7 @@
 //! after searching from several threads, counted by the allocator. Not run by default:
 //!
 //! ```sh
-//! cargo test --release -p ssoxy-webtools --test regex_memory -- --ignored --nocapture
+//! cargo test --release -p `ssoxy web` --test regex_memory -- --ignored --nocapture
 //! ```
 //!
 //! It uses only the public API, so the same file measures an older commit too.

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use url::Url;
 
-/// The sites ssoxy-webtools ships with, by file name, in the order searches try them.
+/// The sites `ssoxy web` ships with, by file name, in the order searches try them.
 pub const BUILT_IN: &[(&str, &str)] = &[
     ("challenges", include_str!("../sites/challenges.jsonc")),
     ("google", include_str!("../sites/google.jsonc")),
@@ -589,7 +589,7 @@ impl Sites {
                 .unwrap_or_default();
             if !safe_name(stem) {
                 eprintln!(
-                    "ssoxy-webtools: left out {}: a site file's name is lowercase letters, \
+                    "ssoxy: left out {}: a site file's name is lowercase letters, \
                      digits, `-` and `_`",
                     path.display()
                 );
@@ -605,7 +605,7 @@ impl Sites {
                     }
                     sites.add(theirs);
                 }
-                Err(e) => eprintln!("ssoxy-webtools: left out {e:#}"),
+                Err(e) => eprintln!("ssoxy: left out {e:#}"),
             }
         }
         Ok(sites)

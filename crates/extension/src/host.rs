@@ -1,7 +1,7 @@
 //! The native messaging host. The browser starts it when the extension connects and stops it when
 //! the extension disconnects. It sends the extension `{ready}` once it listens, or `{error}` when it
 //! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
-//! A request from ssoxy-webtools adds `read`, and the extension answers with the page it read in a
+//! A request from `ssoxy web` adds `read`, and the extension answers with the page it read in a
 //! background tab. One that is `{act}` instead is a step of an action, relayed as `{id, act}`.
 use crate::{encode, frame_len};
 use anyhow::{Context, Result};
@@ -31,7 +31,7 @@ const ALREADY_SERVED: &str = "another browser, browser profile or copy of the ss
     the other one, or turn the other copy off on the extensions page, then click the ssoxy \
     extension icon here to reconnect";
 
-/// Entry point when the browser starts `ssoxy-extension chrome-extension://<id>/`. Stdout carries
+/// Entry point when the browser starts `ssoxy chrome-extension://<id>/`. Stdout carries
 /// the protocol, so diagnostics go to stderr, which the browser writes to its own log.
 pub fn main() -> ! {
     let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve()));
@@ -132,7 +132,7 @@ async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>)
             return json!({ "error": "the request has no url" });
         };
         let mut message = json!({ "id": id, "url": url });
-        // ssoxy-webtools asks for the page itself, which takes as long as a page takes to load.
+        // `ssoxy web` asks for the page itself, which takes as long as a page takes to load.
         let wait = match request.get("read").filter(|r| r.is_object()) {
             Some(read) => {
                 message["read"] = read.clone();

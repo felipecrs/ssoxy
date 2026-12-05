@@ -1,4 +1,4 @@
-//! Before a screen method (`ssoxy-capture`) takes the keyboard and mouse: one ssoxy
+//! Before a screen method (capture) takes the keyboard and mouse: one ssoxy
 //! process at a time, and only once the user agreed in a dialog. If the user then types or clicks,
 //! the method stops ([`Interrupted`]) and asks whether to try again. See docs/adr/0011-dialogs.md.
 use crate::{

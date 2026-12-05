@@ -12,10 +12,6 @@ keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 name = "ssoxy_capture"
 path = "src/lib.rs"
 
-[[bin]]
-name = "ssoxy-capture"
-path = "src/main.rs"
-
 [dependencies]
 ssoxy-core = { path = "../core" }
 # Shares the clipboard sentinel and the screen helpers that find, launch and drive the browser.

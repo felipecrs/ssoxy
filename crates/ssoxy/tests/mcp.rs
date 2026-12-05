@@ -1,4 +1,4 @@
-//! End-to-end tests of `ssoxy-cookies mcp`: the real binary bridges stdio to the fake remote MCP
+//! End-to-end tests of `ssoxy mcp`: the real binary bridges stdio to the fake remote MCP
 //! server in core's test harness, with the jar seeded by `--seed-cookie` instead of a browser.
 use serde_json::{Value, json};
 use ssoxy_core::testkit as common;
@@ -7,7 +7,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 const LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 
@@ -23,7 +23,15 @@ impl Host {
     fn start(url: &str, cookie: &str) -> Self {
         let state = tempfile::tempdir().unwrap();
         let mut child = Command::new(BIN)
-            .args(["mcp", url, "--browser", "chrome", "--no-open"])
+            .args([
+                "mcp",
+                url,
+                "--method",
+                "cookies",
+                "--browser",
+                "chrome",
+                "--no-open",
+            ])
             .args(["--seed-cookie", cookie])
             .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
             .env("SSOXY_ASK", "never") // nor dialogs
@@ -31,7 +39,7 @@ impl Host {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("spawn ssoxy-cookies mcp");
+            .expect("spawn ssoxy mcp");
         let out = child.stdout.take().unwrap();
         let (tx, lines) = channel();
         std::thread::spawn(move || {

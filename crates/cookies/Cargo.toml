@@ -8,14 +8,9 @@ description = "ssoxy, cookie-database method: read the browser's cookie store di
 categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 
-# Binary `ssoxy-cookies` plus a small library so the binary and its tests share the extraction code.
 [lib]
 name = "ssoxy_cookies"
 path = "src/lib.rs"
-
-[[bin]]
-name = "ssoxy-cookies"
-path = "src/main.rs"
 
 [dependencies]
 ssoxy-core = { path = "../core" }
@@ -24,23 +19,10 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"
 # Cross-platform Chromium cookie extraction + decryption (maintained fork of rookie).
 # Default features off: its `appbound` feature reads Windows Chrome 127+ (v20) cookies by injecting
-# code into a browser it starts, as infostealers do. ssoxy never turns it on (ADR 0025): ssoxy-extension
+# code into a browser it starts, as infostealers do. ssoxy never turns it on (ADR 0025): the extension method
 # reads those sites instead.
 rookie-cookies = { version = "0.6.0", default-features = false }
 
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["testkit", "schema"] }
 tempfile = "3.27.0"
-serde_json = "1.0.154"
-# Drives Firefox over WebDriver BiDi in tests/firefox.rs, as ssoxy-cdp drives Chromium.
-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-# Only for tests/firefox.rs, which writes Firefox cookie databases: at rookie-cookies' exact pin,
-# since both link SQLite (renovate.json keeps it there).
-rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
-
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2.191"
-
-# Typing Ctrl-C into a console in tests/e2e.rs, with the version core uses.
-[target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.101.0", features = ["Win32_System_Console"] }

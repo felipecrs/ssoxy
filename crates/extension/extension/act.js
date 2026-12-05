@@ -1,4 +1,4 @@
-// Actions (docs/adr/0022-extension-actions.md): ssoxy-webtools drives tabs of this browser through
+// Actions (docs/adr/0022-extension-actions.md): `ssoxy web` drives tabs of this browser through
 // `act` ops, one per host request ({id, act}). `open` starts a run: a tab in the ssoxy group whose
 // top-level loads can't leave the run's sites. Each tab of a run has a declarativeNetRequest
 // session rule that blocks its main_frame requests to any other host, redirects included; while a
