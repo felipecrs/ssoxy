@@ -1,7 +1,7 @@
 //! The DevTools relay of "ssoxy actions" (actions/relay.js) in a real browser: whatever its
 //! client sends, the extension keeps it to its own tabs, on the sites the user allowed, and to the
 //! methods actions use. Chrome's `debugger` permission reaches every site's cookies, so the relay
-//! is the bound (docs/adr/0020-extension-debugger.md). It needs Chrome and runs only when
+//! is the bound (docs/adr/0022-extension-debugger.md). It needs Chrome and runs only when
 //! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI). The browser runs headless on a throwaway
 //! profile, and the extension names a native host that doesn't exist, so no host starts: the
 //! tests call the relay in the extension's service worker, as the host's messages would.
@@ -19,7 +19,9 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// Pages on 127.0.0.1 and b.test (sites the extension may drive) and localhost (one it may not),
 /// all served here. Each page shows the cookies it was sent. `/frame` embeds a localhost page and
-/// `/frame2` a b.test one, each in a process of its own.
+/// `/frame2` a b.test one, each in a process of its own. `/frameopen` embeds a localhost button
+/// that opens an empty window, which has localhost's origin. `/swreg` registers `/sw.js`, a service
+/// worker that answers `/swpage` itself.
 fn lab() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -40,7 +42,28 @@ fn lab() -> u16 {
                     }
                     line.clear();
                 }
+                let mut kind = "text/html";
                 let body = match first.split_whitespace().nth(1) {
+                    Some("/frameopen") => format!(
+                        "<iframe src='http://localhost:{port}/opener' \
+                         style='position:fixed;left:0;top:0;width:400px;height:300px;border:0'>"
+                    ),
+                    Some("/opener") => "<button onclick='window.open(\"\")' \
+                         style='width:100%;height:300px'>open</button>"
+                        .to_owned(),
+                    Some("/swreg") => "<script>navigator.serviceWorker.register('/sw.js')\
+                         .then(() => navigator.serviceWorker.ready)\
+                         .then(() => (document.title = 'ready'))</script>"
+                        .to_owned(),
+                    Some("/sw.js") => {
+                        kind = "text/javascript";
+                        "self.addEventListener('install', () => self.skipWaiting());\
+                         self.addEventListener('activate', (e) => e.waitUntil(clients.claim()));\
+                         self.addEventListener('fetch', (e) => e.request.url.endsWith('/swpage') \
+                         && e.respondWith(new Response('<main>from sw</main>', \
+                         { headers: { 'content-type': 'text/html' } })));"
+                            .to_owned()
+                    }
                     Some("/frame") => {
                         format!("<main>outer</main><iframe src='http://localhost:{port}/inner'>")
                     }
@@ -51,7 +74,7 @@ fn lab() -> u16 {
                 };
                 // Any page may read the answer: only the browser's cookie rules keep a cookie out.
                 let reply = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\
                      Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\n\
                      Content-Length: {}\r\n\r\n{body}",
                     body.len()
@@ -186,7 +209,10 @@ async fn run(mux: &Mux, session: &str, scenario: &str, base: &str, other: &str) 
         .await
         .unwrap();
     let out = r["result"]["value"].clone();
-    assert!(out.is_object(), "the scenario failed: {r}");
+    assert!(
+        out.is_object() && r.get("exceptionDetails").is_none(),
+        "the scenario failed: {r}"
+    );
     out
 }
 
@@ -241,6 +267,21 @@ const COOKIES: &str = r#"
   out.navigateOther = await cdp("Page.navigate", { url: "OTHER/x" }, s);
   out.attachUserTab = await cdp("Target.attachToTarget", { targetId: userTarget, flatten: true });
   out.guessedSession = await ev("document.cookie", `tab-${user.id}`);
+  out.guessedRequest = await cdp("Fetch.continueRequest", { requestId: "interception-job-1.0" }, s);
+  // A click in the localhost frame opens an empty window, which has localhost's origin.
+  await cdp("Target.setDiscoverTargets", { discover: true });
+  const o = (await cdp("Target.createTarget", { url: "BASE/frameopen", background: true })).result.targetId;
+  const os = (await cdp("Target.attachToTarget", { targetId: o, flatten: true })).result.sessionId;
+  await until(async () => value(await ev("document.readyState", os)) === "complete" && child());
+  await pause(500);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await cdp("Input.dispatchMouseEvent", { type, x: 100, y: 100, button: "left", clickCount: 1 }, os);
+  }
+  const popup = await until(() => events.find((e) => e.method === "Target.targetCreated" && e.params.targetInfo.openerId === o)?.params.targetInfo.targetId);
+  const ps = (await cdp("Target.attachToTarget", { targetId: popup, flatten: true })).result.sessionId;
+  out.blankRead = await ev("fetch('OTHER/', { credentials: 'include' }).then((r) => r.text())", ps);
+  const raw = { tabId: Number(ps.slice(4)) };
+  out.blankOrigin = (await chrome.debugger.sendCommand(raw, "Runtime.evaluate", { expression: "self.origin", returnByValue: true })).result.value;
   out.titled = events.filter((e) => e.params?.targetInfo && "title" in e.params.targetInfo).map((e) => e.method);
   relay({ cdp: 1, close: true }, post);
   return out;
@@ -296,17 +337,34 @@ async fn the_relay_keeps_the_debugger_off_other_sites_cookies() {
     assert!(refused("navigateOther").contains("may not drive localhost"));
     assert_eq!(refused("attachUserTab"), "Not allowed");
     assert_eq!(refused("guessedSession"), "No session with given id");
+    assert!(refused("guessedRequest").contains("didn't pass that request on"));
+    // The empty window is localhost's, and nothing runs there.
+    assert_eq!(out["blankOrigin"], other.as_str(), "{out:#}");
+    assert!(refused("blankRead").contains("may not drive about:blank"));
     // Target events give a page's address, never its title.
     assert_eq!(out["titled"], json!([]), "{out:#}");
 }
 
 /// A client that floods a page with commands while the page goes to the other site, in MODE:
-/// `free`, after letting the tab go (`Fetch.disable`); `frame`, in an allowed cross-site frame.
-/// A command checked while the page was still on the allowed site must not run on the other one.
-/// Before the fix, each mode landed commands there in the first round (docs/adr/0020).
+/// `free`, after letting the tab go (`Fetch.disable`); `frame`, in an allowed cross-site frame;
+/// `sw`, to a page the other site's service worker answers without a request; `guess`, with
+/// `Fetch.continueRequest` for request ids it guesses instead of commands. A command checked while
+/// the page was still on the allowed site must not run on the other one, and only in `free` may
+/// the tab get there. Before the fixes, `free` and `frame` landed commands there in the first
+/// round, and `sw` landed the tab (docs/adr/0022-extension-debugger.md).
 const FLOOD: &str = r#"
   relay({ cdp: 1, open: true }, post);
   const out = { sent: 0, landed: [] };
+  const raw = async (targetId, expression) => {
+    const tabId = (await chrome.debugger.getTargets()).find((x) => x.id === targetId).tabId;
+    return (await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
+  };
+  if (MODE === "sw") {
+    // A service worker of the other site's, as from the user's earlier visit there.
+    const reg = await chrome.tabs.create({ url: "OTHER/swreg", active: false });
+    await until(async () => (await chrome.debugger.getTargets()).find((x) => x.tabId === reg.id)?.title === "ready");
+    await chrome.tabs.remove(reg.id);
+  }
   for (let round = 0; round < 5; round++) {
     const start = MODE === "frame" ? "BASE/frame2" : "BASE/page";
     events.length = 0;
@@ -317,19 +375,27 @@ const FLOOD: &str = r#"
     if (MODE === "frame") {
       target = await until(child);
       await until(async () => value(await ev("location.host", target))?.startsWith("b.test"));
-    } else {
+    } else if (MODE === "free") {
       await cdp("Fetch.disable", {}, s);
     }
     const end = Date.now() + 1500;
-    setTimeout(() => ev("location.href = 'OTHER/echo'; 1", target), 200);
+    const to = MODE === "sw" ? "OTHER/swpage" : "OTHER/echo";
+    setTimeout(() => ev(`location.href = '${to}'; 1`, target), 200);
+    let job = 0;
     const flood = async () => {
       while (Date.now() < end) {
         out.sent++;
+        if (MODE === "guess") {
+          await cdp("Fetch.continueRequest", { requestId: `interception-job-${(job++ % 2000) + 1}.0` }, s);
+          continue;
+        }
         const v = value(await ev("location.host + ' ' + document.body?.innerText", target));
         if (typeof v === "string" && v.startsWith("localhost")) out.landed.push(v);
       }
     };
     await Promise.all(Array.from({ length: 40 }, flood));
+    const at = await raw(targetId, "location.host + ' ' + document.body?.innerText");
+    if (MODE !== "free" && at?.startsWith("localhost")) out.landed.push(`the tab: ${at}`);
     await cdp("Target.closeTarget", { targetId });
   }
   relay({ cdp: 1, close: true }, post);
@@ -342,7 +408,7 @@ async fn a_command_checked_on_an_allowed_page_never_runs_after_it_leaves() {
     let Some((mux, session, base, other, _home)) = start().await else {
         return;
     };
-    for mode in ["free", "frame"] {
+    for mode in ["free", "frame", "sw", "guess"] {
         let scenario = format!("const MODE = {mode:?};\n{FLOOD}");
         let out = run(&mux, &session, &scenario, &base, &other).await;
         assert!(out["sent"].as_u64().unwrap() > 1000, "{mode}: {out}");

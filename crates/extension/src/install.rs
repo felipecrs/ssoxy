@@ -44,7 +44,7 @@ const ACTIONS_FILES: [(&str, &[u8]); 2] = [
 const ACTIONS_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwcF6i2M3ZE6rBUPPVAWS1iiXLlS9dnSQrxCK+jmNrkGIxSMcLsueOql7SFKNGQrcZpTwpUeHVJHr8XlrOxUvgZ3qirIJn0WiDBEmOhGoZ4TqDpqR4hdWFrUU2pA8CmvHwjADK/QNW35zk3Msae2VtBgOY+6H1yVwHnPzvwG/OE09GWF4KRXFAw+WFRKdSYV4utcj2cIImkK5V3Z3JmUpa3I8vi30ov2x0a+IfWgRkl24Ld/i1mI2drjwunjYT8rnasKtKUt3bYfiICNwnFBvhLz1qDQlTvyy5buyhrTwKmvJfsc0RlYmWoj4EtoMuxJNasiIObuO5TOtpXAncyNN7wIDAQAB";
 
 /// The manifest of "ssoxy actions": the ssoxy extension plus `debugger`, which lets ssoxy drive
-/// the tabs it opens (docs/adr/0020-extension-debugger.md), and `webNavigation`, to follow a tab a
+/// the tabs it opens (docs/adr/0022-extension-debugger.md), and `webNavigation`, to follow a tab a
 /// click opens. `webNavigation` adds no install warning to `debugger`'s.
 pub fn actions_manifest() -> String {
     let mut m: serde_json::Value = serde_json::from_str(MANIFEST).expect("the manifest is JSON");
@@ -839,6 +839,30 @@ mod tests {
         for file in ["relay.js", "background.js"] {
             assert!(code.contains(file), "{file} is not loaded");
         }
+    }
+
+    /// The relay and background.js share one global scope, where the later of two functions with
+    /// one name replaces the other without a word.
+    #[test]
+    fn the_relay_names_nothing_background_js_names() {
+        let names = |code: &str| -> std::collections::HashSet<String> {
+            let kinds = ["async function ", "function ", "const ", "let ", "class "];
+            code.lines()
+                .filter_map(|l| kinds.iter().find_map(|k| l.strip_prefix(k)))
+                .map(|rest| rest.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$'))
+                .filter_map(|mut words| words.next().map(str::to_owned))
+                .collect()
+        };
+        let file = |n: &str| {
+            let mut all = ACTIONS_FILES.iter().chain(EXTENSION_FILES.iter());
+            let (_, code) = all.find(|(f, _)| *f == n).unwrap();
+            std::str::from_utf8(code).unwrap()
+        };
+        let relay = names(file("relay.js"));
+        assert!(relay.contains("relay"), "{relay:?}");
+        let background = names(file("background.js"));
+        let shared: Vec<_> = relay.intersection(&background).collect();
+        assert!(shared.is_empty(), "both name {shared:?}");
     }
 
     #[test]

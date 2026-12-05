@@ -1,4 +1,4 @@
-# ADR 0020: Drive the user's browser through a companion extension's `chrome.debugger`
+# ADR 0022: Drive the user's browser through a companion extension's `chrome.debugger`
 
 Status: accepted (2026-12-04): option B, remote debugging kept as the fallback
 
@@ -169,8 +169,12 @@ opens, answers with `chrome.debugger`, and holds the bound whatever the other en
   tabs API's `openerTabId` names the active tab instead (measured, Chrome 158), so it can't tell.
 - **Allowed sites.** Every command first reads the page it runs in (`Page.getFrameTree` on its
   session) and refuses one whose address the user didn't allow in the popup (`permissions.contains`,
-  as reads check), or a frame on `about:blank` other than the tab's own first page.
-  `Page.navigate` is checked against its target instead, so a tab on an error page can go back.
+  as reads check), or any page on `about:blank`. An empty page has the origin of whoever opened
+  it: a cross-site frame's `window.open("")` gives an empty page of that site, which can read it
+  with the user's cookies, and the browser reports its `securityOrigin` as `://`, as it does for a
+  new tab's (measured), so only refusing every empty page holds. `Page.navigate` is checked against
+  its target instead, so a tab on an error page can go back. A tab takes commands only once its
+  guards below are on.
 - **No command outlives its page.** A check and the command after it are two steps, and the page
   can change between them. Chrome holds a command sent to a frame whose navigation is paused and
   runs it in the next document: a client that floods `Runtime.evaluate` while its page navigates
@@ -187,8 +191,33 @@ opens, answers with `chrome.debugger`, and holds the bound whatever the other en
   - A frame on an allowed site can't navigate off the allowed sites while the tab is driven. The
     guard reads frame addresses from `Page` events, not from the frame, whose commands hang while
     its request is paused.
-  - Chrome refuses a `blob:` page of another origin, top-level and in a frame (measured), so every
-    way to another site is a request the guard sees.
+  - Some pages come without a request the guard sees (measured with a guard that fails every
+    request it sees):
+
+    | Way to the other site | Without more | What the relay does | Then |
+    |---|---|---|---|
+    | Its service worker answers the page | Lands, no request paused | `Network.enable` and `Network.setBypassServiceWorker` on the tab and each frame (without `Network.enable` the bypass does nothing) | Paused and failed |
+    | Back to it, from the back/forward cache | Lands, no request paused, none sent | `Page.resetNavigationHistory` when it drives a tab and at each top-level page's `DOMContentLoaded` (at `frameNavigated` the new page isn't in the history yet, and the reset kept the old one) | Nothing to go back to: 5 of 5 stayed, through the relay (0 of 5 without) |
+    | `about:blank` with its origin | No request | Nothing runs on an empty page | Refused |
+    | A `blob:` page of it | Chrome refuses it, top-level and in a frame | | |
+    | Speculation rules (prefetch, prerender) of a same-site host | Nothing preloaded under the guard (http, headless Chrome 158); the navigation went through the guard | | Failed |
+
+  - Every `Runtime.evaluate` checks its page itself before it runs: the relay puts
+    `if (location.origin !== "<the origin it checked>") throw …` in front of the script. `location`
+    is the one thing a page can't replace, and a page's origin never changes, so a script that
+    lands in another page stops there whatever way the page changed. A click has no such check:
+    one in flight lands wherever the page went. The guards above leave that only to a page that
+    goes back before it finishes parsing, in a tab a click opened on a site the user didn't allow.
+  - `Fetch.continueRequest` and `Fetch.failRequest` take only a request the relay passed on to
+    ssoxy-webtools: the ids are guessable (`interception-job-N.0`), and continuing one the relay
+    was about to fail would let the page leave. `Fetch.disable` lets go the requests ssoxy-webtools
+    still held, the first of them as the hand-off, so a tab held for the user doesn't hang.
+- **Clicks go where the page shows them.** `Input.dispatchMouseEvent` is checked against the tab's
+  top page only. A point over a cross-site frame clicks in that frame, as the user's click would:
+  a sign-in or payment button of a site the user didn't allow, in a frame of one they did. What
+  the click does there stays in that frame or opens a page, and neither can be driven. ssoxy-webtools
+  hit-tests every click it sends (#91), so it doesn't aim at such a frame; the relay doesn't
+  check that a client does.
 - **The methods actions use, with the fields they use.** `Page.navigate` (`url`),
   `Page.createIsolatedWorld` (`frameId`, `worldName`), `Runtime.evaluate` (`expression`,
   `returnByValue`, `awaitPromise`, and a `contextId` from a world the relay made on that session),
@@ -198,9 +227,14 @@ opens, answers with `chrome.debugger`, and holds the bound whatever the other en
   `DOM.describeNode`'s `pierce` among them. `crates/extension/tests/relay.rs` checks it in
   Chrome: an `HttpOnly` cookie of a site the user didn't allow stays out of reach by every cookie
   method, at browser level and in the tab, and through that site's frame, its address and the
-  user's own tab. Allowing `Network.getAllCookies` in `relay.js` makes the test fail. A second
-  test floods commands while the page leaves, by script and after a hand-off, and fails if one
-  lands on the other site; taking out either fix above makes it fail.
+  user's own tab, and from the empty window that site's frame opens. Allowing
+  `Network.getAllCookies` in `relay.js`, or the empty page, makes the test fail. A second test
+  floods commands while the page leaves (by script, after a hand-off, from an allowed frame, to a
+  page the other site's service worker answers) and request ids it guesses, and fails if a
+  command lands on the other site, or the tab does where it may not. Taking out the empty-page
+  refusal, the service-worker bypass or the request-id check makes one of the two fail; the check
+  in each script stands behind the guards, and taken out with the bypass it lets the flood's
+  commands run on the service worker's page.
 - **Cancel** on the bar ends every connection with "the browser's "started debugging this browser"
   bar was cancelled, so the ssoxy extension stopped driving the browser. Run it again to go on." The
   Mux fails each waiting and later call with it (`Stop::Ended`).

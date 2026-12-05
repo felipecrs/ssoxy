@@ -503,7 +503,7 @@ impl Browser {
     async fn connect(&self, via: Via) -> Result<Mux> {
         let kind = self.kind;
         // "ssoxy actions" drives the browser without remote debugging and without asking each
-        // time (docs/adr/0020-extension-debugger.md); remote debugging is the fallback.
+        // time (docs/adr/0022-extension-debugger.md); remote debugging is the fallback.
         let relay = match via {
             Via::User => match ssoxy_extension::devtools().await {
                 Ok((out, incoming)) => return Ok(Mux::relay(out, incoming)),

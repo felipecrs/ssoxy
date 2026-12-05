@@ -1,14 +1,16 @@
 // The DevTools relay of "ssoxy actions": the ssoxy extension with the `debugger` permission
-// (docs/adr/0020-extension-debugger.md). ssoxy-webtools opens a connection through the native
+// (docs/adr/0022-extension-debugger.md). ssoxy-webtools opens a connection through the native
 // host and speaks the DevTools protocol over it, as it would to the browser itself, and the
 // extension answers with chrome.debugger. chrome.debugger reaches every site and every cookie, so
 // the bounds are kept here, whatever the other end sends:
 // - Only the tabs this extension opened for that connection, and the tabs those open.
 // - A command runs only while the page it runs in is on a site the user allowed in the popup, and
 //   such a page can't leave for another site: a tab's top-level request, or that of a frame on an
-//   allowed site, to any other site is stopped before it goes out. ssoxy-webtools lets a tab go
-//   with `Fetch.disable` (an action's hand-off, a tab held for the user): its next top-level
-//   request goes wherever it goes, and from then on only its address can be read.
+//   allowed site, to any other site is stopped before it goes out, service workers are bypassed so
+//   every page comes from a request, and the tab's history is only ever its current page. A script
+//   checks its page's origin itself, as it starts. ssoxy-webtools lets a tab go with
+//   `Fetch.disable` (an action's hand-off, a tab held for the user): its next top-level request
+//   goes wherever it goes, and from then on only its address can be read.
 // - Only the methods actions use, with the parameters they use. Network.* and Storage.*, which
 //   read and write any site's cookies, are among those refused.
 // Host to extension: {cdp, open}, {cdp, msg} (a command), {cdp, close}. Extension to host:
@@ -31,18 +33,22 @@ const IN_TAB = new Map([
   ["Fetch.failRequest", ["requestId", "errorReason"]],
 ]);
 const DOCUMENTS = { patterns: [{ resourceType: "Document", requestStage: "Request" }] };
+// What a script the relay runs throws when its page isn't the one the relay checked.
+const ELSEWHERE = "ssoxy: the page left";
 const CANCELED =
   'the browser\'s "started debugging this browser" bar was cancelled, so the ssoxy extension ' +
   "stopped driving the browser. Run it again to go on.";
 
 // Open connections by id: {id, post, end, discover, opened: Map(targetId -> tabId)}.
 const conns = new Map();
-// The tabs being driven, by tab id: {conn, targetId, guarded, letGo, free, running, worlds,
-// children: Map(targetId -> sessionId)}. `guarded`: ssoxy-webtools decides where the page may go;
+// The tabs being driven, by tab id: {conn, targetId, ready, guarded, letGo, free, paused, running,
+// worlds, frames, children: Map(targetId -> sessionId)}. `ready`: its guards are on, so commands
+// may run. `guarded`: ssoxy-webtools decides where the page may go;
 // `letGo`: it let the tab go, which happens at the tab's next top-level request; `free`: that
-// happened. `running`: the commands sent to the tab and not answered yet. `worlds`: the isolated
-// worlds made through the relay, by session, in pages it checked. `frames`: the address of each of
-// the tab's frames, by frame id, from the Page events.
+// happened. `paused`: the top-level requests passed on to ssoxy-webtools, by request id.
+// `running`: the commands sent to the tab and not answered yet. `worlds`: the isolated worlds made
+// through the relay, by session: the origin of the page each was made in. `frames`: the address
+// of each of the tab's frames, by frame id, from the Page events.
 const driven = new Map();
 // Child sessions (cross-site frames) by session id: their tab's id.
 const children = new Map();
@@ -145,7 +151,7 @@ async function open(conn, { url = "about:blank", background = true, newWindow = 
   if (browserContextId) throw refused("A tab in a private context");
   if (!(await allowedUrl(url))) throw notAllowed(url);
   // A background tab is hidden: it draws no frames, and a click there never lands in a browser
-  // with windows. A window of its own is drawn (measured, docs/adr/0020-extension-debugger.md).
+  // with windows. A window of its own is drawn (measured, docs/adr/0022-extension-debugger.md).
   const tab = newWindow
     ? (await chrome.windows.create({ url: "about:blank", focused: !background })).tabs[0]
     : await chrome.tabs.create({ url: "about:blank", active: !background });
@@ -169,12 +175,15 @@ async function drive(conn, tabId) {
     throw new Error("the connection ended");
   }
   const targetId = (await chrome.debugger.getTargets()).find((t) => t.tabId === tabId)?.id;
-  driven.set(tabId, { conn: conn.id, targetId, guarded: false, letGo: false, free: false, running: new Set(), worlds: new Map(), frames: new Map(), children: new Map() });
+  // In the map at once, for the events; commands wait until `ready`.
+  const entry = { conn: conn.id, targetId, ready: false, guarded: false, letGo: false, free: false, paused: new Map(), running: new Set(), worlds: new Map(), frames: new Map(), children: new Map() };
+  driven.set(tabId, entry);
   const t = { tabId };
-  await chrome.debugger.sendCommand(t, "Fetch.enable", DOCUMENTS);
-  await chrome.debugger.sendCommand(t, "Page.enable");
-  await seed(t, driven.get(tabId));
-  // Each frame waits until its own Fetch guard is on (see the attachedToTarget handler).
+  await fence(t, entry);
+  // A page the tab showed before may come back from the back/forward cache without a request
+  // (measured): the history is only the current page, and stays so (see domContentEventFired).
+  await chrome.debugger.sendCommand(t, "Page.resetNavigationHistory");
+  // Each frame waits until its own guard is on (see the attachedToTarget handler).
   await chrome.debugger.sendCommand(t, "Target.setAutoAttach", {
     autoAttach: true,
     waitForDebuggerOnStart: true,
@@ -182,13 +191,20 @@ async function drive(conn, tabId) {
   });
   // A background tab is hidden, and a browser with windows doesn't deliver clicks there. Focus
   // emulation makes it visible to the page while the user's tab stays in front, as Playwright
-  // does (measured in docs/adr/0020-extension-debugger.md).
+  // does (measured in docs/adr/0022-extension-debugger.md).
   await chrome.debugger.sendCommand(t, "Emulation.setFocusEmulationEnabled", { enabled: true });
+  entry.ready = true;
   return targetId;
 }
 
-// Notes the address of each frame `target` has now in `t.frames`; the Page events keep them.
-async function seed(target, t) {
+// Holds `target` (a tab or a frame's session) to requests the relay sees, and notes the address
+// of each of its frames in `t.frames`; the Page events keep them. A service worker answers a page
+// it controls without a request Fetch sees (measured): Network.setBypassServiceWorker sends it to
+// the network instead, and only while Network is enabled (measured, Chrome 158).
+async function fence(target, t) {
+  await chrome.debugger.sendCommand(target, "Fetch.enable", DOCUMENTS);
+  await chrome.debugger.sendCommand(target, "Network.enable");
+  await chrome.debugger.sendCommand(target, "Network.setBypassServiceWorker", { bypass: true });
   await chrome.debugger.sendCommand(target, "Page.enable");
   const walk = (tree) => {
     t.frames.set(tree.frame.id, tree.frame.url);
@@ -230,7 +246,7 @@ async function info(conn, targetId) {
 async function inTab(conn, sessionId, method, params) {
   const tabId = sessionId.startsWith("tab-") ? Number(sessionId.slice(4)) : children.get(sessionId);
   const t = driven.get(tabId);
-  if (!t || t.conn !== conn.id) throw Object.assign(new Error("No session with given id"), { code: -32001 });
+  if (!t?.ready || t.conn !== conn.id) throw Object.assign(new Error("No session with given id"), { code: -32001 });
   if (!IN_TAB.has(method)) throw refused(method);
   const target = sessionId.startsWith("tab-") ? { tabId } : { tabId, sessionId };
   params = Object.fromEntries(IN_TAB.get(method).filter((k) => k in params).map((k) => [k, params[k]]));
@@ -251,19 +267,27 @@ async function inTab(conn, sessionId, method, params) {
   const frame = method === "Page.createIsolatedWorld" ? find(tree, params.frameId) : tree.frame;
   if (!frame) throw new Error("No frame with given id found");
   if (frame.unreachableUrl) throw new Error(`${frame.unreachableUrl} didn't load`);
-  // A frame on the empty page may go anywhere (a frame's first page loads from there), so the
-  // empty page counts only as the tab's own page, which is held to the allowed sites.
-  const top = !target.sessionId && frame === tree.frame;
-  if ((!top && frame.url === "about:blank") || !(await allowedUrl(frame.url))) throw notAllowed(frame.url);
+  // The empty page has the origin of whoever opened it: a cross-site frame's window.open("") gives
+  // an empty page of that site, and the browser reports its securityOrigin as "://", as for a new
+  // tab's (measured). Nothing runs there.
+  if (frame.url === "about:blank" || !(await allowedUrl(frame.url))) throw notAllowed(frame.url);
   // A world names its own page: only one made here, in a page checked when it was made.
-  const worlds = t.worlds.get(sessionId) ?? new Set();
+  const worlds = t.worlds.get(sessionId) ?? new Map();
   if (params.contextId != null && !worlds.has(params.contextId)) throw new Error("Cannot find context with specified id");
+  if (method === "Runtime.evaluate") {
+    // The page can change between the check and the script, without a request the guard sees: a
+    // navigation to the empty page, say. So the script checks its own page first: `location` can't
+    // be replaced by the page, and a page's origin never changes.
+    const origin = params.contextId != null ? worlds.get(params.contextId) : new URL(frame.url).origin;
+    params.expression = `if (location.origin !== ${JSON.stringify(origin)}) throw ${JSON.stringify(ELSEWHERE)};\n${params.expression}`;
+  }
   // The tab may have been let go while the checks ran; nothing runs in it after that.
   if (t.free || driven.get(tabId) !== t) throw new Error("ssoxy let this tab go: only its address can be read");
   const sent = chrome.debugger.sendCommand(target, method, params);
   t.running.add(sent);
   const result = await sent.finally(() => t.running.delete(sent));
-  if (method === "Page.createIsolatedWorld") t.worlds.set(sessionId, worlds.add(result.executionContextId));
+  if (result.exceptionDetails?.exception?.value === ELSEWHERE) throw new Error("ssoxy: the page left the site it was checked on");
+  if (method === "Page.createIsolatedWorld") t.worlds.set(sessionId, worlds.set(result.executionContextId, new URL(frame.url).origin));
   return result;
 }
 
@@ -290,11 +314,16 @@ async function fetch_(t, tabId, method, params) {
     case "Fetch.disable":
       t.guarded = false;
       t.letGo = true;
+      // The requests ssoxy-webtools held go now: the first is the hand-off.
+      for (const [requestId] of t.paused) handOff(t, target, requestId);
+      t.paused.clear();
       return {};
     case "Fetch.continueRequest": {
-      const url = t.paused?.get(params.requestId);
-      t.paused?.delete(params.requestId);
-      if (url && !(await allowedUrl(url))) {
+      // Only a request passed on to ssoxy-webtools: another one is the relay's to decide.
+      const url = t.paused.get(params.requestId);
+      if (url == null) throw notPassedOn();
+      t.paused.delete(params.requestId);
+      if (!(await allowedUrl(url))) {
         return chrome.debugger.sendCommand(target, "Fetch.failRequest", {
           requestId: params.requestId,
           errorReason: "BlockedByClient",
@@ -303,9 +332,21 @@ async function fetch_(t, tabId, method, params) {
       return chrome.debugger.sendCommand(target, method, params);
     }
     case "Fetch.failRequest":
-      t.paused?.delete(params.requestId);
+      if (!t.paused.delete(params.requestId)) throw notPassedOn();
       return chrome.debugger.sendCommand(target, method, params);
   }
+}
+const notPassedOn = () => new Error("Invalid InterceptionId: ssoxy didn't pass that request on");
+
+// The hand-off: from here on, only the tab's address can be read. A command sent before and not
+// answered yet waits in the browser and would run in the next page (measured), so the request
+// fails then. ssoxy-webtools sends none while it hands off.
+function handOff(t, target, requestId) {
+  t.free = true;
+  const [method, params] = t.running.size
+    ? ["Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }]
+    : ["Fetch.continueRequest", { requestId }];
+  return chrome.debugger.sendCommand(target, method, params);
 }
 
 // A request for a page in a driven tab or one of its frames (`source`), paused before it goes
@@ -324,13 +365,9 @@ async function paused(t, source, p, conn) {
       !t.free && url != null && url !== "about:blank" && (await allowedUrl(url)) && !(await allowedUrl(p.request.url));
     done = leaves ? stop() : go();
   } else if (t.free || t.letGo) {
-    // The hand-off: from here on, only the tab's address can be read. A command sent before and
-    // not answered yet waits in the browser and would run in the next page (measured), so the
-    // request fails then. ssoxy-webtools sends none while it hands off.
-    t.free = true;
-    done = t.running.size ? stop() : go();
+    done = handOff(t, target, p.requestId);
   } else if (t.guarded) {
-    (t.paused ??= new Map()).set(p.requestId, p.request.url);
+    t.paused.set(p.requestId, p.request.url);
     conn.post({ method: "Fetch.requestPaused", params: p, sessionId: root(source.tabId) });
     return;
   } else {
@@ -373,9 +410,17 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     paused(t, source, params, conn);
     return;
   }
-  // The relay's own: ssoxy-webtools can't enable Page.
+  // The relay's own: ssoxy-webtools can't enable Page or Network.
+  if (method.startsWith("Network.")) return;
   if (method === "Page.frameNavigated") {
     t.frames.set(params.frame.id, params.frame.url);
+    return;
+  }
+  // The page before may come back from the back/forward cache: no history behind a driven page.
+  // At frameNavigated the browser hasn't added the new page to the history yet, so the reset would
+  // keep the one before (measured); by DOMContentLoaded it has.
+  if (method === "Page.domContentEventFired" && !source.sessionId && !t.free) {
+    chrome.debugger.sendCommand({ tabId: source.tabId }, "Page.resetNavigationHistory").catch(() => {});
     return;
   }
   if (method === "Page.frameDetached") {
@@ -388,11 +433,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // A cross-site frame, held until its own Fetch guard is on: the tab's guard doesn't see the
     // requests of a frame in another process (measured, Chrome 158).
     const child = { tabId: source.tabId, sessionId: params.sessionId };
-    const guard =
-      params.targetInfo.type === "iframe"
-        ? chrome.debugger.sendCommand(child, "Fetch.enable", DOCUMENTS).then(() => seed(child, t))
-        : Promise.resolve();
-    guard
+    const guarded = params.targetInfo.type === "iframe" ? fence(child, t) : Promise.resolve();
+    guarded
       .catch(() => {})
       .then(() => chrome.debugger.sendCommand(child, "Runtime.runIfWaitingForDebugger"))
       .catch(() => {});

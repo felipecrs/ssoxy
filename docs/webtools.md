@@ -64,7 +64,7 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
   the browser shows ""ssoxy actions" started debugging this browser" on every tab; Cancel there
   stops the action. While it drives your browser, a site you didn't allow in it fails there with
   "the ssoxy extension may not drive ...", even with remote debugging on: allow the site in its
-  popup. ([ADR 0020](adr/0020-extension-debugger.md))
+  popup. ([ADR 0022](adr/0022-extension-debugger.md))
 
 A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping) always loads in your
 browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in

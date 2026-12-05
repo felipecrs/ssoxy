@@ -5,7 +5,7 @@
 //! background tab.
 //!
 //! A connection that opens with `{"cdp":"open"}` is a DevTools stream instead
-//! (docs/adr/0020-extension-debugger.md): the host tells the extension `{cdp, open}`, answers
+//! (docs/adr/0022-extension-debugger.md): the host tells the extension `{cdp, open}`, answers
 //! `{"opened":true}` or `{"closed": why}`, then relays each frame as `{cdp, msg}` to the extension
 //! and each of the extension's `{cdp, msg}` back as the bare message, until either side ends it.
 use crate::{encode, frame_len};

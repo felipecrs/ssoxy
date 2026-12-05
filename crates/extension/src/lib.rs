@@ -221,7 +221,7 @@ pub type DevtoolsIn = tokio::sync::mpsc::UnboundedReceiver<Result<String, String
 const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Opens a DevTools connection to the user's browser through "ssoxy actions", the extension with
-/// the `debugger` permission (docs/adr/0020-extension-debugger.md). It drives only tabs it opens
+/// the `debugger` permission (docs/adr/0022-extension-debugger.md). It drives only tabs it opens
 /// for the connection, on sites the user allowed. Fails when no host listens, or with the
 /// extension's reason when it can't drive the browser. The connection ends when `DevtoolsOut` is
 /// dropped.
