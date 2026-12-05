@@ -287,13 +287,17 @@ enum Walled {
     CouldNot(String),
 }
 
-/// The grant for this tool call alone: hosts the user let load with their session once.
+/// The user just let a host load with their session: for this tool call alone (`once`), or for
+/// the run, with the host in `webtools.allow`.
 #[derive(Debug)]
-struct Granted(String);
+struct Granted {
+    host: String,
+    once: bool,
+}
 
 impl std::fmt::Display for Granted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the user let {} load with their session", self.0)
+        write!(f, "the user let {} load with their session", self.host)
     }
 }
 
@@ -757,24 +761,27 @@ impl<B: Browse> Web<B> {
         backend: Backend,
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
     ) -> Result<(T, Page)> {
-        let mut once = None;
+        let mut granted = None;
         let got = loop {
+            let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
-                .visit_with(given, load.clone(), backend, &read, once.as_deref())
+                .visit_with(given, load.clone(), backend, &read, host)
                 .await;
             match got {
-                Err(e) if once.is_none() && e.is::<Granted>() => {
-                    once = e.downcast::<Granted>().ok().map(|g| g.0);
+                Err(e) if granted.is_none() && e.is::<Granted>() => {
+                    granted = e.downcast::<Granted>().ok();
                 }
                 got => break got,
             }
         };
-        // A host let in once keeps no session in ssoxy's browser past this call.
-        if let Some(host) = once
+        // A host let in once keeps no session in ssoxy's browser past this call: the call fails
+        // rather than leave it there.
+        if let Some(Granted { host, once: true }) = granted
             && self.browser.via() == Via::Own
-            && let Err(e) = self.browser.forget(&host).await
         {
-            ssoxy_core::eprintln!("ssoxy: could not delete the session copied for {host}: {e:#}");
+            (self.browser.forget(&host).await).with_context(|| {
+                format!("ssoxy could not delete the session it copied for {host}")
+            })?;
         }
         got
     }
@@ -1083,6 +1090,12 @@ impl<B: Browse> Web<B> {
              trust {host} with your session.",
             refused.map_or("a sign-in page", Refusal::what)
         );
+        let granted = |once| {
+            anyhow::Error::from(Granted {
+                host: host.to_owned(),
+                once,
+            })
+        };
         Some(match ask.allow(&text).await {
             Allow::No => {
                 lock(&self.not_allowed).insert(host.to_owned());
@@ -1090,21 +1103,27 @@ impl<B: Browse> Web<B> {
                     " The user chose not to let {host} load with their session."
                 ))
             }
-            Allow::Once => Err(Granted(host.to_owned()).into()),
+            Allow::Once => Err(granted(true)),
             Allow::Always => {
                 let Some(save) = self.save_allow.clone() else {
-                    return Some(Err(Granted(host.to_owned()).into()));
+                    return Some(Err(granted(true)));
                 };
                 // The config file and its lock: off the async threads.
                 let owned = host.to_owned();
                 let saved = tokio::task::spawn_blocking(move || save(&owned)).await;
+                // Not saved: let in for this call alone, as Once.
                 match saved.unwrap_or_else(|e| Err(e.into())) {
-                    Ok(()) => self.grant(host),
-                    Err(e) => note(format!(
-                        "ssoxy could not add {host} to `webtools.allow`: {e:#}"
-                    )),
+                    Ok(()) => {
+                        self.grant(host);
+                        Err(granted(false))
+                    }
+                    Err(e) => {
+                        note(format!(
+                            "ssoxy could not add {host} to `webtools.allow`: {e:#}"
+                        ));
+                        Err(granted(true))
+                    }
                 }
-                Err(Granted(host.to_owned()).into())
             }
         })
     }
@@ -3163,24 +3182,40 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_host_let_in_once_keeps_no_session_in_ssoxys_browser() {
-        let fake = Fake {
-            pages: [(
-                "intranet.example",
-                Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
-            )]
-            .into(),
-            ..Fake::default()
+    async fn only_a_host_let_in_once_keeps_no_session_in_ssoxys_browser() {
+        let answered = async |answer, save: Option<SaveAllow>| {
+            let fake = Fake {
+                pages: [(
+                    "intranet.example",
+                    Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
+                )]
+                .into(),
+                ..Fake::default()
+            };
+            let mut w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
+            if let Some(save) = save {
+                w = w.saving_allow(save);
+            }
+            let w = Arc::new(w);
+            let user = Arc::new(Allower {
+                answer,
+                asked: Mutex::default(),
+            }) as Arc<dyn Ask>;
+            let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
+            let _ = ASK.scope(user, fetch).await;
+            assert_eq!(*lock(&w.browser.cookies), 1);
+            lock(&w.browser.forgot).clone()
         };
-        let w = Arc::new(web_with(Via::Own, fake).with_cookies(Arc::new(Session)));
-        let once = Arc::new(Allower {
-            answer: Allow::Once,
-            asked: Mutex::default(),
-        }) as Arc<dyn Ask>;
-        let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
-        let _ = ASK.scope(once, fetch).await;
-        assert_eq!(*lock(&w.browser.cookies), 1);
-        assert_eq!(*lock(&w.browser.forgot), ["intranet.example"]);
+        assert_eq!(answered(Allow::Once, None).await, ["intranet.example"]);
+        // Always keeps it: the next call would only copy it again.
+        let saved = Arc::new(|_: &str| Ok(())) as SaveAllow;
+        assert!(answered(Allow::Always, Some(saved)).await.is_empty());
+        // Unless it couldn't be saved: then it was for this call alone.
+        let failed = Arc::new(|_: &str| Err(anyhow::anyhow!("read-only"))) as SaveAllow;
+        assert_eq!(
+            answered(Allow::Always, Some(failed)).await,
+            ["intranet.example"]
+        );
     }
 
     /// An MCP host's user who answers whether a host may load with their session.

@@ -671,7 +671,8 @@ run that is killed can't delete its profile: the next run does, for any profile 
 live process holds. ssoxy copies the user's cookies into it only for a host in its site catalog or
 in `webtools.allow`, or one the user let in for one call, and only after that host showed a
 sign-in page or, under `cookies`, answered 401 or 403. They go away with the profile; a host let in
-once has them deleted when its call ends. ssoxy's own browser opens no window. Under `capture`,
+once has them deleted when its call ends, or the whole profile when that fails (else the call
+fails). ssoxy's own browser opens no window. Under `capture`,
 each copy is a capture: it asks for the user's screen and shows their browser with DevTools for a
 few seconds, as `ssoxy-capture` does.
 

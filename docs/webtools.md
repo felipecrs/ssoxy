@@ -143,7 +143,8 @@ also sends to turn bots away. Your MCP host shows the call waiting meanwhile.
 When the wall is still there, ssoxy opens no window: the answer tells you to sign in to the site
 in your own browser, and the next call copies your session from there. When your cookies can't be
 read (a locked keyring, a capture you declined), the answer says why instead. A host you let in
-for one call has its cookies deleted from ssoxy's browser when the call ends.
+for one call has its cookies deleted from ssoxy's browser when the call ends; if they can't be,
+ssoxy's browser quits and its whole profile goes, or else the call fails.
 
 ## When a site says no
 

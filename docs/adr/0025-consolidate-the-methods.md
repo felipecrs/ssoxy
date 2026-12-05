@@ -66,7 +66,8 @@ ssoxy-webtools now has two backends, and the config's `method` picks one:
   again at each wall, so a sign-in in the user's browser counts on the next call. When the wall
   stays, it opens no window: the answer tells the user to sign in in their own browser. When the
   read fails (a locked keyring, a declined capture), the answer says why instead. A host the user
-  let in once has its cookies deleted from that browser when the call ends.
+  let in once has its cookies deleted from that browser when the call ends; if they can't be, the
+  browser quits and the whole profile goes, or else the call fails.
 
 Nothing falls back, between the backends or inside one. When the extension doesn't answer, the
 tool fails with `browser_unreachable` and says why; a site that turns automated browsers away

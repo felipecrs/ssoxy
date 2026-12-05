@@ -228,7 +228,8 @@ pub trait Browse: Send + Sync {
     /// belong to `host` are left out.
     fn seed(&self, host: &str, cookies: Vec<Cookie>) -> impl Future<Output = Result<()>> + Send;
     /// Deletes the cookies ssoxy's own browser would send to `host`, the ones [`Browse::seed`]
-    /// copied in and those its pages set since.
+    /// copied in and those its pages set since. When they can't be, its whole profile goes; an
+    /// error only when that fails too.
     fn forget(&self, host: &str) -> impl Future<Output = Result<()>> + Send;
     /// Brings the held tab `tab` to the front of the user's browser, for them to answer.
     /// [`Gone`] when the tab is no longer there.
@@ -325,10 +326,12 @@ impl Profile {
             .prefix(PROFILE_PREFIX)
             .tempdir()
             .context("creating a profile for ssoxy's browser")?;
-        let lock = std::fs::File::create(dir.path().join(IN_USE))
-            .context("marking the profile of ssoxy's browser in use")?;
-        lock.try_lock()
-            .context("marking the profile of ssoxy's browser in use")?;
+        // Locked before it takes its name, so a sweep never finds it unlocked.
+        let marking = "marking the profile of ssoxy's browser in use";
+        let new = dir.path().join(format!("{IN_USE}.new"));
+        let lock = std::fs::File::create(&new).context(marking)?;
+        lock.try_lock().context(marking)?;
+        std::fs::rename(&new, dir.path().join(IN_USE)).context(marking)?;
         Ok(Profile { dir, lock })
     }
 }
@@ -414,20 +417,79 @@ impl Browser {
         for h in held {
             close_held(h).await;
         }
+        self.drop_profile().await;
+    }
+
+    /// Quits ssoxy's own browser and deletes its profile, with every cookie in it; the next page
+    /// starts it on a new one. Whether the profile went: one that could not be cleared keeps its
+    /// [`IN_USE`] file, unlocked, for a later run's [`sweep`].
+    async fn drop_profile(&self) -> bool {
         self.close_own(CLOSE).await;
-        let profile = lock(&self.profile).take();
-        if let Some(Profile { dir, lock }) = profile {
-            let dir = dir.keep();
-            // The browser may take a moment to let go of its files.
-            for _ in 0..20 {
-                if clear(&dir).is_ok() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+        let Some(Profile { dir, lock }) = lock(&self.profile).take() else {
+            return true;
+        };
+        let dir = dir.keep();
+        // The browser may take a moment to let go of its files.
+        let mut cleared = false;
+        for _ in 0..20 {
+            cleared = clear(&dir).is_ok();
+            if cleared {
+                break;
             }
-            drop(lock);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        drop(lock);
+        if cleared {
             let _ = std::fs::remove_dir_all(&dir);
         }
+        cleared
+    }
+
+    /// Deletes `host`'s cookies from ssoxy's running browser `mux`, and checks that none is left.
+    async fn expire(mux: &Mux, host: &str) -> Result<()> {
+        let applying = async || -> Result<Vec<Value>> {
+            let got = mux
+                .call("Storage.getCookies", json!({}), None, COMMAND)
+                .await?;
+            let text = |c: &Value, k: &str| c[k].as_str().unwrap_or_default().to_owned();
+            Ok((got["cookies"].as_array().into_iter().flatten())
+                .filter_map(|c| {
+                    let expired = Cookie {
+                        name: text(c, "name"),
+                        value: String::new(),
+                        domain: text(c, "domain"),
+                        path: text(c, "path"),
+                        secure: c["secure"].as_bool() == Some(true),
+                        http_only: c["httpOnly"].as_bool() == Some(true),
+                        expires: Some(1),
+                        partition_key: None,
+                    };
+                    let mut p = cookie_param(&expired, host)?;
+                    // A partitioned (CHIPS) cookie is only reached through its partition.
+                    if let Some(key) = c.get("partitionKey") {
+                        p["partitionKey"] = key.clone();
+                    }
+                    Some(p)
+                })
+                .collect())
+        };
+        // Each one set again, already expired, which deletes it.
+        let gone = applying().await?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        mux.call(
+            "Storage.setCookies",
+            json!({ "cookies": gone }),
+            None,
+            COMMAND,
+        )
+        .await?;
+        let left = applying().await?.len();
+        if left > 0 {
+            bail!("{left} of its cookies were still there");
+        }
+        Ok(())
     }
 
     /// The folder of ssoxy's own browser's profile, once it started.
@@ -731,39 +793,17 @@ impl Browse for Browser {
     }
 
     async fn forget(&self, host: &str) -> Result<()> {
-        let Some(mux) = self.own.lock().await.clone().filter(|m| !m.is_closed()) else {
-            return Ok(());
+        let live = self.own.lock().await.clone().filter(|m| !m.is_closed());
+        let deleted = match live {
+            Some(mux) => Self::expire(&mux, host).await,
+            // Quit since, idle: the cookies wait in its profile for its next start.
+            None => Err(anyhow!("ssoxy's browser had quit")),
         };
-        let got = mux
-            .call("Storage.getCookies", json!({}), None, COMMAND)
-            .await?;
-        let text = |c: &Value, k: &str| c[k].as_str().unwrap_or_default().to_owned();
-        // Each one set again, already expired, which deletes it.
-        let gone: Vec<Value> = (got["cookies"].as_array().into_iter().flatten())
-            .filter_map(|c| {
-                let expired = Cookie {
-                    name: text(c, "name"),
-                    value: String::new(),
-                    domain: text(c, "domain"),
-                    path: text(c, "path"),
-                    secure: c["secure"].as_bool() == Some(true),
-                    http_only: c["httpOnly"].as_bool() == Some(true),
-                    expires: Some(1),
-                    partition_key: None,
-                };
-                cookie_param(&expired, host)
-            })
-            .collect();
-        if !gone.is_empty() {
-            mux.call(
-                "Storage.setCookies",
-                json!({ "cookies": gone }),
-                None,
-                COMMAND,
-            )
-            .await?;
+        // Else the whole profile goes, and the host's cookies with it.
+        if deleted.is_ok() || self.drop_profile().await {
+            return Ok(());
         }
-        Ok(())
+        deleted.context("and its profile could not be deleted either")
     }
 
     async fn front(&self, id: u64) -> Result<()> {
@@ -1210,6 +1250,18 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_profile_is_locked_once_its_lock_file_has_its_name() {
+        let p = Profile::new().unwrap();
+        let names: Vec<_> = std::fs::read_dir(p.dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [IN_USE]);
+        let other = std::fs::File::open(p.dir.path().join(IN_USE)).unwrap();
+        assert!(other.try_lock().is_err());
+    }
 
     #[test]
     fn the_sweep_takes_only_profiles_no_run_holds() {

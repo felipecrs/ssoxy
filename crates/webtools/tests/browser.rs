@@ -190,24 +190,45 @@ async fn the_session_stays_on_its_hosts() {
         expires: None,
         partition_key: None,
     };
-    browser.seed("127.0.0.1", vec![session]).await.unwrap();
-    let page = browser
-        .open(&lab.url("127.0.0.1", "/echo"), load(false, &["127.0.0.1"]))
+    // One more on a path of its own, and a domain cookie for a host under it.
+    let deep = Cookie {
+        name: "deep".into(),
+        path: "/echo".into(),
+        ..session.clone()
+    };
+    let wide = Cookie {
+        name: "wide".into(),
+        domain: ".lab.localhost".into(),
+        ..session.clone()
+    };
+    browser
+        .seed("127.0.0.1", vec![session, deep])
         .await
         .unwrap();
-    assert!(
-        page.html.contains("cookie=[secret=copied]"),
-        "{}",
-        page.html
+    browser.seed("www.lab.localhost", vec![wide]).await.unwrap();
+    let echo = async |host: &str, scope: &str| {
+        let page = browser
+            .open(&lab.url(host, "/echo"), load(false, &[scope]))
+            .await
+            .unwrap();
+        let shown = page.html.split("cookie=[").nth(1).unwrap_or_default();
+        shown.split(']').next().unwrap_or_default().to_owned()
+    };
+    // The longer path first, as browsers send them.
+    assert_eq!(
+        echo("127.0.0.1", "127.0.0.1").await,
+        "deep=copied; secret=copied"
+    );
+    assert_eq!(
+        echo("www.lab.localhost", "*.lab.localhost").await,
+        "wide=copied"
     );
 
     // Forgotten, as a host let in once is after its call: the next load sends none.
     browser.forget("127.0.0.1").await.unwrap();
-    let page = browser
-        .open(&lab.url("127.0.0.1", "/echo"), load(false, &["127.0.0.1"]))
-        .await
-        .unwrap();
-    assert!(page.html.contains("cookie=[]"), "{}", page.html);
+    browser.forget("www.lab.localhost").await.unwrap();
+    assert_eq!(echo("127.0.0.1", "127.0.0.1").await, "");
+    assert_eq!(echo("www.lab.localhost", "*.lab.localhost").await, "");
 
     // An isolated tab sends none, though the profile holds one for the host.
     let set_name = lab.url("localhost", "/set");
