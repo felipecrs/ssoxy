@@ -342,11 +342,12 @@ still paces, judges every page with the guards above and vets what a click would
 the extension clicks only if that text still reads the same. Its clicks aren't trusted input,
 and an address the guard stopped on a host the user never allowed is hidden from it: the run
 says the page moved off the action's sites. A tab the page tries to open off the sites opens
-nothing, and the item fails. A hand-off is done once its click lands: the extension gives that
-page to the user and reads it no more. If the page is still on the action's sites then (a dialog,
-or a click the site ignored), the item fails, and the user checks the page in that tab. A
-cancelled call ends its run at once, so the extension's rules go with the action. A run there can't wait for the user yet, so a captcha or
-a sign-in stops the item. When the extension can't be reached, the action fails.
+nothing, and the item fails. A hand-off is done once its tab leaves the action's sites: the
+extension gives that page to the user and reads it no more. If the page is still on the sites 20 s
+after the click, as long as the DevTools path waits for `expect: away` (a dialog, or a click the
+site ignored), the item fails, and the user checks the page in that tab. A cancelled call ends its
+run at once, so the extension's rules go with the action. A run there can't wait for the user
+yet, so a captcha or a sign-in stops the item. When the extension can't be reached, the action fails.
 
 ### Pace, limits and log
 

@@ -80,8 +80,7 @@ the measurements allow:
 A hand-off click (`leaves`) is the run's one way to another site. It aims and checks the text
 first; the tab's rule goes right before the click is dispatched, and comes back if the click is
 refused or fails. When the click opens a tab, that tab is the user's and the clicking tab gets
-its rule back and stays the run's. When it opens none (it moved the clicking tab), the clicking
-tab is the user's. A tab handed to the user leaves the run and the ssoxy group, has no rule, and
+its rule back and stays the run's. When it opens none, the clicking tab is the user's. A tab handed to the user leaves the run and the ssoxy group, has no rule, and
 every later step on it fails ("ssoxy handed this tab to the user"), but `close`. A run whose last
 tab is handed over ends there, so its tab-less rule doesn't stay up to `idle_ms` and block the
 site's return from a 3-D Secure check; a `close` after that answers `{}`. Every other tab of the
@@ -133,8 +132,12 @@ that returns a stand-in window (its `location` setters record the address too) a
 `a[target=_blank]` clicks. The page wrote that address, so the extension checks it as it checks
 `goto`'s: a web page and, unless the click hands off, on the action's sites and allowed. One that
 isn't opens nothing, and the click answers `{opened: null, blocked: true, url}`. Otherwise it
-opens in a new tab of the run, with its rule in place before it loads. A tab the page still opens by itself during the click is
-closed, and the click fails.
+opens in a new tab of the run, with its rule in place before it loads, and the click answers
+`{opened: <tab>}`. A tab the page still opens by itself during the click is closed, and the click
+fails. A click that opens no tab answers `{opened: null}`; a hand-off's waits up to 20 s for its
+tab to leave the action's sites (a page that fetches first, or one on the sites that redirects by
+script), and answers `{opened: null, stayed: true}` if it hasn't (a dialog, a click the page
+ignored).
 
 ### Frames
 
