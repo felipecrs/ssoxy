@@ -32,28 +32,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - run: mise exec -- cargo build --package ssoxy --release --locked
-      # Microsoft Defender's verdict on the one binary every method ships in (ADR 0025). The runner
-      # image turns real-time protection and cloud lookups off and excludes C:\ and D:\
-      # (Configure-WindowsDefender.ps1 in actions/runner-images), so lift the exclusions, turn cloud
-      # protection on without sample submission, take today's signatures, and check that the scan
-      # flags the EICAR test file before trusting its "no threat". The VM run below scans it again
-      # with real-time protection on.
-      - name: Scan the binary with Microsoft Defender
-        shell: pwsh
-        run: |
-          $prefs = Get-MpPreference
-          if ($prefs.ExclusionPath) { Remove-MpPreference -ExclusionPath $prefs.ExclusionPath }
-          Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent NeverSend
-          try { Update-MpSignature } catch { Write-Warning "signature update failed: $_" }
-          Get-MpComputerStatus | Format-List AMProductVersion, AMRunningMode, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
-          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
-          $eicar = Join-Path $env:RUNNER_TEMP eicar.com
-          # In two pieces, so this file is no EICAR file itself.
-          Set-Content -NoNewline -LiteralPath $eicar -Value ('X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-' + 'TEST-FILE!$H+H*')
-          & $mp -Scan -ScanType 3 -File $eicar -DisableRemediation
-          if ($LASTEXITCODE -ne 2) { throw "Defender did not flag the EICAR file (exit $LASTEXITCODE), so its verdict means nothing" }
-          & $mp -Scan -ScanType 3 -File "$PWD\target\release\ssoxy.exe" -DisableRemediation
-          if ($LASTEXITCODE -ne 0) { throw "Defender flagged ssoxy.exe (exit $LASTEXITCODE)" }
       - name: Build the tests and collect the binaries
         shell: bash
         run: |
@@ -67,6 +45,30 @@ jobs:
         with:
           name: e2e-exes
           path: prebuilt/
+      # Microsoft Defender's verdict on the one binary every method ships in (ADR 0025). The runner
+      # image turns real-time protection and cloud lookups off and excludes C:\ and D:\
+      # (Configure-WindowsDefender.ps1 in actions/runner-images), so lift the exclusions, turn cloud
+      # protection on without sample submission, take today's signatures, and check that the scan
+      # flags the EICAR test file before trusting its "no threat". The VM run below scans it again
+      # with real-time protection on. Last in the job, since without the exclusions Defender may scan
+      # everything a later step writes.
+      - name: Scan the binary with Microsoft Defender
+        shell: pwsh
+        run: |
+          $prefs = Get-MpPreference
+          if ($prefs.ExclusionPath) { Remove-MpPreference -ExclusionPath $prefs.ExclusionPath }
+          Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent NeverSend
+          Get-MpComputerStatus | Format-List AMProductVersion, RealTimeProtectionEnabled, AntivirusSignatureVersion
+          try { Update-MpSignature } catch { Write-Warning "signature update failed: $_" }
+          Get-MpComputerStatus | Format-List AMProductVersion, AMRunningMode, RealTimeProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          $eicar = Join-Path $env:RUNNER_TEMP eicar.com
+          # In two pieces, so this file is no EICAR file itself.
+          Set-Content -NoNewline -LiteralPath $eicar -Value ('X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-' + 'TEST-FILE!$H+H*')
+          & $mp -Scan -ScanType 3 -File $eicar -DisableRemediation
+          if ($LASTEXITCODE -ne 2) { throw "Defender did not flag the EICAR file (exit $LASTEXITCODE), so its verdict means nothing" }
+          & $mp -Scan -ScanType 3 -File "$PWD\prebuilt\ssoxy.exe" -DisableRemediation
+          if ($LASTEXITCODE -ne 0) { throw "Defender flagged ssoxy.exe (exit $LASTEXITCODE)" }
   # Boot the VM on an Ubuntu runner (x64, which has KVM) and run the read inside it.
   vm:
     needs: build
