@@ -461,8 +461,11 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`; a
   variable you set with `--env` replaces the site's of that name. A site's own value wins over the
   defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
-- `method` is `--method`: how ssoxy reads the site's session. `command` is what `run <site>` runs
-  when no `--` follows, by default the site's name. Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
+- `method` is `--method`: how ssoxy reads the site's session. Some keys are for one method only:
+  `profile` for `cookies`, `attach`, `launch` and the other capture flags for `capture`, and
+  `browser` for all but `extension`. A site that has one its method doesn't take is an error; one
+  at the top of the file applies only to the sites whose method takes it. `command` is what
+  `run <site>` runs when no `--` follows, by default the site's name. Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
   relative path, which would run a different program in each directory you call it from.
   `SSOXY_CONFIG` and `SSOXY_HOME` must be full paths too.
 - It is JSON with comments and trailing commas. Editors check it against the schema `$schema`

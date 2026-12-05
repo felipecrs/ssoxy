@@ -143,8 +143,8 @@ impl McpArgs {
 }
 
 /// The bridge half of `mcp`. When `run` started this binary as its command, speak MCP on stdio to
-/// the proxy's URL, then exit; otherwise return at once. A method binary with `mcp` calls this first
-/// in `main`, before parsing its CLI, so the bridge never touches the method's own code.
+/// the proxy's URL, then exit; otherwise return at once. `ssoxy` calls this first in `main`,
+/// before parsing its CLI, so the bridge never touches the method's own code.
 pub fn serve_if_child() {
     if std::env::args_os().nth(1).is_none_or(|a| a != CHILD) {
         return;

@@ -5,7 +5,7 @@
   "definitions": {
     "Site": {
       "additionalProperties": false,
-      "description": "A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); a method binary uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike.",
+      "description": "A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
       "properties": {
         "allow-anonymous": {
           "description": "Pass on requests that carry no `Authorization`, without your session.",
@@ -136,7 +136,7 @@
           ]
         },
         "shim": {
-          "description": "Put a command named after the site in ssoxy's shim directory, which runs the real command through ssoxy. `<method> shim sync` makes it.",
+          "description": "Put a command named after the site in ssoxy's shim directory, which runs the real command through ssoxy. `ssoxy shim sync` makes it.",
           "type": "boolean"
         },
         "timeout": {

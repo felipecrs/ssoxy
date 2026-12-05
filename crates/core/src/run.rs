@@ -1,6 +1,5 @@
 //! Core run entry points: validate, start the proxy, spawn the child, propagate the exit code.
-//! A method binary parses its CLI, builds its [`Upstream`] (or [`CookieSource`]) and hands off
-//! here. OWNER: proxy worker (lead).
+//! `ssoxy` parses its CLI, builds the method's [`CookieSource`] and hands off here.
 use crate::{
     ask,
     config::RunArgs,
@@ -36,7 +35,7 @@ static WIDE_CODE: OnceLock<i32> = OnceLock::new();
 #[cfg(unix)]
 static INTERRUPTED: OnceLock<bool> = OnceLock::new();
 
-/// A method binary's exit: the command's own code, or for an error the message on stderr and 70. The
+/// ssoxy's exit: the command's own code, or for an error the message on stderr and 70. The
 /// error's first line also goes to the desktop when notifications are on, since an MCP host hides
 /// stderr and the user would otherwise not learn why their server stopped. Either way it first lets
 /// the notifications still pending reach the desktop (see [`notify::flush`]). When the command died
@@ -72,7 +71,7 @@ pub fn exit(result: Result<u8>) -> ExitCode {
     }
 }
 
-/// The tokio runtime a method binary runs its async work on.
+/// The tokio runtime ssoxy runs its async work on.
 pub fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

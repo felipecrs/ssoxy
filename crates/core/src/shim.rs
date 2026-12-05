@@ -1,7 +1,8 @@
 //! Shims: a command-line tool run through ssoxy under its own name. A site in the config file with
-//! `"shim": true` is one: `<shim dir>/<site>` links to ssoxy, which, started under that name, runs `run <site>` with the real program found on `PATH` past the shim
-//! directory. `shim sync` makes on this machine the shims the config file asks for. See
-//! docs/adr/0012-cli-shims.md and docs/adr/0015-config-file.md.
+//! `"shim": true` is one: `<shim dir>/<site>` links to ssoxy, which, started under that name, runs
+//! `run <site>` with the real program found on `PATH` past the shim directory. `shim sync` makes on
+//! this machine the shims the config file asks for. See docs/adr/0012-cli-shims.md and
+//! docs/adr/0015-config-file.md.
 use crate::settings::{self, Config, Method, Paths, Site};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
@@ -58,8 +59,9 @@ pub struct AddArgs {
     pub run: Vec<String>,
 }
 
-/// Where the ssoxy that made shims is on this machine, by its name: what the shims link to, and what a copy left behind by an upgrade starts instead of itself. Not in the config file,
-/// which other machines share.
+/// Where the ssoxy that made shims is on this machine, by its name: what the shims link to, and
+/// what a copy left behind by an upgrade starts instead of itself. Not in the config file, which
+/// other machines share.
 type Binaries = BTreeMap<String, PathBuf>;
 
 fn shims_dir(paths: &Paths) -> PathBuf {
@@ -541,7 +543,8 @@ fn check(
     }
     if method == Method::Cookies && site.browser.or(config.browser).is_none() {
         bail!(
-            "{key}: the cookies method reads one browser: give the site a \"browser\" (--browser),              or the file one at the top"
+            "{key}: the cookies method reads one browser: give the site a \"browser\" (--browser), \
+             or the file one at the top"
         );
     }
     let program = site.command(key).swap_remove(0);

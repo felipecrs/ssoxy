@@ -122,8 +122,9 @@ pub struct Webtools {
 }
 
 /// A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of
-/// the same name (`login-url` is `--login-url`); a method binary uses the keys it has flags for and
-/// ignores the rest, so one site serves `run` and `mcp` alike.
+/// the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and
+/// ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take
+/// (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -224,7 +225,7 @@ pub struct Site {
     )]
     pub command: Vec<String>,
     /// Put a command named after the site in ssoxy's shim directory, which runs the real command
-    /// through ssoxy. `<method> shim sync` makes it.
+    /// through ssoxy. `ssoxy shim sync` makes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub shim: bool,
 }
@@ -408,6 +409,27 @@ impl Method {
         site.method
             .or(config.method)
             .map_or_else(Self::default, |m| m.0)
+    }
+
+    /// Whether this method takes the flag (and site key) `key`. The others are for every method.
+    pub fn takes(self, key: &str) -> bool {
+        match key {
+            "browser" => self != Self::Extension,
+            "profile" => self == Self::Cookies,
+            "attach" | "launch" | "user-data-dir" | "capture-url" | "timeout" => {
+                self == Self::Capture
+            }
+            _ => true,
+        }
+    }
+
+    /// The name `--method` takes for it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Cookies => "cookies",
+            Self::Extension => "extension",
+            Self::Capture => "capture",
+        }
     }
 }
 
@@ -850,10 +872,26 @@ pub fn expand(
         false => typed_env.contains(&key),
     };
     let own_keys = site.map(|(_, s)| members(s)).unwrap_or_default();
+    // The method the run uses: typed, else the file's, else the default. The file's `method` is
+    // checked below like any other value.
+    let typed_method = typed
+        .iter()
+        .zip(typed.iter().skip(1).map(Some).chain([None]))
+        .find_map(|(a, next)| match a.strip_prefix("--method") {
+            Some("") => next.copied(),
+            Some(rest) => rest.strip_prefix('='),
+            None => None,
+        });
+    let method = typed_method
+        .or(settings.get("method").and_then(Value::as_str))
+        .and_then(|m| Method::from_str(m, true).ok())
+        .unwrap_or_default();
+    let places = Places::new(&config.text);
+    let file = config.path.display();
     let mut out = args[..2].to_vec();
     for (flag, value) in &settings {
         let Some(arg) = cmd.get_arguments().find(|a| a.get_long() == Some(flag)) else {
-            continue; // `url`, `command`, `shim`, `method`, and flags this subcommand lacks
+            continue; // `url`, `command`, `shim`, and flags this subcommand lacks
         };
         let env = arg.get_env().is_some_and(|v| std::env::var_os(v).is_some());
         let excluded = EITHER.iter().any(|pair| {
@@ -862,8 +900,28 @@ pub fn expand(
         if env || excluded || (flag != "env" && given.contains(&flag.as_str())) {
             continue;
         }
-        // Checked here, or clap would name a flag the user never typed and not the file.
-        let choices = arg.get_possible_values();
+        if !method.takes(flag) {
+            let m = method.id();
+            match site {
+                // The top of the file sets it for the sites whose method takes it.
+                Some((name, _)) if own_keys.contains_key(flag) => {
+                    let at = places.at(&["sites", name, flag]);
+                    bail!(
+                        "{file}: the site {name} has \"{flag}\"{at}, which the {m} method doesn't \
+                         take"
+                    )
+                }
+                _ => continue,
+            }
+        }
+        // Checked here, or clap would name a flag the user never typed and not the file. The
+        // capture method drives a browser's DevTools, which Firefox doesn't have.
+        let capture_browser = method == Method::Capture && flag == "browser";
+        let choices: Vec<_> = arg
+            .get_possible_values()
+            .into_iter()
+            .filter(|c| !(capture_browser && c.get_name() == Browser::Firefox.id()))
+            .collect();
         if let Value::String(s) = value
             && !choices.is_empty()
             && !choices.iter().any(|c| c.matches(s, false))
@@ -873,9 +931,11 @@ pub fn expand(
                 .filter(|c| !c.is_hide_set())
                 .map(|c| c.get_name())
                 .collect();
-            let (file, names) = (config.path.display(), names.join(", "));
-            let takes = format!("`{own} {sub} --{flag}` takes {names}");
-            let places = Places::new(&config.text);
+            let names = names.join(", ");
+            let takes = match capture_browser {
+                true => format!("`{own} {sub} --method capture --{flag}` takes {names}"),
+                false => format!("`{own} {sub} --{flag}` takes {names}"),
+            };
             let top = places.at(&[flag]);
             bail!(match site {
                 Some((name, _)) if own_keys.contains_key(flag) => {
@@ -1804,6 +1864,8 @@ mod tests {
                 method: Option<Method>,
                 #[arg(long, value_enum)]
                 browser: Option<Browser>,
+                #[arg(long)]
+                profile: Option<String>,
             },
             Mcp(crate::bridge::McpArgs),
             Shim,
@@ -1877,10 +1939,25 @@ mod tests {
         w.extend(strings(notify));
         w.extend(strings(&["https://mcp.test/mcp"]));
         assert_eq!(got, w);
-        let got = run(&["ssoxy", "run", "https://x.test", "--", "c"]).unwrap();
+        let got = run(&[
+            "ssoxy",
+            "run",
+            "https://x.test",
+            "--method",
+            "cookies",
+            "--",
+            "c",
+        ]);
         let mut w = strings(&["ssoxy", "run", "--browser", "brave"]);
         w.extend(strings(notify));
-        w.extend(strings(&["https://x.test", "--", "c"]));
+        w.extend(strings(&[
+            "https://x.test",
+            "--method",
+            "cookies",
+            "--",
+            "c",
+        ]));
+        let got = got.unwrap();
         assert_eq!(got, w);
 
         // Other subcommands are left alone.
@@ -1931,15 +2008,15 @@ mod tests {
             .arg(Arg::new("launch").long("launch").action(ArgAction::SetTrue))
             .arg(Arg::new("command").last(true).num_args(1..));
         let cli = clap::Command::new("ssoxy").subcommand(run);
-        let text = "{\"browser\": \"firefox\",\n \"sites\": {\"a\": {\"url\": \"https://a.test\", \"attach\": true,\n  \"browser\": \"chrome\"},\n \"b\": {\"url\": \"https://b.test\"}}}";
+        let text = "{\"browser\": \"firefox\",\n \"sites\": {\"a\": {\"url\": \"https://a.test\", \"attach\": true,\n  \"browser\": \"chrome\"},\n \"b\": {\"url\": \"https://b.test\"}}, \"method\": \"capture\"}";
         let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
         let expand = |args: &[&str]| expand("ssoxy", &cli, strings(args), &config);
         let e = expand(&["ssoxy", "run", "b"]).unwrap_err().to_string();
         assert_eq!(
             e,
             "config.jsonc: the site b gets \"browser\": \"firefox\" on line 1 column 2 from the top \
-             of the file, but `ssoxy run --browser` takes chrome, edge: give the site its own \
-             \"browser\""
+             of the file, but `ssoxy run --method capture --browser` takes chrome, edge: give the \
+             site its own \"browser\""
         );
         let e = expand(&["ssoxy", "run", "https://c.test"])
             .unwrap_err()
@@ -1987,6 +2064,38 @@ mod tests {
                 "--",
                 "a"
             ])
+        );
+    }
+
+    #[test]
+    fn a_key_the_method_doesn_t_take_is_an_error_on_the_site_and_skipped_from_the_top() {
+        let text = "{\"browser\": \"firefox\",\n \"sites\": {\"cap\": {\"url\": \"https://a.test\", \"method\": \"capture\"},\n \"ext\": {\"url\": \"https://b.test\", \"method\": \"extension\"},\n \"own\": {\"url\": \"https://c.test\", \"method\": \"extension\", \"profile\": \"P\"}}}";
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let expand = |args: &[&str]| expand("ssoxy", &cli(), strings(args), &config);
+        // Capture can't drive the Firefox the top gives: the error says where it comes from.
+        let e = expand(&["ssoxy", "run", "cap"]).unwrap_err().to_string();
+        assert!(
+            e.starts_with(
+                "config.jsonc: the site cap gets \"browser\": \"firefox\" on line 1 column 2 from \
+                 the top of the file, but `ssoxy run --method capture --browser` takes chrome,"
+            ),
+            "{e}"
+        );
+        // The extension method takes no browser: the top's is for the other sites.
+        let got = expand(&["ssoxy", "run", "ext"]).unwrap();
+        assert!(!got.iter().any(|a| a == "--browser"), "{got:?}");
+        // Typed, the method decides whether the top's applies.
+        let got = expand(&["ssoxy", "run", "ext", "--method", "cookies"]).unwrap();
+        assert!(
+            got.windows(2).any(|w| w == ["--browser", "firefox"]),
+            "{got:?}"
+        );
+        // A site's own key its method doesn't take is a mistake in the file.
+        let e = expand(&["ssoxy", "run", "own"]).unwrap_err().to_string();
+        assert!(
+            e.starts_with("config.jsonc: the site own has \"profile\" on line 4")
+                && e.ends_with("which the extension method doesn't take"),
+            "{e}"
         );
     }
 

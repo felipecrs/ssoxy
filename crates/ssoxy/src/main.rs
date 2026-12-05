@@ -100,9 +100,9 @@ struct CaptureMore {
     /// to. Must be on the target's origin.
     #[arg(long)]
     capture_url: Option<Url>,
-    /// Seconds to wait for each step of the capture.
-    #[arg(long, default_value_t = 30)]
-    timeout: u64,
+    /// Seconds to wait for each step of the capture (default: 30).
+    #[arg(long)]
+    timeout: Option<u64>,
 }
 
 /// The flags of `run` and `mcp` that pick and drive the method.
@@ -186,6 +186,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             runtime()?.block_on(ssoxy_core::serve::serve(cmd.serve, source))
         }
         Command::Cookies(cmd) => {
+            fits(&cmd.source, &[])?;
             match cmd.source.method {
                 Method::Cookies => {
                     let src = source_args(&cmd.source, &cmd.target)?;
@@ -206,6 +207,16 @@ fn dispatch(cli: Cli) -> Result<u8> {
 
 /// The source `run` reads the session with, the capture method's included.
 fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> {
+    fits(
+        &m.source,
+        &[
+            ("attach", m.capture.attach),
+            ("launch", m.capture.launch),
+            ("user-data-dir", m.more.user_data_dir.is_some()),
+            ("capture-url", m.more.capture_url.is_some()),
+            ("timeout", m.more.timeout.is_some()),
+        ],
+    )?;
     if m.source.method != Method::Capture {
         return source(&m.source, &run.target, "run");
     }
@@ -236,7 +247,7 @@ fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> 
         CaptureOptions {
             browser,
             capture_url,
-            timeout: m.more.timeout,
+            timeout: m.more.timeout.unwrap_or(30),
             launch: m.capture.launch,
             user_data_dir: m.more.user_data_dir,
         },
@@ -246,11 +257,42 @@ fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> 
 
 /// The source of the `cookies` or `extension` method for `target`; `sub` refuses `capture`.
 fn source(s: &Source, target: &Url, sub: &str) -> Result<Arc<dyn CookieSource>> {
+    fits(s, &[])?;
     Ok(match s.method {
         Method::Cookies => Arc::new(RookieSource::new(source_args(s, target)?)),
         Method::Extension => Arc::new(ExtensionSource),
         Method::Capture => bail!(only_run_and_mcp(sub)),
     })
+}
+
+/// Refuses a flag the method doesn't take, rather than ignore it: of `s`, and of `more`, each
+/// flag's name and whether it was given.
+fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
+    let given = [
+        ("browser", s.browser.is_some()),
+        ("profile", s.profile.is_some()),
+    ];
+    let m = s.method;
+    match given
+        .iter()
+        .chain(more)
+        .find(|(flag, set)| *set && !m.takes(flag))
+    {
+        Some((flag, _)) => {
+            use clap::ValueEnum;
+            let takes: Vec<&str> = Method::value_variants()
+                .iter()
+                .filter(|v| v.takes(flag))
+                .map(|v| v.id())
+                .collect();
+            bail!(
+                "--{flag} is for --method {}, not {}",
+                takes.join(" or "),
+                m.id()
+            )
+        }
+        None => Ok(()),
+    }
 }
 
 /// The `cookies` method's settings: it reads one browser, which `--browser` names.
@@ -338,6 +380,40 @@ mod tests {
         let e = check(&[&firefox[..], &["--", "x"]].concat()).unwrap_err();
         assert!(e.to_string().contains("Chromium-based"), "{e:#}");
         assert!(run_with(&["--attach", "--launch", "--", "x"]).is_err());
+        // A flag of another method is an error, not ignored.
+        for (method, flag) in [
+            (
+                &["--method", "extension", "--browser", "chrome"][..],
+                "--browser",
+            ),
+            (&["--method", "extension", "--profile", "P"], "--profile"),
+            (
+                &["--method", "cookies", "--browser", "chrome", "--attach"],
+                "--attach",
+            ),
+            (
+                &[
+                    "--method",
+                    "cookies",
+                    "--browser",
+                    "chrome",
+                    "--timeout",
+                    "5",
+                ],
+                "--timeout",
+            ),
+            (
+                &[&capture[..], &["--attach", "--profile", "P"]].concat(),
+                "--profile",
+            ),
+        ] {
+            let e = check(&[method, &["--", "x"]].concat()).unwrap_err();
+            assert!(
+                e.to_string()
+                    .starts_with(&format!("{flag} is for --method ")),
+                "{e:#}"
+            );
+        }
         // `serve` and `cookies` don't take `capture`.
         let serve =
             Cli::try_parse_from(["ssoxy", "cookies", "https://a.test", "--method", "capture"]);

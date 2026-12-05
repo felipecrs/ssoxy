@@ -556,6 +556,29 @@ fn a_shim_keeps_the_method_typed_and_refuses_capture() {
     assert_eq!(read(), site, "the site stays as it was");
 }
 
+/// A shim of the cookies method needs the browser it reads, from the site or the top of the file.
+#[test]
+fn a_cookies_shim_needs_a_browser() {
+    let up = testkit::start();
+    let user = User::new();
+    let site = format!(
+        "{{\"sites\": {{\"tool\": {{\"url\": \"{}\", \"method\": \"cookies\"}}}}}}",
+        up.origin()
+    );
+    std::fs::write(user.config(), &site).unwrap();
+    let out = user.ssoxy(&["shim", "add", "tool"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(70), "{stderr}");
+    assert!(
+        stderr.contains(
+            "tool: the cookies method reads one browser: give the site a \"browser\" \
+             (--browser), or the file one at the top"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(user.config()).unwrap(), site);
+}
+
 /// `shim add` saves only the flags typed: what the file gives at the top stays there.
 #[test]
 fn shim_add_takes_what_the_file_gives_and_saves_only_what_was_typed() {

@@ -475,7 +475,8 @@ jobs:
           screen=$(grep -v '^e2e/sso/' <<< "$changed" || true)
           # Whether a path on stdin matches the extended regex $2.
           pick() { if grep -qE "$2"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"; }
-          pick windows-vm "^($core|crates/(ui|capture|ssoxy/src)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
+          # windows-vm also scans the release binary with Defender, so every crate in it counts.
+          pick windows-vm "^($core|crates/(ui|capture|cookies|extension|webtools|cdp|ssoxy/src)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
           pick macos "^($core|crates/(ui|capture|ssoxy/src)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
           pick wayland "^($core|crates/(ui|capture|ssoxy/src)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
           pick sso '^(crates/(core|cookies|ssoxy/src)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"

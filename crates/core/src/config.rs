@@ -1,6 +1,5 @@
-//! Reusable CLI argument groups, shared by every method binary. Each binary defines its own
-//! `Cli`/`Command` (its method's subcommands and flags differ) and flattens these groups into it.
-//! Owned by the lead.
+//! Reusable CLI argument groups. `crates/ssoxy` defines the `Cli`/`Command` and flattens these
+//! groups into it.
 use crate::{ask::Ask, notify::Notify};
 use clap::{Args, ValueEnum};
 use url::Url;
