@@ -155,7 +155,8 @@ impl From<&Refusal> for Failure {
     fn from(r: &Refusal) -> Failure {
         let short = crate::page::short;
         // Signing in or answering a consent page is the user's to do, in their own browser
-        // first: ssoxy uses it for sites that need it. `login` signs ssoxy's own profile in.
+        // first: ssoxy uses it for sites that need it. How to do it in ssoxy's own profile
+        // depends on who runs ssoxy: `tools` says.
         let ask = format!("{SEE_USER}, or use another source.");
         let site = r.site();
         let mut f = match r {
@@ -184,8 +185,7 @@ impl From<&Refusal> for Failure {
             )
             .agent(ask.clone())
             .user(format!(
-                "answer {site}'s cookie-consent page in your own browser, or run `ssoxy-webtools \
-                 login https://{site}` to answer it in ssoxy's own profile."
+                "answer {site}'s cookie-consent page in your own browser."
             )),
             Refusal::RateLimited { .. } => Failure {
                 retry_after_s: Some(RATE_LIMIT_WAIT_S),
@@ -217,10 +217,7 @@ impl From<&Refusal> for Failure {
                 ),
             )
             .agent(ask)
-            .user(format!(
-                "sign in to {site} in your own browser, or run `ssoxy-webtools login \
-                 https://{site}` to sign in ssoxy's own profile."
-            )),
+            .user(format!("sign in to {site} in your own browser.")),
             Refusal::Unfinished { url, wait, .. } => {
                 let short = short(url);
                 let what = match wait {
@@ -278,7 +275,7 @@ mod tests {
         assert!(!text.contains("`user`"), "{text}");
         assert_eq!(text.matches("Ask the user").count(), 1, "{text}");
         assert!(
-            text.ends_with("own profile. Or use another source."),
+            text.ends_with("in your own browser. Or use another source."),
             "{text}"
         );
     }

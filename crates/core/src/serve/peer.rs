@@ -1,13 +1,13 @@
-//! Whether a connection to `serve` comes from a program of this user. Every local user can connect
-//! to 127.0.0.1, and `serve` has no per-run secret to keep the others out as `run` does (ADR 0014):
-//! a secret in the URL would reach the browser's command line in the authorization request's
-//! `resource`, which other users can read on Linux.
+//! Whether a connection to `serve`, or to ssoxy-webtools' sign-in page, comes from a program of
+//! this user. Every local user can connect to 127.0.0.1, and `serve` has no per-run secret to keep
+//! the others out as `run` does (ADR 0014): a secret in the URL would reach the browser's command
+//! line in the authorization request's `resource`, which other users can read on Linux.
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 /// Whether the connection from `peer` to `serve`'s port `ours` on 127.0.0.1 is a process of this
 /// user's. False whenever that can't be told.
-pub(crate) fn same_user(peer: SocketAddr, ours: u16) -> bool {
+pub fn same_user(peer: SocketAddr, ours: u16) -> bool {
     match peer {
         // Only 127.0.0.1, where `serve` listens. A socket on another loopback address, such as
         // another user's on 127.0.0.2, can share a port with one of this user's connections, so the
