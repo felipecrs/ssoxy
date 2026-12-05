@@ -108,7 +108,8 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   date and notes) is made one line the same way before anyone sees it: line breaks, control
   characters and blank-drawing ones become spaces and the other hidden ones go, so a title
   can't add a line that reads like ssoxy's own. Each field is cut with "…" (an id or a link at
-  500 characters, a title at 120) and a list keeps 50 items; picking by an id that two items
+  500 characters, a title at 120) and a list keeps 50 open items and 50 others, so items done
+  already can't keep open ones off it; picking by an id that two items
   show alike runs nothing. A message names a page by its whole origin and a cut path, never
   its query, so a long host can't push its real domain out of view.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
@@ -401,8 +402,8 @@ in at a sign-in wall as for any read.
     INTERNACIONAL" for products and for electronics), so a coupon is known by its title and
     every subtitle line (what it applies to, its minimum purchase, its limit, with `join`), and
     shown by its title and what it applies to. Cards alike in all of them are still two coupons
-    (`distinct`). The page shows about 80 cards
-    and a list keeps 50, so the rest wait for a later run, within the daily limit like any
+    (`distinct`). The page shows about 80 cards, most of them active already; the list keeps
+    50 open coupons, so any past those wait for a later run, within the daily limit like any
     action. Its aria-labels read "Aplicar cupom 20 reais OFF", so the purchase check takes an
     amount followed by "OFF" or "de desconto" as a discount, not a price.
   - **IndieGala**: spin the daily Wheel of Fortune. Its free games need no claim (above), but

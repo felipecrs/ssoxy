@@ -69,12 +69,14 @@ pub fn url(list: &List, params: &BTreeMap<String, String>) -> Result<Url> {
     fill_url(t, &BTreeMap::new(), params)
 }
 
-/// Reads a rendered page; relative links resolve against the page's URL.
+/// Reads a rendered page; relative links resolve against the page's URL. Open items and the
+/// rest are capped apart, so a page of items done already can't keep open ones off the list.
 pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
     let doc = Document::from(page.html.as_str());
     let rows = doc.select(&list.each);
     let nodes = rows.nodes();
     let mut items: Vec<Item> = Vec::new();
+    let (mut open, mut other) = (0, 0);
     for (node, id) in nodes.iter().zip(ids(list, nodes, &page.url)) {
         let mut fields = BTreeMap::new();
         for (name, f) in &list.fields {
@@ -96,14 +98,17 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
             .iter()
             .find(|(_, t)| matches(&here, t) > 0)
             .map_or(OPEN, |(s, _)| s.as_str());
-        if let Some(item) = item(fields, state)
+        let count = if state == OPEN { &mut open } else { &mut other };
+        if *count < MAX_ITEMS
+            && let Some(item) = item(fields, state)
             // The same thing shows in several rows of some pages (Luna's "top" and "all").
             // By the id the page gave, not the one shown: two cut alike are still two.
             && !items.iter().any(|i| i.fields.get("id") == item.fields.get("id"))
         {
+            *count += 1;
             items.push(item);
         }
-        if items.len() == MAX_ITEMS {
+        if open == MAX_ITEMS && other == MAX_ITEMS {
             break;
         }
     }

@@ -218,6 +218,29 @@ fn a_list_read_has_a_cap() {
     let got = listed(&shop.actions["claim"], "https://shop.test/", &html);
     assert_eq!(got.items.len(), list::MAX_ITEMS);
 
+    // Items done already don't count toward it: open ones past the 50th done still list.
+    let done = parse(
+        "shop",
+        r##"{"name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"},
+                "states": {"done": ".owned"}}},
+            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
+    )
+    .unwrap();
+    let html: String = (0..120)
+        .map(|n| match n < 80 {
+            true => {
+                format!("<li class=owned><a href='/g/{n}'>Game {n}</a><b class=owned></b></li>")
+            }
+            false => format!("<li><a href='/g/{n}'>Game {n}</a></li>"),
+        })
+        .collect();
+    let got = listed(&done.actions["claim"], "https://shop.test/", &html);
+    let open = got.items.iter().filter(|i| i.state == OPEN).count();
+    assert_eq!((open, got.items.len()), (40, 40 + list::MAX_ITEMS));
+
     // Two links that differ only past the cut: both stay, though they show alike.
     let long = "g".repeat(600);
     let html = format!("<li><a href='/{long}1'>A</a></li><li><a href='/{long}2'>B</a></li>");
