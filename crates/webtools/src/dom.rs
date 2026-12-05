@@ -518,5 +518,8 @@ mod tests {
         assert_eq!(rating("4.8"), Some(4.8));
         assert_eq!(rating("Avaliação: 4,8 de 5"), Some(4.8));
         assert_eq!(rating("12"), None);
+        // A float32 as some stores' data has it, and 0 for no rating at all.
+        assert_eq!(rating("4.900000095367432"), Some(4.9));
+        assert_eq!(rating("0"), None);
     }
 }

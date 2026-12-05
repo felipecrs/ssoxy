@@ -17,9 +17,20 @@
         "id": "code",
         "url": { "template": "https://www.kabum.com.br/produto/{code}/{friendlyName}" },
         // The PIX price, and the card price ("10x de"). A flash offer's prices are the ones its
-        // card shows, in place of the product's own.
-        "price": ["offer.priceWithDiscount", "priceWithDiscount"],
-        "list_price": ["offer.price", "price"],
+        // card shows, in place of the product's own, unless only Prime members or signed-in
+        // shoppers get it.
+        "price": [
+          { "template": "{priceWithDiscount} {offer.isPrimeExclusive}", "matches": "^(\\S+) true$" },
+          { "template": "{priceWithDiscount} {offer.isLoggedUserExclusive}", "matches": "^(\\S+) true$" },
+          "offer.priceWithDiscount",
+          "priceWithDiscount"
+        ],
+        "list_price": [
+          { "template": "{price} {offer.isPrimeExclusive}", "matches": "^(\\S+) true$" },
+          { "template": "{price} {offer.isLoggedUserExclusive}", "matches": "^(\\S+) true$" },
+          "offer.price",
+          "price"
+        ],
         // The struck-through price; 0 when there is none.
         "original_price": "oldPrice",
         "seller": "sellerName",

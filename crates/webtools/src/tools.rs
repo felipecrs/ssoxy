@@ -3907,6 +3907,25 @@ pub(crate) mod tests {
         assert!(line.contains("seller Loja · brand CLAMPER"), "{line}");
     }
 
+    #[test]
+    fn product_lines_give_the_card_price_beside_the_price() {
+        let p = Product {
+            title: "T".into(),
+            store: "kabum".into(),
+            url: "https://s.test/p".into(),
+            price: Some(1149.99),
+            list_price: Some(1352.93),
+            original_price: Some(1499.0),
+            currency: Some("BRL".into()),
+            ..Product::default()
+        };
+        let line = products_markdown(&[p], 1);
+        assert!(
+            line.contains(": BRL 1149.99 (list 1352.93) (was 1499.00) · kabum"),
+            "{line}"
+        );
+    }
+
     #[tokio::test]
     async fn a_store_product_page_without_schema_org_is_read_by_its_definition() {
         let html = std::fs::read_to_string(concat!(
