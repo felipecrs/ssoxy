@@ -289,7 +289,8 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     assert_eq!(echo["cookie"], "session=from-chrome");
 
     // ssoxy-webtools reads a page of an allowed site in a background tab, with the session, and
-    // the tab closes.
+    // the tab closes. The tabs counted are web pages: the first read also opens the ssoxy group's
+    // explainer tab (group.html), which stays.
     let pages = |browser: &mut cdp::Browser| {
         browser
             .session
@@ -298,7 +299,13 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|t| t["type"] == "page")
+            .filter(|t| {
+                t["type"] == "page"
+                    && !t["url"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(&format!("chrome-extension://{EXTENSION_ID}/"))
+            })
             .count()
     };
     // Whether a page's address starts with `prefix`: where its navigation landed.

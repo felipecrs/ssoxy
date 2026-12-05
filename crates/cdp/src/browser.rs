@@ -26,12 +26,17 @@ pub use ssoxy_core::browser::{BROWSER_PATH_ENV, executable};
 pub const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";
 pub const DEVTOOLS: &str = "DeveloperToolsAvailability";
 
-/// For every browser ssoxy (or a test) starts in the background. Google Chrome otherwise installs
-/// and wakes Google's updater 19 s after it starts (chrome/browser/updater/scheduler.cc), and on a
-/// Mac with no updater yet that updater soon rewrites the Chrome app in place while further
-/// browsers start from it. Chromium's own browser tests pass it for the same reason
-/// (chrome/test/base/in_process_browser_test.cc).
-pub const UPDATER_OFF: &str = "--disable-updater-scheduler";
+/// For every browser ssoxy (or a test) starts in the background, so no updater rewrites the
+/// browser's app while it or a later one runs from it. Google Chrome otherwise installs and wakes
+/// Google's updater 19 s after it starts (chrome/browser/updater/scheduler.cc), and on a Mac with no
+/// updater yet that updater soon rewrites the Chrome app in place while further browsers start from
+/// it; Chromium's own browser tests pass the first switch for the same reason
+/// (chrome/test/base/in_process_browser_test.cc). Brave on macOS updates with Sparkle instead,
+/// which the first switch doesn't stop: it installs an update under the running browser and
+/// deletes that version's framework folder (brave/brave-browser#59560), so the next browser
+/// started from the app can't load its resources. The second switch turns Sparkle off
+/// (`brave::UpdateEnabled` in brave-core's browser/update_util.cc); other browsers ignore it.
+pub const UPDATER_OFF: [&str; 2] = ["--disable-updater-scheduler", "--disable-brave-update"];
 
 /// The running browser's debugging server, from the `DevToolsActivePort` file Chromium writes
 /// while it listens (chrome/browser/devtools/remote_debugging_server.cc). The file can outlive
