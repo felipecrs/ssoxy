@@ -1360,16 +1360,25 @@ fn recipes_cant_leave_their_origins_or_run_script() {
         *bad.pointer_mut("/actions/save_search/steps/1/click/css")
             .unwrap() = css.into();
         let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
-        assert!(err.contains("browsers don't support"), "{css}: {err}");
+        assert!(
+            err.contains("browsers don't support; use `text`"),
+            "{css}: {err}"
+        );
     }
-    // A list's items and fields are only read, by dom_query, which knows them.
+    let mut bad = search.clone();
+    bad["actions"]["save_search"]["steps"][1] = serde_json::json!({ "frame": "iframe:only-text" });
+    let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
+    assert!(err.ends_with("browsers don't support"), "{err}");
+    // What ssoxy only reads, with dom_query, may use them: a list's items and fields, and what
+    // a step waits for or expects.
     let shop = parse(
         "shop",
         r##"{"name": "Shop", "actions": {"claim": {
             "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
             "list": {"page": {"url": "https://shop.test/", "each": "li:has-text('Free')",
                 "fields": {"id": {"css": "a", "attr": "href"}, "title": "a:only-text"}}},
-            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
+            "steps": [{"goto": "{url}"}, {"wait": "p:contains('Free')"},
+                {"expect": {"shown": "p:has-text('Saved')"}}]}}}"##,
     )
     .unwrap();
     let html = "<li><a href='/g/1'>Free</a></li><li><a href='/g/2'>R$ 9</a></li>";
