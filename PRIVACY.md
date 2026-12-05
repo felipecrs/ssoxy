@@ -19,23 +19,48 @@ name, directly or through the proxy server your system is configured with.
   file the page links as its search description), passes them to that program and closes the
   tab. When the page is at a captcha or sign-in address instead, the program can ask it to keep
   that tab, bring it to the front for you to answer, read it again, and close it after; the
-  extension closes a kept tab after six minutes in any case, and keeps no other tab. When the
+  extension closes a kept tab after six minutes in any case. When the
   page goes to a site the program didn't ask for (a redirect), the extension closes the tab as
-  soon as it sees it there, without reading it. It never clicks, types or changes anything on the page. For a site you
-  haven't allowed the extension answers with an error and opens nothing. Its tabs sit in a
-  tab group named ssoxy, which goes when its last tab closes; a tab kept for you leaves the
-  group. To find that group the extension asks the browser for the groups with that name in the
-  tab's window, and skips one you collapsed or shared; it doesn't read or change your other
-  groups. The browser saves every tab group, so each read briefly makes a saved group holding the
-  page's address and title, which tab group sync can carry to your account and other devices
-  until the group goes. If the tab, its window or the browser closes during a read, that saved
-  ssoxy group can stay; the extension leaves it alone, and you can delete it from the saved
-  groups.
+  soon as it sees it there, without reading it. For a site you haven't allowed the extension
+  answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the start
+  of the tab strip, behind a first tab that says what the group is for. That first tab, and so
+  the group, stay after a read; close the tab to remove them, and the next read makes them again.
+  A tab kept for you leaves the group. To find that group the extension asks the browser for the
+  groups with that name in the tab's window, and skips one you collapsed or shared; it doesn't
+  read or change your other groups. The browser saves every tab group, and tab group sync can
+  carry it to your account and other devices: the saved ssoxy group holds the first tab's
+  address, and during a read the page's address and title too. If the tab, its window or the
+  browser closes during a read, the page can stay in that saved group; you can delete it from the
+  saved groups.
+- Actions you start in `ssoxy-webtools` (such as claiming a free game) on the sites you allow.
+  The extension opens a tab in the ssoxy group, loads the action's pages there, reads them, and
+  clicks one element at a time after the program has checked what it is; it never types into a
+  page. While the action runs, browser rules block any top-level load in its tabs to a site
+  outside the action's own. Two more rules reach past those tabs, only while the action runs, so
+  a page of the action can't get around the first one:
+  - A POST, PUT, PATCH or DELETE request without a tab (a site's service worker passing a form
+    on) that a page or the service worker of one of the action's sites starts, to another site.
+    The action's sites match by name and their subdomains, so `api.example.com` is another site
+    for an action on `store.example.com`. So while the action runs, these are blocked too: a
+    form or a script's request that you send from your own tab on one of the action's sites
+    through its service worker to another site, and that service worker's own such requests to
+    other sites (a background sync, a push).
+  - During each click (usually a second, at most a few), a top-level load that a page on the
+    action's sites starts to another site, in a tab opened after the click began. A link from
+    one of the action's sites that you open in a new tab during a click is blocked too.
+
+  The rules and the tabs go when the action ends. A page the action hands to you (the step that
+  goes on to another site) leaves the ssoxy group and the action at once, without rules, and the
+  action does nothing more in it; when it was the action's last tab, the action ends then.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
 
-The extension keeps none of this. It has no storage of its own besides an alarm per kept tab,
-named after the tab's number, which goes with the tab; the browser remembers which sites you
+The extension keeps none of this. Its only storage is the numbers of the tabs it opened: those of
+an action in the extension's local storage, cleared when the browser starts, and those kept for
+you in the browser's session storage, with an alarm each; all go with the tab. After the
+extension restarts or updates, it closes the action tabs it left that are still in the ssoxy
+group. After the browser restarts, when tab numbers start over, it drops the list and closes
+nothing; the browser remembers which sites you
 allowed, and you can remove them from the same popup or from the browser's extension settings.
 It has no content scripts that run on their own: it runs a script only in a tab it opened to read
 an allowed page, and makes no network requests besides loading that page and the search

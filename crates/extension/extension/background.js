@@ -6,8 +6,9 @@
 // looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
 // KEEP_MS. With `read.scope`, a tab is watched from its first navigation: the moment it is on a
 // host outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
-// an "ssoxy" tab group in their window, apart from the user's tabs and groups; a tab kept for the
-// user leaves the group.
+// an "ssoxy" tab group at the start of their window's tab strip, apart from the user's tabs and
+// groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
+// group. With `act`, a host request is a step of an action: act.js.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
@@ -21,6 +22,8 @@ function connect() {
   port = chrome.runtime.connectNative(HOST);
   port.onMessage.addListener(onMessage);
   port.onDisconnect.addListener(() => {
+    // A host that was serving: no client can drive an action without it.
+    if (status === "ready") endAll();
     // Keep an error the host sent before it exited; it says more than "Native host has exited."
     if (status === "connecting" || status === "ready") {
       status = chrome.runtime.lastError?.message ?? "the ssoxy host exited";
@@ -35,7 +38,7 @@ async function onMessage(msg) {
   } else if (msg.error) {
     status = msg.error;
   } else if (typeof msg.id === "number") {
-    const reply = msg.read ? await readPage(msg.url, msg.read) : await answer(msg.url);
+    const reply = msg.act ? await act(msg.act) : msg.read ? await readPage(msg.url, msg.read) : await answer(msg.url);
     port?.postMessage({ id: msg.id, ...reply });
   }
 }
@@ -97,13 +100,15 @@ const SCROLLS = 10;
 // time.
 const RUN_MS = 10000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function run(tabId, func, args = [], ms = RUN_MS) {
+// `target` is a tab id, or a scripting target; `world` the world it runs in.
+function run(target, func, args = [], ms = RUN_MS, world = "ISOLATED") {
   let timer;
   const timeout = new Promise((_, no) => {
     const late = Object.assign(new Error("the tab didn't answer in time (frozen or busy)"), { late: true });
     timer = setTimeout(() => no(late), ms);
   });
-  const ran = chrome.scripting.executeScript({ target: { tabId }, func, args, injectImmediately: true });
+  if (typeof target === "number") target = { tabId: target };
+  const ran = chrome.scripting.executeScript({ target, func, args, world, injectImmediately: true });
   return Promise.race([ran, timeout])
     .then(([r]) => r?.result)
     .finally(() => clearTimeout(timer));
@@ -126,38 +131,70 @@ async function edit(f) {
 // The tabs kept open for the user: each has an alarm, `keep:<tab id>`, that closes it after
 // KEEP_MS. Alarms outlive this service worker, so a restart neither forgets a tab nor leaves it
 // open. Only these tabs can be brought to the front, looked at again or closed.
+// Every tab this extension makes, and those it is making, so a click can tell them from a tab the
+// page opened by itself (act.js).
+const made = new Set();
+const making = new Set();
+function makeTab(props) {
+  const p = edit(() => chrome.tabs.create(props)).then((t) => {
+    made.add(t.id);
+    return t;
+  });
+  making.add(p);
+  p.catch(() => {}).finally(() => making.delete(p));
+  return p;
+}
+
+// Each kept tab is also in storage.session, `keep:<tab id>`, which is cleared when the browser
+// restarts: alarms may outlive a restart, after which tab ids start over and that id may be one
+// of the user's own tabs, which is never closed or brought up for an old alarm.
 const KEEP = "keep:";
-const isKept = async (id) => !!(await chrome.alarms.get(KEEP + id));
+const isKept = async (id) =>
+  !!(await chrome.alarms.get(KEEP + id)) && KEEP + id in (await chrome.storage.session.get(KEEP + id));
 function keepTab(id) {
+  chrome.storage.session.set({ [KEEP + id]: true });
   chrome.alarms.create(KEEP + id, { when: Date.now() + KEEP_MS });
 }
-function letGo(id) {
+async function letGo(id) {
   chrome.alarms.clear(KEEP + id);
-  closeTab(id);
+  const mine = KEEP + id in (await chrome.storage.session.get(KEEP + id));
+  await chrome.storage.session.remove(KEEP + id);
+  if (mine) closeTab(id);
 }
 
 // The group of ssoxy's tabs in each window: found by its title, so a group the user renames is
-// theirs from then on.
+// theirs from then on. Its first tab is always INFO, a page that says what the group is for.
 const GROUP = "ssoxy";
+const INFO = chrome.runtime.getURL("group.html");
 let grouping = Promise.resolve();
-// Puts `tab` in its window's group, made when there is none. One tab at a time, so two reads at
-// once don't make two groups. Not collapsed: Chrome freezes the tabs of a collapsed group, and a
-// frozen tab can't be read. Only the tab strip shows the group: a tab that can't be grouped is
-// read all the same.
+// Puts `tab` in its window's group, made when there is none, with INFO first and the group first
+// in the tab strip, after the pinned tabs (which no group can come before). One tab at a time, so
+// two reads at once don't make two groups. Not collapsed: Chrome freezes the tabs of a collapsed
+// group, and a frozen tab can't be read. Only the tab strip shows the group: a tab that can't be
+// grouped is read all the same.
 function group(tab) {
+  const windowId = tab.windowId;
   grouping = grouping
     .then(async () => {
       // Not one the user collapsed (its tabs freeze) or shared (its collaborators see its tabs).
       // `shared` is only in Chrome 137 and later, so it isn't in the query.
-      const groups = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
-      const g = groups.find((g) => !g.collapsed && !g.shared);
+      const groups = await chrome.tabGroups.query({ title: GROUP, windowId });
+      let id = groups.find((g) => !g.collapsed && !g.shared)?.id;
       // Its last tab may have left it since: then it is gone, and a new one is made.
-      if (g && (await edit(() => chrome.tabs.group({ groupId: g.id, tabIds: tab.id })).catch(() => null))) {
-        return;
+      if (id == null || !(await edit(() => chrome.tabs.group({ groupId: id, tabIds: tab.id })).catch(() => null))) {
+        id = await edit(() => chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId } }));
+        await edit(() => chrome.tabGroups.update(id, { title: GROUP, color: "grey" }));
       }
-      const createProperties = { windowId: tab.windowId };
-      const id = await edit(() => chrome.tabs.group({ tabIds: tab.id, createProperties }));
-      await edit(() => chrome.tabGroups.update(id, { title: GROUP, color: "grey" }));
+      const inGroup = await chrome.tabs.query({ groupId: id });
+      let info = inGroup.find((t) => t.url === INFO || t.pendingUrl === INFO);
+      if (!info) {
+        info = await makeTab({ url: INFO, active: false, windowId });
+        await edit(() => chrome.tabs.group({ groupId: id, tabIds: info.id }));
+      }
+      const first = Math.min(...inGroup.map((t) => t.index));
+      if (info.index !== first) await edit(() => chrome.tabs.move(info.id, { index: first }));
+      const pinned = (await chrome.tabs.query({ windowId, pinned: true })).length;
+      await edit(() => chrome.tabGroups.move(id, { index: pinned }));
     })
     .catch(() => {});
   return grouping;
@@ -165,7 +202,7 @@ function group(tab) {
 
 // Closes tab `id`, out of its group first. Chrome saves every tab group: one whose last tab
 // closes stays in the user's saved groups, synced to their devices; one whose last tab leaves it
-// is deleted.
+// is deleted. (The group keeps INFO, but the user may have closed it.)
 function closeTab(id) {
   return edit(() => chrome.tabs.ungroup(id))
     .catch(() => {})
@@ -198,7 +235,7 @@ function guard(tabId, scope) {
 // Loads `url` in a background tab, waits as `read` says ({ready, scroll, linked, stop}),
 // reads it, and closes the tab, or keeps it with `read.keep`. With `read.tab`, acts on a kept tab
 // instead: `op` "front", "read" (as it is, or once settled with `read.settle`) or "close".
-// Read-only: nothing on the page is clicked or typed into.
+// Read-only: nothing on the page is clicked or typed into (actions do that: act.js).
 async function readPage(url, read) {
   const { url: u, error } = await allowed(url, "pages", read.scope);
   if (error) return { error };
@@ -207,7 +244,7 @@ async function readPage(url, read) {
   let watch = null;
   let keep = false;
   try {
-    tab = await edit(() => chrome.tabs.create({ url: u.href, active: false }));
+    tab = await makeTab({ url: u.href, active: false });
     watch = guard(tab.id, read.scope);
     watch.look(tab);
     await group(tab);
@@ -305,7 +342,11 @@ async function read_(tabId, read, wait, watch) {
   }
 }
 
-chrome.tabs.onRemoved.addListener((id) => chrome.alarms.clear(KEEP + id));
+chrome.tabs.onRemoved.addListener((id) => {
+  made.delete(id);
+  chrome.alarms.clear(KEEP + id);
+  chrome.storage.session.remove(KEEP + id);
+});
 
 // Whether `url`'s host is one of `scope`'s: a host, `*.domain` (with the domain), or `*`. Only
 // web pages count: an error page, or a tab that has loaded nothing yet (""), sends nothing.
@@ -439,3 +480,5 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   return true;
 });
 connect();
+// Actions: `act` and its ops.
+importScripts("act.js");

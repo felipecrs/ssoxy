@@ -2,7 +2,7 @@
 //! the extension disconnects. It sends the extension `{ready}` once it listens, or `{error}` when it
 //! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
 //! A request from ssoxy-webtools adds `read`, and the extension answers with the page it read in a
-//! background tab.
+//! background tab. One that is `{act}` instead is a step of an action, relayed as `{id, act}`.
 use crate::{encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -124,17 +124,23 @@ async fn relay(
 
 async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>) -> Value {
     let request = serde_json::from_slice::<Value>(body).unwrap_or_default();
-    let Some(url) = request.get("url").and_then(Value::as_str) else {
-        return json!({ "error": "the request has no url" });
-    };
-    let mut message = json!({ "id": id, "url": url });
-    // ssoxy-webtools asks for the page itself, which takes as long as a page takes to load.
-    let wait = match request.get("read").filter(|r| r.is_object()) {
-        Some(read) => {
-            message["read"] = read.clone();
-            PAGE_TIMEOUT
-        }
-        None => ANSWER_TIMEOUT,
+    let (message, wait) = if let Some(act) = request.get("act").filter(|a| a.is_object()) {
+        // An action's step: as long as a page load, at most.
+        (json!({ "id": id, "act": act }), PAGE_TIMEOUT)
+    } else {
+        let Some(url) = request.get("url").and_then(Value::as_str) else {
+            return json!({ "error": "the request has no url" });
+        };
+        let mut message = json!({ "id": id, "url": url });
+        // ssoxy-webtools asks for the page itself, which takes as long as a page takes to load.
+        let wait = match request.get("read").filter(|r| r.is_object()) {
+            Some(read) => {
+                message["read"] = read.clone();
+                PAGE_TIMEOUT
+            }
+            None => ANSWER_TIMEOUT,
+        };
+        (message, wait)
     };
     let (answer, answered) = oneshot::channel();
     pending.lock().unwrap().insert(id, answer);
@@ -288,5 +294,30 @@ mod tests {
         assert!(taken(Listener::bind_at(&paths)), "the lock");
         drop(first);
         Listener::bind_at(&paths).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_action_step_goes_to_the_extension_as_it_came() {
+        let (out, mut sent) = mpsc::channel(1);
+        let pending = Pending::default();
+        let waiting = pending.clone();
+        tokio::spawn(async move {
+            let msg = sent.recv().await.unwrap();
+            assert_eq!(
+                msg,
+                json!({ "id": 7, "act": { "op": "read", "run": 3, "tab": 3 } })
+            );
+            let answer = waiting.lock().unwrap().remove(&7).unwrap();
+            answer.send(json!({ "page": {} })).unwrap();
+        });
+        let body = br#"{"act": {"op": "read", "run": 3, "tab": 3}}"#;
+        assert_eq!(ask(body, 7, &pending, &out).await, json!({ "page": {} }));
+        let none = ask(br#"{"act": 1}"#, 8, &pending, &out).await;
+        assert_eq!(none, json!({ "error": "the request has no url" }));
     }
 }

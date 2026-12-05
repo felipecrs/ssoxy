@@ -151,8 +151,8 @@ fn running_browser_session_reaches_upstream() {
                 "--headless",
                 "--no-first-run",
                 "--no-default-browser-check",
-                cdp::UPDATER_OFF,
             ])
+            .args(cdp::UPDATER_OFF)
             .arg(format!("{}/login", up.origin()))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
