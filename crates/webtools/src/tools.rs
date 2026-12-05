@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 use url::Url;
 
+mod stays;
+pub use stays::{SiteAnswer, Stayed, trip};
+
 /// The most characters of a page's URL after its host, as a result shows it: a page can
 /// `pushState` megabytes.
 pub(crate) const URL_MAX: usize = 2_000;
@@ -1826,7 +1829,7 @@ impl<B: Browse> Web<B> {
             }
             said_once(&mut stores);
             Ok(Shopped {
-                products: merge(lists, sort),
+                products: merge(lists, sort, |p| p.price),
                 stores,
                 skipped,
                 notice: self.notice(),
@@ -2354,7 +2357,7 @@ fn opensearch_url(template: &str, query: &str, page: u32) -> Result<Option<Url>>
 }
 
 /// One list from per-store lists: by price, or taking turns so each store's best come first.
-fn merge(lists: Vec<Vec<Product>>, sort: Sort) -> Vec<Product> {
+fn merge<T>(lists: Vec<Vec<T>>, sort: Sort, price: impl Fn(&T) -> Option<f64>) -> Vec<T> {
     let mut out = Vec::new();
     let longest = lists.iter().map(Vec::len).max().unwrap_or_default();
     let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
@@ -2362,7 +2365,7 @@ fn merge(lists: Vec<Vec<Product>>, sort: Sort) -> Vec<Product> {
         out.extend(lists.iter_mut().filter_map(Iterator::next));
     }
     if sort == Sort::Price {
-        out.sort_by(|a, b| match (a.price, b.price) {
+        out.sort_by(|a, b| match (price(a), price(b)) {
             (Some(a), Some(b)) => a.total_cmp(&b),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -2642,7 +2645,7 @@ pub(crate) mod tests {
     }
 
     /// `got` as the commands print it: its JSON netted, and its Markdown field by field.
-    fn netted_both<T: Serialize>(got: &T, markdown: String) {
+    pub(crate) fn netted_both<T: Serialize>(got: &T, markdown: String) {
         assert!(
             longest(&serde_json::to_value(got).unwrap()) > NET,
             "nothing to cut"
@@ -5241,6 +5244,7 @@ pub(crate) mod tests {
         let merged = merge(
             vec![vec![p("a", 1), p("a", 2), p("a", 3)], vec![p("b", 1)]],
             Sort::Relevance,
+            |p| p.price,
         );
         let titles: Vec<_> = merged.iter().map(|p| p.title.as_str()).collect();
         assert_eq!(titles, ["a1", "b1", "a2", "a3"]);

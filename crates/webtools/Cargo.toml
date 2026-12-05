@@ -61,6 +61,8 @@ hyper = { version = "1.13.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
+# A stay's dates: rmcp already builds it with these features.
+jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # A paused clock, for the five-minute wait for the user.
