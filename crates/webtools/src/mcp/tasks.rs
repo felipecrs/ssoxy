@@ -17,9 +17,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 
-/// How long a task may run and its answer stays: past the longest call, a 10-minute sign-in
-/// window and two 5-minute waits for the user. rmcp fails a task still running then.
-const TTL: Duration = Duration::from_secs(30 * 60);
+/// How long a task may run and its answer stays: past the longest call, two 5-minute waits for
+/// the user (whether a host may load with their session, then a page they answer in their
+/// browser) and its page loads. rmcp fails a task still running past it at the next task
+/// request.
+const TTL: Duration = Duration::from_secs(15 * 60);
 /// How often the host should poll: as often as ssoxy looks at a page the user is answering.
 const POLL: Duration = Duration::from_secs(2);
 
@@ -230,7 +232,7 @@ mod tests {
             let status = task["statusMessage"].as_str().unwrap();
             // The wait or the question about it, whichever came first.
             assert!(status.contains("captcha or bot check") && status.contains("google.com"));
-            assert_eq!(task["ttlMs"], 30 * 60 * 1000);
+            assert_eq!(task["ttlMs"], 15 * 60 * 1000);
             assert_eq!(task["pollIntervalMs"], 2000);
             let id = task["taskId"].as_str().unwrap().to_owned();
             // The question about the page reaches the host through the task.
