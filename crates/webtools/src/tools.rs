@@ -693,6 +693,7 @@ impl<B: Browse> Web<B> {
                 && let Some(why) = self.browser.unreachable().await
             {
                 unreachable = true;
+                trace(host, via, "can't reach it");
                 let first = match failed.is_empty() {
                     true => format!("{host} turns automated browsers away. "),
                     false => String::new(),
@@ -718,6 +719,7 @@ impl<B: Browse> Web<B> {
             let mut page = match opened {
                 Ok(page) => page,
                 Err(e) => {
+                    trace(host, via, &format!("{e:#}"));
                     failed.push((via, format!("{e:#}")));
                     continue;
                 }
@@ -752,6 +754,10 @@ impl<B: Browse> Web<B> {
             }
             if found != Ok(true) || verdict.is_err() {
                 dump(&page, via, found == Ok(true), &verdict);
+            }
+            match &verdict {
+                Ok(()) => trace(host, via, "loaded"),
+                Err(e) => trace(host, via, &e.to_string()),
             }
             match verdict {
                 Ok(()) => {
@@ -1450,6 +1456,26 @@ impl Searched {
         }
         noted(out, &self.notice)
     }
+}
+
+/// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
+/// log messages for stderr, which MCP hosts keep in the server's log (ADR 0020).
+fn trace(host: &str, via: Via, what: &str) {
+    let by = match via {
+        Via::Dedicated => "ssoxy's own profile",
+        Via::User => "the user's browser",
+    };
+    let what: String = what.chars().take(300).collect();
+    let line = crate::printable(&format!("ssoxy-webtools: {host} in {by}: {what}"));
+    #[cfg(test)]
+    TRACED.with(|t| t.borrow_mut().push(line.clone()));
+    ssoxy_core::eprintln!("{line}");
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`trace`] wrote on this thread.
+    static TRACED: std::cell::RefCell<Vec<String>> = Default::default();
 }
 
 /// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
@@ -2466,6 +2492,31 @@ pub(crate) mod tests {
         // Remembered: straight to the user's browser.
         w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         assert_eq!(loads(&w)[2], (host, Via::User));
+    }
+
+    #[tokio::test]
+    async fn each_browser_a_page_tried_says_how_it_went_on_stderr() {
+        let host = "lista.mercadolivre.com.br";
+        let fake = Fake {
+            pages: [(host, signin())].into(),
+            theirs: [(host, fixture("mercadolivre.html", "about:blank"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        TRACED.with(|t| t.borrow_mut().clear());
+        let ml = ["mercadolivre".to_owned()];
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let traced = TRACED.with(|t| t.take());
+        assert_eq!(traced.len(), 2, "{traced:?}");
+        assert!(
+            traced[0].starts_with(&format!("ssoxy-webtools: {host} in ssoxy's own profile: "))
+                && traced[0].contains("sign-in"),
+            "{traced:?}"
+        );
+        assert_eq!(
+            traced[1],
+            format!("ssoxy-webtools: {host} in the user's browser: loaded")
+        );
     }
 
     #[tokio::test]

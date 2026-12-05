@@ -15,7 +15,7 @@ use rmcp::model::{
     ProgressNotificationParam,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
-use rmcp::{Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -23,6 +23,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+mod prompts;
 
 pub struct Server<B: Browse + 'static> {
     web: Arc<Web<B>>,
@@ -400,19 +402,40 @@ impl<B: Browse + 'static> Server<B> {
     }
 }
 
-#[tool_handler(
-    router = self.tool_router,
-    name = "ssoxy-webtools",
-    instructions = "Web tools that load pages in a real browser: ssoxy's own profile of the \
+const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's own profile of the \
                     user's browser, or the user's running browser. Pages load at a person's pace, \
                     a few seconds each. When a site shows a captcha or a sign-in page in the \
                     user's browser, the tool may ask the user to answer it there and wait for \
                     them; else it says what happened and what to do. ssoxy never solves \
                     captchas. Search for pages with `search`, read one with `fetch`, search \
                     inside one website with `search_site`, compare products across stores with \
-                    `search_products`, and check cashback with `cashback`."
-)]
-impl<B: Browse + 'static> ServerHandler for Server<B> {}
+                    `search_products`, and check cashback with `cashback`.";
+
+#[tool_handler(router = self.tool_router)]
+#[prompt_handler(router = Self::prompt_router())]
+impl<B: Browse + 'static> ServerHandler for Server<B> {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        let capabilities = rmcp::model::ServerCapabilities::builder()
+            .enable_tools()
+            .enable_prompts()
+            .enable_completions()
+            .build();
+        rmcp::model::ServerConfig::new(capabilities)
+            .with_server_info(rmcp::model::Implementation::new(
+                "ssoxy-webtools",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(INSTRUCTIONS.to_owned())
+    }
+
+    async fn complete(
+        &self,
+        request: rmcp::model::CompleteRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CompleteResult, rmcp::ErrorData> {
+        Ok(self.completions(&request))
+    }
+}
 
 /// `schema` without what an agent gets nothing from: `$schema`, number `format`s (`uint`,
 /// `double`) and the descriptions of a choice's values, which the argument's own describes.

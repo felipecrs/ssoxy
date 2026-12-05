@@ -35,6 +35,22 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add
 `"--browser", "edge"` to pick one.
 
+### Prompts
+
+The server also offers a prompt, a ready-made request you pick in your MCP host. Claude Code lists
+it as the slash command `/mcp__web__compare-prices` (`web` being the server's name in your
+config):
+
+| Prompt | Arguments | What it asks the agent to do |
+|--------|-----------|------------------------------|
+| `compare-prices` | `product`, and optionally `stores` (store ids, separated by commas) | Search the stores by price with full detail, leave out other products and repeated listings, check the cashback of the three cheapest stores, and answer with a table. |
+
+Hosts that complete prompt arguments get the catalog's store ids for `stores`, your own stores
+included. MCPProxy passes prompts on only with `"aggregate_upstream_prompts": true` in its
+config, as `<server>__compare-prices` (in Claude Code, `/mcp__mcpproxy__ssoxy__compare-prices` for
+a server named `ssoxy`). It doesn't pass completions on
+([smart-mcp-proxy/mcpproxy-go#1970](https://github.com/smart-mcp-proxy/mcpproxy-go/issues/1970)).
+
 ## Which browser loads the pages
 
 There are two, and by default (`--devtools auto`) ssoxy picks one per site:
@@ -169,6 +185,11 @@ the tab closes.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
+
+Each browser a page tried writes one line on stderr with how it went, such as
+`ssoxy-webtools: lista.mercadolivre.com.br in ssoxy's own profile: loaded`. A page that falls back
+to your browser writes a line for each. Your MCP host keeps them in the server's log: MCPProxy in
+`server-<name>.log` (`mcpproxy upstream logs <name>`), Claude Code in its MCP logs.
 
 To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEBTOOLS_DUMP` to a folder. Each
 page that ends refused, or without what the tool looked for, is written there as it was read:
