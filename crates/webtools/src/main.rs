@@ -73,7 +73,7 @@ enum Command {
         /// The most products from each store.
         #[arg(long, default_value_t = mcp::PER_STORE)]
         per_store: usize,
-        /// Also print each product's seller, units sold, shipping and installments.
+        /// Also print each product's seller, brand, units sold, shipping and installments.
         #[arg(long)]
         full: bool,
         #[command(flatten)]
