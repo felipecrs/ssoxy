@@ -1,8 +1,8 @@
-//! The method seam: how a proxied request is fulfilled.
+//! How a proxied request is fulfilled.
 //!
-//! Core's proxy loop is generic over [`Upstream`]. Cookie-replay methods (read cookies, send them
-//! with a normal HTTP client) reuse the built-in [`CookieReplayUpstream`], fed by a
-//! [`CookieSource`]. Methods that proxy through the browser itself implement [`Upstream`] directly.
+//! Every method reads cookies and replays them with a normal HTTP client: [`CookieReplayUpstream`],
+//! fed by the method's [`CookieSource`]. Core's proxy loop is generic over [`Upstream`] so its tests
+//! can stand in for the site (a status, a broken body, a slow sign-in) without a server.
 use crate::{
     cookie::{Cookie, CookieSource, NoCookies, REREAD_AFTER},
     expiry::login::{self, SignIn},
@@ -64,16 +64,16 @@ pub struct UpstreamResponse {
     pub body: RespBody,
 }
 
-/// How a proxied request is fulfilled. Core's proxy loop is generic over this.
+/// How a proxied request is fulfilled: [`CookieReplayUpstream`], or a test's fake.
 pub trait Upstream: Send + Sync + 'static {
     /// Fulfill one proxied request.
     fn send(&self, req: UpstreamRequest) -> impl Future<Output = Result<UpstreamResponse>> + Send;
 
     /// Try to recover a possibly-expired session before the proxy retries once. Cookie-replay
     /// re-reads the browser (Chromium writes cookies to disk lazily, so a session just refreshed
-    /// can take a moment to appear); the default does nothing and calls the session logged out,
-    /// which suits a backend that always proxies through a live browser. `sent` is when the
-    /// failed request went out: a session read before then is one it already used.
+    /// can take a moment to appear); the default does nothing and calls the session logged out.
+    /// `sent` is when the failed request went out: a session read before then is one it already
+    /// used.
     fn refresh(&self, sent: Instant) -> impl Future<Output = Refresh> + Send {
         let _ = sent;
         async { Refresh::LoggedOut }
@@ -91,8 +91,7 @@ pub trait Upstream: Send + Sync + 'static {
     }
 
     /// Re-read the session now, after the user said in the sign-in dialog that they signed in.
-    /// The default has nothing to read and calls it renewed, which suits a backend that proxies
-    /// through a live browser: its next request uses the new session.
+    /// The default has nothing to read and calls it renewed.
     fn reread(&self) -> impl Future<Output = Refresh> + Send {
         async { Refresh::Renewed }
     }
@@ -106,14 +105,6 @@ pub trait Upstream: Send + Sync + 'static {
     /// Whether a read of the session shows and starts nothing ([`CookieSource::reads_silently`]).
     fn reads_silently(&self) -> bool {
         false
-    }
-
-    /// Whether [`send`](Self::send) opens no window or dialog and needs no screen. An HTTP request
-    /// is such; so is a live browser's `fetch`, though it may open a background tab on the site in
-    /// that browser and, once a run, notify that the browser needs a restart. Only such an
-    /// upstream gets a request a page sent with the session.
-    fn sends_silently(&self) -> bool {
-        true
     }
 
     /// How many times [`refresh`](Self::refresh) and [`reread`](Self::reread) have read the

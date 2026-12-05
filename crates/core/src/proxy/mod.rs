@@ -758,10 +758,7 @@ async fn handle<U: Upstream>(
     } else {
         base != state.local_url && browser_agent(&req)
     };
-    // An upstream that shows something to send (the screen) gets only the command's requests and
-    // the pages the user opened; a page's goes without the session, as another site's does.
-    let anonymous =
-        (anonymous || quiet && !state.upstream.sends_silently()).then_some(&state.direct);
+    let anonymous = anonymous.then_some(&state.direct);
     // A WebSocket needs a tunnel through both hops, which ssoxy does not build. Say so, instead of
     // passing on the site's `101 Switching Protocols` to a client that then waits forever. Other
     // upgrades (such as curl's `h2c`) are dropped with the hop-by-hop headers, as a server may.
@@ -1439,8 +1436,6 @@ mod tests {
         login_takes: Duration,
         /// Whether reading the session shows nothing ([`Upstream::reads_silently`]).
         silent: bool,
-        /// Whether sending shows something ([`Upstream::sends_silently`]), as the screen's does.
-        loud: bool,
         seen: Arc<Seen>,
     }
 
@@ -1467,7 +1462,6 @@ mod tests {
                 refresh: Refresh::LoggedOut,
                 login_takes: Duration::ZERO,
                 silent: false,
-                loud: false,
                 seen: Arc::default(),
             }
         }
@@ -1515,10 +1509,6 @@ mod tests {
 
         fn reads_silently(&self) -> bool {
             self.silent
-        }
-
-        fn sends_silently(&self) -> bool {
-            !self.loud
         }
 
         fn reads(&self) -> u64 {
@@ -2874,37 +2864,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_s_request_never_reaches_an_upstream_that_shows_itself() {
-        let mut site = Fake::new(200);
-        site.loud = true;
-        let seen = site.seen.clone();
-        let (proxy, _dir) = serve_at("https://app.test", site).await;
-        let client = tunneled(&proxy);
-        for fetch_site in ["same-origin", "same-site"] {
-            let resp = within(
-                client
-                    .get("https://app.test/data")
-                    .header("sec-fetch-site", fetch_site)
-                    .send(),
-            )
-            .await
-            .unwrap();
-            // Without the session, to app.test itself, which doesn't resolve.
-            assert_eq!(resp.status(), 502, "{fetch_site}");
-        }
-        assert_eq!(seen.sent.load(SeqCst), 0);
-        // The command's own request, and a page the user opened, do use it.
-        for fetch_site in [None, Some("none")] {
-            let mut req = client.get("https://app.test/data");
-            if let Some(site) = fetch_site {
-                req = req.header("sec-fetch-site", site);
-            }
-            assert_eq!(within(req.send()).await.unwrap().status(), 200);
-        }
-        assert_eq!(seen.sent.load(SeqCst), 2);
-    }
-
-    #[tokio::test]
     async fn a_browser_s_request_at_ssoxy_invalid_finds_an_expired_session_quietly() {
         const FIREFOX: &str =
             "Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0";
@@ -2919,21 +2878,14 @@ mod tests {
             async move { within(req).await.unwrap() }
         };
         const FIREFOX_BYTES: &[u8] = FIREFOX.as_bytes();
-        // An upstream that shows itself never gets it: it goes to the site without the session.
-        let mut loud = Fake::new(401);
-        loud.loud = true;
-        let seen = loud.seen.clone();
-        let (proxy, _dir) = serve_at("https://app.test", loud).await;
-        for agent in [FIREFOX_BYTES, FIREFOX_LOCALIZED] {
-            assert_eq!(get(&proxy, agent).await.status(), 502);
-        }
-        assert_eq!(seen.sent.load(SeqCst), 0);
-        // One that doesn't gets it, and the expired session opens and reads nothing.
+        // The upstream gets it, and the expired session opens and reads nothing.
         let site = Fake::new(401);
         let seen = site.seen.clone();
         let (proxy, _dir) = serve_at("https://app.test", site).await;
+        for agent in [FIREFOX_BYTES, FIREFOX_LOCALIZED] {
+            assert_eq!(get(&proxy, agent).await.status(), 401);
+        }
         let resp = get(&proxy, FIREFOX_BYTES).await;
-        assert_eq!(resp.status(), 401);
         let body = resp.text().await.unwrap();
         assert!(body.contains("use a method that reads silently"), "{body}");
         assert!(body.contains("run the command again"), "{body}");

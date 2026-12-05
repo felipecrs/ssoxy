@@ -2,8 +2,8 @@
 //!
 //! It owns the loopback reverse proxy and its security checks, the cookie jar, expiry detection,
 //! the login-page open, the desktop notifications, the `mcp` bridge, the shared CLI surface, the
-//! hidden `probe` client, and the [`upstream::Upstream`] / [`cookie::CookieSource`] seam each method
-//! plugs into. A method crate adds only its own cookie source or request backend plus a thin `main`.
+//! hidden `probe` client, and the [`cookie::CookieSource`] seam each method plugs into. A method
+//! crate adds only its own cookie source plus a thin `main`.
 
 /// std's `eprintln!` with the line written at once. std writes each piece of a line with a call of
 /// its own, so a line from another thread or process on the same pipe (a wrapper and its child

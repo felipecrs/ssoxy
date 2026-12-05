@@ -80,30 +80,6 @@ pub fn runtime() -> Result<tokio::runtime::Runtime> {
         .context("starting tokio runtime")
 }
 
-/// Run a command against a loopback proxy fulfilled by `upstream`. For methods that proxy through
-/// the browser directly; cookie-extracting methods use [`run_with_cookie_source`] instead. Returns
-/// the process exit code.
-pub async fn run<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
-    init(&args);
-    ensure_target_reachable(&args)?;
-    serve(args, upstream, None).await
-}
-
-/// [`run`] for a method that found the user signed out before it started, with dialogs on
-/// ([`ask::available`]): it starts anyway and guides the user through signing in. `why` is the
-/// [`NoCookies`] it found.
-pub async fn run_signed_out<U: Upstream>(
-    args: RunArgs,
-    upstream: U,
-    why: anyhow::Error,
-) -> Result<u8> {
-    init(&args);
-    ensure_target_reachable(&args)?;
-    eprintln!("ssoxy: {why:#}. {MEANWHILE}");
-    let notice = signed_out_notice(&why, &args);
-    serve(args, upstream, Some(notice)).await
-}
-
 const MEANWHILE: &str = "The command runs meanwhile, and its requests get 401 until ssoxy reads \
                          your session; no restart needed.";
 
