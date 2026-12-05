@@ -15,7 +15,9 @@
       },
       "page": {
         "store": { "select": "h1", "matches": " n[ao] (.+)$" }
-      }
+      },
+      // The catalog's stores, by id, where its pages name them otherwise than the catalog.
+      "stores": { "amazon": "Amazon" }
     }
   ]
 }
