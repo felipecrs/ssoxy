@@ -83,13 +83,8 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Signing in or answering a consent page is the user's to do, in their own browser
-        // first: ssoxy uses it for sites that need it. `login` signs ssoxy's own profile in.
-        let sign_in = |site: &str| {
-            format!(
-                "ask the user to sign in to {site} in their own browser, or to run \
-                 `ssoxy-webtools login https://{site}` to sign in ssoxy's own profile"
-            )
-        };
+        // first: ssoxy uses it for sites that need it. How to do it in ssoxy's own profile
+        // depends on who runs ssoxy: `tools` says.
         match self {
             Refusal::Challenge { site, url, by } => write!(
                 f,
@@ -101,8 +96,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Consent { site, url } => write!(
                 f,
                 "{site} asks for cookie consent first ({}), which ssoxy does not answer for the \
-                 user: ask them to answer it in their own browser, or to run `ssoxy-webtools \
-                 login https://{site}` to answer it in ssoxy's own profile.",
+                 user: ask them to answer it in their own browser.",
                 short(url)
             ),
             Refusal::RateLimited { site } => write!(
@@ -118,9 +112,9 @@ impl std::fmt::Display for Refusal {
             ),
             Refusal::SignIn { site, url } => write!(
                 f,
-                "{site} sent the browser to a sign-in page ({}): {}.",
-                short(url),
-                sign_in(site)
+                "{site} sent the browser to a sign-in page ({}): ask the user to sign in to \
+                 {site} in their own browser.",
+                short(url)
             ),
             Refusal::Unfinished { site, url, wait } => {
                 let short = short(url);

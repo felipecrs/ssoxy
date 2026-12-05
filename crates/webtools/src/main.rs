@@ -163,11 +163,55 @@ fn main() -> std::process::ExitCode {
 fn dispatch(cli: Cli) -> Result<u8> {
     if let Command::Login { url, browser } = &cli.command {
         let kind = pick(*browser)?;
-        ssoxy_devtools::login_at(kind, &ssoxy_webtools::browser::profile_dir(kind)?, url)?;
+        let dir = ssoxy_webtools::browser::profile_dir(kind)?;
+        ssoxy_devtools::login_at(kind, &dir, url).map_err(|e| held_by_server(e, &dir))?;
         ssoxy_core::eprintln!("ssoxy: done. ssoxy-webtools uses this session from its next start.");
         return Ok(0);
     }
     ssoxy_core::run::runtime()?.block_on(async_dispatch(cli.command))
+}
+
+/// `e`, from `login` on the profile at `dir`, naming the ssoxy-webtools that holds the profile when
+/// that is why it failed.
+fn held_by_server(e: anyhow::Error, dir: &std::path::Path) -> anyhow::Error {
+    match (
+        e.is::<ssoxy_devtools::ProfileInUse>(),
+        ssoxy_webtools::browser::holder(dir),
+    ) {
+        (true, Some(pid)) => anyhow::anyhow!(
+            "ssoxy-webtools is running (pid {pid}) and holds its profile: stop it in your MCP              host, then run login again. While it runs, its tools open a window of this profile              themselves when a site needs you."
+        ),
+        _ => e,
+    }
+}
+
+/// Adds `host` to `webtools.allow` in the config file, which keeps its comments and layout.
+fn save_allow(host: &str) -> Result<()> {
+    use jsonc_parser::cst::CstInputValue;
+    let paths = Paths::get()?;
+    let _lock = paths.lock()?;
+    ssoxy_core::settings::update(
+        &paths.config,
+        |top| {
+            let allow = top
+                .object_value_or_set("webtools")
+                .array_value_or_set("allow");
+            let has = (allow.elements().iter()).any(|e| {
+                e.to_serde_value()
+                    .and_then(|v| v.as_str().map(|v| v == host))
+                    == Some(true)
+            });
+            if !has {
+                allow.append(CstInputValue::String(host.to_owned()));
+            }
+            Ok(())
+        },
+        |config| {
+            let allow = config.webtools.as_ref().map(|w| w.allow.as_slice());
+            ssoxy_webtools::browser::check_allow(allow.unwrap_or_default())
+        },
+    )?;
+    Ok(())
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
@@ -363,7 +407,8 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Memory::load(paths.data.join("webtools").join("browsers.json")),
         &settings.allow,
     )
-    .showing_challenges(b.show_challenges);
+    .showing_challenges(b.show_challenges)
+    .saving_allow(Arc::new(save_allow));
     // With the extension method, ssoxy's profile can take the user's session on a site that
     // shows it a sign-in wall, without asking them anything. The other methods either ask (a
     // DevTools approval) or read the browser's cookie store, which only `ssoxy-cookies` links.
@@ -427,6 +472,30 @@ mod tests {
     #[test]
     fn the_cli_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn login_names_the_server_that_holds_the_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("chrome-webtools");
+        let in_use = || {
+            anyhow::Error::from(ssoxy_devtools::ProfileInUse {
+                browser: BrowserKind::Chrome,
+                dir: dir.clone(),
+            })
+        };
+        // No server noted: Chrome's own reason stands.
+        let e = held_by_server(in_use(), &dir).to_string();
+        assert!(e.contains("another program holds this profile"), "{e}");
+        std::fs::write(ssoxy_webtools::browser::pid_file(&dir), "4242").unwrap();
+        let e = held_by_server(in_use(), &dir).to_string();
+        assert!(
+            e.starts_with("ssoxy-webtools is running (pid 4242) and holds its profile"),
+            "{e}"
+        );
+        // Another failure says what it is.
+        let other = held_by_server(anyhow::anyhow!("Chrome exited with 1"), &dir).to_string();
+        assert_eq!(other, "Chrome exited with 1");
     }
 
     #[test]

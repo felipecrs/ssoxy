@@ -6,7 +6,7 @@
 //! keep separate cookies. Each holds a `secret` cookie, and the lab records the cookies of every
 //! request, so a test sees what each host was sent, not only what the page shows.
 use ssoxy_core::config::BrowserKind;
-use ssoxy_webtools::browser::{Browse, Browser, Gone, Load, Mode, Scope, Via};
+use ssoxy_webtools::browser::{Browse, Browser, Gone, Load, Mode, Scope, SignedIn, Via};
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::sites::Sites;
@@ -132,6 +132,21 @@ fn answer(mut conn: TcpStream, seen: &Seen, slow_closed: &AtomicUsize) {
              <form id=\"challenge-form\">Checking your browser</form>",
         ),
         "/flip" => page("", "<title>flip</title><main>past the check</main>"),
+        // A site that wants a sign-in, which its sign-in page does by itself 3 s after it shows.
+        "/gate" if cookie.contains("signed=1") => {
+            page("", "<title>gate</title><main>signed in</main>")
+        }
+        "/gate" => "HTTP/1.1 302 Found
+Location: /login
+Connection: close
+Content-Length: 0
+
+"
+        .to_owned(),
+        "/login" => page(
+            "",
+            "<title>Sign in</title><p>Sign in</p><script>setTimeout(() => {              document.cookie = 'signed=1; path=/; max-age=600'; location = '/gate' }, 3000)             </script>",
+        ),
         "/stream" => {
             // No length: the page ends when the connection does.
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
@@ -374,7 +389,50 @@ async fn the_session_stays_on_its_hosts() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    // The server signs its own profile in, in a window (without one under SSOXY_NO_OPEN): no
+    // second process on the profile, and its loads wait meanwhile, then go on headless.
+    let dir = ssoxy_webtools::browser::profile_dir(BrowserKind::Chrome).unwrap();
+    let me = Some(std::process::id());
+    assert_eq!(ssoxy_webtools::browser::holder(&dir), me);
+    let marks = Arc::new(Sites::built_in().unwrap().marks().clone());
+    let gate = lab.url("127.0.0.1", "/gate");
+    let walled = Load {
+        marks: marks.clone(),
+        ready: None,
+        ..load(Via::Dedicated, false, &["127.0.0.1"])
+    };
+    let page = browser.open(&gate, walled.clone()).await.unwrap();
+    assert_eq!(page.url.path(), "/login");
+    let echo = lab.url("127.0.0.1", "/echo?while=signing-in");
+    let (signed, during) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            browser.sign_in(&gate, marks.clone())
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let started = Instant::now();
+            let got = browser.open(&echo, load(Via::Dedicated, false, &["127.0.0.1"]));
+            (got.await, started.elapsed())
+        }
+    );
+    assert_eq!(
+        signed.expect("the window never ended").unwrap(),
+        SignedIn::Done
+    );
+    let (page, waited) = during;
+    let page = page.unwrap();
+    // It waited for the window, then had the profile's cookies: the same profile.
+    assert!(waited > Duration::from_secs(2), "{waited:?}");
+    assert!(page.html.contains("secret=127.0.0.1"), "{}", page.html);
+    assert!(!browser.on_temporary_profile());
+    let page = browser.open(&gate, walled).await.unwrap();
+    assert!(page.html.contains("signed in"), "{}", page.html);
+    assert_eq!(ssoxy_webtools::browser::holder(&dir), me);
+
     browser.shutdown().await;
+    // The profile is free again: `login` would name no server.
+    assert_eq!(ssoxy_webtools::browser::holder(&dir), None);
 
     // A tab held for the user in their browser, which they close: the wait ends at once. A
     // second headless Chrome stands for their browser, on its debugging port.

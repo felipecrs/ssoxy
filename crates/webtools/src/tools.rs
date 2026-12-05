@@ -1,6 +1,6 @@
 //! The tools, shared by the MCP server and the command line: each loads pages through a
 //! [`Browse`], reads them with a site's definition, and says why when a site refused.
-use crate::browser::{Browse, Gone, Load, Mode, Peek, Scope, Via};
+use crate::browser::{Browse, Gone, Load, Mode, Peek, Scope, SignedIn, Via};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
 use crate::memory::Memory;
@@ -215,6 +215,39 @@ pub trait Ask: Send + Sync {
     /// Shows the user `text` about a page that needs them, in a tab ssoxy brought to the front;
     /// whether they agreed to answer it.
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+    /// Asks the user whether `host`'s pages may load with their session (`webtools.allow`), as
+    /// `text` explains. Only the user answers this: never an argument the agent passed.
+    fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
+        let _ = text;
+        Box::pin(async { Allow::No })
+    }
+}
+
+/// The user's answer to [`Ask::allow`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allow {
+    /// For this tool call.
+    Once,
+    /// Written into `webtools.allow` in the config file.
+    Always,
+    No,
+}
+
+/// Saves a host into `webtools.allow` in the config file: [`Web::saving_allow`].
+pub type SaveAllow = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+
+/// A page in ssoxy's own profile that the user can answer in a window of it (a sign-in, a
+/// captcha, a consent page), which kept a tool call from its answer.
+#[derive(Clone, Debug)]
+pub struct NeedsUser {
+    /// The host, as messages name it.
+    pub site: String,
+    /// The page the call asked for, to open in the window.
+    pub url: Url,
+    /// What it showed: [`Refusal::what`].
+    pub what: &'static str,
+    /// A stable name for it: `sign_in`, `captcha` or `consent`.
+    pub code: &'static str,
 }
 
 /// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
@@ -228,7 +261,35 @@ tokio::task_local! {
     pub static PROGRESS: Progress;
     /// What the running tool call's answer should tell the agent once: see [`note`].
     static NOTICES: std::cell::RefCell<Vec<String>>;
+    /// Where pages that need the user in ssoxy's own profile go, when the caller can open a
+    /// window for them (the MCP server): see [`needing_user`]. Without it, the error says to run
+    /// `ssoxy-webtools login`.
+    static NEEDS_USER: std::cell::RefCell<Vec<NeedsUser>>;
 }
+
+/// Runs `call`, and the pages in ssoxy's own profile that needed the user while it ran: the
+/// MCP server opens a window for them. Their errors then leave out `ssoxy-webtools login`, which
+/// can't open the profile while the server holds it.
+pub async fn needing_user<T>(call: impl Future<Output = T>) -> (T, Vec<NeedsUser>) {
+    NEEDS_USER
+        .scope(Default::default(), async {
+            let got = call.await;
+            (got, NEEDS_USER.with(|n| n.take()))
+        })
+        .await
+}
+
+/// The grant for this tool call alone: hosts the user let load with their session once.
+#[derive(Debug)]
+struct Granted(String);
+
+impl std::fmt::Display for Granted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the user let {} load with their session", self.0)
+    }
+}
+
+impl std::error::Error for Granted {}
 
 /// Adds `text` to the running tool call's answer, as a note for the agent: a fallback it should
 /// know about. Outside a tool call, nowhere.
@@ -274,8 +335,12 @@ pub struct Web<B> {
     /// The catalog's marks of pages that need the user.
     marks: Arc<Marks>,
     /// Hosts whose pages may load with the user's session: the catalog's, and the config's
-    /// `webtools.allow`.
-    session: Scope,
+    /// `webtools.allow`, those the user added while this runs included.
+    session: Mutex<Scope>,
+    /// Writes a host the user always allows into the config file.
+    save_allow: Option<SaveAllow>,
+    /// Hosts the user said no to, this run: not asked again.
+    not_allowed: Mutex<HashSet<String>>,
     /// The sites that needed the user's browser.
     memory: Memory,
     /// Where the user's own cookies come from, to sign ssoxy's profile in to a site.
@@ -476,7 +541,9 @@ impl<B: Browse> Web<B> {
             mode,
             marks: Arc::new(sites.marks().clone()),
             sites,
-            session,
+            session: Mutex::new(session),
+            save_allow: None,
+            not_allowed: Mutex::default(),
             memory,
             cookies: None,
             seeded: Mutex::default(),
@@ -496,6 +563,19 @@ impl<B: Browse> Web<B> {
     pub fn with_cookies(mut self, source: Arc<dyn CookieSource>) -> Self {
         self.cookies = Some(source);
         self
+    }
+
+    /// Lets the user answer "Always" when asked whether a host may load with their session: `save`
+    /// writes it into the config file. Without it, they can allow it only once.
+    pub fn saving_allow(mut self, save: SaveAllow) -> Self {
+        self.save_allow = Some(save);
+        self
+    }
+
+    /// Shows ssoxy's own profile in a window at the page `needs`, for the user to answer, until
+    /// they are done or close it.
+    pub async fn sign_in(&self, needs: &NeedsUser) -> Result<SignedIn> {
+        self.browser.sign_in(&needs.url, self.marks.clone()).await
     }
 
     /// Brings a captcha, sign-in or consent page that the user's own browser showed to the
@@ -611,10 +691,11 @@ impl<B: Browse> Web<B> {
         }
     }
 
-    /// Whether pages of `host` may load with the user's session: in their browser, or with
-    /// their cookies copied into ssoxy's profile.
-    fn session(&self, host: &str) -> bool {
-        self.session.allows(host)
+    /// Adds `host` to the hosts that load with the user's session, for the rest of this run.
+    fn grant(&self, host: &str) {
+        let mut session = lock(&self.session);
+        let patterns = session.patterns().iter().cloned();
+        *session = Scope::new(patterns.chain([host.to_owned()]));
     }
 
     /// Loads `url` for `site` and reads its results, its page fields, and where it ended up; a
@@ -647,6 +728,30 @@ impl<B: Browse> Web<B> {
         backend: Backend,
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
     ) -> Result<(T, Page)> {
+        let mut once = None;
+        loop {
+            let got = self
+                .visit_with(given, load.clone(), backend, &read, once.as_deref())
+                .await;
+            match got {
+                Err(e) if once.is_none() && e.is::<Granted>() => {
+                    once = e.downcast::<Granted>().ok().map(|g| g.0);
+                }
+                got => return got,
+            }
+        }
+    }
+
+    /// [`Web::visit`], with `once` also loading with the user's session for this call. A
+    /// [`Granted`] error when the user just let the host load with their session.
+    async fn visit_with<T>(
+        &self,
+        given: &Url,
+        load: Load,
+        backend: Backend,
+        read: &impl Fn(&Page) -> (T, Result<bool, Refusal>),
+        once: Option<&str>,
+    ) -> Result<(T, Page)> {
         // Every page any tool loads comes through here: a site definition's, a search
         // template's, a link an agent passes.
         if !matches!(given.scheme(), "http" | "https") {
@@ -674,19 +779,28 @@ impl<B: Browse> Web<B> {
         // A host outside the catalog and `webtools.allow` never sees the user's session: its
         // tab gets a browser context of its own, without the profile's cookies. Nor does a
         // catalog host's page outside its `session_paths`.
-        let catalog = self.session(host);
+        let scope = {
+            let session = lock(&self.session).clone();
+            match once {
+                Some(host) => Scope::new(session.patterns().iter().cloned().chain([host.into()])),
+                None => session,
+            }
+        };
+        let catalog = scope.allows(host);
         let isolated = redirect || !catalog || !self.sites.session_path(url);
         let load = Load {
             hold: true,
             marks: self.marks.clone(),
             isolated,
-            scope: self.session.clone(),
+            scope,
             ..load
         };
         let mut plan: VecDeque<Via> = self.plan(host, backend, !isolated).await.into();
         // What went wrong in each browser tried, in order.
         let mut failed: Vec<(Via, String)> = Vec::new();
         let mut refused = None;
+        // A page in ssoxy's own profile that the user could answer in a window of it.
+        let mut needs_user = None;
         let mut unreachable = false;
         while let Some(via) = plan.pop_front() {
             if via == Via::User
@@ -793,6 +907,9 @@ impl<B: Browse> Web<B> {
                     if !switches(&e) {
                         plan.clear();
                     }
+                    if via == Via::Dedicated && !isolated && e.page().is_some() {
+                        needs_user = Some(e.clone());
+                    }
                     self.tell_user(url, &e);
                     let text = match waited {
                         Some(why) => format!("{e:#} {why}"),
@@ -840,12 +957,15 @@ impl<B: Browse> Web<B> {
                      redirect or a page outside the site's own search, which could forward the \
                      session anywhere. Adding it to `webtools.allow` would not change that."
                 ),
-                _ if isolated => format!(
-                    " {host} is not a site in ssoxy's catalog, so it loads in a private browser \
-                     context, without the user's session. Ask the user whether it should use \
-                     their browser and session: they can add it to `webtools.allow` in ssoxy's \
-                     config file. Don't add it yourself."
-                ),
+                _ if isolated => match self.ask_allow(host, refused.as_ref()).await {
+                    Some(answer) => answer?,
+                    None => format!(
+                        " {host} is not a site in ssoxy's catalog, so it loads in a private \
+                         browser context, without the user's session. Ask the user whether it \
+                         should use their browser and session: they can add it to \
+                         `webtools.allow` in ssoxy's config file. Don't add it yourself."
+                    ),
+                },
                 (_, Some(why)) => {
                     format!(" ssoxy can load {host} in the user's own browser instead: {why}")
                 }
@@ -853,7 +973,79 @@ impl<B: Browse> Web<B> {
             };
             text += &hint;
         }
+        if let Some(e) = needs_user {
+            let code = match &e {
+                Refusal::SignIn { .. } => "sign_in",
+                Refusal::Consent { .. } => "consent",
+                _ => "captcha",
+            };
+            let needs = NeedsUser {
+                site: host.to_owned(),
+                url: url.clone(),
+                what: e.what(),
+                code,
+            };
+            if NEEDS_USER.try_with(|n| n.borrow_mut().push(needs)).is_err() {
+                text += &format!(
+                    " Or the user can run `ssoxy-webtools login {}` to answer {} in ssoxy's own \
+                     profile.",
+                    url.origin().ascii_serialization(),
+                    e.what()
+                );
+            }
+        }
         bail!("{text}")
+    }
+
+    /// Asks the user, through the MCP host, whether `host` may load with their session, when a
+    /// sign-in or consent page (`refused`) says it might help and they weren't asked yet. `None`
+    /// when not asked; else the hint for their answer, or [`Granted`] to load it again.
+    async fn ask_allow(&self, host: &str, refused: Option<&Refusal>) -> Option<Result<String>> {
+        if !matches!(
+            refused,
+            Some(Refusal::SignIn { .. } | Refusal::Consent { .. })
+        ) {
+            return None;
+        }
+        let ask = ASK.try_with(Arc::clone).ok()?;
+        if lock(&self.not_allowed).contains(host) {
+            return Some(Ok(format!(
+                " The user chose not to let {host} load with their session."
+            )));
+        }
+        let always = match self.save_allow.is_some() {
+            true => "Always writes it into `webtools.allow` in ssoxy's config file. ",
+            false => "",
+        };
+        let text = format!(
+            "{host} showed {} to ssoxy, which loads it without your session because it is \
+             not in ssoxy's site catalog. Let {host} load with your signed-in session, in your \
+             browser or with your cookies copied into ssoxy's browser? {always}Say no unless you \
+             trust {host} with your session.",
+            refused.map_or("a sign-in page", Refusal::what)
+        );
+        Some(match ask.allow(&text).await {
+            Allow::No => {
+                lock(&self.not_allowed).insert(host.to_owned());
+                Ok(format!(
+                    " The user chose not to let {host} load with their session."
+                ))
+            }
+            Allow::Once => Err(Granted(host.to_owned()).into()),
+            Allow::Always => match self.save_allow.as_ref().map(|save| save(host)) {
+                Some(Ok(())) => {
+                    self.grant(host);
+                    Err(Granted(host.to_owned()).into())
+                }
+                Some(Err(e)) => {
+                    note(format!(
+                        "ssoxy could not add {host} to `webtools.allow`: {e:#}"
+                    ));
+                    Err(Granted(host.to_owned()).into())
+                }
+                None => Err(Granted(host.to_owned()).into()),
+            },
+        })
     }
 
     /// The page in the held tab `tab` once the user has answered it (`e`: a captcha, a sign-in,
@@ -2199,6 +2391,11 @@ pub(crate) mod tests {
         isolated: Mutex<Vec<String>>,
         /// How many times a held tab's whole page was read while the user answered.
         snapshots: Mutex<usize>,
+        /// What ssoxy's profile shows once the user signed in through its window.
+        signed: HashMap<&'static str, Page>,
+        /// The pages ssoxy's sign-in window opened at, and whether the user got through.
+        windows: Mutex<Vec<String>>,
+        signed_in: Mutex<bool>,
     }
 
     impl Browse for Fake {
@@ -2215,6 +2412,7 @@ pub(crate) mod tests {
             }
             let theirs = match load.via {
                 Via::User => self.theirs.get(host),
+                Via::Dedicated if *lock(&self.signed_in) => self.signed.get(host),
                 Via::Dedicated if *lock(&self.cookies) > 0 => self.seeded.get(host),
                 Via::Dedicated => None,
             };
@@ -2298,6 +2496,18 @@ pub(crate) mod tests {
 
         fn notice(&self) -> Option<String> {
             lock(&self.notice).take()
+        }
+
+        /// The user signs in when the window has a page for it.
+        async fn sign_in(&self, url: &Url, _marks: Arc<Marks>) -> Result<SignedIn> {
+            lock(&self.windows).push(url.to_string());
+            let done = self.signed.contains_key(url.host_str().unwrap_or_default());
+            *lock(&self.signed_in) |= done;
+            Ok(if done {
+                SignedIn::Done
+            } else {
+                SignedIn::Closed
+            })
         }
     }
 
@@ -2527,6 +2737,180 @@ pub(crate) mod tests {
             loads(&w),
             [(host.clone(), Via::Dedicated), (host, Via::Dedicated)]
         );
+    }
+
+    /// Mercado Livre behind a sign-in wall in ssoxy's profile, until the user signs in through
+    /// its window.
+    pub(crate) fn walled_web() -> Web<Fake> {
+        web_with(Mode::Dedicated, walled())
+    }
+
+    /// The pages ssoxy's sign-in window opened at.
+    pub(crate) fn windows(w: &Web<Fake>) -> Vec<String> {
+        lock(&w.browser.windows).clone()
+    }
+
+    fn walled() -> Fake {
+        Fake {
+            pages: [("lista.mercadolivre.com.br", signin())].into(),
+            signed: [(
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            )]
+            .into(),
+            ..Fake::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_wall_in_ssoxys_profile_goes_to_the_server_or_to_login() {
+        let ml = ["mercadolivre".to_owned()];
+        // From the shell, nothing holds the profile: `login` signs it in.
+        let w = web_with(Mode::Dedicated, walled());
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        assert!(
+            e.contains("`ssoxy-webtools login https://lista.mercadolivre.com.br`"),
+            "{e}"
+        );
+        // The server holds the profile, so `login` can't open it: the server opens a window.
+        let w = web_with(Mode::Dedicated, walled());
+        let (got, needs) = needing_user(w.shop("ssd", &ml, Sort::Relevance, 5)).await;
+        let e = got.unwrap().stores[0].error.clone().unwrap();
+        assert!(!e.contains("ssoxy-webtools login"), "{e}");
+        let [needs] = needs.as_slice() else {
+            panic!("{needs:?}")
+        };
+        assert_eq!(
+            (needs.site.as_str(), needs.code),
+            ("lista.mercadolivre.com.br", "sign_in")
+        );
+        assert_eq!(needs.url.host_str(), Some("lista.mercadolivre.com.br"));
+        // Signed in through the window, the next call gets in.
+        assert_eq!(w.sign_in(needs).await.unwrap(), SignedIn::Done);
+        assert_eq!(*lock(&w.browser.windows), [needs.url.to_string()]);
+        let (got, again) = needing_user(w.shop("ssd", &ml, Sort::Relevance, 5)).await;
+        assert_eq!(got.unwrap().products.len(), 4);
+        assert!(again.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_wall_in_a_private_context_or_the_users_browser_is_no_window() {
+        // Outside the catalog, the page loads without the session: a window can't help it.
+        let page = Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
+        let fake = Fake {
+            pages: [("intranet.example", page)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let (got, needs) =
+            needing_user(w.fetch("https://intranet.example/", Extract::Auto, 0, 100)).await;
+        assert!(got.is_err());
+        assert!(needs.is_empty(), "{needs:?}");
+        // The user's own browser keeps its tab for them instead.
+        let w = web_with(Mode::Running, captcha_then_results());
+        let (got, needs) = needing_user(w.search("x", Some("google"), 1)).await;
+        assert!(got.is_err());
+        assert!(needs.is_empty(), "{needs:?}");
+    }
+
+    /// An MCP host's user who answers whether a host may load with their session.
+    struct Allower {
+        answer: Allow,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Ask for Allower {
+        fn ask<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+            Box::pin(async { false })
+        }
+        fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
+            lock(&self.asked).push(text.to_owned());
+            Box::pin(async move { self.answer })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_user_decides_whether_an_outside_host_gets_their_session() {
+        let url = "https://intranet.example/";
+        let fake = || Fake {
+            pages: [(
+                "intranet.example",
+                Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
+            )]
+            .into(),
+            theirs: [(
+                "intranet.example",
+                Page::from_html(url, "<main><p>The intranet.</p></main>"),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let saved: Arc<Mutex<Vec<String>>> = Arc::default();
+        let save = {
+            let saved = saved.clone();
+            Arc::new(move |host: &str| {
+                lock(&saved).push(host.to_owned());
+                Ok(())
+            }) as SaveAllow
+        };
+        let fetch = |w: &Arc<Web<Fake>>, user: &Arc<Allower>| {
+            let (w, user) = (w.clone(), user.clone() as Arc<dyn Ask>);
+            async move {
+                ASK.scope(user, async { w.fetch(url, Extract::Auto, 0, 100).await })
+                    .await
+            }
+        };
+        let user = |answer| {
+            Arc::new(Allower {
+                answer,
+                asked: Mutex::default(),
+            })
+        };
+        // Once: this call loads with the session, in the user's browser; the next asks again.
+        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        let once = user(Allow::Once);
+        assert!(
+            fetch(&w, &once)
+                .await
+                .unwrap()
+                .content
+                .contains("The intranet.")
+        );
+        let asked = lock(&once.asked).clone();
+        assert!(
+            asked[0].starts_with("intranet.example showed a sign-in page"),
+            "{asked:?}"
+        );
+        assert!(
+            asked[0].contains("Always writes it into `webtools.allow`"),
+            "{asked:?}"
+        );
+        assert!(lock(&saved).is_empty());
+        assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
+        // (A page read lately comes from memory: a new run asks again.)
+        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        fetch(&w, &once).await.unwrap();
+        assert_eq!(lock(&once.asked).len(), 2);
+        // Always: written into the config, and no question again in this run.
+        let always = user(Allow::Always);
+        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        fetch(&w, &always).await.unwrap();
+        assert_eq!(*lock(&saved), ["intranet.example"]);
+        assert!(w.session.lock().unwrap().allows("intranet.example"));
+        // No: the hint says so, nothing is saved, and the user isn't asked again.
+        let no = user(Allow::No);
+        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        let e = format!("{:#}", fetch(&w, &no).await.err().unwrap());
+        assert!(
+            e.contains("The user chose not to let intranet.example"),
+            "{e}"
+        );
+        assert!(!e.contains("Ask the user"), "{e}");
+        fetch(&w, &no).await.err().unwrap();
+        assert_eq!(lock(&no.asked).len(), 1);
+        assert_eq!(*lock(&saved), ["intranet.example"]);
+        assert!(!w.session.lock().unwrap().allows("intranet.example"));
     }
 
     #[tokio::test]
