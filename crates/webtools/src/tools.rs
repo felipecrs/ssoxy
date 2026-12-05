@@ -3072,6 +3072,36 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_status_past_599_is_no_server_error() {
+        // LinkedIn answers 999 to visitors it doesn't trust.
+        let text = "Some words a page holds. ".repeat(100);
+        let mut odd = Page::from_html(
+            "https://example.org/in/someone",
+            format!("<title>Someone</title><main><p>{text}</p></main>"),
+        );
+        odd.status = 999;
+        let w = web(vec![("example.org", odd)]);
+        let got = w
+            .fetch("https://example.org/in/someone", Extract::Auto, 0, 100)
+            .await;
+        assert!(got.is_ok(), "{:#}", got.err().unwrap());
+    }
+
+    #[test]
+    fn product_lines_name_the_brand() {
+        let p = Product {
+            title: "T".into(),
+            store: "mercadolivre".into(),
+            url: "https://s.test/p".into(),
+            seller: Some("Loja".into()),
+            brand: Some("CLAMPER".into()),
+            ..Product::default()
+        };
+        let line = products_markdown(&[p], 1);
+        assert!(line.contains("seller Loja · brand CLAMPER"), "{line}");
+    }
+
+    #[tokio::test]
     async fn a_store_product_page_without_schema_org_is_read_by_its_definition() {
         let html = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
