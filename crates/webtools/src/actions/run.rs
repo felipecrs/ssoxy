@@ -340,6 +340,14 @@ async fn until<T: Tab>(action: &Action, tab: &mut T, want: Want<'_>) -> Result<W
             },
             _ => tab.read().await?,
         };
+        // A frame that went to about:blank after a click, as a checkout may once it's done, is
+        // gone, as one taken out of the page is: read the page.
+        let page = match page.top {
+            Some(top) if matches!(want, Want::Gone(_)) && page.url.as_str() == "about:blank" => {
+                *top
+            }
+            _ => page,
+        };
         let verdict = {
             let p = Parsed::new(&page);
             match (guard::check_in(action, &p), &want) {

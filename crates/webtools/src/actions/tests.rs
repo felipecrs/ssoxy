@@ -576,6 +576,8 @@ struct FakeTab {
     blank_reads: usize,
     /// What the top page turns into after this many more reads: a page still rendering.
     later: Option<(usize, String)>,
+    /// A click inside a frame sends the frame to about:blank.
+    blanks_frame: bool,
 }
 
 impl FakeTab {
@@ -596,6 +598,7 @@ impl FakeTab {
             challenges: None,
             blank_reads: 0,
             later: None,
+            blanks_frame: false,
         }
     }
 
@@ -711,8 +714,11 @@ impl Tab for FakeTab {
         let key = self.url.to_string();
         let page = self.pages.get(&key).cloned().unwrap_or_default();
         self.pages.insert(key, (self.on_click)(&page));
-        if let Some((_, h)) = &mut self.frame {
+        if let Some((u, h)) = &mut self.frame {
             *h = (self.on_frame_click)(h);
+            if self.blanks_frame {
+                (*u, *h) = (Url::parse("about:blank")?, String::new());
+            }
         }
         if let Some(to) = self.redirect {
             self.url = Url::parse(to)?;
@@ -1033,6 +1039,22 @@ async fn epic_waits_for_the_checkout_frame_to_load() {
     let out = run_epic(&mut tab).await;
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
     assert_eq!(tab.blank_reads, 0);
+}
+
+/// A checkout frame that goes to about:blank once the game is added, instead of being taken out
+/// of the page, is gone all the same: the claim is done, not stopped as off the store.
+#[tokio::test(start_paused = true)]
+async fn epic_takes_a_checkout_gone_blank_as_gone() {
+    let mut tab = epic_tab();
+    tab.blanks_frame = true;
+    // The dialog stays in the page; the sidebar says "In Library".
+    tab.on_click = |p| match p.contains(EPIC_DIALOG) {
+        false => epic_clicked(p),
+        true => p.replace("<span>Get</span>", "<span>In Library</span>"),
+    };
+    let out = run_epic(&mut tab).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert_eq!(tab.clicks.len(), 2, "Get, then Add to library");
 }
 
 /// A checkout with Epic's payment frame in it asks to pay, whatever its button says: the user's
