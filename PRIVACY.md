@@ -21,16 +21,23 @@ name, directly or through the proxy server your system is configured with.
   that tab, bring it to the front for you to answer, read it again, and close it after; the
   extension closes a kept tab after six minutes in any case, and keeps no other tab. When the
   page goes to a site the program didn't ask for (a redirect), the extension closes the tab as
-  soon as it sees it there, without reading it. It never clicks, types or changes anything on the page. For a site you
-  haven't allowed the extension answers with an error and opens nothing. Its tabs sit in a
-  tab group named ssoxy, which goes when its last tab closes; a tab kept for you leaves the
-  group. To find that group the extension asks the browser for the groups with that name in the
+  soon as it sees it there, without reading it. For a site you haven't allowed the extension
+  answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the start
+  of the tab strip, behind a first tab that says what the group is for; a tab kept for you
+  leaves the group. To find that group the extension asks the browser for the groups with that name in the
   tab's window, and skips one you collapsed or shared; it doesn't read or change your other
   groups. The browser saves every tab group, so each read briefly makes a saved group holding the
   page's address and title, which tab group sync can carry to your account and other devices
   until the group goes. If the tab, its window or the browser closes during a read, that saved
   ssoxy group can stay; the extension leaves it alone, and you can delete it from the saved
   groups.
+- Actions you start in `ssoxy-webtools` (such as claiming a free game) on the sites you allow.
+  The extension opens a tab in the ssoxy group, loads the action's pages there, reads them, and
+  clicks one element at a time after the program has checked what it is; it never types into a
+  page. While the action runs, browser rules block any top-level load in its tabs to a site
+  outside the action's own, and any POST, PUT, PATCH or DELETE without a tab (such as a site's
+  service worker) to those other sites. The rules and the tabs go when the action ends; a page
+  the action hands to you stays open, without rules.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
 

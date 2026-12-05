@@ -5,8 +5,7 @@
 //! ([Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location),
 //! [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
 use crate::{
-    ACTIONS_EXTENSION_ID, CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID, EXTENSION_ID, HOST_NAME,
-    INSTALL_FROM_STORE, policy,
+    CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID, EXTENSION_ID, HOST_NAME, INSTALL_FROM_STORE, policy,
     store::{self, Store},
 };
 use anyhow::{Context, Result};
@@ -19,12 +18,13 @@ use std::path::{Path, PathBuf};
 pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
 
 /// The extension, built into the binary so a release needs nothing else.
-const EXTENSION_FILES: [(&str, &[u8]); 9] = [
+const EXTENSION_FILES: [(&str, &[u8]); 10] = [
     ("manifest.json", MANIFEST.as_bytes()),
     (
         "background.js",
         include_bytes!("../extension/background.js"),
     ),
+    ("act.js", include_bytes!("../extension/act.js")),
     ("group.html", include_bytes!("../extension/group.html")),
     ("popup.html", include_bytes!("../extension/popup.html")),
     ("popup.js", include_bytes!("../extension/popup.js")),
@@ -33,34 +33,6 @@ const EXTENSION_FILES: [(&str, &[u8]); 9] = [
     ("icon-48.png", include_bytes!("../extension/icon-48.png")),
     ("icon-128.png", include_bytes!("../extension/icon-128.png")),
 ];
-
-/// What "ssoxy actions" adds to the extension's files: the DevTools relay, and a service worker
-/// that runs it before background.js. Not in the store package, which zips `extension/`.
-const ACTIONS_FILES: [(&str, &[u8]); 2] = [
-    ("relay.js", include_bytes!("../actions/relay.js")),
-    ("actions.js", include_bytes!("../actions/actions.js")),
-];
-
-/// The public key of "ssoxy actions", which gives it its own ID, [`ACTIONS_EXTENSION_ID`].
-const ACTIONS_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwcF6i2M3ZE6rBUPPVAWS1iiXLlS9dnSQrxCK+jmNrkGIxSMcLsueOql7SFKNGQrcZpTwpUeHVJHr8XlrOxUvgZ3qirIJn0WiDBEmOhGoZ4TqDpqR4hdWFrUU2pA8CmvHwjADK/QNW35zk3Msae2VtBgOY+6H1yVwHnPzvwG/OE09GWF4KRXFAw+WFRKdSYV4utcj2cIImkK5V3Z3JmUpa3I8vi30ov2x0a+IfWgRkl24Ld/i1mI2drjwunjYT8rnasKtKUt3bYfiICNwnFBvhLz1qDQlTvyy5buyhrTwKmvJfsc0RlYmWoj4EtoMuxJNasiIObuO5TOtpXAncyNN7wIDAQAB";
-
-/// The manifest of "ssoxy actions": the ssoxy extension plus `debugger`, which lets ssoxy drive
-/// the tabs it opens (docs/adr/0022-extension-debugger.md), and `webNavigation`, to follow a tab a
-/// click opens. `webNavigation` adds no install warning to `debugger`'s.
-pub fn actions_manifest() -> String {
-    let mut m: serde_json::Value = serde_json::from_str(MANIFEST).expect("the manifest is JSON");
-    m["name"] = "ssoxy actions".into();
-    m["description"] = "Gives ssoxy on this computer the cookies and pages of the sites you \
-        allow, and lets it click on them for you, while the browser runs."
-        .into();
-    m["key"] = ACTIONS_KEY.into();
-    m["background"]["service_worker"] = "actions.js".into();
-    // Child sessions of cross-site frames (`DebuggerSession.sessionId`).
-    m["minimum_chrome_version"] = "125".into();
-    let permissions = m["permissions"].as_array_mut().expect("permissions");
-    permissions.extend(["debugger".into(), "webNavigation".into()]);
-    format!("{m:#}\n")
-}
 
 #[derive(Args, Debug, Clone)]
 pub struct HostArgs {
@@ -84,12 +56,6 @@ pub struct InstallArgs {
     /// to the extension.
     #[arg(long)]
     pub unpacked: bool,
-    /// Write "ssoxy actions" instead of the ssoxy extension, to load unpacked: the same, plus the
-    /// browser's debugger, so ssoxy-webtools can run actions in your browser without remote
-    /// debugging. The browser then shows a "started debugging this browser" bar while an action
-    /// runs.
-    #[arg(long)]
-    pub actions: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -331,20 +297,15 @@ pub(crate) fn registered() -> Vec<Registration> {
         .collect()
 }
 
-/// Where `install` writes the extension, or "ssoxy actions", for the browser to load unpacked.
-fn extension_dir(actions: bool) -> Result<PathBuf> {
+/// Where `install` writes the extension for the browser to load unpacked.
+fn extension_dir() -> Result<PathBuf> {
     let dir = dirs::data_local_dir().context("could not find this user's home directory")?;
-    let name = if actions {
-        "extension-actions"
-    } else {
-        "extension"
-    };
-    Ok(dir.join("ssoxy").join(name))
+    Ok(dir.join("ssoxy").join("extension"))
 }
 
 /// Whether `install` wrote the extension for the user to load unpacked, in some browser.
 fn wrote_unpacked() -> bool {
-    extension_dir(false).is_ok_and(|d| d.exists())
+    extension_dir().is_ok_and(|d| d.exists())
 }
 
 /// Writes `path`, creating its folders. A `shared` file is for every user to read whatever the
@@ -407,40 +368,28 @@ fn origin(id: &str) -> String {
     format!("chrome-extension://{id}/")
 }
 
-/// The origins the host answers: the extension loaded unpacked and from each store, and "ssoxy
-/// actions".
+/// The origins the host answers: the extension loaded unpacked and from each store.
 fn allowed_origins() -> Vec<String> {
-    [
-        EXTENSION_ID,
-        CHROME_WEB_STORE_ID,
-        EDGE_ADD_ONS_ID,
-        ACTIONS_EXTENSION_ID,
-    ]
-    .into_iter()
-    .map(origin)
-    .collect()
+    [EXTENSION_ID, CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID]
+        .into_iter()
+        .map(origin)
+        .collect()
 }
 
 pub fn install(args: InstallArgs) -> Result<u8> {
     let InstallArgs {
         host: args,
         unpacked,
-        actions,
     } = args;
     let (browser, page) = (args.browser.name(), args.browser.extensions_page());
     // The copy the browser will have, for the checks at the end: a store's unless `--unpacked`,
     // and with `--system` the one each user then adds. Edge may have the Chrome Web Store's
     // already, which `install` keeps rather than add a second.
-    // "ssoxy actions" has no store listing: it is always loaded unpacked.
-    let from_store = (INSTALL_FROM_STORE && !unpacked && !actions).then(|| {
+    let from_store = (INSTALL_FROM_STORE && !unpacked).then(|| {
         let has = args.browser.store_copy().filter(|_| !args.system);
         has.unwrap_or(args.browser.store())
     });
-    let id = match from_store {
-        Some(store) => store.id(),
-        None if actions => ACTIONS_EXTENSION_ID,
-        None => EXTENSION_ID,
-    };
+    let id = from_store.map_or(EXTENSION_ID, Store::id);
     let exe = std::env::current_exe().context("finding the ssoxy executable")?;
     let host = ssoxy_core::shim::stable_exe(&exe);
     let path = args.browser.manifest_path(args.system)?;
@@ -492,10 +441,9 @@ pub fn install(args: InstallArgs) -> Result<u8> {
                  {safe}, and run this command from there."
             );
         }
-        let flag = if actions { " --actions" } else { "" };
         println!(
-            "Each user still adds the extension: `ssoxy-extension install --browser \
-             {browser}{flag}` does it or says how, unless IT installs it by policy."
+            "Each user still adds the extension: `ssoxy-extension install --browser {browser}` \
+             does it or says how, unless IT installs it by policy."
         );
     } else if let Some(listing) = from_store {
         let own = listing == args.browser.store();
@@ -571,44 +519,26 @@ pub fn install(args: InstallArgs) -> Result<u8> {
             );
         }
     } else {
-        let ext = extension_dir(actions)?;
-        let manifest = actions_manifest();
-        let extra = if actions { &ACTIONS_FILES[..] } else { &[] };
-        for (name, contents) in EXTENSION_FILES.iter().chain(extra) {
-            let contents = match (actions, *name) {
-                (true, "manifest.json") => manifest.as_bytes(),
-                _ => contents,
-            };
+        let ext = extension_dir()?;
+        for (name, contents) in EXTENSION_FILES {
             write(&ext.join(name), contents, false)?;
         }
         let ext = ext.display();
-        let (what, id) = match actions {
-            true => ("ssoxy actions", ACTIONS_EXTENSION_ID),
-            false => ("ssoxy", EXTENSION_ID),
-        };
         println!(
             "Registered the ssoxy native messaging host for {browser}: it starts {}{moves}.\n\
-             Wrote the {what} extension to {ext}.\n\
+             Wrote the ssoxy extension to {ext}.\n\
              \n\
              Load it in each {browser} profile you use with ssoxy, once:\n\
              1. Open {page}\n\
              2. Turn on Developer mode.\n\
              3. Click \"Load unpacked\" and choose {ext}\n\
-             It shows up as {what}, ID {id}. If it was already loaded, click its reload button \
-             instead, to pick up this version.\n\
+             It shows up as ssoxy, ID {EXTENSION_ID}. If it was already loaded, click its reload \
+             button instead, to pick up this version.\n\
              \n\
-             Then open the site you use with ssoxy, click the {what} icon in the toolbar (under \
-             the puzzle piece) and allow the site.",
+             Then open the site you use with ssoxy, click the ssoxy icon in the toolbar (under the \
+             puzzle piece) and allow the site.",
             host.display()
         );
-        if actions {
-            println!(
-                "\nssoxy actions does all the ssoxy extension does: remove ssoxy from {page}, so \
-                 only one of them serves ssoxy. While ssoxy-webtools runs an action, {browser} \
-                 shows \"ssoxy actions started debugging this browser\" on every tab; its Cancel \
-                 button stops the action."
-            );
-        }
         #[cfg(target_os = "linux")]
         if let Some(p) = &flatpak {
             println!(
@@ -791,14 +721,12 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
             );
         }
     }
-    for ext in [extension_dir(false)?, extension_dir(true)?] {
-        // The extension's files are the user's: `--system` runs as an administrator. A
-        // machine-wide host still serves this user, who still loads the extension from there.
-        if args.system || !registered().is_empty() || !ext.exists() {
-            continue;
-        }
+    let ext = extension_dir()?;
+    // The extension's files are the user's: `--system` runs as an administrator. A machine-wide
+    // host still serves this user, who still loads the extension from there.
+    if !args.system && registered().is_empty() && ext.exists() {
         // Only the files `install` wrote, in case the user keeps something of theirs there.
-        for (name, _) in EXTENSION_FILES.iter().chain(&ACTIONS_FILES) {
+        for (name, _) in EXTENSION_FILES {
             remove(&ext.join(name))?;
         }
         let _ = std::fs::remove_dir(&ext);
@@ -815,6 +743,33 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
 mod tests {
     use super::*;
 
+    /// act.js and background.js share one global scope, where the later of two functions with
+    /// one name replaces the other without a word.
+    #[test]
+    fn act_js_names_nothing_background_js_names() {
+        let names = |code: &str| -> std::collections::HashSet<String> {
+            let kinds = ["async function ", "function ", "const ", "let ", "class "];
+            code.lines()
+                .filter_map(|l| kinds.iter().find_map(|k| l.strip_prefix(k)))
+                .filter_map(|rest| {
+                    rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next()
+                })
+                .map(str::to_owned)
+                .collect()
+        };
+        let file = |n: &str| {
+            let (_, code) = EXTENSION_FILES.iter().find(|(f, _)| *f == n).unwrap();
+            std::str::from_utf8(code).unwrap()
+        };
+        let act = names(file("act.js"));
+        assert!(act.contains("act"), "{act:?}");
+        let background = names(file("background.js"));
+        assert!(file("background.js").contains(r#"importScripts("act.js")"#));
+        let shared: Vec<_> = act.intersection(&background).collect();
+        assert!(shared.is_empty(), "both name {shared:?}");
+    }
+
     #[test]
     fn embeds_an_extension_whose_manifest_names_its_files() {
         let manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
@@ -829,41 +784,6 @@ mod tests {
         for icon in icons.iter().flat_map(|i| i.as_object().unwrap().values()) {
             assert!(has(icon), "{icon} is not embedded");
         }
-        // "ssoxy actions" runs its own service worker, which loads the relay and background.js.
-        let actions: serde_json::Value = serde_json::from_str(&actions_manifest()).unwrap();
-        let worker = actions["background"]["service_worker"].as_str();
-        let (_, code) = ACTIONS_FILES
-            .iter()
-            .find(|(n, _)| Some(*n) == worker)
-            .unwrap();
-        let code = std::str::from_utf8(code).unwrap();
-        for file in ["relay.js", "background.js"] {
-            assert!(code.contains(file), "{file} is not loaded");
-        }
-    }
-
-    /// The relay and background.js share one global scope, where the later of two functions with
-    /// one name replaces the other without a word.
-    #[test]
-    fn the_relay_names_nothing_background_js_names() {
-        let names = |code: &str| -> std::collections::HashSet<String> {
-            let kinds = ["async function ", "function ", "const ", "let ", "class "];
-            code.lines()
-                .filter_map(|l| kinds.iter().find_map(|k| l.strip_prefix(k)))
-                .map(|rest| rest.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$'))
-                .filter_map(|mut words| words.next().map(str::to_owned))
-                .collect()
-        };
-        let file = |n: &str| {
-            let mut all = ACTIONS_FILES.iter().chain(EXTENSION_FILES.iter());
-            let (_, code) = all.find(|(f, _)| *f == n).unwrap();
-            std::str::from_utf8(code).unwrap()
-        };
-        let relay = names(file("relay.js"));
-        assert!(relay.contains("relay"), "{relay:?}");
-        let background = names(file("background.js"));
-        let shared: Vec<_> = relay.intersection(&background).collect();
-        assert!(shared.is_empty(), "both name {shared:?}");
     }
 
     #[test]
@@ -909,12 +829,7 @@ mod tests {
 
     #[test]
     fn the_host_accepts_the_unpacked_and_both_store_copies() {
-        let ids = [
-            EXTENSION_ID,
-            CHROME_WEB_STORE_ID,
-            EDGE_ADD_ONS_ID,
-            ACTIONS_EXTENSION_ID,
-        ];
+        let ids = [EXTENSION_ID, CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID];
         // An extension ID is 32 letters from a to p; a typo would lock a store copy out.
         for id in ids {
             assert!(

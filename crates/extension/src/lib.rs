@@ -19,7 +19,7 @@ pub mod store;
 #[cfg(windows)]
 mod win;
 
-pub use install::{HostArgs, HostBrowser, InstallArgs, actions_manifest, install, uninstall};
+pub use install::{HostArgs, HostBrowser, InstallArgs, install, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -42,9 +42,6 @@ pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
 // TODO: turn on once both stores list the extension publicly:
 // https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
 pub const INSTALL_FROM_STORE: bool = false;
-/// "ssoxy actions", the extension with the `debugger` permission: derived from its own key
-/// (`install::actions_manifest`).
-pub const ACTIONS_EXTENSION_ID: &str = "baneiplmhonhoeajeailgiljfpmmemcd";
 /// Largest message accepted in either direction (what Chrome allows towards a host).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
@@ -197,107 +194,33 @@ pub fn reachable() -> Result<()> {
 /// state, linked}`. Only for a site the user allowed in the extension. Blocking; call from
 /// `spawn_blocking`.
 pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::Value> {
-    let mut conn = connect().map_err(not_connected)?;
-    let request = serde_json::json!({ "url": target.as_str(), "read": read }).to_string();
-    conn.write_all(&encode(request.as_bytes()))
-        .context("sending the request to the ssoxy native host")?;
-    let mut reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
-        .context("the ssoxy native host sent a malformed answer")?;
-    if let Some(e) = reply.get("error").and_then(|e| e.as_str()) {
-        bail!("the ssoxy browser extension could not read the page: {e}");
-    }
+    let request = serde_json::json!({ "url": target.as_str(), "read": read });
+    let mut reply = ask_extension(&request, "read the page")?;
     match reply.get_mut("page").map(serde_json::Value::take) {
         Some(page) if page.is_object() => Ok(page),
         _ => bail!("the ssoxy browser extension sent no page"),
     }
 }
 
-/// DevTools messages to the browser, as JSON text.
-pub type DevtoolsOut = tokio::sync::mpsc::UnboundedSender<String>;
-/// Replies and events from the browser, then `Err` with why the extension ended the connection.
-pub type DevtoolsIn = tokio::sync::mpsc::UnboundedReceiver<Result<String, String>>;
+/// Runs one step of an action in the user's browser through the extension: `op` is
+/// `{op, run, tab, ...}` as docs/adr/0022-extension-actions.md describes, and the answer is the
+/// step's own (`{run, tab}`, `{page}`, ...). Blocking; call from `spawn_blocking`.
+pub fn act(op: &serde_json::Value) -> Result<serde_json::Value> {
+    ask_extension(&serde_json::json!({ "act": op }), "act")
+}
 
-/// How long the extension has to say whether it can drive the browser.
-const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Opens a DevTools connection to the user's browser through "ssoxy actions", the extension with
-/// the `debugger` permission (docs/adr/0022-extension-debugger.md). It drives only tabs it opens
-/// for the connection, on sites the user allowed. Fails when no host listens, or with the
-/// extension's reason when it can't drive the browser. The connection ends when `DevtoolsOut` is
-/// dropped.
-pub async fn devtools() -> Result<(DevtoolsOut, DevtoolsIn)> {
-    use tokio::io::AsyncWriteExt;
-    let conn = connect_async().await.map_err(not_connected)?;
-    let (mut r, mut w) = tokio::io::split(conn);
-    w.write_all(&encode(br#"{"cdp":"open"}"#))
-        .await
+/// Sends `request` to the host and gives the extension's answer, or its `error` as one that says
+/// it could not `what`.
+fn ask_extension(request: &serde_json::Value, what: &str) -> Result<serde_json::Value> {
+    let mut conn = connect().map_err(not_connected)?;
+    conn.write_all(&encode(request.to_string().as_bytes()))
         .context("sending the request to the ssoxy native host")?;
-    let first = tokio::time::timeout(OPEN_TIMEOUT, host::read_frame(&mut r))
-        .await
-        .context("the ssoxy native host did not answer in time")?
-        .context("reading the answer of the ssoxy native host")?
-        .context("the ssoxy native host closed the connection without answering")?;
-    let first: serde_json::Value =
-        serde_json::from_slice(&first).context("the ssoxy native host sent a malformed answer")?;
-    if let Some(why) = first["closed"].as_str() {
-        bail!("{why}");
+    let reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
+        .context("the ssoxy native host sent a malformed answer")?;
+    if let Some(e) = reply.get("error").and_then(|e| e.as_str()) {
+        bail!("the ssoxy browser extension could not {what}: {e}");
     }
-    if first["opened"] != true {
-        bail!("the ssoxy native host sent a malformed answer");
-    }
-    let (out, mut queue) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let (tx, incoming) = tokio::sync::mpsc::unbounded_channel();
-    let reader = tokio::spawn(async move {
-        while let Ok(Some(body)) = host::read_frame(&mut r).await {
-            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
-                continue;
-            };
-            let m = match v["closed"].as_str() {
-                Some(why) => Err(why.to_owned()),
-                None => Ok(String::from_utf8_lossy(&body).into_owned()),
-            };
-            let end = m.is_err();
-            if tx.send(m).is_err() || end {
-                return;
-            }
-        }
-    });
-    tokio::spawn(async move {
-        while let Some(m) = queue.recv().await {
-            if w.write_all(&encode(m.as_bytes())).await.is_err() {
-                break;
-            }
-        }
-        // Dropping both halves closes the connection, and the host ends it in the browser.
-        reader.abort();
-    });
-    Ok((out, incoming))
-}
-
-#[cfg(unix)]
-async fn connect_async() -> io::Result<tokio::net::UnixStream> {
-    let conn = connect()?;
-    conn.set_read_timeout(None)?;
-    conn.set_nonblocking(true)?;
-    tokio::net::UnixStream::from_std(conn)
-}
-
-/// The pipe opened for overlapped I/O: a synchronous handle serializes a read and a write, and
-/// a stream reads and writes at once.
-#[cfg(windows)]
-async fn connect_async() -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
-    let name = endpoint()?;
-    let mut tries = 0;
-    let pipe = loop {
-        match tokio::net::windows::named_pipe::ClientOptions::new().open(&name) {
-            // ERROR_PIPE_BUSY: the host is between two pipe instances.
-            Err(e) if e.raw_os_error() == Some(231) && tries < 20 => tries += 1,
-            r => break r?,
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    };
-    win::check_owner(&pipe)?;
-    Ok(pipe)
+    Ok(reply)
 }
 
 #[cfg(unix)]

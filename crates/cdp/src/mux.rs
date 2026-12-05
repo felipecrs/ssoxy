@@ -45,12 +45,8 @@ pub struct Mux {
     closed: Arc<AtomicBool>,
     /// Set when the browser said a policy disallows remote debugging.
     blocked: Arc<AtomicBool>,
-    /// Why the other end ended the connection, when it said.
-    why: Arc<Mutex<Option<String>>>,
     /// The browser ssoxy started, killed on drop if [`Mux::close`] did not end it.
     child: Option<Mutex<Child>>,
-    /// Whether this is [`Mux::relay`]'s.
-    relayed: bool,
 }
 
 impl Mux {
@@ -156,49 +152,15 @@ impl Mux {
             next_id: AtomicU64::new(0),
             closed: Arc::default(),
             blocked: Arc::default(),
-            why: Arc::default(),
             child,
-            relayed: false,
         }
-    }
-
-    /// Speaks DevTools over a relay that carries its messages as text: `out` takes commands, and
-    /// `incoming` gives replies and events, then `Err` with why the relay ended it, if it says.
-    pub fn relay(
-        out: mpsc::UnboundedSender<String>,
-        mut incoming: mpsc::UnboundedReceiver<Result<String, String>>,
-    ) -> Mux {
-        let mut mux = Mux::new(out, None);
-        mux.relayed = true;
-        let (pending, listeners, closed, why) = (
-            mux.pending.clone(),
-            mux.listeners.clone(),
-            mux.closed.clone(),
-            mux.why.clone(),
-        );
-        tokio::spawn(async move {
-            while let Some(m) = incoming.recv().await {
-                match m {
-                    Ok(text) => dispatch(&pending, &listeners, &text),
-                    Err(e) => {
-                        *lock(&why) = Some(e);
-                        break;
-                    }
-                }
-            }
-            end(&pending, &listeners, &closed);
-        });
-        mux
     }
 
     /// Why calls fail once the connection ended.
     fn stop(&self) -> Stop {
-        if self.blocked.load(Ordering::Relaxed) {
-            return Stop::PolicyBlocked;
-        }
-        match lock(&self.why).clone() {
-            Some(why) => Stop::Ended(why),
-            None => Stop::Closed,
+        match self.blocked.load(Ordering::Relaxed) {
+            true => Stop::PolicyBlocked,
+            false => Stop::Closed,
         }
     }
 
@@ -210,11 +172,6 @@ impl Mux {
     /// Whether the connection has ended: the browser quit or closed it.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
-    }
-
-    /// Whether this speaks over a relay ([`Mux::relay`]) rather than to the browser itself.
-    pub fn is_relay(&self) -> bool {
-        self.relayed
     }
 
     /// Sends one command, to the browser or to the tab `session`, and waits for its reply.
@@ -342,14 +299,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn only_a_relay_says_it_is_one() {
-        let (out, _sent) = mpsc::unbounded_channel();
-        let (_answer, incoming) = mpsc::unbounded_channel();
-        assert!(Mux::relay(out.clone(), incoming).is_relay());
-        assert!(!Mux::new(out, None).is_relay());
-    }
 
     #[tokio::test]
     async fn replies_reach_their_callers_and_a_closed_connection_fails_fast() {

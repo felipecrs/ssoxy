@@ -8,7 +8,7 @@
 // host outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
 // an "ssoxy" tab group at the start of their window's tab strip, apart from the user's tabs and
 // groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
-// group.
+// group. With `act`, a host request is a step of an action: act.js.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
@@ -22,6 +22,8 @@ function connect() {
   port = chrome.runtime.connectNative(HOST);
   port.onMessage.addListener(onMessage);
   port.onDisconnect.addListener(() => {
+    // A host that was serving: no client can drive an action without it.
+    if (status === "ready") endAll();
     // Keep an error the host sent before it exited; it says more than "Native host has exited."
     if (status === "connecting" || status === "ready") {
       status = chrome.runtime.lastError?.message ?? "the ssoxy host exited";
@@ -36,7 +38,7 @@ async function onMessage(msg) {
   } else if (msg.error) {
     status = msg.error;
   } else if (typeof msg.id === "number") {
-    const reply = msg.read ? await readPage(msg.url, msg.read) : await answer(msg.url);
+    const reply = msg.act ? await act(msg.act) : msg.read ? await readPage(msg.url, msg.read) : await answer(msg.url);
     port?.postMessage({ id: msg.id, ...reply });
   }
 }
@@ -98,13 +100,15 @@ const SCROLLS = 10;
 // time.
 const RUN_MS = 10000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function run(tabId, func, args = [], ms = RUN_MS) {
+// `target` is a tab id, or a scripting target; `world` the world it runs in.
+function run(target, func, args = [], ms = RUN_MS, world = "ISOLATED") {
   let timer;
   const timeout = new Promise((_, no) => {
     const late = Object.assign(new Error("the tab didn't answer in time (frozen or busy)"), { late: true });
     timer = setTimeout(() => no(late), ms);
   });
-  const ran = chrome.scripting.executeScript({ target: { tabId }, func, args, injectImmediately: true });
+  if (typeof target === "number") target = { tabId: target };
+  const ran = chrome.scripting.executeScript({ target, func, args, world, injectImmediately: true });
   return Promise.race([ran, timeout])
     .then(([r]) => r?.result)
     .finally(() => clearTimeout(timer));
@@ -210,7 +214,7 @@ function guard(tabId, scope) {
 // Loads `url` in a background tab, waits as `read` says ({ready, scroll, linked, stop}),
 // reads it, and closes the tab, or keeps it with `read.keep`. With `read.tab`, acts on a kept tab
 // instead: `op` "front", "read" (as it is, or once settled with `read.settle`) or "close".
-// Read-only: nothing on the page is clicked or typed into.
+// Read-only: nothing on the page is clicked or typed into (actions do that: act.js).
 async function readPage(url, read) {
   const { url: u, error } = await allowed(url, "pages", read.scope);
   if (error) return { error };
@@ -451,3 +455,5 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   return true;
 });
 connect();
+// Actions: `act` and its ops.
+importScripts("act.js");

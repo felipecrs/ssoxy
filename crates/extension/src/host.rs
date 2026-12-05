@@ -2,12 +2,7 @@
 //! the extension disconnects. It sends the extension `{ready}` once it listens, or `{error}` when it
 //! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
 //! A request from ssoxy-webtools adds `read`, and the extension answers with the page it read in a
-//! background tab.
-//!
-//! A connection that opens with `{"cdp":"open"}` is a DevTools stream instead
-//! (docs/adr/0022-extension-debugger.md): the host tells the extension `{cdp, open}`, answers
-//! `{"opened":true}` or `{"closed": why}`, then relays each frame as `{cdp, msg}` to the extension
-//! and each of the extension's `{cdp, msg}` back as the bare message, until either side ends it.
+//! background tab. One that is `{act}` instead is a step of an action, relayed as `{id, act}`.
 use crate::{encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -25,19 +20,11 @@ use tokio::{
 
 /// Requests sent to the extension, by id, waiting for its answer.
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
-/// DevTools streams, by connection id: where the extension's messages for each go.
-type Streams = Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<Value>>>>;
-/// The largest message Chrome takes from a native host: a larger one ends the extension's port.
-const TO_EXTENSION_MAX: usize = 1024 * 1024;
 
 /// How long a request waits for the extension before the host answers with an error.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The same for a page read in a background tab: the extension waits up to 25 s for it to load.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
-
-/// What a DevTools stream gets from a host the ssoxy extension started, which can't drive the
-/// browser.
-const NO_RELAY: &str = "this ssoxy extension can't drive the browser: install ssoxy actions";
 
 const ALREADY_SERVED: &str = "another browser, browser profile or copy of the ssoxy extension is \
     already serving ssoxy (or another program holds its endpoint). Only one can at a time: close \
@@ -47,13 +34,7 @@ const ALREADY_SERVED: &str = "another browser, browser profile or copy of the ss
 /// Entry point when the browser starts `ssoxy-extension chrome-extension://<id>/`. Stdout carries
 /// the protocol, so diagnostics go to stderr, which the browser writes to its own log.
 pub fn main() -> ! {
-    // Only "ssoxy actions" has the DevTools relay; the browser names the caller's origin.
-    let actions = std::env::args().nth(1).as_deref()
-        == Some(&format!(
-            "chrome-extension://{}/",
-            crate::ACTIONS_EXTENSION_ID
-        ));
-    let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve(actions)));
+    let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve()));
     if let Err(e) = &result {
         ssoxy_core::eprintln!("ssoxy native host: {e:#}");
     }
@@ -61,7 +42,7 @@ pub fn main() -> ! {
     std::process::exit(i32::from(result.is_err()))
 }
 
-async fn serve(actions: bool) -> Result<()> {
+async fn serve() -> Result<()> {
     let (out, mut outgoing) = mpsc::channel::<Value>(16);
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -84,27 +65,21 @@ async fn serve(actions: bool) -> Result<()> {
         }
     };
     out.send(json!({ "ready": true })).await?;
-    let (pending, streams) = (Pending::default(), Streams::default());
+    let pending = Pending::default();
     tokio::select! {
-        r = read_answers(pending.clone(), streams.clone()) => r,
-        r = accept(listener, pending, streams, out, actions) => r,
+        r = read_answers(pending.clone()) => r,
+        r = accept(listener, pending, out) => r,
     }
 }
 
 /// Hands each answer from the extension to the request waiting for it. Returns when the browser
 /// closes stdin, which it does when the extension disconnects.
-async fn read_answers(pending: Pending, streams: Streams) -> Result<()> {
+async fn read_answers(pending: Pending) -> Result<()> {
     let mut stdin = tokio::io::stdin();
     while let Some(body) = read_frame(&mut stdin).await? {
         let Ok(mut msg) = serde_json::from_slice::<Value>(&body) else {
             continue;
         };
-        if let Some(c) = msg.get("cdp").and_then(Value::as_u64) {
-            if let Some(stream) = streams.lock().unwrap().get(&c) {
-                let _ = stream.send(msg);
-            }
-            continue;
-        }
         let id = msg.get("id").and_then(Value::as_u64);
         if let (Some(id), Some(fields)) = (id, msg.as_object_mut()) {
             fields.remove("id");
@@ -116,44 +91,23 @@ async fn read_answers(pending: Pending, streams: Streams) -> Result<()> {
     Ok(())
 }
 
-async fn accept(
-    mut listener: Listener,
-    pending: Pending,
-    streams: Streams,
-    out: mpsc::Sender<Value>,
-    actions: bool,
-) -> Result<()> {
+async fn accept(mut listener: Listener, pending: Pending, out: mpsc::Sender<Value>) -> Result<()> {
     let mut id = 0;
     loop {
         let conn = listener.accept().await.context("accepting a connection")?;
-        tokio::spawn(relay(
-            conn,
-            id,
-            pending.clone(),
-            streams.clone(),
-            out.clone(),
-            actions,
-        ));
+        tokio::spawn(relay(conn, id, pending.clone(), out.clone()));
         id += 1;
     }
 }
 
-/// Serves one connection: one request in, one answer out, or a DevTools stream.
+/// Serves one connection: one request in, one answer out.
 async fn relay(
     mut conn: impl AsyncRead + AsyncWrite + Unpin,
     id: u64,
     pending: Pending,
-    streams: Streams,
     out: mpsc::Sender<Value>,
-    actions: bool,
 ) {
     let answer = match timeout(Duration::from_secs(5), read_frame(&mut conn)).await {
-        Ok(Ok(Some(body))) if body.as_slice() == br#"{"cdp":"open"}"# && !actions => {
-            json!({ "closed": NO_RELAY })
-        }
-        Ok(Ok(Some(body))) if body.as_slice() == br#"{"cdp":"open"}"# => {
-            return devtools(conn, id, streams, out).await;
-        }
         Ok(Ok(Some(body))) => ask(&body, id, &pending, &out).await,
         _ => return,
     };
@@ -168,86 +122,25 @@ async fn relay(
     }
 }
 
-/// Relays DevTools connection `c` between its client and the extension until either ends it.
-async fn devtools(
-    conn: impl AsyncRead + AsyncWrite + Unpin,
-    c: u64,
-    streams: Streams,
-    out: mpsc::Sender<Value>,
-) {
-    let (mut from_client, mut to_client) = tokio::io::split(conn);
-    let (tx, mut from_extension) = mpsc::unbounded_channel();
-    streams.lock().unwrap().insert(c, tx);
-    let opened = match out.send(json!({ "cdp": c, "open": true })).await {
-        Ok(()) => timeout(Duration::from_secs(5), from_extension.recv()).await,
-        Err(_) => Ok(None),
-    };
-    let first = match opened {
-        Ok(Some(m)) if m["opened"] == true => json!({ "opened": true }),
-        Ok(Some(m)) => json!({ "closed": m["closed"] }),
-        _ => json!({ "closed": "the browser extension did not answer" }),
-    };
-    let go = first["opened"] == true;
-    if write(&mut to_client, first).await.is_ok() && go {
-        let to_client = async {
-            while let Some(mut m) = from_extension.recv().await {
-                let closed = m.get("closed").is_some();
-                let m = match closed {
-                    true => json!({ "closed": m["closed"] }),
-                    false => m["msg"].take(),
-                };
-                if write(&mut to_client, m).await.is_err() || closed {
-                    return;
-                }
-            }
-        };
-        let from_client = async {
-            while let Ok(Some(body)) = read_frame(&mut from_client).await {
-                let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
-                    continue;
-                };
-                if body.len() > TO_EXTENSION_MAX - 64 {
-                    // Answered here, so the extension's port stays up.
-                    let error = json!({ "code": -32000, "message": "the command is too large" });
-                    let reply = json!({ "cdp": c, "msg": { "id": msg["id"], "error": error } });
-                    if let Some(s) = streams.lock().unwrap().get(&c) {
-                        let _ = s.send(reply);
-                    }
-                    continue;
-                }
-                if out.send(json!({ "cdp": c, "msg": msg })).await.is_err() {
-                    return;
-                }
-            }
-        };
-        tokio::select! {
-            () = to_client => {}
-            () = from_client => {}
-        }
-    }
-    streams.lock().unwrap().remove(&c);
-    // However it ended, the extension lets go of the connection's tabs: ending one twice does
-    // nothing.
-    let _ = out.send(json!({ "cdp": c, "close": true })).await;
-}
-
-async fn write(w: &mut (impl AsyncWrite + Unpin), v: Value) -> io::Result<()> {
-    w.write_all(&encode(v.to_string().as_bytes())).await
-}
-
 async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>) -> Value {
     let request = serde_json::from_slice::<Value>(body).unwrap_or_default();
-    let Some(url) = request.get("url").and_then(Value::as_str) else {
-        return json!({ "error": "the request has no url" });
-    };
-    let mut message = json!({ "id": id, "url": url });
-    // ssoxy-webtools asks for the page itself, which takes as long as a page takes to load.
-    let wait = match request.get("read").filter(|r| r.is_object()) {
-        Some(read) => {
-            message["read"] = read.clone();
-            PAGE_TIMEOUT
-        }
-        None => ANSWER_TIMEOUT,
+    let (message, wait) = if let Some(act) = request.get("act").filter(|a| a.is_object()) {
+        // An action's step: as long as a page load, at most.
+        (json!({ "id": id, "act": act }), PAGE_TIMEOUT)
+    } else {
+        let Some(url) = request.get("url").and_then(Value::as_str) else {
+            return json!({ "error": "the request has no url" });
+        };
+        let mut message = json!({ "id": id, "url": url });
+        // ssoxy-webtools asks for the page itself, which takes as long as a page takes to load.
+        let wait = match request.get("read").filter(|r| r.is_object()) {
+            Some(read) => {
+                message["read"] = read.clone();
+                PAGE_TIMEOUT
+            }
+            None => ANSWER_TIMEOUT,
+        };
+        (message, wait)
     };
     let (answer, answered) = oneshot::channel();
     pending.lock().unwrap().insert(id, answer);
@@ -260,7 +153,7 @@ async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>)
     json!({ "error": "the browser extension did not answer in time" })
 }
 
-pub(crate) async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
     let mut prefix = [0; 4];
     match r.read_exact(&mut prefix).await {
         Ok(_) => {}
@@ -405,32 +298,26 @@ mod tests {
 }
 
 #[cfg(test)]
-mod relay_tests {
+mod ask_tests {
     use super::*;
 
-    /// The ssoxy extension has no relay: its host answers a DevTools stream itself, and the
-    /// extension hears nothing of it.
     #[tokio::test]
-    async fn the_ssoxy_extensions_host_turns_devtools_away() {
-        let (mut client, server) = tokio::io::duplex(1024);
-        let (out, mut to_extension) = mpsc::channel(4);
-        let served = tokio::spawn(relay(
-            server,
-            0,
-            Pending::default(),
-            Streams::default(),
-            out,
-            false,
-        ));
-        client
-            .write_all(&encode(br#"{"cdp":"open"}"#))
-            .await
-            .unwrap();
-        let answer = read_frame(&mut client).await.unwrap().unwrap();
-        let answer: Value = serde_json::from_slice(&answer).unwrap();
-        assert_eq!(answer, json!({ "closed": NO_RELAY }));
-        drop(client);
-        served.await.unwrap();
-        assert!(to_extension.try_recv().is_err(), "the extension was asked");
+    async fn an_action_step_goes_to_the_extension_as_it_came() {
+        let (out, mut sent) = mpsc::channel(1);
+        let pending = Pending::default();
+        let waiting = pending.clone();
+        tokio::spawn(async move {
+            let msg = sent.recv().await.unwrap();
+            assert_eq!(
+                msg,
+                json!({ "id": 7, "act": { "op": "read", "run": 3, "tab": 3 } })
+            );
+            let answer = waiting.lock().unwrap().remove(&7).unwrap();
+            answer.send(json!({ "page": {} })).unwrap();
+        });
+        let body = br#"{"act": {"op": "read", "run": 3, "tab": 3}}"#;
+        assert_eq!(ask(body, 7, &pending, &out).await, json!({ "page": {} }));
+        let none = ask(br#"{"act": 1}"#, 8, &pending, &out).await;
+        assert_eq!(none, json!({ "error": "the request has no url" }));
     }
 }

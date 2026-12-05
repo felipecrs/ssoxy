@@ -475,16 +475,6 @@ impl Browser {
         }
     }
 
-    /// The connection a load goes through. "ssoxy actions" opens no private context, so an
-    /// isolated page for the user's browser loads in ssoxy's own profile while it drives that.
-    async fn mux_for(&self, load: &Load) -> Result<(Via, Arc<Mux>)> {
-        let mux = self.mux(load.via).await?;
-        if load.isolated && load.via == Via::User && mux.is_relay() {
-            return Ok((Via::Dedicated, self.mux(Via::Dedicated).await?));
-        }
-        Ok((load.via, mux))
-    }
-
     async fn connected(&self, via: Via) -> Result<Arc<Mux>> {
         let slot = match via {
             Via::Dedicated => &self.dedicated,
@@ -529,15 +519,6 @@ impl Browser {
 
     async fn connect(&self, via: Via) -> Result<Mux> {
         let kind = self.kind;
-        // "ssoxy actions" drives the browser without remote debugging and without asking each
-        // time (docs/adr/0022-extension-debugger.md); remote debugging is the fallback.
-        let relay = match via {
-            Via::User => match ssoxy_extension::devtools().await {
-                Ok((out, incoming)) => return Ok(Mux::relay(out, incoming)),
-                Err(e) => Some(e),
-            },
-            Via::Dedicated => None,
-        };
         tokio::task::spawn_blocking(move || {
             ssoxy_devtools::check_policies_once(|| cdp::check_policies(kind))
         })
@@ -545,10 +526,7 @@ impl Browser {
         .context("policy check panicked")??;
         match via {
             Via::User => {
-                let (port, path) = cdp::endpoint(kind).map_err(|e| match &relay {
-                    Some(r) => anyhow!("{e} Or: {r:#}."),
-                    None => e,
-                })?;
+                let (port, path) = cdp::endpoint(kind)?;
                 ssoxy_core::notify::tell(
                     "needs you to click Allow",
                     &format!(
@@ -806,8 +784,8 @@ impl Browser {
                 }
             }
         }
-        let (via, mux) = self.mux_for(load).await?;
-        let tab = Tab::open(mux, via, load.isolated).await?;
+        let mux = self.mux(load.via).await?;
+        let tab = Tab::open(mux, load.via, load.isolated).await?;
         let page = tab.load(url, load).await;
         *lock(&self.last_use) = Instant::now();
         match page {
@@ -1476,32 +1454,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    /// "ssoxy actions" can't open a private context: an isolated page for the user's browser
-    /// loads in ssoxy's own while the relay drives the user's, whichever connected last.
-    #[tokio::test]
-    async fn an_isolated_page_leaves_the_relay_for_ssoxys_own_browser() {
-        let b = Browser::new(BrowserKind::Chrome, None, false);
-        let (out, _sent) = tokio::sync::mpsc::unbounded_channel();
-        let (_answer, incoming) = tokio::sync::mpsc::unbounded_channel();
-        let relay = Arc::new(Mux::relay(out, incoming));
-        let (out, _sent2) = tokio::sync::mpsc::unbounded_channel();
-        let (_answer2, incoming) = tokio::sync::mpsc::unbounded_channel();
-        let own = Arc::new(Mux::relay(out, incoming));
-        *b.user.lock().await = Some(relay.clone());
-        *b.dedicated.lock().await = Some(own.clone());
-        let user = |isolated| Load {
-            via: Via::User,
-            isolated,
-            ..Load::default()
-        };
-        for _ in 0..2 {
-            let (via, mux) = b.mux_for(&user(true)).await.unwrap();
-            assert!(via == Via::Dedicated && Arc::ptr_eq(&mux, &own));
-            let (via, mux) = b.mux_for(&user(false)).await.unwrap();
-            assert!(via == Via::User && Arc::ptr_eq(&mux, &relay));
-        }
-    }
 
     #[tokio::test]
     async fn loads_waiting_for_a_sign_in_window_leave_the_tabs_free() {

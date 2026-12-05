@@ -277,8 +277,7 @@ fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
             cdp::ANSWER.as_secs(),
             b.stderr_tail()
         ),
-        // Only a relay ends a session with a reason; this one talks to the browser directly.
-        Some(cdp::Stop::Ended(_)) | None => {}
+        None => {}
     }
     b.close();
     read
