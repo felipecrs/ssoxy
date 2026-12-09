@@ -53,7 +53,7 @@ A site file looks like this:
 | Key | Meaning |
 |-----|---------|
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
-| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `cashback` or `site` (`search_site`). |
+| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `cashback` or `site` (`search_site`, which takes the site's id). |
 | `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); and `{adults}`. |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `wait` | A CSS selector that matches once results are on the page. |
@@ -69,8 +69,9 @@ A site file looks like this:
 | `thousands` | For a `shop` or a `stay` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `adults` | For a `stay` whose `url` has no `{adults}`: how many adults its prices are for (Google Hotels: 2). An agent that names another number is told the prices are for this one. |
-| `default` | `false` to search it only when named. |
+| `default` | `false` to search it only when named: a store that mostly shows a bot check, such as Shopee. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
+| `index` | For a `cashback` site whose store pages have no rule a URL can follow (CompareMania names Hoteis.com `hoteiscom` and Booking.com `Booking`): `{ "url", "wait", "items" }`, the page that lists its stores, as `cashback` reads it when a store's own page has no offers. `items` is a CSS selector for each store's link: its text is the store's name, its `href` the store's page. The store is looked up there by its letters and digits, as given and then without a domain at the end, and the error for a store that isn't there names the closest ones. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
@@ -147,6 +148,13 @@ on the whole page, also while it waits for you to answer one. Write a widget's c
 leaves on ordinary pages doesn't match. A refusal names the mark that told it and how much main
 or article text stood beside it, such as `by its HTML "g-recaptcha\"" beside 0 characters of main
 or article text`.
+
+Two built-in sites rely on this. Shopee (`search_products`, only when named) draws its results with
+scripts and shows a bot check, or its sign-in page, to a browser that isn't signed in to it; the
+definition lists `shopee.com.br` as its `session` and waits for a product link. Booking.com
+(`search_site`, as `booking`) loads only in your browser and names its own
+CAPTCHA page. When either shows a check, the tool says the page needs you and, in your running
+browser, waits for you to answer it there.
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
 description (its home page links one), and `fetch` reads schema.org products from any page, and a

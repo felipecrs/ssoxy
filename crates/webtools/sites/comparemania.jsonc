@@ -17,7 +17,17 @@
         "store": { "select": "h1", "matches": " n[ao] (.+)$" }
       },
       // The catalog's stores, by id, where its pages name them otherwise than the catalog.
-      "stores": { "amazon": "Amazon" }
+      "stores": { "amazon": "Amazon" },
+      // Its names follow no rule a URL can: "Hoteis.com" is `cashback-hoteiscom` and "Trip.com"
+      // `cashback-tripcom`, but "Booking.com" is "Booking" (measured 2026-12-09). When a store's
+      // page has no offers, `cashback` looks for the store here, by its name, with or without a
+      // domain at the end, and gives the closest names when there is none. Only stores that pay
+      // something are listed: "Expedia" has a page of its own that this list lacks.
+      "index": {
+        "url": "https://www.comparemania.com.br/cashback",
+        "wait": "table",
+        "items": "table tbody tr td:first-child a"
+      }
     }
   ]
 }
