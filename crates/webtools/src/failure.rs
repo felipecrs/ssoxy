@@ -18,7 +18,7 @@ pub struct Failure {
     pub status: Option<u16>,
     /// Don't ask this site again for this many seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_s: Option<u64>,
+    pub retry_after_s: Option<u32>,
     /// What to do now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -26,9 +26,9 @@ pub struct Failure {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     /// How the page was loaded, on a failure of a load: the method and the browser it went wrong
-    /// in.
+    /// in. Boxed: a failure is returned everywhere, and this one is rare.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub via: Option<crate::tools::Loaded>,
+    pub via: Option<Box<crate::tools::Loaded>>,
 }
 
 /// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web-tools/errors/>.
@@ -164,11 +164,11 @@ pub(crate) fn sentence(text: &str) -> String {
 }
 
 /// How long to leave a site alone after it showed a captcha.
-pub const CAPTCHA_WAIT_S: u64 = 300;
+pub const CAPTCHA_WAIT_S: u32 = 300;
 /// After a rate limit.
-pub const RATE_LIMIT_WAIT_S: u64 = 60;
+pub const RATE_LIMIT_WAIT_S: u32 = 60;
 /// After a page that didn't finish.
-pub const UNFINISHED_WAIT_S: u64 = 10;
+pub const UNFINISHED_WAIT_S: u32 = 10;
 
 impl From<&Refusal> for Failure {
     fn from(r: &Refusal) -> Failure {

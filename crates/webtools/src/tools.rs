@@ -915,7 +915,7 @@ impl<B: Browse> Web<B> {
             Err(e) => {
                 let f = Failure::of(&e);
                 Err(Failure {
-                    via: Some(self.loaded().await),
+                    via: Some(Box::new(self.loaded().await)),
                     ..f
                 }
                 .into())
@@ -4131,7 +4131,7 @@ pub(crate) mod tests {
             browser: Some("Chrome".into()),
             own: false,
         };
-        assert_eq!(f.via, Some(via));
+        assert_eq!(f.via, Some(Box::new(via)));
         // Five other sites on the way, and the page is the sixth.
         let w = chain(
             &all[..6],
