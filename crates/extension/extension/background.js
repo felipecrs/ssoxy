@@ -1,7 +1,11 @@
-// Answers ssoxy's requests over native messaging, for the sites the user allowed. The host
-// (`ssoxy` started by the browser) sends {id, url}; we answer {id, cookies} or {id, error}. With
-// `read`, `ssoxy web` asks for the page itself: it loads in a background tab, is read, and the
-// tab closes ({id, page}). With `read.keep`, a tab whose page is at one of the `read.stop` paths
+// Answers ssoxy's requests over native messaging, for the sites the user allowed. Every message
+// has a `type` (docs/adr/0036-extension-protocol-v2.md). First we say {type: "hello", protocol,
+// version, browser}, and the host (`ssoxy` started by the browser) answers {type: "ready",
+// protocol, version, browser}, or {type: "error", code, error} when it can't serve us. Then it
+// sends {type: "cookies", id, url} and we answer {type: "cookies", id, cookies}, or {type: "error",
+// id, code, error}, where `code` is a stable name for what failed. With {type: "read", id, url,
+// read}, `ssoxy web` asks for the page itself: it loads in a background tab, is read, and the
+// tab closes ({type: "read", id, page}). With `read.keep`, a tab whose page is at one of the `read.stop` paths
 // (a captcha, a sign-in) stays open for the user: `ssoxy web` then brings it to the front,
 // looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
 // KEEP_MS. With `read.scope`, the tab's top-level loads to hosts outside it are blocked, redirect
@@ -13,9 +17,14 @@
 // group. With `act`, a host request is a step of an action: act.js.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
-// What the binary may rely on this extension to answer, announced in the first message. Raise it
-// when a new kind of request needs an extension that has it (docs/adr/0029-cheap-to-maintain.md).
-const PROTOCOL = 1;
+// The protocol this extension speaks, announced in `hello`, and the first ssoxy that speaks it.
+// ssoxy and the extension must speak the same one. Raise it only for a change that breaks the
+// messages: a new field or a new request type is not one, an extension that doesn't know a request
+// type answers `unsupported` (docs/adr/0036-extension-protocol-v2.md).
+const PROTOCOL = 2;
+const NEEDS_SSOXY = "0.11.0";
+// The error answer of a request: `code` is stable (ssoxy matches it), `error` is for people.
+const fail = (code, error) => ({ code, error });
 
 // The browser this extension runs in, as `ssoxy --browser` names it, from its brands
 // (https://developer.mozilla.org/en-US/docs/Web/API/WorkerNavigator/userAgentData): Brave lists
@@ -31,8 +40,11 @@ function browserId(nav = navigator) {
 }
 
 let port = null;
-// "connecting", "ready", or why the host is not serving.
+// "connecting", "ready", or why the host is not serving, with the stable `code` of why when the
+// host or this extension named one, and the `protocol` and `version` the host announced.
 let status = "not connected";
+let statusCode = null;
+let host = null;
 // The browser the host serves ssoxy as, once ready: null when it doesn't know (an older host, or a
 // browser `browserId` doesn't know).
 let servedAs = null;
@@ -40,6 +52,8 @@ let servedAs = null;
 function connect() {
   if (port) return;
   status = "connecting";
+  statusCode = null;
+  host = null;
   servedAs = null;
   port = chrome.runtime.connectNative(HOST);
   port.onMessage.addListener(onMessage);
@@ -47,9 +61,10 @@ function connect() {
   // missing may already be closed, and a throw here would stop the rest of this script.
   try {
     port.postMessage({
-      browser: browserId(),
+      type: "hello",
       protocol: PROTOCOL,
       version: chrome.runtime.getManifest().version,
+      browser: browserId(),
     });
   } catch {}
   port.onDisconnect.addListener(() => {
@@ -64,15 +79,47 @@ function connect() {
 }
 
 async function onMessage(msg) {
-  if (msg.ready) {
+  if (typeof msg?.type !== "string") {
+    // A host older than protocol 2 sends {ready}, {error} or {id, url}: it can't be served.
+    notServing("protocol_mismatch", null, null);
+    if (typeof msg?.id === "number") await reply(msg.id, fail(statusCode, status));
+  } else if (msg.type === "ready" && msg.protocol === PROTOCOL) {
     status = "ready";
+    statusCode = null;
+    host = { protocol: msg.protocol, version: msg.version ?? null };
     servedAs = msg.browser ?? null;
-  } else if (msg.error) {
-    status = msg.error;
+  } else if (msg.type === "ready") {
+    notServing("protocol_mismatch", msg.protocol, msg.version);
+  } else if (msg.type === "error" && typeof msg.id !== "number") {
+    // The host can't serve this browser, and says why: `code`, and text for people.
+    if (msg.code === "protocol_mismatch") notServing(msg.code, msg.protocol, msg.version);
+    else notServing(msg.code ?? "failed", msg.protocol, msg.version, msg.error);
   } else if (typeof msg.id === "number") {
-    const reply = msg.act ? await act(msg.act) : msg.read ? await readPage(msg.url, msg.read) : await answer(msg.url);
-    port?.postMessage({ id: msg.id, ...reply });
+    await reply(msg.id, await request(msg), msg.type);
   }
+}
+
+// Why the host can't be served, with what it announced (null for one older than protocol 2).
+function notServing(why, protocol, version, text) {
+  statusCode = why;
+  host = { protocol: Number.isInteger(protocol) ? protocol : null, version: typeof version === "string" ? version : null };
+  status = text ?? (why === "protocol_mismatch" ? "ssoxy and this extension speak different protocols" : "the ssoxy host can't serve this browser");
+  servedAs = null;
+}
+
+// The answer of request `msg`: the payload, or {code, error}.
+async function request(msg) {
+  if (status !== "ready") return fail("protocol_mismatch", status);
+  if (msg.type === "cookies") return answer(msg.url);
+  if (msg.type === "read") return readPage(msg.url, msg.read ?? {});
+  if (msg.type === "act") return act(msg.act);
+  return fail("unsupported", `this extension doesn't know requests of type ${msg.type}`);
+}
+
+// Sends the answer to request `id`, typed as the request was; an error as `error`.
+function reply(id, answer, type) {
+  const msg = answer.error === undefined ? { ...answer, type, id } : { type: "error", id, code: answer.code ?? "failed", error: answer.error };
+  port?.postMessage(msg);
 }
 
 // What the user allows in the popup so `host` is read: the widest parent domain the session
@@ -86,35 +133,35 @@ function grant(host, scope) {
   return parents.sort((a, b) => a.length - b.length)[0] ?? host;
 }
 
-// The URL, if it is an http(s) URL of a site the user allowed; else {error}.
+// The URL, if it is an http(s) URL of a site the user allowed; else {code, error}.
 async function allowed(url, what, scope) {
   let u;
   try {
     u = new URL(url);
   } catch {
-    return { error: `not a URL: ${url}` };
+    return fail("invalid_url", `not a URL: ${url}`);
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") {
-    return { error: `not an http or https URL: ${url}` };
+    return fail("invalid_url", `not an http or https URL: ${url}`);
   }
   // chrome.cookies would quietly return nothing for a site without access; say why instead.
   const ok = await chrome.permissions.contains({ origins: [`${u.protocol}//${u.hostname}/*`] });
   if (!ok) {
-    return {
-      error:
-        `the ssoxy extension is not allowed to read ${what} for ${u.hostname}. Open ` +
+    return fail(
+      "site_not_allowed",
+      `the ssoxy extension is not allowed to read ${what} for ${u.hostname}. Open ` +
         `${u.origin} in the browser, click the ssoxy extension icon and click ` +
         `"Allow ${grant(u.hostname, scope)}".`,
-    };
+    );
   }
   return { url: u };
 }
 
 async function answer(url) {
-  const { url: u, error } = await allowed(url, "cookies");
-  if (error) return { error };
+  const checked = await allowed(url, "cookies");
+  if (checked.error) return checked;
   // partitionKey {} returns partitioned cookies too; ssoxy keeps the ones for this top-level site.
-  const cookies = await chrome.cookies.getAll({ url: u.href, partitionKey: {} });
+  const cookies = await chrome.cookies.getAll({ url: checked.url.href, partitionKey: {} });
   return { cookies };
 }
 
@@ -272,8 +319,9 @@ function guard(tabId, scope) {
 // instead: `op` "front", "read" (as it is, or once settled with `read.settle`) or "close".
 // Read-only: nothing on the page is clicked or typed into (actions do that: act.js).
 async function readPage(url, read) {
-  const { url: u, error } = await allowed(url, "pages", read.scope);
-  if (error) return { error };
+  const checked = await allowed(url, "pages", read.scope);
+  if (checked.error) return checked;
+  const u = checked.url;
   if (read.tab != null) return keptTab(read);
   let tab = null;
   let watch = null;
@@ -310,9 +358,9 @@ async function readPage(url, read) {
     return { page };
   } catch (e) {
     if (watch?.escaped) return { page: { ...watch.escaped, escaped: true } };
-    if (e.gone || /No tab with id/.test(e.message)) return { error: `the tab reading ${u.hostname} was closed` };
+    if (e.gone || /No tab with id/.test(e.message)) return fail("tab_gone", `the tab reading ${u.hostname} was closed`);
     // The tab went to a site the user didn't allow, such as a sign-in page elsewhere.
-    return { error: `could not read ${u.hostname} in a background tab: ${e.message}` };
+    return fail("read_failed", `could not read ${u.hostname} in a background tab: ${e.message}`);
   } finally {
     watch?.stop();
     if (tab) {
@@ -372,7 +420,7 @@ function readRuleId() {
 
 async function keptTab(read) {
   const id = read.tab;
-  if (!(await isKept(id))) return { error: "the ssoxy extension does not keep that tab" };
+  if (!(await isKept(id))) return fail("tab_gone", "the ssoxy extension does not keep that tab");
   try {
     if (read.op === "front") {
       const tab = await chrome.tabs.update(id, { active: true });
@@ -397,10 +445,10 @@ async function keptTab(read) {
     // Mid-navigation, or on a page this extension may not see (the user signing in elsewhere):
     // not yet. The tab goes only when it is closed or its alarm rings.
     if (await chrome.tabs.get(id).then(() => true, () => false)) {
-      return { error: `the tab is busy: ${e.message}` };
+      return fail("tab_busy", `the tab is busy: ${e.message}`);
     }
     letGo(id);
-    return { error: `the ssoxy extension does not keep that tab any more: ${e.message}` };
+    return fail("tab_gone", `the ssoxy extension does not keep that tab any more: ${e.message}`);
   }
 }
 
@@ -583,12 +631,12 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // repaired later, another profile that holds the endpoint may close, or the browser may stop this
 // worker. Unlike a timer, an alarm also wakes a stopped worker.
 chrome.alarms.create(RECONNECT, { periodInMinutes: 1 });
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-  if (msg !== "status") return;
+chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
+  if (msg?.type !== "status") return;
   connect();
   // A missing host only shows up as a disconnect a moment later. `name` is this browser, for the
-  // command that sets ssoxy up for it.
-  setTimeout(() => reply({ status, browser: servedAs, name: browserId() }), 500);
+  // command that sets ssoxy up for it; `protocol` and `needs` say what the host must speak.
+  setTimeout(() => respond({ status, code: statusCode, host, browser: servedAs, name: browserId(), protocol: PROTOCOL, needs: NEEDS_SSOXY }), 500);
   return true;
 });
 

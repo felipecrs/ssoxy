@@ -429,13 +429,17 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
             .contains("not one of the action's sites"),
         "{out:#}"
     );
+    assert_eq!(out["notAllowed"]["code"], "site_not_allowed", "{out:#}");
+    assert_eq!(out["offScope"]["code"], "out_of_scope", "{out:#}");
     assert_eq!(out["afterErrors"], out["open"], "errors leave the run open");
     assert_eq!(out["close"], json!({}));
     assert_eq!(out["closed"], json!({ "rules": [], "tab": false }));
     assert_eq!(out["gone"]["error"], "the action's tab is gone");
+    assert_eq!(out["gone"]["code"], "tab_gone");
     assert_eq!(out["idle"]["rules"], json!([]));
     assert_eq!(out["idle"]["tab"], false);
     assert_eq!(out["idle"]["goto"]["error"], "the action's tab is gone");
+    assert_eq!(out["idle"]["goto"]["code"], "tab_gone");
     assert_eq!(out["userClosed"], json!([]));
     assert_eq!(out["hostGone"], json!({ "rules": [], "tab": false }));
     assert_eq!(
@@ -1072,4 +1076,126 @@ async fn the_welcome_page_opens_on_install_and_never_on_an_update() {
         .await;
     // Loading the extension was an install, so its welcome page was already open.
     assert_eq!(out, json!({ "loaded": 1, "updates": 1, "install": 2 }));
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_worker_types_every_message_and_gives_every_error_a_code() {
+    // The browser's messages from the host are fed to `onMessage`, and the worker's to the port
+    // are kept, as the native host would see them (docs/adr/0036-extension-protocol-v2.md).
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const sent = [];
+  const saved = port;
+  const out = {};
+  // What it says first: type, protocol, version and browser.
+  const hellos = [];
+  const connectNative = chrome.runtime.connectNative;
+  chrome.runtime.connectNative = () => ({
+    onMessage: { addListener() {} },
+    onDisconnect: { addListener() {} },
+    postMessage: (m) => hellos.push(m),
+  });
+  port = null;
+  connect();
+  chrome.runtime.connectNative = connectNative;
+  out.hello = hellos[0];
+  out.connecting = status;
+  port = { postMessage: (m) => sent.push(m) };
+  // A host at its protocol: the extension serves, and answers typed, with the request's id.
+  await onMessage({ type: "ready", protocol: 2, version: "0.11.0", browser: "chrome" });
+  out.ready = { status, code: statusCode, host, servedAs };
+  await onMessage({ type: "cookies", id: 1, url: "BASE/" });
+  await onMessage({ type: "cookies", id: 2, url: "OTHER/" });
+  await onMessage({ type: "cookies", id: 3, url: "not a url" });
+  await onMessage({ type: "read", id: 4, url: "OTHER/", read: {} });
+  await onMessage({ type: "act", id: 5, act: { op: "url", run: 999, tab: 1 } });
+  await onMessage({ type: "dance", id: 6 });
+  out.answers = sent.splice(0);
+  // A host that speaks another protocol can't be served: it says so, and so does each request.
+  await onMessage({ type: "ready", protocol: 3, version: "0.12.0" });
+  out.newer = { status, code: statusCode, host };
+  await onMessage({ type: "cookies", id: 7, url: "BASE/" });
+  // One older than protocol 2 sends no type at all.
+  await onMessage({ ready: true, browser: "chrome" });
+  out.older = { code: statusCode, host };
+  await onMessage({ id: 8, url: "BASE/" });
+  out.refused = sent.splice(0);
+  // The host that can't serve this browser says why, by code and in words.
+  await onMessage({ type: "error", protocol: 2, version: "0.11.0", code: "endpoint_taken", error: "another Chrome profile is serving" });
+  out.taken = { status, code: statusCode, host };
+  port = saved;
+  return out;
+"##,
+        )
+        .await;
+    assert_eq!(out["connecting"], "connecting", "{out:#}");
+    let hello = &out["hello"];
+    assert_eq!(hello["type"], "hello", "{out:#}");
+    assert_eq!(hello["protocol"], 2);
+    assert!(
+        hello["version"].is_string() && hello.get("browser").is_some(),
+        "{hello}"
+    );
+    assert_eq!(
+        out["ready"],
+        json!({
+            "status": "ready", "code": null,
+            "host": { "protocol": 2, "version": "0.11.0" }, "servedAs": "chrome",
+        })
+    );
+    let a = out["answers"].as_array().unwrap();
+    assert_eq!(
+        a[0],
+        json!({ "type": "cookies", "id": 1, "cookies": [] }),
+        "{out:#}"
+    );
+    let errors = [
+        (1, 2, "site_not_allowed"),
+        (2, 3, "invalid_url"),
+        (3, 4, "site_not_allowed"),
+        (4, 5, "tab_gone"),
+        (5, 6, "unsupported"),
+    ];
+    for (i, id, code) in errors {
+        assert_eq!(a[i]["type"], "error", "{out:#}");
+        assert_eq!(
+            (a[i]["id"].clone(), a[i]["code"].clone()),
+            (json!(id), json!(code)),
+            "{out:#}"
+        );
+        assert!(
+            a[i]["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "{out:#}"
+        );
+    }
+    assert_eq!(
+        out["newer"],
+        json!({
+            "status": "ssoxy and this extension speak different protocols",
+            "code": "protocol_mismatch",
+            "host": { "protocol": 3, "version": "0.12.0" },
+        })
+    );
+    assert_eq!(
+        out["older"],
+        json!({ "code": "protocol_mismatch", "host": { "protocol": null, "version": null } })
+    );
+    for (i, id) in [(0, 7), (1, 8)] {
+        let r = &out["refused"][i];
+        assert_eq!(
+            (r["type"].clone(), r["id"].clone(), r["code"].clone()),
+            (json!("error"), json!(id), json!("protocol_mismatch")),
+            "{out:#}"
+        );
+    }
+    assert_eq!(
+        out["taken"],
+        json!({
+            "status": "another Chrome profile is serving", "code": "endpoint_taken",
+            "host": { "protocol": 2, "version": "0.11.0" },
+        })
+    );
 }

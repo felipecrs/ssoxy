@@ -1,12 +1,15 @@
 //! The native messaging host. The browser starts it when the extension connects and stops it when
-//! the extension disconnects. The extension first says which browser it runs in, `{browser}`, its
-//! `protocol` (docs/adr/0029-cheap-to-maintain.md) and its `version`, and the host listens on that
-//! browser's endpoint. It sends the extension `{ready, browser}` once it listens, or `{error}` when
-//! it cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
-//! A request `{hello}` it answers itself, with the `{browser, version}` the extension said it is:
-//! what `ssoxy web` lists when it can't reach a browser.
-//! A request from `ssoxy web` adds `read`, and the extension answers with the page it read in a
-//! background tab. One that is `{act}` instead is a step of an action, relayed as `{id, act}`.
+//! the extension disconnects. Every message has a `type` (docs/adr/0036-extension-protocol-v2.md).
+//! The extension first says `hello`: its `protocol`, its `version` and the `browser` it runs in, and
+//! the host listens on that browser's endpoint. It sends the extension `ready`, with its own
+//! `protocol` and `version`, once it listens, or `error` with a `code` when it cannot, then relays
+//! each request of `ssoxy` (`cookies`, `read`, `act`) as `{type, id, ..}` and the extension's
+//! answer back. A request `status` it answers itself, with who it serves and what the extension
+//! said it is: what `ssoxy web` lists when it can't reach a browser.
+//! An extension that speaks another protocol, or none (every one older than 0.11), gets `error`
+//! `protocol_mismatch`, which says what to update. The host keeps its endpoint and answers each
+//! request of `ssoxy` the same, so `ssoxy` can name the browser whose extension to update.
+use crate::protocol::{PROTOCOL, VERSION, code, mismatch};
 use crate::{HostBrowser, encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -32,8 +35,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The same for a page read in a background tab: the extension waits up to 25 s for it to load.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// How long the host waits for the extension to say its browser. It says it as it connects; an
-/// extension that never does (0.4.0 and before) gets the endpoint all browsers shared.
+/// How long the host waits for the extension's `hello`, which it sends as it connects. An
+/// extension that says nothing in this time (0.4.0 says nothing first) is too old to serve, and
+/// is told so.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Why the host can't serve `browser`: the endpoint is taken.
@@ -47,11 +51,27 @@ fn already_served(browser: Option<HostBrowser>) -> String {
             b.kind().name()
         ),
         None => "another copy of the ssoxy extension that doesn't say which browser it runs in \
-                 is already serving ssoxy (or another program holds its endpoint). Update the \
-                 extension, or close the other copy, then click the ssoxy extension icon here to \
-                 reconnect"
+                 is already serving ssoxy (or another program holds its endpoint). Close the \
+                 other copy, or turn it off on the extensions page, then click the ssoxy \
+                 extension icon here to reconnect"
             .to_owned(),
     }
+}
+
+/// [`already_served`] as the error [`Listener::bind`] gives, which `code::ENDPOINT_TAKEN` names.
+#[derive(Debug)]
+struct Taken(String);
+
+impl std::fmt::Display for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Taken {}
+
+fn taken(browser: Option<HostBrowser>) -> anyhow::Error {
+    Taken(already_served(browser)).into()
 }
 
 /// Entry point when the browser starts `ssoxy chrome-extension://<id>/`. Stdout carries
@@ -69,6 +89,28 @@ pub fn main() -> ! {
     }
     // Exit without waiting for the runtime: its stdin reader can still be blocked in a read.
     std::process::exit(i32::from(result.is_err()))
+}
+
+/// What the host answers `ssoxy` without asking the extension.
+struct Serving {
+    /// The answer to `status`.
+    status: Value,
+    /// The answer to every other request, when the extension can't be served.
+    refusal: Option<Value>,
+}
+
+/// An error answer: `code` is what ssoxy and the extension match, `text` what a person reads.
+fn error(code: &str, text: impl Into<String>) -> Value {
+    json!({ "type": "error", "code": code, "error": text.into() })
+}
+
+/// The host's `error` to the extension, when it won't serve it: with the host's `protocol` and
+/// `version`, so the extension can say which of the two to update.
+fn refused(code: &str, text: impl Into<String>) -> Value {
+    let mut msg = error(code, text);
+    msg["protocol"] = json!(PROTOCOL);
+    msg["version"] = json!(VERSION);
+    msg
 }
 
 async fn serve() -> Result<()> {
@@ -94,51 +136,82 @@ async fn serve() -> Result<()> {
             }
         }
     });
-    let (browser, version) = match timeout(HELLO_TIMEOUT, frames.recv()).await {
+    let hello = match timeout(HELLO_TIMEOUT, frames.recv()).await {
         Ok(None) => return Ok(()), // the extension is gone already
-        Ok(Some(frame)) => {
-            let frame = frame?;
-            (said(&frame), version(&frame))
-        }
-        Err(_) => (None, None),
+        Ok(Some(frame)) => Hello::parse(&frame?),
+        Err(_) => Hello::default(),
     };
-    let listener = match Listener::bind(browser) {
+    let listener = match Listener::bind(hello.browser) {
         Ok(l) => l,
         Err(e) => {
             // Tell the extension before exiting, so its popup can show why.
-            let _ = out.send(json!({ "error": format!("{e:#}") })).await;
+            let why = match e.is::<Taken>() {
+                true => code::ENDPOINT_TAKEN,
+                false => code::ENDPOINT_FAILED,
+            };
+            let _ = out.send(refused(why, format!("{e:#}"))).await;
             drop(out);
             let _ = writer.await;
             return Err(e);
         }
     };
-    let served = browser.map(HostBrowser::name);
-    out.send(json!({ "ready": true, "browser": served }))
-        .await?;
+    let served = hello.browser.map(HostBrowser::name);
+    let why = hello.refusal();
+    let first = match &why {
+        None => {
+            json!({ "type": "ready", "protocol": PROTOCOL, "version": VERSION, "browser": served })
+        }
+        Some(text) => refused(code::PROTOCOL_MISMATCH, text),
+    };
+    out.send(first).await?;
+    let serving = Arc::new(Serving {
+        status: json!({
+            "type": "status", "protocol": PROTOCOL, "version": VERSION, "browser": served,
+            "extension": { "protocol": hello.protocol, "version": hello.version },
+        }),
+        refusal: why.map(|text| error(code::PROTOCOL_MISMATCH, text)),
+    });
     let pending = Pending::default();
-    let hello = Arc::new(json!({ "browser": served, "version": version }));
     tokio::select! {
         r = read_answers(frames, pending.clone()) => r,
-        r = accept(listener, pending, out, hello) => r,
+        r = accept(listener, pending, out, serving) => r,
     }
 }
 
-/// The browser the extension says it runs in, in its first message: `{"browser": "brave"}`.
-/// `None` when it doesn't say, or names one ssoxy doesn't know.
-fn said(first: &[u8]) -> Option<HostBrowser> {
-    use clap::ValueEnum;
-    let msg = serde_json::from_slice::<Value>(first).ok()?;
-    HostBrowser::from_str(msg.get("browser")?.as_str()?, false).ok()
+/// What the extension said first: `{"type": "hello", "protocol": 2, "version": "0.11.0",
+/// "browser": "brave"}`. What it doesn't say stays `None`, `protocol` too when the message is not
+/// a `hello`: an extension older than 0.11 sends no `type`, and 0.4.0 says nothing at all.
+#[derive(Debug, Default, PartialEq)]
+struct Hello {
+    protocol: Option<u64>,
+    version: Option<String>,
+    /// `None` when it doesn't say, or names one ssoxy doesn't know.
+    browser: Option<HostBrowser>,
 }
 
-/// The version of the extension, in its first message: `{"version": "0.5.1"}`. `None` from one
-/// that doesn't say (0.4.x and before).
-fn version(first: &[u8]) -> Option<String> {
-    let msg = serde_json::from_slice::<Value>(first).ok()?;
-    let version = msg.get("version")?.as_str()?;
-    // What a person reads in a list of what ssoxy sees: short, and nothing a page could shape.
-    let short = !version.is_empty() && version.len() <= 32;
-    (short && version.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| version.to_owned())
+impl Hello {
+    fn parse(first: &[u8]) -> Self {
+        use clap::ValueEnum;
+        let Ok(msg) = serde_json::from_slice::<Value>(first) else {
+            return Self::default();
+        };
+        // What a person reads in a list of what ssoxy sees: short, and nothing a page could shape.
+        let version = msg["version"].as_str().filter(|v| {
+            !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        });
+        Self {
+            protocol: (msg["type"] == "hello")
+                .then(|| msg["protocol"].as_u64())
+                .flatten(),
+            version: version.map(str::to_owned),
+            browser: HostBrowser::from_str(msg["browser"].as_str().unwrap_or_default(), false).ok(),
+        }
+    }
+
+    /// Why the host won't serve this extension, if it won't.
+    fn refusal(&self) -> Option<String> {
+        mismatch(self.protocol, self.version.as_deref(), self.browser)
+    }
 }
 
 /// Hands each answer from the extension to the request waiting for it. Returns when the browser
@@ -164,12 +237,18 @@ async fn accept(
     mut listener: Listener,
     pending: Pending,
     out: mpsc::Sender<Value>,
-    hello: Arc<Value>,
+    serving: Arc<Serving>,
 ) -> Result<()> {
     let mut id = 0;
     loop {
         let conn = listener.accept().await.context("accepting a connection")?;
-        tokio::spawn(relay(conn, id, pending.clone(), out.clone(), hello.clone()));
+        tokio::spawn(relay(
+            conn,
+            id,
+            pending.clone(),
+            out.clone(),
+            serving.clone(),
+        ));
         id += 1;
     }
 }
@@ -180,11 +259,10 @@ async fn relay(
     id: u64,
     pending: Pending,
     out: mpsc::Sender<Value>,
-    hello: Arc<Value>,
+    serving: Arc<Serving>,
 ) {
     let answer = match timeout(Duration::from_secs(5), read_frame(&mut conn)).await {
-        Ok(Ok(Some(body))) if is_hello(&body) => (*hello).clone(),
-        Ok(Ok(Some(body))) => ask(&body, id, &pending, &out).await,
+        Ok(Ok(Some(body))) => ask(&body, id, &pending, &out, &serving).await,
         _ => return,
     };
     if conn
@@ -198,30 +276,59 @@ async fn relay(
     }
 }
 
-/// A request that asks the host who it serves, not the extension for a page.
-fn is_hello(body: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(body).is_ok_and(|r| r.get("hello") == Some(&json!(true)))
-}
-
-async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>) -> Value {
+/// The answer to one request of `ssoxy`: the host's own for `status`, a refusal when the
+/// extension can't be served, else the extension's.
+async fn ask(
+    body: &[u8],
+    id: u64,
+    pending: &Pending,
+    out: &mpsc::Sender<Value>,
+    serving: &Serving,
+) -> Value {
     let request = serde_json::from_slice::<Value>(body).unwrap_or_default();
-    let (message, wait) = if let Some(act) = request.get("act").filter(|a| a.is_object()) {
+    let Some(kind) = request["type"].as_str() else {
+        // Only an ssoxy older than protocol 2 sends a request with no `type`.
+        return error(
+            code::PROTOCOL_MISMATCH,
+            format!(
+                "the ssoxy host the browser started is ssoxy {VERSION}, which speaks protocol \
+                 {PROTOCOL}, and the ssoxy that asked is older. Update ssoxy"
+            ),
+        );
+    };
+    if kind == "status" {
+        return serving.status.clone();
+    }
+    if let Some(refusal) = &serving.refusal {
+        return refusal.clone();
+    }
+    let missing = |what: &str| error(code::BAD_REQUEST, format!("the request has no {what}"));
+    let (message, wait) = match kind {
         // An action's step: as long as a page load, at most.
-        (json!({ "id": id, "act": act }), PAGE_TIMEOUT)
-    } else {
-        let Some(url) = request.get("url").and_then(Value::as_str) else {
-            return json!({ "error": "the request has no url" });
-        };
-        let mut message = json!({ "id": id, "url": url });
-        // `ssoxy web` asks for the page itself, which takes as long as a page takes to load.
-        let wait = match request.get("read").filter(|r| r.is_object()) {
-            Some(read) => {
-                message["read"] = read.clone();
-                PAGE_TIMEOUT
+        "act" => match request.get("act").filter(|a| a.is_object()) {
+            Some(act) => (json!({ "type": kind, "id": id, "act": act }), PAGE_TIMEOUT),
+            None => return missing("act"),
+        },
+        "cookies" | "read" => {
+            let Some(url) = request["url"].as_str() else {
+                return missing("url");
+            };
+            let mut message = json!({ "type": kind, "id": id, "url": url });
+            if kind == "cookies" {
+                (message, ANSWER_TIMEOUT)
+            } else {
+                // `ssoxy web` asks for the page itself, which takes as long as a page takes to load.
+                match request.get("read").filter(|r| r.is_object()) {
+                    Some(read) => message["read"] = read.clone(),
+                    None => return missing("read"),
+                }
+                (message, PAGE_TIMEOUT)
             }
-            None => ANSWER_TIMEOUT,
-        };
-        (message, wait)
+        }
+        other => {
+            let said = format!("the ssoxy host doesn't know requests of type {other}");
+            return error(code::BAD_REQUEST, said);
+        }
     };
     let (answer, answered) = oneshot::channel();
     pending.lock().unwrap().insert(id, answer);
@@ -231,7 +338,10 @@ async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>)
         return answer;
     }
     pending.lock().unwrap().remove(&id);
-    json!({ "error": "the browser extension did not answer in time" })
+    error(
+        code::NO_ANSWER,
+        "the browser extension did not answer in time",
+    )
 }
 
 async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
@@ -277,7 +387,7 @@ impl Listener {
             .with_context(|| format!("creating {}", lock_path.display()))?;
         match lock.try_lock() {
             Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => anyhow::bail!(already_served(browser)),
+            Err(fs::TryLockError::WouldBlock) => return Err(taken(browser)),
             Err(fs::TryLockError::Error(e)) => {
                 return Err(e).with_context(|| format!("locking {}", lock_path.display()));
             }
@@ -287,7 +397,7 @@ impl Listener {
             .iter()
             .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
         {
-            anyhow::bail!(already_served(browser));
+            return Err(taken(browser));
         }
         // A socket file left by a host that was killed.
         let _ = fs::remove_file(path);
@@ -320,7 +430,7 @@ impl Listener {
         let security = crate::win::PipeSecurity::current_user_only()?;
         let next = Self::create(&name, &security, true).map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied {
-                anyhow::anyhow!(already_served(browser))
+                taken(browser)
             } else {
                 anyhow::Error::new(e).context("creating the ssoxy pipe")
             }
@@ -392,51 +502,192 @@ mod ask_tests {
     use super::*;
 
     #[test]
-    fn takes_the_version_the_extension_names() {
-        assert_eq!(version(br#"{"version":"0.5.1"}"#).as_deref(), Some("0.5.1"));
-        // One that says nothing (0.4.x), or something a person couldn't read in a list.
-        assert_eq!(version(br#"{"browser":"brave"}"#), None);
-        assert_eq!(version(br#"{"version":"0.5.1 (evil)"}"#), None);
-        assert_eq!(version(br#"{"version":""}"#), None);
-        assert_eq!(version(br#"{"version":5}"#), None);
-        let long = format!(r#"{{"version":"{}"}}"#, "1.".repeat(17));
-        assert_eq!(version(long.as_bytes()), None);
+    fn takes_what_the_extension_says_first() {
+        let hello =
+            Hello::parse(br#"{"type":"hello","protocol":2,"version":"0.11.0","browser":"brave"}"#);
+        assert_eq!(
+            hello,
+            Hello {
+                protocol: Some(2),
+                version: Some("0.11.0".to_owned()),
+                browser: Some(HostBrowser::Brave),
+            }
+        );
+        assert_eq!(hello.refusal(), None);
+        // A browser ssoxy doesn't know, as a `null` browser: still served.
+        let other =
+            Hello::parse(br#"{"type":"hello","protocol":2,"version":"0.11.0","browser":null}"#);
+        assert_eq!((other.browser, other.refusal()), (None, None));
+        // Said by something that is not a hello, or with a version a person couldn't read.
+        let long = format!(
+            r#"{{"type":"hello","protocol":2,"version":"{}"}}"#,
+            "1.".repeat(17)
+        );
+        for body in [
+            br#"{"type":"hello","protocol":2,"version":"0.5.1 (evil)"}"#.as_slice(),
+            br#"{"type":"hello","protocol":2,"version":""}"#,
+            br#"{"type":"hello","protocol":2,"version":5}"#,
+            long.as_bytes(),
+        ] {
+            assert_eq!(
+                Hello::parse(body).version,
+                None,
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
     }
 
     #[test]
-    fn only_a_hello_asks_the_host_who_it_serves() {
-        assert!(is_hello(br#"{"hello":true}"#));
-        assert!(!is_hello(br#"{"hello":"yes"}"#));
-        assert!(!is_hello(br#"{"url":"https://a.test/"}"#));
-        assert!(!is_hello(b"not json"));
+    fn an_extension_older_than_protocol_2_is_told_to_update() {
+        // 0.10.0 sends {browser} with no type, and a build between it and 0.11 also a protocol 1
+        // and its version: its browser names it in the refusal, but it announces no protocol.
+        let ten = Hello::parse(br#"{"browser":"chrome"}"#);
+        assert_eq!(
+            (ten.protocol, ten.browser),
+            (None, Some(HostBrowser::Chrome))
+        );
+        let why = ten.refusal().unwrap();
+        assert!(
+            why.starts_with("the ssoxy extension in Chrome is too old"),
+            "{why}"
+        );
+        let one = Hello::parse(br#"{"browser":"chrome","protocol":1,"version":"0.10.1"}"#);
+        assert_eq!(one.protocol, None, "only a `hello` announces a protocol");
+        assert!(
+            one.refusal()
+                .unwrap()
+                .starts_with("the ssoxy extension 0.10.1 in Chrome is too old")
+        );
+        // 0.4.0 says nothing, so the host has no browser to name.
+        let silent = Hello::default();
+        let why = silent.refusal().unwrap();
+        assert!(
+            why.starts_with(
+                "the ssoxy extension (in a browser that doesn't say which it is) is too old"
+            ),
+            "{why}"
+        );
+        let newer =
+            Hello::parse(br#"{"type":"hello","protocol":3,"version":"0.12.0","browser":"edge"}"#);
+        assert!(newer.refusal().unwrap().ends_with("Update ssoxy"));
     }
 
-    #[test]
-    fn takes_the_browser_the_extension_names() {
-        assert_eq!(said(br#"{"browser":"brave"}"#), Some(HostBrowser::Brave));
-        assert_eq!(said(br#"{"browser":"edge"}"#), Some(HostBrowser::Edge));
-        assert_eq!(said(br#"{"browser":null}"#), None);
-        assert_eq!(said(br#"{"browser":"opera"}"#), None);
-        assert_eq!(said(br#"{"id":1}"#), None);
+    fn serving(refusal: Option<Value>) -> Serving {
+        Serving {
+            status: json!({ "type": "status", "protocol": PROTOCOL }),
+            refusal,
+        }
     }
 
     #[tokio::test]
-    async fn an_action_step_goes_to_the_extension_as_it_came() {
+    async fn a_request_goes_to_the_extension_typed_and_its_answer_comes_back() {
         let (out, mut sent) = mpsc::channel(1);
         let pending = Pending::default();
         let waiting = pending.clone();
         tokio::spawn(async move {
-            let msg = sent.recv().await.unwrap();
-            assert_eq!(
-                msg,
-                json!({ "id": 7, "act": { "op": "read", "run": 3, "tab": 3 } })
-            );
-            let answer = waiting.lock().unwrap().remove(&7).unwrap();
-            answer.send(json!({ "page": {} })).unwrap();
+            for (id, want, answer) in [
+                (
+                    7,
+                    json!({ "type": "act", "id": 7, "act": { "op": "read", "run": 3, "tab": 3 } }),
+                    json!({ "type": "act", "page": {} }),
+                ),
+                (
+                    8,
+                    json!({ "type": "read", "id": 8, "url": "https://a.test/", "read": { "scroll": 1 } }),
+                    json!({ "type": "read", "page": {} }),
+                ),
+                (
+                    9,
+                    json!({ "type": "cookies", "id": 9, "url": "https://a.test/" }),
+                    json!({ "type": "cookies", "cookies": [] }),
+                ),
+            ] {
+                assert_eq!(sent.recv().await.unwrap(), want);
+                waiting
+                    .lock()
+                    .unwrap()
+                    .remove(&id)
+                    .unwrap()
+                    .send(answer)
+                    .unwrap();
+            }
         });
-        let body = br#"{"act": {"op": "read", "run": 3, "tab": 3}}"#;
-        assert_eq!(ask(body, 7, &pending, &out).await, json!({ "page": {} }));
-        let none = ask(br#"{"act": 1}"#, 8, &pending, &out).await;
-        assert_eq!(none, json!({ "error": "the request has no url" }));
+        let s = serving(None);
+        let body = br#"{"type": "act", "act": {"op": "read", "run": 3, "tab": 3}}"#;
+        assert_eq!(
+            ask(body, 7, &pending, &out, &s).await,
+            json!({ "type": "act", "page": {} })
+        );
+        let body = br#"{"type": "read", "url": "https://a.test/", "read": {"scroll": 1}}"#;
+        assert_eq!(
+            ask(body, 8, &pending, &out, &s).await,
+            json!({ "type": "read", "page": {} })
+        );
+        let body = br#"{"type": "cookies", "url": "https://a.test/"}"#;
+        assert_eq!(
+            ask(body, 9, &pending, &out, &s).await,
+            json!({ "type": "cookies", "cookies": [] })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_that_is_not_one_is_a_bad_request_with_a_code() {
+        let (out, _sent) = mpsc::channel(1);
+        let pending = Pending::default();
+        let s = serving(None);
+        for (body, what) in [
+            (
+                br#"{"type": "act", "act": 1}"#.as_slice(),
+                "the request has no act",
+            ),
+            (br#"{"type": "cookies"}"#, "the request has no url"),
+            (
+                br#"{"type": "read", "url": "https://a.test/"}"#,
+                "the request has no read",
+            ),
+            (
+                br#"{"type": "dance"}"#,
+                "the ssoxy host doesn't know requests of type dance",
+            ),
+        ] {
+            let answer = ask(body, 1, &pending, &out, &s).await;
+            assert_eq!(
+                answer,
+                error(code::BAD_REQUEST, what),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        // No type: from an ssoxy older than protocol 2.
+        let old = ask(br#"{"url": "https://a.test/"}"#, 1, &pending, &out, &s).await;
+        assert_eq!(old["type"], "error");
+        assert_eq!(old["code"], code::PROTOCOL_MISMATCH);
+        assert!(
+            old["error"].as_str().unwrap().ends_with("Update ssoxy"),
+            "{old}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_host_answers_status_itself_and_refuses_the_rest_for_an_extension_it_cant_serve() {
+        let (out, _sent) = mpsc::channel(1);
+        let pending = Pending::default();
+        let refusal = error(code::PROTOCOL_MISMATCH, "update the extension");
+        let s = serving(Some(refusal.clone()));
+        assert_eq!(
+            ask(br#"{"type": "status"}"#, 1, &pending, &out, &s).await,
+            s.status
+        );
+        for body in [
+            br#"{"type": "cookies", "url": "https://a.test/"}"#.as_slice(),
+            br#"{"type": "act", "act": {"op": "open"}}"#,
+        ] {
+            assert_eq!(ask(body, 2, &pending, &out, &s).await, refusal);
+        }
+        assert!(
+            pending.lock().unwrap().is_empty(),
+            "nothing waits for the extension"
+        );
     }
 }

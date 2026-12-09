@@ -30,11 +30,25 @@ impl Fake {
     }
 }
 
+/// What the native host gives for the extension's `answer`: an error answer (`{code, error}`)
+/// is an error, as `ssoxy_extension::act` gives it.
+fn answered(answer: Value) -> Result<Value> {
+    match answer["error"].as_str() {
+        Some(message) => Err(ssoxy_extension::ExtensionFailed {
+            code: answer["code"].as_str().unwrap_or("failed").to_owned(),
+            message: message.to_owned(),
+            what: "act".to_owned(),
+        }
+        .into()),
+        None => Ok(answer),
+    }
+}
+
 impl ActHost for Fake {
     fn act(&self, op: Value) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>> {
         let answer = (self.answer)(&op);
         self.sent.lock().unwrap().push(op);
-        Box::pin(async move { Ok(answer) })
+        Box::pin(async move { answered(answer) })
     }
 
     /// Unreachable when the script answers `reachable` with an `error`.
@@ -246,7 +260,9 @@ async fn frames_and_opened_tabs_are_read_as_the_extension_names_them() {
 async fn a_frame_gone_from_the_page_leaves_the_top_page_to_read() {
     let host = Fake::new(|op| match op["op"].as_str().unwrap() {
         "frame" => json!({ "frame": 9 }),
-        "read" if op.get("frame").is_some() => json!({ "error": "the frame is gone" }),
+        "read" if op.get("frame").is_some() => {
+            json!({ "code": "frame_missing", "error": "the frame is gone" })
+        }
         _ => shop(op),
     });
     let scope = Scope::new(["shop.test".to_owned()]);
@@ -265,7 +281,7 @@ async fn a_frame_gone_from_the_page_leaves_the_top_page_to_read() {
 #[tokio::test]
 async fn the_extensions_error_is_the_error() {
     let host = Fake::new(|op| match op["op"].as_str().unwrap() {
-        "goto" => json!({ "error": "the action's tab is gone" }),
+        "goto" => json!({ "code": "tab_gone", "error": "the action's tab is gone" }),
         _ => shop(op),
     });
     let scope = Scope::new(["shop.test".to_owned()]);
@@ -279,11 +295,12 @@ async fn the_extensions_error_is_the_error() {
         "the action's tab in your browser is gone: it was closed, or the action sat idle for 6 \
          minutes. Nothing more was done"
     );
-    // The native host's own words come first; other errors stay as they are.
-    let handed = anyhow::anyhow!(
-        "the ssoxy browser extension could not act: ssoxy handed this tab to the user, so it no \
-         longer drives it"
-    );
+    // Only the code says so, not the words; other errors stay as they are.
+    let handed = anyhow::Error::from(ssoxy_extension::ExtensionFailed {
+        code: "tab_handed".to_owned(),
+        message: "in other words".to_owned(),
+        what: "act".to_owned(),
+    });
     assert!(
         ended(handed)
             .to_string()
@@ -308,7 +325,10 @@ async fn a_hand_off_is_done_once_its_click_lands() {
         "goto" | "read" => page("<a href='https://store.test/'>Go to the store</a>"),
         "aim" => json!({ "x": 1, "y": 1, "text": "Go to the store", "totals": [] }),
         // The tab it opened is the user's: the extension refuses every op on it but `close`.
-        "url" => json!({ "error": "ssoxy handed this tab to the user, so it no longer drives it" }),
+        "url" => json!({
+            "code": "tab_handed",
+            "error": "ssoxy handed this tab to the user, so it no longer drives it",
+        }),
         _ => shop(op),
     });
     let out = run(host.clone(), &hand_off()).await;
@@ -378,7 +398,7 @@ impl ActHost for Lab {
             let r = self
                 .mux
                 .call("Runtime.evaluate", params, Some(&self.session), LAB_WAIT);
-            Ok(r.await?["result"]["value"].clone())
+            answered(r.await?["result"]["value"].clone())
         })
     }
 
