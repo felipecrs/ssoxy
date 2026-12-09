@@ -17,6 +17,16 @@ use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 use url::Url;
 
+pub mod actions;
+
+/// Why a wait for the user ended without them.
+pub(crate) fn late() -> Option<String> {
+    Some(format!(
+        "The user didn't answer it within {} minutes. Don't retry right away.",
+        ANSWER_WITHIN.as_secs() / 60
+    ))
+}
+
 mod stays;
 pub use stays::{SiteAnswer, Stayed, trip};
 
@@ -27,7 +37,7 @@ pub(crate) const URL_MAX: usize = 2_000;
 pub(crate) const TITLE_MAX: usize = 300;
 /// The most characters of any string in a tool's result but a page's `content`, which
 /// `max_length` bounds: the net under the caps each field gets where it is read.
-const NET: usize = 4_000;
+pub(crate) const NET: usize = 4_000;
 /// `result` as JSON with every string but a page's top-level `content` cut to [`NET`]
 /// characters: the net under the caps each field gets where it is read, so a page that reaches
 /// a result by a way those miss still can't send megabytes. How many items a result lists is
@@ -52,6 +62,13 @@ pub fn netted<T: Serialize>(result: &T) -> Result<serde_json::Value> {
         v => net(v),
     }
     Ok(v)
+}
+
+/// `text` with each line cut to [`NET`] characters: the same net for the Markdown the commands
+/// print.
+pub fn netted_lines(text: &str) -> String {
+    let lines: Vec<String> = text.split('\n').map(|l| crate::page::cut(l, NET)).collect();
+    lines.join("\n")
 }
 
 /// `field` cut to [`NET`] characters: the net [`netted`] spreads over a result's JSON, for each
@@ -608,7 +625,7 @@ impl<B: Browse> Web<B> {
     }
 
     /// What this answer tells the agent once: the notes made in this tool call. Taken.
-    fn notice(&self) -> Option<String> {
+    pub(crate) fn notice(&self) -> Option<String> {
         let all = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
         all.ok().filter(|n| !n.is_empty()).map(|n| n.join(" "))
     }
@@ -788,7 +805,7 @@ impl<B: Browse> Web<B> {
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
-                .visit_with(given, load.clone(), backend, &read, host)
+                .visit_as(given, load.clone(), backend, &read, None, host)
                 .await;
             match got {
                 Err(e) if granted.is_none() && e.is::<Granted>() => {
@@ -813,14 +830,17 @@ impl<B: Browse> Web<B> {
         got
     }
 
-    /// [`Web::visit`], with `once` also loading with the user's session for this call. A
-    /// [`Granted`] error when the user just let the host load with their session.
-    async fn visit_with<T>(
+    /// [`Web::visit`], with the user's session on the hosts `own` allows, in place of the
+    /// catalog's: an action reads its list on its own origins with it (ADR 0019). Without
+    /// `own`, `once` also loads with the user's session for this call. A [`Granted`] error when
+    /// the user just let the host load with their session.
+    pub(crate) async fn visit_as<T>(
         &self,
         given: &Url,
         load: Load,
         backend: Backend,
         read: &impl Fn(&Page) -> (T, Result<bool, Refusal>),
+        own: Option<Scope>,
         once: Option<&str>,
     ) -> Result<(T, Page)> {
         // Every page any tool loads comes through here: a site definition's, a search
@@ -855,16 +875,19 @@ impl<B: Browse> Web<B> {
         // A host outside the catalog and `webtools.allow` never sees the user's session: in
         // ssoxy's browser its tab gets a browser context of its own, without their cookies;
         // under the extension it loads with a plain request. Nor does a catalog host's page
-        // outside its `session_paths`.
-        let scope = {
+        // outside its `session_paths`. An action's own origins (`own`) get it on any path: they
+        // are scoped by the action, not by its site's search pages.
+        let acting = own.is_some();
+        let session_path = acting || self.sites.session_path(url);
+        let scope = own.unwrap_or_else(|| {
             let session = lock(&self.session).clone();
             match once {
                 Some(host) => Scope::new(session.patterns().iter().cloned().chain([host.into()])),
                 None => session,
             }
-        };
+        });
         let catalog = scope.allows(host);
-        let isolated = redirect || !catalog || !self.sites.session_path(url);
+        let isolated = redirect || !catalog || !session_path;
         let load = Load {
             hold: true,
             marks: self.marks.clone(),
@@ -982,13 +1005,15 @@ impl<B: Browse> Web<B> {
             }
             self.tell_user(url, &e);
             return Err(self
-                .refused(e, host, isolated, catalog, walled, waited)
+                .refused(e, host, isolated, catalog, walled, waited, acting)
                 .await);
         }
     }
 
     /// The error for the refusal `e` at `host`: what happened, and what the agent and the user
     /// can do about it. `waited`: why the user didn't answer it in their browser, when asked.
+    /// `acting`: an action's own read, which stays on the action's origins.
+    #[allow(clippy::too_many_arguments)]
     async fn refused(
         &self,
         e: Refusal,
@@ -997,6 +1022,7 @@ impl<B: Browse> Web<B> {
         catalog: bool,
         walled: Walled,
         waited: Option<String>,
+        acting: bool,
     ) -> anyhow::Error {
         let mut f = Failure::from(&e);
         if let Some(why) = waited {
@@ -1063,7 +1089,11 @@ impl<B: Browse> Web<B> {
                 | Refusal::Challenge { .. }
                 | Refusal::Denied { status: 401, .. }
         );
-        if session_helps && let Some(answer) = self.ask_allow(host, Some(&e)).await {
+        // An action stays on its own origins: it never offers the user a wider session.
+        if session_helps
+            && !acting
+            && let Some(answer) = self.ask_allow(host, Some(&e)).await
+        {
             return match answer {
                 Ok(text) => {
                     f.message += &text;
@@ -1172,20 +1202,47 @@ impl<B: Browse> Web<B> {
         found: impl Fn(&Page) -> bool,
     ) -> Result<Page, Option<String>> {
         let _close = Release(&*self.browser, tab);
+        let lost = |err: anyhow::Error| Some(format!("ssoxy lost the tab: {err:#}"));
+        let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
+        let watch = async {
+            self.watch(tab, url, load, &found, deadline)
+                .await
+                .map_err(|e| match e {
+                    Some(err) => lost(err),
+                    None => late(),
+                })
+        };
+        let what = format!("{} shows {}", e.site(), e.what());
+        let waiting = format!(
+            "Waiting for the user to answer {} on {}",
+            e.what(),
+            e.site()
+        );
+        self.wait_for_user(tab, &what, &waiting, deadline, watch)
+            .await
+    }
+
+    /// Asks the user to answer `what` in the held tab `tab` of their own browser, then waits for
+    /// `watch` to say they did, until `deadline`. ssoxy brings the tab to the front and asks them,
+    /// through the MCP host when it can ask, else only with `--show-challenges`, and tells the
+    /// host `waiting` every [`TICK`] when it asked to hear. Why not, when they didn't: `None`
+    /// when the user wasn't asked.
+    pub(crate) async fn wait_for_user<T>(
+        &self,
+        tab: u64,
+        what: &str,
+        waiting: &str,
+        deadline: tokio::time::Instant,
+        watch: impl Future<Output = Result<T, Option<String>>>,
+    ) -> Result<T, Option<String>> {
         let ask = ASK.try_with(Arc::clone).ok();
         if ask.is_none() && !self.show_challenges {
             return Err(None);
         }
-        let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
-        let late = || {
-            Some(format!(
-                "The user didn't answer it within {} minutes. Don't retry right away.",
-                ANSWER_WITHIN.as_secs() / 60
-            ))
-        };
-        let lost = |err: anyhow::Error| Some(format!("ssoxy lost the tab: {err:#}"));
         match self.browser.front(tab).await {
-            Err(err) if err.is::<Gone>() => return Err(lost(err)),
+            Err(err) if err.is::<Gone>() => {
+                return Err(Some(format!("ssoxy lost the tab: {err:#}")));
+            }
             Err(err) => {
                 return Err(Some(format!(
                     "ssoxy could not bring it to the front in the user's browser: {err:#}"
@@ -1194,15 +1251,13 @@ impl<B: Browse> Web<B> {
             Ok(()) => {}
         }
         let text = format!(
-            "{} shows {} in a tab of your browser, which ssoxy brought to the front. Answer it \
+            "{what} in a tab of your browser, which ssoxy brought to the front. Answer it \
              there: ssoxy never answers one for you. It goes on by itself once the page is past \
              it, for up to {} minutes.",
-            e.site(),
-            e.what(),
             ANSWER_WITHIN.as_secs() / 60
         );
         ssoxy_core::notify::tell("needs you", &text);
-        let waiting = async {
+        let answered = async {
             if let Some(ask) = ask {
                 match tokio::time::timeout_at(deadline, ask.ask(&text)).await {
                     Ok(true) => {}
@@ -1210,19 +1265,9 @@ impl<B: Browse> Web<B> {
                     Err(_) => return Err(late()),
                 }
             }
-            self.watch(tab, url, load, &found, deadline)
-                .await
-                .map_err(|e| match e {
-                    Some(err) => lost(err),
-                    None => late(),
-                })
+            watch.await
         };
-        let what = format!(
-            "Waiting for the user to answer {} on {}",
-            e.what(),
-            e.site()
-        );
-        reporting(&what, Duration::ZERO, waiting).await
+        reporting(waiting, Duration::ZERO, answered).await
     }
 
     /// The page at `url` in the held tab once it no longer needs the user, looking every
@@ -2945,7 +2990,7 @@ pub(crate) mod tests {
     }
 
     /// The user's session, as the cookies method would read it from their browser.
-    struct Session;
+    pub(crate) struct Session;
 
     impl CookieSource for Session {
         fn load(&self, target: &Url) -> Result<ssoxy_core::cookie::Found> {
@@ -3386,6 +3431,32 @@ pub(crate) mod tests {
         assert_eq!(*lock(&w.browser.cookies), 1);
         tokio::task::yield_now().await;
         assert_eq!(*lock(&w.browser.forgot), ["intranet.example"]);
+    }
+
+    #[tokio::test]
+    async fn an_action_never_offers_a_wider_session() {
+        let fake = Fake {
+            pages: [(
+                "intranet.example",
+                Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let user = Arc::new(Allower {
+            answer: Allow::Always,
+            asked: Mutex::default(),
+        });
+        let url = Url::parse("https://intranet.example/").unwrap();
+        let own = Scope::new(["shop.example".to_owned()]);
+        let read = |_: &Page| ((), Ok(false));
+        let visit = w.visit_as(&url, Load::default(), Backend::Auto, &read, Some(own), None);
+        let got = ASK.scope(user.clone() as Arc<dyn Ask>, visit).await;
+        let e = format!("{:#}", got.err().unwrap());
+        assert!(e.contains("not a site in ssoxy's catalog"), "{e}");
+        assert!(lock(&user.asked).is_empty());
+        assert!(!lock(&w.session).allows("intranet.example"));
     }
 
     /// An MCP host's user who answers whether a host may load with their session.

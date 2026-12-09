@@ -3,7 +3,7 @@
 //! catalog ("Completion"). docs/adr/0020-mcp-prompts.md says why these and not the other newer
 //! MCP features.
 use super::Server;
-use crate::browser::Browse;
+use crate::act::Acts;
 use crate::failure::{Code, Failure};
 use crate::sites::Kind;
 use rmcp::ErrorData;
@@ -24,7 +24,7 @@ pub struct CompareArgs {
 }
 
 #[prompt_router(vis = "pub(super)")]
-impl<B: Browse + 'static> Server<B> {
+impl<B: Acts + 'static> Server<B> {
     /// Find the cheapest offers for a product across stores, with each store's cashback.
     #[prompt(name = "compare-prices")]
     async fn compare_prices(
@@ -70,7 +70,7 @@ impl<B: Browse + 'static> Server<B> {
     }
 }
 
-impl<B: Browse + 'static> Server<B> {
+impl<B: Acts + 'static> Server<B> {
     /// Suggestions for the argument `request` names, from the loaded catalog: store ids for
     /// `compare-prices`' `stores`. Nothing for anything else.
     pub(super) fn completions(&self, request: &CompleteRequestParams) -> CompleteResult {
@@ -129,8 +129,13 @@ mod tests {
     use super::*;
     use rmcp::model::{ArgumentInfo, Reference};
 
-    fn server() -> Server<impl Browse> {
-        Server::new(crate::tools::tests::web(Vec::new()))
+    fn server() -> Server<impl Acts> {
+        Server::new(
+            crate::tools::tests::web(Vec::new()),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        )
     }
 
     fn complete(prompt: &str, name: &str, value: &str) -> Vec<String> {
