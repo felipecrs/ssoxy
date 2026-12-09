@@ -29,7 +29,7 @@ An action clicks and reads pages; it never types. ssoxy stops at a payment page,
 sign-in page and a card field, and hands that page to you. It refuses a click on a button that
 reads like a purchase ("Buy", "Place order", "Rent HD R$ 14,90", "Pague com Pix"), unless the
 action is built in and its page's order total, as the recipe marks it, reads zero. A built-in
-action never pays. An action you [added](/web-tools/sites/) gets no such promise: the purchase
+action never pays. An action you [added](/web/sites/) gets no such promise: the purchase
 check is a list of words and prices that a page can word around, so the action can click any
 button on its sites, including one that pays with a saved card. The confirmation of each run says
 so.
@@ -39,7 +39,7 @@ copied in from your browser at a sign-in, as for any page; on a site that loads 
 browser (Epic, Méliuz), an action fails with `extension_required`. With the `extension` method
 (the default), they run in your browser through the extension, on the sites you allowed in its
 popup, and fail with `extension_not_connected` when ssoxy can't reach it, as a page load does (see
-[Errors](/web-tools/errors/)). Either way a
+[Errors](/web/errors/)). Either way a
 captcha stops the item. Before each page load and click, and after each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder.
 Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
 toward the action's daily limit, and the ones not started don't.

@@ -672,7 +672,7 @@ starts on a new, private temporary profile that ssoxy deletes when it exits, on 
 SIGTERM, and talks to ssoxy only over the DevTools pipe, so no other program can connect to it. A
 run that is killed can't delete its profile: the next run does, for any profile whose lock file no
 live process holds. ssoxy copies the user's cookies into it only for a host in its site catalog or
-in `webtools.allow`, or one the user let in for one call, and only after that host showed a
+in `allow`, or one the user let in for one call, and only after that host showed a
 sign-in page or, under `cookies`, answered 401 or 403. They go away with the profile; a host let in
 once has them deleted when its call ends, or the whole profile when that fails (else the call
 fails). ssoxy's own browser opens no window. Under `capture`,
@@ -685,7 +685,7 @@ tab of the user's browser, which holds whatever session the browser has for that
 extension reads only a site the user allowed in it, and a tab there stays on its own site: a
 redirect to another one ends the load (ADR 0030). When the user
 answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
-`webtools.allow`. Only the MCP host's form answers it: no tool argument can add a host.
+`allow`. Only the MCP host's form answers it: no tool argument can add a host.
 
 ## Reporting a vulnerability
 

@@ -2,7 +2,7 @@
 //! site without writing Rust. A catalog of one file per site: the built-in ones
 //! (`crates/webtools/sites/`, compiled in), then the user's, in the `sites` folder next to ssoxy's
 //! config file, whose definitions add to them and replace a built-in one with the same `id`.
-//! https://ssoxy.felipecrs.com/web-tools/sites/ documents the format. A site can also have
+//! https://ssoxy.felipecrs.com/web/sites/ documents the format. A site can also have
 //! actions (ADR 0019), next to its search or alone.
 use crate::browser::{self, Load};
 use crate::dom;

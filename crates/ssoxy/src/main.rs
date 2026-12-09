@@ -38,6 +38,10 @@ enum Command {
     /// search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host.
     #[command(subcommand)]
     Web(ssoxy_webtools::cli::Command),
+    /// The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `serve`,
+    /// `cookies` and `web` read your session only for a host that is in it, with every method.
+    #[command(subcommand)]
+    Allow(ssoxy_core::allow::Cmd),
     /// Register the native messaging host a browser starts for the extension method, and add the
     /// ssoxy extension to that browser: from its store once the extension is listed there, else
     /// written for you to load unpacked. Run once per browser, and again after an upgrade.
@@ -103,7 +107,7 @@ struct CaptureMore {
     capture_url: Option<Url>,
     /// Seconds to wait for each step of the capture (default: 30).
     #[arg(long)]
-    timeout: Option<u64>,
+    capture_timeout: Option<u64>,
 }
 
 /// The flags of `run` and `mcp` that pick and drive the method.
@@ -166,6 +170,10 @@ fn main() -> std::process::ExitCode {
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(RunCmd { run, method }) => {
+            // Seeded cookies are no browser's session.
+            if run.seed_cookie.is_empty() {
+                allowed(&run.target)?;
+            }
             let source = method_source(&run, method)?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
@@ -183,10 +191,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
             })
         }
         Command::Serve(cmd) => {
+            allowed(&cmd.serve.url)?;
             let source = source(&cmd.source, &cmd.serve.url, "serve")?;
             runtime()?.block_on(ssoxy_core::serve::serve(cmd.serve, source))
         }
         Command::Cookies(cmd) => {
+            allowed(&cmd.target)?;
             fits(&cmd.source, &[])?;
             match cmd.source.method() {
                 Method::Cookies => {
@@ -202,11 +212,18 @@ fn dispatch(cli: Cli) -> Result<u8> {
             Ok(0)
         }
         Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
+        Command::Allow(cmd) => ssoxy_core::allow::command(cmd),
         Command::Install(args) => install(args),
         Command::Uninstall(args) => uninstall(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
+}
+
+/// Refuses a site that isn't in `allow`, whatever the method: ssoxy reads no session for it
+/// (ADR 0040).
+fn allowed(target: &Url) -> Result<()> {
+    ssoxy_core::allow::Allow::load()?.check(target)
 }
 
 /// The source `run` reads the session with, the capture method's included.
@@ -218,7 +235,7 @@ fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> 
             ("launch", m.capture.launch),
             ("user-data-dir", m.more.user_data_dir.is_some()),
             ("capture-url", m.more.capture_url.is_some()),
-            ("timeout", m.more.timeout.is_some()),
+            ("capture-timeout", m.more.capture_timeout.is_some()),
         ],
     )?;
     if m.source.method() != Method::Capture {
@@ -251,7 +268,7 @@ fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> 
         CaptureOptions {
             browser,
             capture_url,
-            timeout: m.more.timeout.unwrap_or(30),
+            timeout: m.more.capture_timeout.unwrap_or(30),
             launch: m.capture.launch,
             user_data_dir: m.more.user_data_dir,
         },
@@ -492,10 +509,10 @@ mod tests {
                     "cookies",
                     "--browser",
                     "chrome",
-                    "--timeout",
+                    "--capture-timeout",
                     "5",
                 ],
-                "--timeout",
+                "--capture-timeout",
             ),
             (
                 &[&capture[..], &["--attach", "--profile", "P"]].concat(),

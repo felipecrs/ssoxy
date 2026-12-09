@@ -31,7 +31,7 @@ pub struct Failure {
     pub via: Option<Box<crate::tools::Loaded>>,
 }
 
-/// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web-tools/errors/>.
+/// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web/errors/>.
 pub use ssoxy_core::code::Code;
 
 impl Failure {

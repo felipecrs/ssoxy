@@ -44,7 +44,7 @@ htmd = "0.7.0"
 # Decodes click-tracking links that carry their target in base64url (Bing).
 base64 = "0.23.1"
 # Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns. `cst`
-# adds a host to `webtools.allow` in the config file without touching the rest of it.
+# adds a host to `allow` in the config file without touching the rest of it.
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
 regex = "1.13.2"
 # Actions (ADR 0019): store dates (Epic's promotion ends) and the audit log's timestamps, and a

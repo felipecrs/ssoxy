@@ -46,7 +46,7 @@ catalog, the tab may roam that site's own domain and its subdomains and nothing 
 to another site loads as a page of its own, which needs its own permission. A link shortener or a
 tracker in front of a page works that way, through up to five other sites; past that, the call
 fails. If your browser doesn't say where the tab went (you didn't allow that site), the call fails
-as `site_not_allowed` and says which site sent it on. `webtools.allow` changes nothing there but
+as `site_not_allowed` and says which site sent it on. `allow` changes nothing there but
 where a tab may go.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
@@ -93,7 +93,7 @@ from an API host doesn't.
 
 Some sites show their content only to a signed-in visitor: Mercado Livre sends every browser
 without its session to a sign-in page. With `extension` your browser already has your session.
-ssoxy's own browser starts with none: when a site in the catalog (or in `webtools.allow`) shows
+ssoxy's own browser starts with none: when a site in the catalog (or in `allow`) shows
 it a sign-in page, ssoxy reads your cookies for that site's host from your browser, by your
 config's method, copies them into its browser and loads the page once more. With `cookies`, an
 HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so

@@ -1,4 +1,4 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web-tools/sites/ has the format.
+// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 //
 // Shopee draws its results with scripts, and answers a browser it doesn't trust with a bot check
 // (`/verify/traffic/error`) or a sign-in page. Both come back as the user-needed flow: the tool

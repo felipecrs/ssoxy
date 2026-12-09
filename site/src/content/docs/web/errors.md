@@ -122,7 +122,7 @@ own browser: sign_in: …`. A page loaded again with your copied session writes 
 host keeps them in the server's log: MCPProxy in `server-<name>.log` (`mcpproxy upstream logs
 <name>`), Claude Code in its MCP logs. The commands below don't write them.
 
-To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEBTOOLS_DUMP` to a folder. Each
+To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEB_DUMP` to a folder. Each
 page that ends refused, or without what the tool looked for, is written there as it was read:
 `<time>-<n>-<host>.html` with its HTML, and a `.json` beside it with the URL, title, HTTP status,
 the browser that loaded it (`own` or `user`), whether the site's reader found anything,

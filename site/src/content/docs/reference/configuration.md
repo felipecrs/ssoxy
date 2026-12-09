@@ -51,7 +51,7 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   is a name on `PATH`, a full path, or a path under `~/`. ssoxy refuses another relative path, which
   would run a different program in each directory you call it from.
 - `webtools` holds `ssoxy web`'s settings: see
-  [Which browser loads the pages](/web-tools/browsers/).
+  [Which browser loads the pages](/web/browsers/).
 
 The [JSON schema](https://github.com/felipecrs/ssoxy/blob/master/schema/config.schema.json) lists
 every key with its description.
@@ -101,5 +101,5 @@ See [ADR 0015](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0015-conf
 | `SSOXY_BROWSER_PATH` | The browser's executable, for a browser installed where ssoxy doesn't look. |
 | `SSOXY_SHOW_CHALLENGES` | Same as `ssoxy web --show-challenges`: bring a captcha or sign-in page in your own browser to the front, and wait for you to answer it. |
 | `SSOXY_SHIM_BYPASS` | `1` runs a shimmed tool without ssoxy. |
-| `SSOXY_WEBTOOLS_DUMP` | A folder where `ssoxy web` writes each refused page, for debugging ([When a site says no](/web-tools/errors/)). |
+| `SSOXY_WEB_DUMP` | A folder where `ssoxy web` writes each refused page, for debugging ([When a site says no](/web/errors/)). |
 | `CI` | When set, dialogs and notifications are off unless `--ask always` or `--notify always`. |

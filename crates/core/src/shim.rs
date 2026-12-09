@@ -415,7 +415,7 @@ pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
 
 fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> Result<u8> {
     let name = args.name;
-    settings::check_name(&name)?;
+    settings::check_id(&name)?;
     if args.run.first().is_some_and(|a| a.starts_with('-')) {
         bail!("give the site's URL first: `{own} shim add {name} <url> [options]`");
     }
@@ -841,7 +841,7 @@ fn make(paths: &Paths, name: &str, source: &Path) -> Result<()> {
 }
 
 fn remove(paths: &Paths, name: &str) -> Result<u8> {
-    settings::check_name(name)?;
+    settings::check_id(name)?;
     let _lock = paths.lock()?;
     let mut key = None;
     let unshim = |top: &jsonc_parser::cst::CstObject| {

@@ -1,4 +1,4 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web-tools/sites/ has the format.
+// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
   // Mercado Livre sends every browser without its session to account-verification.
   "challenges": { "signin": { "paths": ["account-verification"] } },

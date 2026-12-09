@@ -1,6 +1,6 @@
 //! The stable codes of a failure, for an agent or a script to branch on instead of parsing a
 //! sentence. `ssoxy web` reports them in every tool result and in `--json`; the list is
-//! documented at <https://ssoxy.felipecrs.com/web-tools/errors/>, and a test keeps that page and
+//! documented at <https://ssoxy.felipecrs.com/web/errors/>, and a test keeps that page and
 //! this enum in step.
 use serde::Serialize;
 
@@ -160,7 +160,7 @@ mod tests {
     fn the_docs_list_every_code_once() {
         let page = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../site/src/content/docs/web-tools/errors.md"
+            "/../../site/src/content/docs/web/errors.md"
         );
         let page = std::fs::read_to_string(page).unwrap();
         for code in Code::ALL {

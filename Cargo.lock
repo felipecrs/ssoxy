@@ -3697,6 +3697,7 @@ dependencies = [
  "notify-rust",
  "open",
  "percent-encoding",
+ "psl",
  "rcgen",
  "reqwest",
  "rustls",

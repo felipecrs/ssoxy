@@ -282,7 +282,7 @@ pub trait Ask: Send + Sync {
     /// Shows the user `text` about a page that needs them, in a tab ssoxy brought to the front;
     /// whether they agreed to answer it.
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
-    /// Asks the user whether `host`'s pages may load with their session (`webtools.allow`), as
+    /// Asks the user whether `host`'s pages may load with their session (`allow`), as
     /// `text` explains. Only the user answers this: never an argument the agent passed.
     fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
         let _ = text;
@@ -295,12 +295,12 @@ pub trait Ask: Send + Sync {
 pub enum Allow {
     /// For this tool call.
     Once,
-    /// Written into `webtools.allow` in the config file.
+    /// Written into `allow` in the config file.
     Always,
     No,
 }
 
-/// Saves a host into `webtools.allow` in the config file: [`Web::saving_allow`].
+/// Saves a host into `allow` in the config file: [`Web::saving_allow`].
 pub type SaveAllow = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
 /// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
@@ -347,7 +347,7 @@ impl<B: Browse> Drop for ForgetOnDrop<B> {
 }
 
 /// The user just let a host load with their session: for this tool call alone (`once`), or for
-/// the run, with the host in `webtools.allow`.
+/// the run, with the host in `allow`.
 #[derive(Debug)]
 struct Granted {
     host: String,
@@ -405,7 +405,7 @@ pub struct Web<B> {
     /// The catalog's marks of pages that need the user.
     marks: Arc<Marks>,
     /// Hosts whose pages may load with the user's session: the catalog's, and the config's
-    /// `webtools.allow`, those the user added while this runs included.
+    /// `allow`, those the user added while this runs included.
     session: Mutex<Scope>,
     /// Writes a host the user always allows into the config file.
     save_allow: Option<SaveAllow>,
@@ -1008,7 +1008,7 @@ impl<B: Browse> Web<B> {
             true => self.sites.backend(host),
             false => backend,
         };
-        // A host outside the catalog and `webtools.allow` never gets the user's session copied
+        // A host outside the catalog and `allow` never gets the user's session copied
         // into ssoxy's browser, whose tab for it has a browser context of its own, without their
         // cookies. Under the extension it loads in the user's browser like any page, if they
         // allowed it there (ADR 0030), in a tab that stays on its own site. Nor does a catalog
@@ -1199,7 +1199,7 @@ impl<B: Browse> Web<B> {
             return f.into();
         }
         // Under the extension the page loaded in the user's browser with whatever session it has
-        // there: nothing for ssoxy to switch to, and `webtools.allow` changes nothing.
+        // there: nothing for ssoxy to switch to, and `allow` changes nothing.
         if walled != Walled::No || !isolated || !switches(&e) || self.browser.via() == Via::User {
             return f.into();
         }
@@ -1247,7 +1247,7 @@ impl<B: Browse> Web<B> {
         f.user = session_helps.then(|| {
             format!(
                 "should ssoxy load {host} with your browser session? If so, add it to \
-                 `webtools.allow` in ssoxy's config file."
+                 `allow` in ssoxy's config file."
             )
         });
         if session_helps {
@@ -1277,7 +1277,7 @@ impl<B: Browse> Web<B> {
             )));
         }
         let always = match self.save_allow.is_some() {
-            true => "Always writes it into `webtools.allow` in ssoxy's config file. ",
+            true => "Always writes it into `allow` in ssoxy's config file. ",
             false => "",
         };
         let text = format!(
@@ -1316,7 +1316,7 @@ impl<B: Browse> Web<B> {
                     }
                     Err(e) => {
                         note(format!(
-                            "ssoxy could not add {host} to `webtools.allow`: {e:#}"
+                            "ssoxy could not add {host} to `allow`: {e:#}"
                         ));
                         Err(granted(true))
                     }
@@ -1909,7 +1909,7 @@ impl<B: Browse> Web<B> {
             .agent(format!("Call `search` with `site:{host}` in the query."))
             .user(format!(
                 "to search {host} with its own search box, describe it as a `site` in ssoxy's \
-                 sites folder (https://ssoxy.felipecrs.com/web-tools/sites/)."
+                 sites folder (https://ssoxy.felipecrs.com/web/sites/)."
             ))
         })?;
         // The page fetches it: a browser tab would download the file, and Wikipedia, for one,
@@ -2271,11 +2271,11 @@ thread_local! {
     static TRACED: std::cell::RefCell<Vec<String>> = Default::default();
 }
 
-/// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
-/// asked for, as ssoxy judged it, for debugging (https://ssoxy.felipecrs.com/web-tools/errors/). `<time>-<n>-<host>.html` holds
+/// With `SSOXY_WEB_DUMP` set to a folder: each page that ends refused or without what was
+/// asked for, as ssoxy judged it, for debugging (https://ssoxy.felipecrs.com/web/errors/). `<time>-<n>-<host>.html` holds
 /// its HTML and `.json` the rest. Set but empty is unset: not the working folder.
 fn dump(page: &Page, via: Via, found: bool, verdict: &Result<(), Refusal>) {
-    if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP").filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var_os("SSOXY_WEB_DUMP").filter(|d| !d.is_empty()) {
         dump_to(std::path::Path::new(&dir), page, via, found, verdict);
     }
 }
@@ -3748,7 +3748,7 @@ pub(crate) mod tests {
             "{asked:?}"
         );
         assert!(
-            asked[0].contains("Always writes it into `webtools.allow`"),
+            asked[0].contains("Always writes it into `allow`"),
             "{asked:?}"
         );
         assert!(lock(&saved).is_empty());
@@ -5131,7 +5131,7 @@ pub(crate) mod tests {
         assert_eq!(*lock(&w.browser.cookies), 1);
         assert!(lock(&w.browser.isolated).is_empty());
         // Under the extension, the user's browser loads it too (ADR 0030), in a tab that stays on
-        // the host's own site, and nothing asks about `webtools.allow`.
+        // the host's own site, and nothing asks about `allow`.
         let w = web_with(Via::User, fake()).showing_challenges(true);
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let e = format!("{:#}", e.await.err().unwrap());
@@ -5139,7 +5139,7 @@ pub(crate) mod tests {
             e.contains("sign in to intranet.example in your own browser"),
             "{e}"
         );
-        assert!(!e.contains("webtools.allow"), "{e}");
+        assert!(!e.contains("allow"), "{e}");
         assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::User)]);
         assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
         assert_eq!(
@@ -5249,7 +5249,7 @@ pub(crate) mod tests {
             assert_eq!(*lock(&w.browser.isolated), ["www.google.com"], "{path}");
         }
         // Turned away, the hint says why it loads without the session, not to ask for
-        // `webtools.allow`.
+        // `allow`.
         let fake = Fake {
             pages: [("www.google.com", sorry())].into(),
             ..Fake::default()
@@ -6056,7 +6056,7 @@ pub(crate) mod tests {
         let e = w.fetch("https://api.example/items", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(403)));
-        assert!(!f.to_string().contains("webtools.allow"), "{f}");
+        assert!(!f.to_string().contains("allow"), "{f}");
         // A sign-in page: the user's session could get past it.
         let page = Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
         let fake = Fake {
@@ -6067,7 +6067,7 @@ pub(crate) mod tests {
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!(f.code, Code::SignIn);
-        assert!(f.user.unwrap().contains("`webtools.allow`"));
+        assert!(f.user.unwrap().contains("`allow`"));
         // A bot check: a browser with the user's session usually passes it.
         let page = Page {
             title: "Just a moment...".into(),
@@ -6090,7 +6090,7 @@ pub(crate) mod tests {
             f.user
                 .as_deref()
                 .unwrap_or_default()
-                .contains("`webtools.allow`"),
+                .contains("`allow`"),
             "{f:?}"
         );
         assert!(!f.agent.unwrap().contains("engine"));

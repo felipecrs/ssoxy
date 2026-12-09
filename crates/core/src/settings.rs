@@ -16,10 +16,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The schema editors check the file against. The default branch's copy, as MCPProxy does: a
-/// release's URL in the file would go stale at the next upgrade.
-pub const SCHEMA_URL: &str =
-    "https://raw.githubusercontent.com/felipecrs/ssoxy/master/schema/config.schema.json";
+/// The schema editors check the file against. It is published by the docs site with a major version
+/// in the path (`v0`), so a file keeps validating against the keys of its own generation when a
+/// later one changes them, and a release's URL in the file doesn't go stale.
+pub const SCHEMA_URL: &str = "https://ssoxy.felipecrs.com/schema/v0/config.json";
 
 const FILE: &str = "config.jsonc";
 
@@ -74,9 +74,24 @@ pub struct Config {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
-    /// `ssoxy web`: how its browser loads pages.
+    /// The hosts whose pages may use your session: the one answer to "may this site use my
+    /// session", read by `run`, `mcp`, `serve`, `cookies` and `web` for every method. A host is
+    /// written as a URL writes it, `www.example.com` or `*.example.com` for a domain and its
+    /// subdomains; `*` allows every host. `ssoxy allow add` and **Always allow** in `ssoxy web`
+    /// write it. For `ssoxy web`, the sites of its catalog count too, each for the hosts its
+    /// `session` names. A host that isn't allowed fails with `site_not_allowed`, except in
+    /// `ssoxy web`, where its page loads in a private browser context with no cookies, or, with
+    /// the `extension` method, in your running browser if you allowed its site in the extension.
+    /// A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or
+    /// `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals,
+    /// `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or
+    /// a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    /// The language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR` or
+    /// `en-US,en`. Default: the browser's own, from the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webtools: Option<Webtools>,
+    pub lang: Option<String>,
     /// Sites by name. The name stands in for the URL: `ssoxy mcp atlassian`,
     /// `ssoxy run grafana -- grafanactl ...`. A site with `"shim": true` is also a command of
     /// that name.
@@ -98,29 +113,6 @@ pub struct Config {
     /// The keys skipped reading it, each with where it is, for [`Config::warn`].
     #[serde(skip)]
     warnings: Vec<String>,
-}
-
-/// `ssoxy web`'s settings (https://ssoxy.felipecrs.com/web-tools/browsers/).
-#[derive(Deserialize, Serialize, Default, Debug, Clone)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
-pub struct Webtools {
-    /// The language ssoxy's own browser asks sites for, such as `pt-BR` or `en-US,en`. Default:
-    /// the browser's own, from the system.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lang: Option<String>,
-    /// Hosts, besides those of the sites in the catalog, whose pages may load with your session:
-    /// in your running browser, or with your cookies copied into ssoxy's own browser.
-    /// `www.example.com` or `*.example.com`. Any other page loads in a private browser context
-    /// with no cookies, or, with the `extension` method, in your running browser if you allowed
-    /// its site in the extension; a tab there stays on that site. `*` lets every host load with
-    /// your session. A host is written as a URL writes it: a name (`wiki`,
-    /// `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. `ssoxy web` refuses
-    /// a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right
-    /// form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a
-    /// public suffix (`*.com`, `*.com.br`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<String>,
 }
 
 /// A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of
@@ -173,17 +165,19 @@ pub struct Site {
     /// Pass on requests that carry no `Authorization`, without your session.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_anonymous: bool,
-    /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub no_xhr_header: bool,
+    /// Add `X-Requested-With: XMLHttpRequest` to upstream requests (default: true). `false` is
+    /// `--no-xhr-header`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xhr_header: Option<bool>,
     /// The command is a stdio MCP server: the site's URLs in what the host sends it go back to the
     /// address ssoxy gave it. Without it, the command reads ssoxy's stdin itself.
     #[serde(default, skip_serializing_if = "is_false")]
     pub mcp: bool,
-    /// Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for
-    /// messages that count their bytes, such as a language server's `Content-Length`.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub no_rewrite: bool,
+    /// Rewrite the URLs in what the command reads and writes (default: true). `false` is
+    /// `--no-rewrite`: give the command ssoxy's own stdin, stdout and stderr, for messages that
+    /// count their bytes, such as a language server's `Content-Length`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<bool>,
     /// The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
@@ -196,26 +190,9 @@ pub struct Site {
     /// Print only errors and what needs you; see the top-level `quiet`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
-    /// The `capture` method: use your running browser. See `ssoxy run --help`.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub attach: bool,
-    /// The `capture` method: start the browser instead.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub launch: bool,
-    /// The `capture` method: the browser's profile directory.
+    /// The `capture` method's options, which no other method takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_data_dir: Option<PathBuf>,
-    /// The `capture` method: the page whose request is copied (default: the URL).
-    #[serde(
-        default,
-        deserialize_with = "url",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "schema", schemars(with = "String"))]
-    pub capture_url: Option<String>,
-    /// The `capture` method: seconds to wait for each step.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<u64>,
+    pub capture: Option<Capture>,
     /// The command `run` and the shim run, with its leading arguments (default: the site's
     /// name). `run <site>` runs it when no `--` follows. The program is a name to find on `PATH`, a
     /// full path, or one under `~/`; another relative path would name another program in each
@@ -230,6 +207,35 @@ pub struct Site {
     /// through ssoxy. `ssoxy shim sync` makes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub shim: bool,
+}
+
+/// A site's `capture` options: the flags of the capture method, without its prefix
+/// (`capture.url` is `--capture-url`, `capture.timeout` is `--capture-timeout`).
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct Capture {
+    /// Use your running browser. See `ssoxy run --help`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attach: bool,
+    /// Start the browser instead.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub launch: bool,
+    /// The browser's profile directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_data_dir: Option<PathBuf>,
+    /// The page whose request is copied (default: the site's URL).
+    #[serde(
+        default,
+        deserialize_with = "url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
+    pub url: Option<String>,
+    /// Seconds to wait for each step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u64>,
 }
 
 impl Site {
@@ -407,7 +413,7 @@ impl Method {
     pub fn takes(self, key: &str) -> bool {
         match key {
             "profile" => self == Self::Cookies,
-            "attach" | "launch" | "user-data-dir" | "capture-url" | "timeout" => {
+            "attach" | "launch" | "user-data-dir" | "capture-url" | "capture-timeout" => {
                 self == Self::Capture
             }
             _ => true,
@@ -597,13 +603,17 @@ impl Config {
         let places = Places::new(text);
         for name in config.sites.keys() {
             let at = places.at(&["sites", name]);
-            check_name(name).with_context(|| format!("site {name:?}{at}"))?;
+            check_id(name).with_context(|| format!("site {name:?}{at}"))?;
         }
         config.warnings = unknown
             .iter()
             .map(|keys| {
+                let why = match renamed(keys) {
+                    Some(now) => format!("it is now {now}"),
+                    None => "a typo, or a key from a newer ssoxy".to_owned(),
+                };
                 format!(
-                    "unknown key `{}`{}, skipped: a typo, or a key from a newer ssoxy",
+                    "unknown key `{}`{}, skipped: {why}",
                     keys.join("."),
                     places.at(keys)
                 )
@@ -628,17 +638,35 @@ impl Config {
         found.map(|(n, s)| (n.as_str(), s))
     }
 
-    /// The settings a run of `site` gets, the site's over the defaults, as JSON members.
+    /// The settings a run of `site` gets, the site's over the defaults, as the flags that set
+    /// them (see [`flags`]).
     pub fn settings(&self, site: Option<&Site>) -> Map<String, Value> {
-        let mut out = members(self);
+        let mut out = flags(members(self));
         if let Some(site) = site {
-            out.extend(members(site));
+            out.extend(flags(members(site)));
         }
         // By name: rookie turns on serde_json's
         // `preserve_order`, which would keep the types' field order.
         out.sort_keys();
         out
     }
+}
+
+/// What replaced the key at `keys` in the file of an earlier version, written as a hint. A skipped
+/// key is never read as before: the hint says what to write instead.
+fn renamed(keys: &[String]) -> Option<&'static str> {
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    Some(match keys.as_slice() {
+        ["webtools"] => "`allow` (was `webtools.allow`) and `lang` (was `webtools.lang`), at the top",
+        ["sites", _, "no-xhr-header"] => "`\"xhr-header\": false`",
+        ["sites", _, "no-rewrite"] => "`\"rewrite\": false`",
+        ["sites", _, "attach"] => "`capture.attach`",
+        ["sites", _, "launch"] => "`capture.launch`",
+        ["sites", _, "user-data-dir"] => "`capture.user-data-dir`",
+        ["sites", _, "capture-url"] => "`capture.url`",
+        ["sites", _, "timeout"] => "`capture.timeout`",
+        _ => return None,
+    })
 }
 
 /// A config and the keys serde skipped reading it, each as the names that lead to it.
@@ -733,18 +761,91 @@ fn members(v: &impl Serialize) -> Map<String, Value> {
     }
 }
 
-/// Whether `name` can name a site, and so a shim: a command's name, which doesn't start with
-/// `ssoxy` (a binary started under its own name is no shim).
-pub fn check_name(name: &str) -> Result<()> {
-    let command_name = !name.is_empty()
-        && !name.starts_with(['.', '-'])
-        && name
+/// The capture options' keys that a flag spells with the method's name before them.
+const CAPTURE_PREFIXED: [&str; 2] = ["url", "timeout"];
+
+/// The flag that sets the option `key` of a site's `capture`.
+fn capture_flag(key: &str) -> String {
+    match CAPTURE_PREFIXED.contains(&key) {
+        true => format!("capture-{key}"),
+        false => key.to_owned(),
+    }
+}
+
+/// `members` as the flags that set them. Config keys are positive and grouped, flags are what a
+/// command line reads best: `capture` holds the capture method's flags without their prefix, and
+/// `"xhr-header": false` and `"rewrite": false` are `--no-xhr-header` and `--no-rewrite`.
+fn flags(mut members: Map<String, Value>) -> Map<String, Value> {
+    if let Some(Value::Object(capture)) = members.remove("capture") {
+        for (key, value) in capture {
+            members.insert(capture_flag(&key), value);
+        }
+    }
+    for (key, flag) in [("xhr-header", "no-xhr-header"), ("rewrite", "no-rewrite")] {
+        if let Some(on) = members.remove(key).and_then(|v| v.as_bool()) {
+            if !on {
+                members.insert(flag.to_owned(), Value::Bool(true));
+            }
+        }
+    }
+    members
+}
+
+/// [`flags`] the other way: the keys of a site's file for the flags a run was given.
+fn unflag(mut site: Map<String, Value>) -> Map<String, Value> {
+    let mut capture = Map::new();
+    for flag in ["attach", "launch", "user-data-dir", "capture-url", "capture-timeout"] {
+        if let Some(v) = site.remove(flag) {
+            capture.insert(flag.strip_prefix("capture-").unwrap_or(flag).to_owned(), v);
+        }
+    }
+    if !capture.is_empty() {
+        site.insert("capture".to_owned(), Value::Object(capture));
+    }
+    for (flag, key) in [("no-xhr-header", "xhr-header"), ("no-rewrite", "rewrite")] {
+        if site.remove(flag).is_some() {
+            site.insert(key.to_owned(), Value::Bool(false));
+        }
+    }
+    site
+}
+
+/// Where the flag `flag` is in a site: the names to follow from the site's object, for a message
+/// that says where a value is.
+fn key_path(flag: &str) -> Vec<&str> {
+    match flag {
+        "no-xhr-header" => vec!["xhr-header"],
+        "no-rewrite" => vec!["rewrite"],
+        "attach" | "launch" | "user-data-dir" => vec!["capture", flag],
+        "capture-url" => vec!["capture", "url"],
+        "capture-timeout" => vec!["capture", "timeout"],
+        _ => vec![flag],
+    }
+}
+
+/// [`key_path`] as the key a site's file writes: `capture.attach`.
+fn key_name(flag: &str) -> String {
+    key_path(flag).join(".")
+}
+
+/// The longest id.
+pub const ID_MAX: usize = 64;
+
+/// The one rule for the ids that name things: a site in the config file, which is also the name of
+/// its shim, and an entry of the web catalog, whose id goes into every tool description that lists
+/// it (ADR 0039). Lowercase ASCII letters, digits, `-` and `_`, starting with a letter or a digit,
+/// at most [`ID_MAX`] characters, and not starting with `ssoxy` (a binary started under its own
+/// name is no shim). A hyphen is allowed so a command's name (`docker-compose`) fits; the ids ssoxy
+/// ships use `_`, as every other name it writes does.
+pub fn check_id(id: &str) -> Result<()> {
+    let ok = id.len() <= ID_MAX
+        && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if !command_name || name.starts_with("ssoxy") {
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'));
+    if !ok || id.starts_with("ssoxy") {
         bail!(
-            "a site's name is a command's, such as teamcity: letters, digits, `-`, `_` and `.`, \
-             not starting with `.`, `-` or ssoxy"
+            "an id is lowercase letters, digits, `-` and `_`, starting with a letter or a digit, at              most {ID_MAX} characters, and not starting with ssoxy: {id:?} is not"
         );
     }
     Ok(())
@@ -862,7 +963,7 @@ pub fn expand(
         true => typed_env.iter().any(|k| k.eq_ignore_ascii_case(key)),
         false => typed_env.contains(&key),
     };
-    let own_keys = site.map(|(_, s)| members(s)).unwrap_or_default();
+    let own_keys = site.map(|(_, s)| flags(members(s))).unwrap_or_default();
     // The method the run uses: typed, else the file's, else the default. The file's `method` is
     // checked below like any other value.
     let typed_method = typed
@@ -896,19 +997,20 @@ pub fn expand(
             match site {
                 // The top of the file sets it for the sites whose method takes it.
                 Some((name, _)) if own_keys.contains_key(flag) => {
-                    let at = places.at(&["sites", name, flag]);
+                    let key = key_name(flag);
+                    let at = places.at(&[&["sites", name], key_path(flag).as_slice()].concat());
                     let hint = match typed_method.or(settings.get("method").and_then(Value::as_str))
                     {
                         // Sites written when `cookies` was the default on macOS and Linux.
                         None if Method::Cookies.takes(flag) => format!(
                             ". The default method is now extension (ADR 0027): set \"method\": \
                              \"cookies\" on the site to keep reading the cookie store, or remove \
-                             \"{flag}\" to use the extension"
+                             \"{key}\" to use the extension"
                         ),
                         _ => String::new(),
                     };
                     bail!(
-                        "{file}: the site {name} has \"{flag}\"{at}, which the {m} method doesn't \
+                        "{file}: the site {name} has \"{key}\"{at}, which the {m} method doesn't \
                          take{hint}"
                     )
                 }
@@ -1015,6 +1117,9 @@ pub fn expand(
 pub fn check_cli(cli: &clap::Command) {
     let schema = schemars::schema_for!(Site);
     let keys = schema.get("properties").and_then(Value::as_object).unwrap();
+    let capture = schemars::schema_for!(Capture);
+    let capture = capture.get("properties").and_then(Value::as_object);
+    let capture = capture.unwrap();
     fn each(cmd: &clap::Command, f: &mut impl FnMut(&clap::Command, &clap::Arg)) {
         for arg in cmd.get_arguments() {
             f(cmd, arg);
@@ -1040,10 +1145,12 @@ pub fn check_cli(cli: &clap::Command) {
             let Some(long) = long.get_long() else {
                 continue;
             };
-            assert!(
-                keys.contains_key(long),
-                "`{name} --{long}` has no key in a site"
-            );
+            let held = match key_path(long).as_slice() {
+                [key] => keys.contains_key(*key),
+                ["capture", key] => capture.contains_key(*key),
+                _ => false,
+            };
+            assert!(held, "`{name} --{long}` has no key in a site");
         }
     }
 }
@@ -1118,7 +1225,7 @@ pub fn site_from(cmd: &clap::Command, m: &clap::ArgMatches) -> Result<Site> {
         site.insert(key.replace('_', "-"), value);
     }
     let mut unknown = Vec::new();
-    let site = serde_ignored::deserialize(Value::Object(site), |path| {
+    let site = serde_ignored::deserialize(Value::Object(unflag(site)), |path| {
         unknown.push(format!("--{path}"));
     });
     let site = site.map_err(|e| anyhow!("{e}"))?;
@@ -2026,7 +2133,7 @@ mod tests {
             .arg(Arg::new("launch").long("launch").action(ArgAction::SetTrue))
             .arg(Arg::new("command").last(true).num_args(1..));
         let cli = clap::Command::new("ssoxy").subcommand(run);
-        let text = "{\"browser\": \"firefox\",\n \"sites\": {\"a\": {\"url\": \"https://a.test\", \"attach\": true,\n  \"browser\": \"chrome\"},\n \"b\": {\"url\": \"https://b.test\"}}, \"method\": \"capture\"}";
+        let text = "{\"browser\": \"firefox\",\n \"sites\": {\"a\": {\"url\": \"https://a.test\", \"capture\": {\"attach\": true},\n  \"browser\": \"chrome\"},\n \"b\": {\"url\": \"https://b.test\"}}, \"method\": \"capture\"}";
         let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
         let expand = |args: &[&str]| expand("ssoxy", &cli, strings(args), &config);
         let e = expand(&["ssoxy", "run", "b"]).unwrap_err().to_string();
@@ -2128,7 +2235,7 @@ mod tests {
             "{e}"
         );
         // A capture-only key gets no cookies advice: cookies doesn't take it either.
-        let text = r#"{"sites": {"cap": {"url": "https://e.test", "attach": true}}}"#;
+        let text = r#"{"sites": {"cap": {"url": "https://e.test", "capture": {"attach": true}}}}"#;
         let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
         let e = super::expand("ssoxy", &cli(), strings(&["ssoxy", "run", "cap"]), &config)
             .unwrap_err()
@@ -2215,5 +2322,78 @@ mod tests {
             e.to_string(),
             "a site has no key for --no-open, --seed-cookie: leave it out"
         );
+    }
+
+    #[test]
+    fn a_site_s_capture_options_and_booleans_become_the_flags_that_set_them() {
+        let text = r#"{"sites": {"cap": {"url": "https://a.test", "method": "capture",
+            "capture": {"launch": true, "url": "https://a.test/home", "timeout": 5,
+                        "user-data-dir": "/p"},
+            "xhr-header": false, "rewrite": false}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let got = settings_of(&config, "cap");
+        for (flag, want) in [
+            ("launch", serde_json::json!(true)),
+            ("capture-url", "https://a.test/home".into()),
+            ("capture-timeout", 5.into()),
+            ("user-data-dir", "/p".into()),
+            ("no-xhr-header", true.into()),
+            ("no-rewrite", true.into()),
+        ] {
+            assert_eq!(got.get(flag), Some(&want), "{flag} in {got:?}");
+        }
+        for old in ["capture", "xhr-header", "rewrite", "attach", "timeout"] {
+            assert!(!got.contains_key(old), "{old} in {got:?}");
+        }
+        // The defaults, `true`, set no flag.
+        let text = r#"{"sites": {"a": {"url": "https://a.test", "xhr-header": true}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        assert!(!settings_of(&config, "a").contains_key("no-xhr-header"));
+    }
+
+    fn settings_of(config: &Config, site: &str) -> Map<String, Value> {
+        config.settings(Some(&config.sites[site]))
+    }
+
+    #[test]
+    fn the_keys_of_an_earlier_version_are_skipped_with_a_hint_naming_the_new_one() {
+        for (text, hint) in [
+            (r#"{"webtools": {"allow": ["a.test"]}}"#, "`allow` (was `webtools.allow`)"),
+            (r#"{"sites": {"a": {"url": "https://a.test", "no-xhr-header": true}}}"#, "`\"xhr-header\": false`"),
+            (r#"{"sites": {"a": {"url": "https://a.test", "no-rewrite": true}}}"#, "`\"rewrite\": false`"),
+            (r#"{"sites": {"a": {"url": "https://a.test", "attach": true}}}"#, "it is now `capture.attach`"),
+            (r#"{"sites": {"a": {"url": "https://a.test", "launch": true}}}"#, "it is now `capture.launch`"),
+            (r#"{"sites": {"a": {"url": "https://a.test", "user-data-dir": "/p"}}}"#, "it is now `capture.user-data-dir`"),
+            (r#"{"sites": {"a": {"url": "https://a.test", "capture-url": "https://a.test/x"}}}"#, "it is now `capture.url`"),
+            (r#"{"sites": {"a": {"url": "https://a.test", "timeout": 3}}}"#, "it is now `capture.timeout`"),
+        ] {
+            let config = Config::parse(text).unwrap();
+            assert_eq!(config.warnings.len(), 1, "{text}: {:?}", config.warnings);
+            let w = &config.warnings[0];
+            assert!(w.starts_with("unknown key `") && w.contains(hint), "{w}");
+            // Skipped, not read as before: the old key allows nothing.
+            assert!(config.allow.is_empty());
+        }
+        // A typo has no hint to give.
+        let config = Config::parse(r#"{"alow": []}"#).unwrap();
+        assert!(config.warnings[0].ends_with("a typo, or a key from a newer ssoxy"));
+    }
+
+    #[test]
+    fn allow_and_lang_are_top_level_keys() {
+        let config = Config::parse(r#"{"allow": ["a.test", "*.b.test"], "lang": "pt-BR"}"#).unwrap();
+        assert_eq!(config.allow, ["a.test", "*.b.test"]);
+        assert_eq!(config.lang.as_deref(), Some("pt-BR"));
+        assert!(config.warnings.is_empty());
+    }
+
+    #[test]
+    fn one_rule_names_every_id() {
+        for ok in ["teamcity", "a", "docker-compose", "google_flights", "0x", &"a".repeat(ID_MAX)] {
+            check_id(ok).unwrap();
+        }
+        for bad in ["", "Teamcity", "-a", "_a", "a.b", "a b", "ssoxy", "ssoxy-x", &"a".repeat(ID_MAX + 1)] {
+            assert!(check_id(bad).is_err(), "{bad:?}");
+        }
     }
 }

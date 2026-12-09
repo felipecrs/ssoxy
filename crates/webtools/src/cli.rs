@@ -156,7 +156,7 @@ pub enum Command {
         out: Out,
     },
     /// Add a site definition to your catalog, from a file or an https URL, after checking it.
-    /// See https://ssoxy.felipecrs.com/web-tools/sites/ for the format.
+    /// See https://ssoxy.felipecrs.com/web/sites/ for the format.
     Add {
         /// A path, or an https URL such as a file's raw link on GitHub.
         source: String,
@@ -276,33 +276,10 @@ fn dispatch(command: Command) -> Result<u8> {
     done
 }
 
-/// Adds `host` to `webtools.allow` in the config file, which keeps its comments and layout.
+/// Adds `host` to `allow` in the config file, which keeps its comments and layout.
 fn save_allow(host: &str) -> Result<()> {
-    use jsonc_parser::cst::CstInputValue;
-    let paths = Paths::get()?;
-    let _lock = paths.lock()?;
-    ssoxy_core::settings::update(
-        &paths.config,
-        |top| {
-            let allow = top
-                .object_value_or_set("webtools")
-                .array_value_or_set("allow");
-            let has = (allow.elements().iter()).any(|e| {
-                e.to_serde_value()
-                    .and_then(|v| v.as_str().map(|v| v == host))
-                    == Some(true)
-            });
-            if !has {
-                allow.append(CstInputValue::String(host.to_owned()));
-            }
-            Ok(())
-        },
-        |config| {
-            let allow = config.webtools.as_ref().map(|w| w.allow.as_slice());
-            crate::browser::check_allow(allow.unwrap_or_default())
-        },
-    )?;
-    Ok(())
+    let _lock = Paths::get()?.lock()?;
+    ssoxy_core::allow::save(&[host.to_owned()], &[]).map(|_| ())
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
@@ -806,8 +783,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;
-    let settings = config.webtools.clone().unwrap_or_default();
-    crate::browser::check_allow(&settings.allow)?;
+    crate::browser::check_allow(&config.allow)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
     let method = config.method.map_or_else(Method::default, |m| m.0);
     // Only ssoxy's own browser needs one installed: the extension's loads the pages, so `kind`
@@ -835,14 +811,14 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         }
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
-    let browser = Browser::new(kind, settings.lang, via);
+    let browser = Browser::new(kind, config.lang.clone(), via);
     if via == Via::User {
         browser.act_through(Arc::new(crate::act::extension::NativeHost));
     }
     let web = Web::new(
         browser.clone(),
         Sites::load(&catalog(&paths))?,
-        &settings.allow,
+        &config.allow,
     )
     .showing_challenges(b.show_challenges)
     .saving_allow(Arc::new(save_allow));
