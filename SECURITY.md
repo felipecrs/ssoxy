@@ -146,8 +146,7 @@ the session, driven by the page around it. A sibling subdomain's frame follows t
 Any other request goes to the site without the session and without tokens. A browser that sends
 `Origin` but no `Sec-Fetch-Site` gets the session only when `Origin` is the site's. A client that
 sends Fetch Metadata counts as the page it claims to be: with `same-site`, its writes go without the
-session. A same-site write gets no session: with the browser method, a request with the session runs
-inside the site's own page, which the site takes for its own.
+session. A same-site write gets no session.
 
 In the tunnel, a redirect goes to the client, which follows it itself; only one to the login page's
 host (`--login-url`) counts as an expired session. Only a command's request, or a page the user
@@ -261,8 +260,8 @@ without tokens.
   `Cookie` type leaves the value out, and logs name cookies only. The one copy on disk is the
   moment a Firefox read copies Firefox's own database (see [Firefox](#firefox)).
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
-  ([below](#the-extension-method)) and shims, the only files ssoxy writes are in the OS cache
-  directory: a timestamp per site, used to open the login page once, and empty lock files, one per
+  ([below](#the-extension-method)), shims, the config file and `ssoxy web`'s own files, the only
+  files `run` and `mcp` write are in the OS cache directory: a timestamp per site, used to open the login page once, and empty lock files, one per
   site for its sign-in dialog and `screen.lock` for the capture method. On Windows it also writes
   the registry key that names its notifications,
   `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
@@ -296,7 +295,7 @@ pressed while the dialog appears does not agree to it. One ssoxy process drives 
 time, through a lock file in the OS cache directory. A program running as you can still answer the
 dialog, or take that lock and hold the capture back, as it could already type into your
 browser itself. Where no dialog can show, or with `--ask never`, ssoxy takes the screen after a
-5-second notification, as before.
+5-second notification.
 
 While it types, ssoxy watches the keyboard and mouse so it can stop when you use them: a low-level
 keyboard and mouse hook on Windows, an event tap on macOS. It looks only at what kind of event came
@@ -374,7 +373,7 @@ other methods:
   file in the `External Extensions` folder of the browser's user data folder
   ([HKCU](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), [user data folder](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)). The browser keeps the
   extension in its profile. Until then, and with `--unpacked`, `install` writes the extension's
-  eight files to `ssoxy/extension` in the local data directory instead (`%LOCALAPPDATA%\ssoxy\extension`,
+  files to `ssoxy/extension` in the local data directory instead (`%LOCALAPPDATA%\ssoxy\extension`,
   `~/Library/Application Support/ssoxy/extension` or `~/.local/share/ssoxy/extension`). It writes
   the native messaging host manifest to the
   browser's `NativeMessagingHosts` directory on macOS and Linux, and on Windows to
@@ -680,8 +679,11 @@ fails). ssoxy's own browser opens no window. Under `capture`,
 each copy is a capture: it asks for the user's screen and shows their browser with DevTools for a
 few seconds, as the capture method does.
 
-A page on any other host loads without the user's session: as a plain HTTP request under the
-extension, or in a private browser context with no cookies in ssoxy's own browser. When the user
+A page on any other host loads without ssoxy copying the user's session into it: in a private
+browser context with no cookies in ssoxy's own browser, or, under the extension, in a background
+tab of the user's browser, which holds whatever session the browser has for that host. The
+extension reads only a site the user allowed in it, and a tab there stays on its own site: a
+redirect to another one ends the load (ADR 0030). When the user
 answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
 `webtools.allow`. Only the MCP host's form answers it: no tool argument can add a host.
 

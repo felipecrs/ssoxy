@@ -1,0 +1,51 @@
+# Packaging
+
+Templates for installing ssoxy from a package manager. The install page lists only the ways that
+work today, so each section below ends with what to add there once its channel is live.
+
+## Homebrew
+
+`homebrew/ssoxy.rb.in` is the formula for the tap `felipecrs/tap` (the repository
+[felipecrs/tap](https://github.com/felipecrs/tap)). The `homebrew-tap` job of
+`.github/workflows/ci.yaml` fills in each release's version and SHA-256s and pushes the result to
+`Formula/ssoxy.rb` in the tap, with a deploy key that can write to that one repository. The job runs
+only while the repository variable `HOMEBREW_TAP` is `true`.
+
+Setup, already done for `felipecrs/tap`:
+
+1. The public repository `felipecrs/tap`, with the formula of the current release.
+2. A deploy key with write access on that repository. Its private half is the secret
+   `HOMEBREW_TAP_DEPLOY_KEY` of the environment `homebrew-tap` in this repository, which accepts only
+   release tags. To rotate it, generate a new key pair (`ssh-keygen -t ed25519`), replace the deploy
+   key and the secret, and delete the old key.
+3. The repository variable `HOMEBREW_TAP` set to `true`.
+
+The tap is not named `homebrew-tap`, so Homebrew can't find it on its own: users give the URL once.
+The install page has the commands.
+
+The template was tested with `brew style`, `brew audit`, `brew install` and `brew test` against the
+v0.10.0 Linux x86_64 archive, and the live tap with `brew tap`, `brew install` and `brew test`. The
+macOS and ARM branches follow the same shape but were not run.
+
+## winget
+
+`winget/` holds the manifest of v0.10.0 as a portable package, so winget puts `ssoxy.exe` on `PATH`.
+`winget validate --manifest packaging/winget` accepts it. Nothing here has been sent to
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs).
+
+To send the first version, the repository owner:
+
+1. Forks `microsoft/winget-pkgs` and copies these three files to
+   `manifests/f/Felipecrs/Ssoxy/0.10.0/`, or a newer version with its URLs and SHA-256s.
+2. Opens a pull request. winget's maintainers review it.
+
+Once it is in, have the release workflow send each new version with a tool made for it, such as
+`wingetcreate` or `komac`, and a token kept for that. Then add this to the install page:
+
+````md
+## With winget
+
+```powershell
+winget install Felipecrs.Ssoxy
+```
+````

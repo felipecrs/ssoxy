@@ -1,6 +1,6 @@
 # ADR 0012: Shims run a command-line tool through ssoxy under its own name
 
-Status: proposed (2026-12-02)
+Status: accepted (2026-12-02). Amended by ADR 0015 (2026-12-03), which declares shims as config-file sites, and by ADR 0025 (2026-12-05), which made the one `ssoxy` binary every shim's target.
 
 ## Context
 
@@ -391,8 +391,8 @@ $site = 'https://ssoxy-measure.invalid'
 $cases = [ordered]@{
   'child alone (cmd /c exit 0)'       = { cmd /d /c exit 0 }
   'ssoxy --version'                   = { & $Exe --version | Out-Null }
-  'run, seeded jar (no browser read)' = { & $Exe run $site --browser brave --token-env T --seed-cookie a=b --no-open --state-dir $state --env "U=$site" -- cmd /d /c exit 0 2>$null }
-  'run, real Brave read (no session)' = { & $Exe run $site --browser brave --token-env T --no-open --state-dir $state --env "U=$site" -- cmd /d /c exit 0 2>$null }
+  'run, seeded jar (no browser read)' = { & $Exe run $site --browser brave --env 'T={token}' --seed-cookie a=b --no-open --state-dir $state --env "U=$site" -- cmd /d /c exit 0 2>$null }
+  'run, real Brave read (no session)' = { & $Exe run $site --browser brave --env 'T={token}' --no-open --state-dir $state --env "U=$site" -- cmd /d /c exit 0 2>$null }
   'cookies (read only)'               = { & $Exe cookies $site --browser brave 2>$null | Out-Null }
 }
 foreach ($name in $cases.Keys) {

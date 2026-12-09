@@ -5,8 +5,18 @@ description: "mcp-grafana through ssoxy: search dashboards, query datasources an
 
 [mcp-grafana](https://github.com/grafana/mcp-grafana), Grafana's official MCP server, works through
 ssoxy with a Grafana you log in to through single sign-on: behind an identity-aware proxy
-such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2.4.0 and Grafana
+such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2.5.0 and Grafana
 13.3.2 in the [SSO lab](https://github.com/felipecrs/ssoxy/blob/master/docs/e2e-tests.md#the-sso-lab).
+
+## Install
+
+Install mcp-grafana once, globally. Add `@2.4.0` to pin the version tested, or see the project's
+[README](https://github.com/grafana/mcp-grafana#readme) for other ways, and
+[Install the tools ssoxy runs](/guides/install-tools/) for the `PATH` your MCP host needs:
+
+```sh
+mise use -g github:grafana/mcp-grafana
+```
 
 ## Configuration
 
@@ -18,8 +28,7 @@ such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2
       "args": [
         "run", "https://grafana.example.org", "--mcp",
         "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
-        "--env", "GRAFANA_URL={url}", "--",
-        "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
+        "--env", "GRAFANA_URL={url}", "--", "mcp-grafana"
       ]
     }
   }
@@ -29,8 +38,7 @@ such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2
 mcp-grafana reads Grafana's URL from `GRAFANA_URL` and a token from `GRAFANA_SERVICE_ACCOUNT_TOKEN`,
 which it sends as `Authorization: Bearer`. ssoxy puts its per-run token in that variable and its
 proxy's URL in `GRAFANA_URL`, so mcp-grafana talks to Grafana as you, with your browser's session.
-You need no service account. mise's github backend installs mcp-grafana from its GitHub releases on
-first use; add `@<version>` to pin one.
+You need no service account.
 
 When Grafana lives under a sub path, give the URL you open it at as the site
 (`https://example.org/grafana`) and add the path after `{url}` (`GRAFANA_URL={url}/grafana`).
@@ -50,8 +58,7 @@ front of Grafana, give mcp-grafana the account's token as usual, and ssoxy's tok
       "args": [
         "run", "https://grafana.example.org", "--mcp",
         "--env", "GRAFANA_EXTRA_HEADERS={\"Proxy-Authorization\":\"Bearer {token}\"}",
-        "--env", "GRAFANA_URL={url}", "--",
-        "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
+        "--env", "GRAFANA_URL={url}", "--", "mcp-grafana"
       ],
       "env": { "GRAFANA_SERVICE_ACCOUNT_TOKEN": "<the service account's token>" }
     }

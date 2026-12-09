@@ -63,11 +63,11 @@ only to the site it was set under. See
   `rookie-cookies` 0.6 skips that file silently.
 - With "Never remember history", Firefox keeps cookies only in memory, so ssoxy finds none, and its
   error says so.
-- On Linux, ssoxy finds profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not yet in
+- On Linux, ssoxy finds profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not in
   `~/.config/mozilla/firefox`, where Firefox 147 and later
   [create new ones](https://bugzilla.mozilla.org/show_bug.cgi?id=259356) when `~/.mozilla` doesn't
   exist.
-  <!-- TODO: link the rookie-cookies issue for ~/.config/mozilla/firefox and remove this limit once it is fixed and released. The issue is drafted, to be filed by the owner. -->
+  <!-- TODO: remove this limit once https://github.com/teng-lin/rookie-cookies/issues/94 is fixed and released. -->
 
 ## The capture method
 

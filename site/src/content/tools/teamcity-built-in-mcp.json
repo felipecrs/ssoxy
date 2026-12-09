@@ -1,0 +1,29 @@
+{
+  "name": "TeamCity's MCP server",
+  "kind": "mcp-server",
+  "app": "TeamCity",
+  "status": "tested",
+  "summary": "TeamCity 2026.1 and later serve MCP at /app/mcp. ssoxy mcp connects a host to it with your TeamCity login, so you need no access token.",
+  "project": "https://www.jetbrains.com/help/teamcity/ai-agent-integration.html",
+  "ssoxy": [
+    "mcp",
+    "https://teamcity.example.org/app/mcp"
+  ],
+  "tested": {
+    "version": "2026.2.3",
+    "date": "2026-12-02",
+    "ssoxy": "a development build after 0.4.1",
+    "setup": "Linux (Chromium), cookies method, TeamCity with its own login and a user without admin rights: teamcity_rest_get for projects and the build queue, and teamcity_rest_post to queue a build."
+  },
+  "notes": [
+    "Nothing to install on your machine: the server is part of TeamCity.",
+    "The tools act as you, and TeamCity offers only the ones your account may use.",
+    "TeamCity refuses a write made with a session without an X-TC-CSRF-Token header. ssoxy fetches the token after the first refusal and sends it with every later message."
+  ],
+  "limits": [
+    "The command uses the extension method, the default, which was not tested with TeamCity.",
+    "An admin can turn the server off with teamcity.ai.mcp.enabled=false, and /app/mcp then answers 503. Use teamcity-mcp then.",
+    "TeamCity's own OAuth sign-in also gives a host access without a token, if the host supports it and nothing in front of TeamCity blocks it."
+  ],
+  "page": "/recipes/mcp-servers/teamcity/"
+}

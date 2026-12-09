@@ -1,8 +1,6 @@
 # ADR 0009: The screen methods on Linux, Wayland only
 
-Status: proposed (2026-12-01), then merged; shipped in v0.3.0. `ssoxy-ui` and `ssoxy-capture` have
-Linux backends for Wayland desktops, verified end to end on GNOME and KDE Plasma in containers,
-locally and on CI. X11 is out of scope.
+Status: accepted (2026-12-01). Partly superseded by ADR 0025 (2026-12-05): the Linux backend of `ssoxy-ui` went with `ssoxy-ui`, and the capture method keeps its Wayland backend. It shipped in v0.3.0, verified end to end on GNOME and KDE Plasma in containers. X11 is out of scope.
 
 ## Context
 

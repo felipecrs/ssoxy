@@ -55,13 +55,53 @@ extension once per browser profile.
 
 </Steps>
 
-The popup says whether ssoxy is connected, and as which browser. Each browser serves ssoxy on its
+The popup says whether ssoxy is connected, and when it isn't, why and what to run. For the site in
+the current tab it offers one button to allow it, with the parent domain as the other choice, and
+it lists the sites you allowed, each with a Remove button. When you add the extension, it opens a
+welcome page that checks the connection and says what to do next. The pages follow your system's
+light or dark setting.
+
+Each browser serves ssoxy on its
 own, so the extension can run in Chrome and Brave at once: ssoxy uses the only one connected, and
 when several are, it stops and asks you to pick one with `--browser` or `"browser"` in the
 [config file](/reference/configuration/). One profile per browser can serve ssoxy at a time
 ([ADR 0028](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0028-one-endpoint-per-browser.md)).
 When the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
 within a minute of the fix.
+
+## A site you haven't allowed yet
+
+The extension reads nothing until you allow a site in its popup. If ssoxy asks for a site you
+haven't allowed, the extension hands over no cookies. Its answer names the site and the button to
+click.
+
+```mermaid
+flowchart TD
+    A["A tool's request needs your session"] --> B["ssoxy asks the extension<br/>for the site's cookies"]
+    B --> C{"Did you allow<br/>the site in the popup?"}
+    C -->|Yes| D["The extension hands over the cookies"]
+    D --> E["ssoxy sends the request<br/>with your session"]
+    C -->|No| F["The extension hands over nothing<br/>and says which button to click"]
+    F --> G["You open the site, click the ssoxy icon<br/>and click Allow"]
+    G --> B
+```
+
+## Allowed sites on your other browsers
+
+The extension keeps the sites you allow in the browser's sync storage, one entry per site, so
+setting up a second browser or computer takes one click: its popup shows "Allow these N sites
+again", and the browser asks you once. Chrome doesn't carry the permission itself to your other
+browsers (its sync record of an extension has no host permissions), and only you can grant one, so
+the click is needed.
+
+- Chrome syncs the list through your Google account and Edge through your Microsoft account, each
+  per profile, so a list made in Chrome doesn't reach Edge.
+- The options page (the extension's "Options" on the extensions page, or "All sites and sync" in
+  the popup) lists every site. Removing one there, or with Remove in the popup, removes it from
+  every browser that syncs the list. If you remove a site on the browser's own extensions page
+  instead, that stays in this browser, and the popup offers the site again.
+- The list holds site names, which may be your company's internal sites. Turn off Extensions in the
+  browser's sync settings to keep it on this computer. With sync off it never leaves it.
 
 ## When the browser isn't running
 

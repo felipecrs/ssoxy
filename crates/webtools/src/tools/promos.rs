@@ -1,6 +1,6 @@
 //! `points_promos`: points promotions that still run, such as a bonus for moving points from a
 //! bank to an airline, from the `promo` sites.
-use super::{Web, net, noted};
+use super::{Loaded, Web, net, noted};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
 use crate::items::{self, Promo};
@@ -17,6 +17,8 @@ pub struct Promos {
     pub sites: Vec<PromoSite>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// How the pages were loaded.
+    pub via: Loaded,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
@@ -83,7 +85,11 @@ impl<B: Browse + 'static> Web<B> {
                         skipped.join("\n")
                     ),
                 };
-                return Err(Failure::new(Code::Other, why).into());
+                let code = match skipped.is_empty() {
+                    true => Code::Other,
+                    false => self.no_user_browser_code(),
+                };
+                return Err(Failure::new(code, why).into());
             }
             let wanted = program
                 .map(str::trim)
@@ -105,7 +111,7 @@ impl<B: Browse + 'static> Web<B> {
                         items::promos(items, &s.id, s.dates.as_deref(), today).0,
                         None,
                     ),
-                    Err(e) => (Vec::new(), Some(Failure::of(&e))),
+                    Err(e) => (Vec::new(), Some(Failure::of(&e).without_via())),
                 };
                 if let Some(w) = &wanted {
                     found.retain(|p| {
@@ -127,6 +133,7 @@ impl<B: Browse + 'static> Web<B> {
                 promos,
                 sites: answered,
                 skipped,
+                via: self.loaded().await,
                 notice: self.notice(),
             })
         })
@@ -231,6 +238,7 @@ mod tests {
                 error: None,
             }],
             skipped: vec![long.clone()],
+            via: Default::default(),
             notice: None,
         };
         netted_both(&got, got.markdown());

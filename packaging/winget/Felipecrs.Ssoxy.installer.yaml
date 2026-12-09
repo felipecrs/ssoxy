@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+PackageIdentifier: Felipecrs.Ssoxy
+PackageVersion: 0.10.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: ssoxy.exe
+    PortableCommandAlias: ssoxy
+ReleaseDate: 2026-12-05
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/felipecrs/ssoxy/releases/download/v0.10.0/ssoxy-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 1152083FA74779CB635F60DDC4E5A7451878E487528B88D69ACC3D08A47CFA30
+  - Architecture: arm64
+    InstallerUrl: https://github.com/felipecrs/ssoxy/releases/download/v0.10.0/ssoxy-aarch64-pc-windows-msvc.zip
+    InstallerSha256: 16F0DD431B4ECEDB2E38DB1F2614106B6C2553AAA99EFACD99F9EEC840BC61FB
+ManifestType: installer
+ManifestVersion: 1.10.0

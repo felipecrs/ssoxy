@@ -6,6 +6,24 @@ Bug reports and pull requests are welcome. For a security problem, follow
 ssoxy is before 1.0: a change may break the CLI, the config file or a recipe when that makes the
 design better. Say so in the pull request.
 
+## Keep it cheap to maintain
+
+ssoxy has one maintainer, so upkeep should cost as little code as possible
+([ADR 0029](docs/adr/0029-cheap-to-maintain.md)):
+
+- Before adding code, check whether it can be a field in a site file (`crates/webtools/sites/`) or
+  the config file. A site that changes its page is an edit to its `.jsonc` file, shipped in the next
+  normal release. A test fails when shipped code names a built-in site.
+- Prefer removing to adding. A flag, option or code path with a better replacement, or used by
+  almost no one, goes. ssoxy is before 1.0, so nothing is owed a migration.
+- Each method has one job. `extension` is the default. `cookies` reads the browser's own cookie
+  store, and is the only way to read Firefox. `capture` is the fallback when neither works. It is
+  mostly complete and not the priority: a feature lands for `extension` and `cookies` first, and
+  for `capture` too only when that is easy.
+- The extension stays a small set of steps (read cookies, read a page, run an action), since every
+  change to it waits for a store review. Decisions and site logic belong in the binary and the site
+  files.
+
 ## Build and test
 
 The toolchain and tasks are in `mise.toml`. Install [mise](https://mise.jdx.dev), then:
@@ -54,6 +72,15 @@ Windows) and on an Ubuntu runner.
 - User docs live in [`site/`](site), an [Astro Starlight](https://starlight.astro.build) site
   published at <https://ssoxy.felipecrs.com>. Pages are Markdown in `site/src/content/docs/`, and
   the sidebar follows its folders.
+- Examples call a tool by its own name and assume it is installed: never `mise x`, `npx` or `uvx`.
+  A recipe gives the install line once (mise suggested, for example
+  `mise use -g github:grafana/mcp-grafana`) and links the project's own instructions; the guide
+  `guides/install-tools.md` says how the tool gets onto the `PATH` that ssoxy and MCP hosts see.
+- The [tested tools catalog](https://ssoxy.felipecrs.com/tools/) is built from one JSON file per
+  tool in [`site/src/content/tools/`](site/src/content/tools). To add a tool, copy a file there and
+  fill it in; `pnpm build` fails on a missing field, or on a `page` that names no page or heading of
+  the site, but it doesn't check the `project` link. Say only what you ran: its version, the date,
+  and the method.
 - Design decisions are ADRs in [`docs/adr/`](docs/adr). Add one for a decision a later contributor
   would otherwise question, with the measurements behind it.
 - The README is a short pitch. Put details on the site and link them.
@@ -83,4 +110,5 @@ A maintainer pushes a `vX.Y.Z` tag on a master commit whose CI run passed. The r
 builds every target, signs a [packslip](https://packslip.dev) for mise, attaches build-provenance
 attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store and Edge Add-ons when
 the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how
-publishing works.
+publishing works. It also updates the Homebrew tap, [felipecrs/tap](https://github.com/felipecrs/tap)
+([packaging/README.md](packaging/README.md)).

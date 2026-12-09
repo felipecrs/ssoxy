@@ -1,6 +1,6 @@
 //! `search_flights`: flights between two airports on a date, from the `flight` sites side by
 //! side, as `search_stays` searches the lodging sites.
-use super::{Sort, Web, at_least_one, merge, net, noted};
+use super::{Loaded, Sort, Web, at_least_one, merge, net, noted};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
 use crate::items::{self, Flight};
@@ -19,6 +19,8 @@ pub struct Flown {
     /// Default flight search sites left out, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// How the pages were loaded.
+    pub via: Loaded,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
@@ -196,7 +198,7 @@ impl<B: Browse + 'static> Web<B> {
             if chosen.is_empty() {
                 let code = match skipped.is_empty() {
                     true => Code::Other,
-                    false => Code::BrowserUnreachable,
+                    false => self.no_user_browser_code(),
                 };
                 let why = match skipped.is_empty() {
                     true => "no flight search site is defined".to_owned(),
@@ -254,7 +256,7 @@ impl<B: Browse + 'static> Web<B> {
                             (found, total > per_site, level, None)
                         }
                     }
-                    Err(e) => (Vec::new(), false, None, Some(Failure::of(&e))),
+                    Err(e) => (Vec::new(), false, None, Some(Failure::of(&e).without_via())),
                 };
                 answered.push(FlightSite {
                     site: s.id.clone(),
@@ -271,6 +273,7 @@ impl<B: Browse + 'static> Web<B> {
                 flights: merge(lists, sort, |f| f.price),
                 sites: answered,
                 skipped,
+                via: self.loaded().await,
                 notice: self.notice(),
             })
         })
@@ -433,6 +436,7 @@ mod tests {
                 error: None,
             }],
             skipped: vec![long.clone()],
+            via: Default::default(),
             notice: None,
         };
         netted_both(&got, got.markdown());
@@ -467,6 +471,7 @@ mod tests {
                 error: None,
             }],
             skipped: Vec::new(),
+            via: Default::default(),
             notice: None,
         };
         assert_eq!(

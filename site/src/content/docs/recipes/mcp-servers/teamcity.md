@@ -36,7 +36,7 @@ so you need no access token:
 - The tests below used the cookies method (`--method cookies --browser chromium`). The configs
   above use the extension method, the default, which was not tested with TeamCity.
 
-Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium) and
+Tested on 2026-12-02 on Linux (Chromium) and
 TeamCity 2026.2.3 with its own login and a user without admin rights: `teamcity_rest_get` for
 projects and the build queue, and `teamcity_rest_post` to queue a build.
 
@@ -49,7 +49,14 @@ internal property (see the Configuration table in the README of
 turns off only `/app/mcp`: TeamCity's REST API stays open to your account, so check that your
 organization allows agents to use it.
 Daghis' [teamcity-mcp](https://github.com/Daghis/teamcity-mcp), a separate project, runs on your
-machine and calls that REST API, which works through `ssoxy run` with your login:
+machine and calls that REST API, which works through `ssoxy run` with your login. Install it once, globally, and add `@2.16.1` to pin the version tested. The [project](https://github.com/Daghis/teamcity-mcp) has
+its own install instructions, and [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH` your MCP host needs:
+
+```sh
+mise use -g node npm:@daghis/teamcity-mcp
+```
+
+Then use this configuration:
 
 ```json
 {
@@ -58,8 +65,7 @@ machine and calls that REST API, which works through `ssoxy run` with your login
       "command": "ssoxy",
       "args": [
         "run", "https://teamcity.example.org", "--mcp", "--env", "TEAMCITY_TOKEN={token}",
-        "--env", "TEAMCITY_URL={url}", "--env", "MCP_MODE=dev", "--",
-        "mise", "x", "npm:@daghis/teamcity-mcp", "--", "teamcity-mcp"
+        "--env", "TEAMCITY_URL={url}", "--env", "MCP_MODE=dev", "--", "teamcity-mcp"
       ]
     }
   }
@@ -81,8 +87,7 @@ machine and calls that REST API, which works through `ssoxy run` with your login
 - The project is no longer maintained (November 2026), and its README points to JetBrains' CLI and
   the built-in server.
 
-Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium), TeamCity
+Tested on 2026-12-02 on Linux (Chromium), TeamCity
 2026.2.3 with the built-in server turned off and a user without admin rights, and teamcity-mcp
 2.16.1: `list_projects`, `trigger_build` and `list_queued_builds`, then a logout and a login in the
-browser while the server kept running. With ssoxy 0.4.1, `trigger_build` failed with TeamCity's
-`403`.
+browser while the server kept running.

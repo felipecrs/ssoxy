@@ -37,10 +37,6 @@ jobs:
       MBX_TARGET_VIEWS: "0"
       MBX_SHARE_OUT_DIR: "0"
       MBX_CACHE_LINKS: "0"
-      # Unix build scripts mbx caches run through a launcher in target/<profile>/.mbx-build-script-shims,
-      # which rust-cache's cleanup drops, so a restored build script fails to start.
-      # TODO: remove once https://github.com/jdx/mr-boxington/issues/1096 is fixed and released
-      MBX_BUILD_SCRIPT_EXECUTION: "0"
       # The browser tests (the extension's, webtools', a running Firefox) drive a real browser on
       # throwaway profiles against the fake upstream. Without this they skip, so a developer's
       # `mise run check` never launches a browser; CI sets it so they are actually exercised.
@@ -63,7 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # v1: caches saved before MBX_BUILD_SCRIPT_EXECUTION hold mbx's build-script launchers.
+          # v1: skips the caches that hold mbx 2.0.0's build-script launchers, which failed once restored.
           prefix-key: v1-rust
       # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
@@ -933,6 +929,73 @@ jobs:
           # characters at most): docs/web-store.md's test instructions, for Edge and this release.
           notes="Release notes: $RELEASE
 
-          The extension needs the ssoxy program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy install --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --method extension --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
+          The extension needs the ssoxy program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy install --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
           operation=$(start -H 'Content-Type: application/json' -d "$(jq -n --arg notes "$notes" '{notes: $notes}')" "$api")
           finish "$api/operations/${operation##*/}" "The submission"
+
+  # Update the Homebrew tap, felipecrs/tap, with each release: the formula template in
+  # packaging/homebrew, filled in with the release's version and the SHA-256 of each archive from
+  # SHA256SUMS. Runs once the repository variable HOMEBREW_TAP is `true`, and then fails if the
+  # environment lacks the secret HOMEBREW_TAP_DEPLOY_KEY, a deploy key with write access to that one
+  # repository. Only this job reads that environment, which admits only release tags. It cannot
+  # change the release (packaging/README.md).
+  homebrew-tap:
+    if: >-
+      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && vars.HOMEBREW_TAP == 'true'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: homebrew-tap
+    concurrency: homebrew-tap # one push at a time: a second one would not fast-forward
+    permissions:
+      contents: read # read the formula template; cannot change the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error title=Homebrew tap::The homebrew-tap environment needs the secret HOMEBREW_TAP_DEPLOY_KEY (packaging/README.md)."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/tap
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }} # a deploy key of that one repository, with write access
+      - name: Update the formula in the tap
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          curl -fsSLO "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/SHA256SUMS"
+          formula=$(<packaging/homebrew/ssoxy.rb.in)
+          formula=${formula//@VERSION@/$version}
+          for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+            sha=$(awk -v name="ssoxy-$target.tar.gz" '$2 == name { print $1 }' SHA256SUMS)
+            if [[ ! $sha =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error title=Homebrew tap::SHA256SUMS has no valid SHA-256 for ssoxy-$target.tar.gz."
+              exit 1
+            fi
+            key=${target//-/_}
+            formula=${formula//@SHA256_${key^^}@/$sha}
+          done
+          if [[ $formula =~ @[A-Z0-9_]+@ ]]; then
+            echo "::error title=Homebrew tap::The formula still has a placeholder."
+            exit 1
+          fi
+          mkdir -p tap/Formula
+          printf '%s\n' "$formula" > tap/Formula/ssoxy.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/ssoxy.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has ssoxy $version."
+            exit 0
+          fi
+          git commit -m "ssoxy $version"
+          git push

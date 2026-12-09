@@ -1,7 +1,6 @@
 # ADR 0026: ssoxy's own browser looks like a regular browser
 
-Status: proposed (2026-12-05). Supersedes ADR 0017's "ssoxy does not hide that its browser is
-automated".
+Status: accepted (2026-12-05). It shipped in v0.10.0 (#127), and the owner kept it on 2026-12-08 (#191), for users without the extension. [ADR 0030](0030-extension-loads-every-page.md) limits it to the methods `cookies` and `capture`: under `extension` ssoxy's own browser never starts. Supersedes ADR 0017's "ssoxy does not hide that its browser is automated".
 
 ## Context
 

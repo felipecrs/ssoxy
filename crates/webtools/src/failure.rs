@@ -18,41 +18,21 @@ pub struct Failure {
     pub status: Option<u16>,
     /// Don't ask this site again for this many seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_s: Option<u64>,
+    pub retry_after_s: Option<u32>,
     /// What to do now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// What to ask the user, when only they can change the answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// How the page was loaded, on a failure of a load: the method and the browser it went wrong
+    /// in. Boxed: a failure is returned everywhere, and this one is rare.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<Box<crate::tools::Loaded>>,
 }
 
-/// What kind of failure, to branch on: `captcha`, `sign_in` or `consent` (a page that needs the
-/// user), `subscription` (a page for the site's paying subscribers), `rate_limited`,
-/// `http_status` (in `status`), `unfinished` (the page didn't finish loading), `not_allowed`
-/// (ssoxy won't load it), `browser_unreachable` (the user's browser),
-/// `wrong_tool` (`agent` names the call), `invalid_input` (`message` says which), `not_found`,
-/// `unsupported` (ssoxy can't read it) or `other`.
-// The variants carry no doc comments: schemars would list them as `oneOf` choices, whose
-// descriptions `mcp::lean` drops, and this doc says it all in one place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Code {
-    Captcha,
-    SignIn,
-    Subscription,
-    Consent,
-    RateLimited,
-    HttpStatus,
-    Unfinished,
-    NotAllowed,
-    BrowserUnreachable,
-    WrongTool,
-    InvalidInput,
-    NotFound,
-    Unsupported,
-    Other,
-}
+/// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web-tools/errors/>.
+pub use ssoxy_core::code::Code;
 
 impl Failure {
     /// A failure of `code` with only its `message`.
@@ -65,6 +45,7 @@ impl Failure {
             retry_after_s: None,
             agent: None,
             user: None,
+            via: None,
         }
     }
 
@@ -81,6 +62,47 @@ impl Failure {
     pub fn user(mut self, text: impl Into<String>) -> Failure {
         self.user = Some(text.into());
         self
+    }
+
+    /// Without `via`, for a failure inside an answer that has one of its own.
+    pub fn without_via(self) -> Failure {
+        Failure { via: None, ..self }
+    }
+
+    /// A page at `url` that loaded and showed no text, under `title` when it had one: no check ssoxy
+    /// knows, and nothing a reader could read. Its scripts may not have finished, unless it is
+    /// not a web page (`content_type`: an image, say), which never has text: no reason to try
+    /// again.
+    pub fn empty(url: &str, title: &str, content_type: &str) -> Failure {
+        let short = crate::page::short(url);
+        let mime = content_type.split(';').next().unwrap_or_default().trim();
+        if !(mime.is_empty() || mime.eq_ignore_ascii_case("text/html") || mime.contains("xhtml")) {
+            return Failure::new(
+                Code::Unsupported,
+                format!("{short} is {mime} content, which has no text for ssoxy web to read"),
+            )
+            .agent("Use another source for it.");
+        }
+        let named = match title.trim().is_empty() {
+            true => String::new(),
+            false => format!(" under the title {:?}", crate::page::line(title, 80)),
+        };
+        Failure {
+            retry_after_s: Some(UNFINISHED_WAIT_S),
+            ..Failure::new(
+                Code::EmptyPage,
+                format!(
+                    "{short} loaded{named} but showed no text. It may not have finished loading \
+                     (a page that builds itself with script), be a bot check ssoxy doesn't \
+                     recognize, or hold only images or a file."
+                ),
+            )
+            .agent("Try again in a moment, or use another source.")
+            .user(format!(
+                "open {short} in your own browser and see whether it shows the page, or a check \
+                 to answer there."
+            ))
+        }
     }
 
     /// `error` as a failure: the [`Failure`] or [`Refusal`] in its chain, with the context
@@ -147,11 +169,11 @@ pub(crate) fn sentence(text: &str) -> String {
 }
 
 /// How long to leave a site alone after it showed a captcha.
-pub const CAPTCHA_WAIT_S: u64 = 300;
+pub const CAPTCHA_WAIT_S: u32 = 300;
 /// After a rate limit.
-pub const RATE_LIMIT_WAIT_S: u64 = 60;
+pub const RATE_LIMIT_WAIT_S: u32 = 60;
 /// After a page that didn't finish.
-pub const UNFINISHED_WAIT_S: u64 = 10;
+pub const UNFINISHED_WAIT_S: u32 = 10;
 
 impl From<&Refusal> for Failure {
     fn from(r: &Refusal) -> Failure {

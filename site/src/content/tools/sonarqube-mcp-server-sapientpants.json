@@ -1,0 +1,10 @@
+{
+  "name": "sonarqube-mcp-server (sapientpants)",
+  "kind": "mcp-server",
+  "app": "SonarQube",
+  "status": "not-working",
+  "summary": "A SonarQube MCP server that reads but cannot write.",
+  "project": "https://github.com/sapientpants/sonarqube-mcp-server",
+  "reason": "Version 1.10.21 reads, but its writes fail on SonarQube 26.11 with \"The 'issue' parameter is missing\", without ssoxy too. The project is archived. Use SonarSource's server instead.",
+  "page": "/recipes/mcp-servers/sonarqube/"
+}

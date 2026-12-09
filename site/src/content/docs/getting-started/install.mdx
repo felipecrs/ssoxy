@@ -1,0 +1,227 @@
+---
+title: Install
+description: Install ssoxy with mise, Homebrew or a few plain commands, or build it with Cargo, on Linux, macOS or Windows.
+sidebar:
+  order: 1
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+ssoxy is one program, `ssoxy`. Pick the way that fits you.
+
+| Way | Good for |
+|-----|----------|
+| [mise](#with-mise) | Checks the release's signature before it installs. Updates with `mise upgrade`. |
+| [Homebrew](#with-homebrew) | macOS and Linux. Updates with `brew upgrade`. |
+| [Plain commands](#with-plain-commands) | No tool to adopt first. You see exactly what runs. |
+| [Cargo](#from-source) | Building from source. |
+
+After installing, [set up the browser extension](/getting-started/extension/). It is the default
+way ssoxy reads your session.
+
+## With mise
+
+Install [mise](https://mise.jdx.dev) 2026.9.16 or later, then:
+
+```sh
+mise use -g packslip:github.com/felipecrs/ssoxy
+```
+
+Every release publishes a signed [packslip](https://packslip.dev): a manifest of its builds, signed
+by the repository's release workflow. mise checks that signature against the repository, picks the
+build for your OS and CPU, and checks the download's digest before it unpacks anything.
+
+mise skips a release for its first 24 hours (its `minimum_release_age`). To install a newer one
+sooner, name its version:
+
+```sh
+mise use -g packslip:github.com/felipecrs/ssoxy@X.Y.Z
+```
+
+## With Homebrew
+
+```sh
+brew tap felipecrs/tap https://github.com/felipecrs/tap
+brew install felipecrs/tap/ssoxy
+```
+
+Homebrew installs on macOS and Linux. Installing by the full name `felipecrs/tap/ssoxy` also trusts
+that one formula, which Homebrew asks for with any tap that isn't its own
+([Tap Trust](https://docs.brew.sh/Tap-Trust)). `brew upgrade ssoxy` updates it. Homebrew checks the
+download's SHA-256 against the formula, which the release workflow writes for each release.
+
+## With plain commands
+
+Each release has one archive per platform. It holds only the `ssoxy` program at its root, and its
+name carries no version:
+
+| Platform | Archive |
+|----------|---------|
+| Linux, x86_64 | `ssoxy-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, ARM64 | `ssoxy-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS, Apple silicon | `ssoxy-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `ssoxy-x86_64-apple-darwin.tar.gz` |
+| Windows, x86_64 | `ssoxy-x86_64-pc-windows-msvc.zip` |
+| Windows, ARM64 | `ssoxy-aarch64-pc-windows-msvc.zip` |
+
+Because the names carry no version, GitHub's `releases/latest/download/` address always points to
+the newest build. Replace the archive name in the commands below with your platform's.
+
+<Tabs syncKey="os">
+  <TabItem label="Linux and macOS">
+    Download into `~/.local/bin`:
+
+    ```sh
+    mkdir -p ~/.local/bin
+    curl -fsSL https://github.com/felipecrs/ssoxy/releases/latest/download/ssoxy-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.local/bin ssoxy
+    ssoxy --version
+    ```
+
+    If the last line says `command not found`, put `~/.local/bin` on your `PATH`. Most Linux
+    distributions already do when the folder exists. macOS doesn't:
+
+    ```sh
+    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+    ```
+
+    Open a new terminal afterwards. For bash, use `~/.bashrc` instead.
+  </TabItem>
+  <TabItem label="Windows">
+    Windows 10 and 11 come with `curl.exe` and `tar.exe`, and `tar.exe` opens `.zip` files too.
+    Download into `%LOCALAPPDATA%\Programs\ssoxy`:
+
+    ```powershell
+    $dir = "$env:LOCALAPPDATA\Programs\ssoxy"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    curl.exe -fsSLo "$env:TEMP\ssoxy.zip" https://github.com/felipecrs/ssoxy/releases/latest/download/ssoxy-x86_64-pc-windows-msvc.zip
+    tar.exe -xf "$env:TEMP\ssoxy.zip" -C $dir
+    ```
+
+    Add that folder to your user `PATH`, once, then open a new terminal:
+
+    ```powershell
+    $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($path -split ';' -notcontains $dir) {
+      [Environment]::SetEnvironmentVariable('Path', "$path;$dir", 'User')
+    }
+    ```
+
+    Check it with `ssoxy --version`.
+  </TabItem>
+</Tabs>
+
+Then register the extension's host with your browser (`chrome`, `edge`, `brave` or `chromium`):
+
+```sh
+ssoxy install --browser chrome
+```
+
+### A fixed version
+
+`latest` is what most people want. Unlike mise, it doesn't wait 24 hours after a release. To pin a
+version, replace `latest/download` with `download/vX.Y.Z` in the address.
+
+### Check the download
+
+This part is optional. It downloads the archive and the release's `SHA256SUMS` file, then compares
+them.
+
+<Tabs syncKey="os">
+  <TabItem label="Linux">
+    ```sh
+    archive=ssoxy-x86_64-unknown-linux-gnu.tar.gz
+    curl -fsSLO https://github.com/felipecrs/ssoxy/releases/latest/download/$archive
+    curl -fsSLO https://github.com/felipecrs/ssoxy/releases/latest/download/SHA256SUMS
+    sha256sum -c --ignore-missing SHA256SUMS
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    ```sh
+    archive=ssoxy-aarch64-apple-darwin.tar.gz
+    curl -fsSLO https://github.com/felipecrs/ssoxy/releases/latest/download/$archive
+    curl -fsSLO https://github.com/felipecrs/ssoxy/releases/latest/download/SHA256SUMS
+    grep " $archive\$" SHA256SUMS | shasum -a 256 -c
+    ```
+  </TabItem>
+  <TabItem label="Windows">
+    ```powershell
+    $archive = "ssoxy-x86_64-pc-windows-msvc.zip"
+    curl.exe -fsSLo "$env:TEMP\$archive" "https://github.com/felipecrs/ssoxy/releases/latest/download/$archive"
+    curl.exe -fsSLo "$env:TEMP\SHA256SUMS" https://github.com/felipecrs/ssoxy/releases/latest/download/SHA256SUMS
+    $expected = ((Get-Content "$env:TEMP\SHA256SUMS" | Where-Object { $_ -like "*$archive" }) -split '\s+')[0]
+    (Get-FileHash "$env:TEMP\$archive" -Algorithm SHA256).Hash.ToLower() -eq $expected
+    ```
+
+    The last line prints `True` when they match.
+  </TabItem>
+</Tabs>
+
+A checksum from the same place as the download only catches a damaged file. For proof of who built
+it, check the build-provenance attestation, or the signed packslip, which
+[Release integrity](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#release-integrity)
+explains:
+
+```sh
+gh attestation verify ssoxy-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/ssoxy
+```
+
+### macOS and Gatekeeper
+
+The macOS builds aren't notarized. A download with `curl` or mise carries no quarantine flag, so
+Gatekeeper doesn't block it. An archive saved by a browser does carry the flag. See
+[Downloads and Gatekeeper](/guides/company-machines/#downloads-and-gatekeeper) for what to do.
+
+### Update or remove
+
+To update, run the same commands again. They replace the program.
+
+On Windows, a running program can't be overwritten, and `tar.exe` fails with "Can't unlink
+already-existing object". The browser runs `ssoxy.exe` as the extension's host for as long as it is
+open, and an MCP host keeps the servers it wraps running. Close them first, or rename the running
+program before you extract:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\ssoxy"
+Remove-Item "$dir\ssoxy.old.exe" -ErrorAction SilentlyContinue
+Rename-Item "$dir\ssoxy.exe" ssoxy.old.exe
+```
+
+Then run the download commands, and delete `ssoxy.old.exe` once the browser and the MCP host have
+closed. The browser's registration points at the path of `ssoxy.exe`, which now holds the new
+program, so the browser starts the new one the next time it starts the host. Linux and macOS
+replace a running program without trouble.
+
+To remove ssoxy, undo the browser registration, then delete the program:
+
+```sh
+ssoxy uninstall --browser chrome
+```
+
+Run that once for each browser you installed it in. Then delete `~/.local/bin/ssoxy`, or the
+`%LOCALAPPDATA%\Programs\ssoxy` folder and its `PATH` entry on Windows.
+
+## From source
+
+```sh
+cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy
+```
+
+:::note[Windows ARM64]
+The `aws-lc-sys` crate also needs `clang-cl`
+([aws-lc-rs's Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html)):
+the "C++ Clang Compiler for Windows" component of Visual Studio Build Tools, or LLVM's installer
+with `C:\Program Files\LLVM\bin` on `PATH`.
+:::
+
+## Platforms
+
+| OS | CPUs | Notes |
+|----|------|-------|
+| Linux | x86_64, ARM64 | glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and newer |
+| macOS | Apple silicon, Intel | Not notarized |
+| Windows | x86_64, ARM64 | |
+
+## On a company machine
+
+No administrator rights, managed browsers, security software or a proxy? See
+[Company machines](/guides/company-machines/).

@@ -1,8 +1,10 @@
 //! The native messaging host. The browser starts it when the extension connects and stops it when
-//! the extension disconnects. The extension first says which browser it runs in, `{browser}`, and
-//! the host listens on that browser's endpoint. It sends the extension `{ready, browser}` once it
-//! listens, or `{error}` when it cannot, then relays each `ssoxy run` request as `{id, url}` and
-//! the extension's answer back.
+//! the extension disconnects. The extension first says which browser it runs in, `{browser}`, its
+//! `protocol` (docs/adr/0029-cheap-to-maintain.md) and its `version`, and the host listens on that
+//! browser's endpoint. It sends the extension `{ready, browser}` once it listens, or `{error}` when
+//! it cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
+//! A request `{hello}` it answers itself, with the `{browser, version}` the extension said it is:
+//! what `ssoxy web` lists when it can't reach a browser.
 //! A request from `ssoxy web` adds `read`, and the extension answers with the page it read in a
 //! background tab. One that is `{act}` instead is a step of an action, relayed as `{id, act}`.
 use crate::{HostBrowser, encode, frame_len};
@@ -92,10 +94,13 @@ async fn serve() -> Result<()> {
             }
         }
     });
-    let browser = match timeout(HELLO_TIMEOUT, frames.recv()).await {
+    let (browser, version) = match timeout(HELLO_TIMEOUT, frames.recv()).await {
         Ok(None) => return Ok(()), // the extension is gone already
-        Ok(Some(frame)) => said(&frame?),
-        Err(_) => None,
+        Ok(Some(frame)) => {
+            let frame = frame?;
+            (said(&frame), version(&frame))
+        }
+        Err(_) => (None, None),
     };
     let listener = match Listener::bind(browser) {
         Ok(l) => l,
@@ -111,9 +116,10 @@ async fn serve() -> Result<()> {
     out.send(json!({ "ready": true, "browser": served }))
         .await?;
     let pending = Pending::default();
+    let hello = Arc::new(json!({ "browser": served, "version": version }));
     tokio::select! {
         r = read_answers(frames, pending.clone()) => r,
-        r = accept(listener, pending, out) => r,
+        r = accept(listener, pending, out, hello) => r,
     }
 }
 
@@ -123,6 +129,16 @@ fn said(first: &[u8]) -> Option<HostBrowser> {
     use clap::ValueEnum;
     let msg = serde_json::from_slice::<Value>(first).ok()?;
     HostBrowser::from_str(msg.get("browser")?.as_str()?, false).ok()
+}
+
+/// The version of the extension, in its first message: `{"version": "0.5.1"}`. `None` from one
+/// that doesn't say (0.4.x and before).
+fn version(first: &[u8]) -> Option<String> {
+    let msg = serde_json::from_slice::<Value>(first).ok()?;
+    let version = msg.get("version")?.as_str()?;
+    // What a person reads in a list of what ssoxy sees: short, and nothing a page could shape.
+    let short = !version.is_empty() && version.len() <= 32;
+    (short && version.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| version.to_owned())
 }
 
 /// Hands each answer from the extension to the request waiting for it. Returns when the browser
@@ -144,11 +160,16 @@ async fn read_answers(mut frames: Frames, pending: Pending) -> Result<()> {
     Ok(())
 }
 
-async fn accept(mut listener: Listener, pending: Pending, out: mpsc::Sender<Value>) -> Result<()> {
+async fn accept(
+    mut listener: Listener,
+    pending: Pending,
+    out: mpsc::Sender<Value>,
+    hello: Arc<Value>,
+) -> Result<()> {
     let mut id = 0;
     loop {
         let conn = listener.accept().await.context("accepting a connection")?;
-        tokio::spawn(relay(conn, id, pending.clone(), out.clone()));
+        tokio::spawn(relay(conn, id, pending.clone(), out.clone(), hello.clone()));
         id += 1;
     }
 }
@@ -159,8 +180,10 @@ async fn relay(
     id: u64,
     pending: Pending,
     out: mpsc::Sender<Value>,
+    hello: Arc<Value>,
 ) {
     let answer = match timeout(Duration::from_secs(5), read_frame(&mut conn)).await {
+        Ok(Ok(Some(body))) if is_hello(&body) => (*hello).clone(),
         Ok(Ok(Some(body))) => ask(&body, id, &pending, &out).await,
         _ => return,
     };
@@ -173,6 +196,11 @@ async fn relay(
         // end first can discard what the client has not read yet.
         let _ = timeout(Duration::from_secs(5), conn.read(&mut [0; 1])).await;
     }
+}
+
+/// A request that asks the host who it serves, not the extension for a page.
+fn is_hello(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|r| r.get("hello") == Some(&json!(true)))
 }
 
 async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>) -> Value {
@@ -362,6 +390,26 @@ mod tests {
 #[cfg(test)]
 mod ask_tests {
     use super::*;
+
+    #[test]
+    fn takes_the_version_the_extension_names() {
+        assert_eq!(version(br#"{"version":"0.5.1"}"#).as_deref(), Some("0.5.1"));
+        // One that says nothing (0.4.x), or something a person couldn't read in a list.
+        assert_eq!(version(br#"{"browser":"brave"}"#), None);
+        assert_eq!(version(br#"{"version":"0.5.1 (evil)"}"#), None);
+        assert_eq!(version(br#"{"version":""}"#), None);
+        assert_eq!(version(br#"{"version":5}"#), None);
+        let long = format!(r#"{{"version":"{}"}}"#, "1.".repeat(17));
+        assert_eq!(version(long.as_bytes()), None);
+    }
+
+    #[test]
+    fn only_a_hello_asks_the_host_who_it_serves() {
+        assert!(is_hello(br#"{"hello":true}"#));
+        assert!(!is_hello(br#"{"hello":"yes"}"#));
+        assert!(!is_hello(br#"{"url":"https://a.test/"}"#));
+        assert!(!is_hello(b"not json"));
+    }
 
     #[test]
     fn takes_the_browser_the_extension_names() {

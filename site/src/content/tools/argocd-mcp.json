@@ -1,0 +1,36 @@
+{
+  "name": "argocd-mcp",
+  "kind": "mcp-server",
+  "app": "Argo CD",
+  "status": "tested",
+  "summary": "Argo CD's MCP server: reads and syncs applications with your web UI session, so you need no API token.",
+  "project": "https://github.com/argoproj-labs/mcp-for-argocd",
+  "install": "mise use -g node npm:argocd-mcp",
+  "ssoxy": [
+    "run",
+    "https://argocd.example.com",
+    "--mcp",
+    "--env",
+    "ARGOCD_API_TOKEN={token}",
+    "--env",
+    "ARGOCD_BASE_URL={url}",
+    "--",
+    "argocd-mcp",
+    "stdio"
+  ],
+  "tested": {
+    "version": "0.9.0",
+    "date": "2026-12-02",
+    "setup": "Argo CD v3.6.4 in the SSO lab, cookies method, Chromium on Linux: local account, SSO through Dex, behind an identity-aware proxy, and a token over 4 KB."
+  },
+  "notes": [
+    "Add MCP_READ_ONLY=true to the host's env to hide the tools that change things.",
+    "The long write-up has a variant with your own Argo CD API token behind an identity-aware proxy."
+  ],
+  "limits": [
+    "The command uses the extension method, the default, which was not tested with Argo CD.",
+    "Every tool takes an optional argocdBaseUrl argument. Tell the model to leave it out, or the call fails with a missing token.",
+    "get_application_workload_logs wasn't tested."
+  ],
+  "page": "/recipes/mcp-servers/argocd/"
+}

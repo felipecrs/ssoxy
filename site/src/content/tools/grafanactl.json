@@ -1,0 +1,35 @@
+{
+  "name": "grafanactl",
+  "kind": "cli",
+  "app": "Grafana",
+  "status": "tested",
+  "summary": "Grafana's CLI, run through a shim with your browser session.",
+  "project": "https://github.com/grafana/grafanactl",
+  "install": "mise use -g github:grafana/grafanactl",
+  "ssoxy": [
+    "shim",
+    "add",
+    "grafanactl",
+    "https://grafana.example.org",
+    "--env",
+    "GRAFANA_TOKEN={token}",
+    "--env",
+    "GRAFANA_SERVER={url}",
+    "--env",
+    "GRAFANA_ORG_ID=1"
+  ],
+  "tested": {
+    "version": "0.1.10",
+    "date": "2026-12-02",
+    "setup": "Linux (Chromium) against Grafana 13.3.2, behind a stand-in for Google IAP and with Grafana's own SSO login under /grafana, as an Editor: resources get, pull --include-managed, and push of a new dashboard."
+  },
+  "notes": [
+    "The variables take the place of the server and token of grafanactl's current context, so you need no context and no service account.",
+    "GRAFANA_ORG_ID=1 is the first org of a self-hosted Grafana. Without a context, grafanactl stops without an org id.",
+    "For a Grafana under a sub path, give the site with it and add the path to the variable: GRAFANA_SERVER={url}/grafana."
+  ],
+  "limits": [
+    "Not tried with Grafana Cloud, which takes a stack id instead of an org id."
+  ],
+  "page": "/recipes/cli/grafanactl/"
+}
