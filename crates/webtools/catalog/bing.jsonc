@@ -6,6 +6,7 @@
       "id": "bing",
       "name": "Bing",
       "kind": "search",
+      "test": { "query": "rust html to markdown crate", "min": 5, "fields": ["title", "url"] },
       // Only its results pages get the session: any other path could forward it elsewhere.
       "session_paths": ["/search"],
       "url": "https://www.bing.com/search?q={query}",

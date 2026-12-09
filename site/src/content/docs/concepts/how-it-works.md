@@ -144,7 +144,7 @@ the address the server was given, so its calls still go through ssoxy. The excep
 given `{ca}` or `HTTPS_PROXY={proxy}`: it uses the site's own URLs through the tunnel. Without
 `--mcp`, the command reads ssoxy's stdin itself.
 
-`--no-rewrite`, or a site's `"no-rewrite": true`, turns all this off, for messages that count their
+`--no-rewrite`, or a site's `"rewrite": false`, turns all this off, for messages that count their
 bytes, such as a language server's. See
 [ADR 0016](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0016-show-the-sites-own-urls.md).
 

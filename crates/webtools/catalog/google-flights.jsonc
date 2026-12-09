@@ -6,6 +6,7 @@
       "id": "google_flights",
       "name": "Google Flights",
       "kind": "flight",
+      "test": { "query": "GRU LIS", "min": 3, "fields": ["title", "price", "depart", "arrive"] },
       "currency": "BRL",
       "decimal": ",",
       // Its prices are for 1 adult: its search can't be told more (below).

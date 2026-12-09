@@ -8,6 +8,7 @@
       "id": "aliexpress",
       "name": "AliExpress",
       "kind": "shop",
+      "test": { "query": "ssd nvme 1tb", "min": 5, "fields": ["title", "url", "price"] },
       // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
       "units": { "k": 1000, "m": 1000000 },
       "url": "https://www.aliexpress.com/w/wholesale-{query:slug}.html",

@@ -18,6 +18,7 @@ use tokio::sync::OnceCell;
 use url::Url;
 
 pub mod actions;
+mod check;
 mod flights;
 mod promos;
 

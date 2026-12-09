@@ -6,6 +6,7 @@
       "id": "google_hotels",
       "name": "Google Hotels",
       "kind": "stay",
+      "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url", "price"] },
       "currency": "BRL",
       "decimal": ",",
       "units": { "mil": 1000 },

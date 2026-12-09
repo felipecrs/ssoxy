@@ -142,6 +142,43 @@
         }
       ]
     },
+    "Case": {
+      "additionalProperties": false,
+      "description": "What a good answer to a sample query looks like.",
+      "properties": {
+        "fields": {
+          "description": "The fields those results have: `title`, `url`, `price`... A `url` is an http(s) address and a price an amount above 0; any other field is any text.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "min": {
+          "default": 1,
+          "description": "The fewest results a good answer has that carry every field in `fields`. Default: 1.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "default": [],
+          "description": "Fields of the page itself that a good answer has, as the site's `page` reads them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "query": {
+          "default": "",
+          "description": "What to search for: a place for a `stay`, a store's name for a `cashback` site, two airport codes (`GRU LIS`) for a `flight`. A `promo` site has no query.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "type": "object"
+    },
     "Cond": {
       "description": "A condition on a JSON item.",
       "properties": {
@@ -922,6 +959,7 @@
               "type": "null"
             }
           ],
+          "default": null,
           "description": "Which tool searches it; none for a site that only has actions."
         },
         "name": {
@@ -1023,6 +1061,11 @@
           },
           "type": "array"
         },
+        "sign_in": {
+          "default": false,
+          "description": "Whether its results need the user signed in to it, in their browser. `ssoxy web check` and the docs' catalog say so.",
+          "type": "boolean"
+        },
         "stores": {
           "additionalProperties": {
             "type": "string"
@@ -1030,6 +1073,17 @@
           "default": {},
           "description": "A cashback site's names for the catalog's stores, by their id, where they differ from the store's `name`: `{\"amazon\": \"Amazon\"}`. `cashback` takes a store's id as well as its name.",
           "type": "object"
+        },
+        "test": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Case"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A sample query and what a good answer to it looks like, for `ssoxy web check`."
         },
         "thousands": {
           "default": null,

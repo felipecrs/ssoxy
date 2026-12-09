@@ -65,23 +65,23 @@ the extension does get the request (it is the site's), and the extension closes 
 as it starts. Requests other than the tab's top-level loads (the page's images, scripts and frames)
 go out as on any visit.
 
-To let more hosts use your session, list them in ssoxy's config file:
+To let more hosts use your session, list them in `allow` in ssoxy's config file, the one list
+`run`, `mcp` and `serve` read too ([Allowed sites](/reference/configuration/#allowed-sites)), or add
+one with `ssoxy allow add intranet.example.org`:
 
 ```jsonc
 {
-  "webtools": {
-    // Hosts besides the catalog's that may load with your session: exact or *.example.org,
-    // as a URL writes them, never a wildcard on a public suffix such as *.com.br.
-    "allow": ["intranet.example.org", "*.example.com"],
-    // The language ssoxy's own browser asks sites for. Default: the system's.
-    "lang": "pt-BR"
-  }
+  // Hosts besides the catalog's that may load with your session: exact or *.example.org,
+  // as a URL writes them, never a wildcard on a public suffix such as *.com.br.
+  "allow": ["intranet.example.org", "*.example.com"],
+  // The language ssoxy's own browser asks sites for. Default: the system's.
+  "lang": "pt-BR"
 }
 ```
 
 `"*"` lets every host load with your session: any page an agent opens could then read what you
-see signed in. An agent can't change the list. The list is for ssoxy's own browser; under `extension`
-your permission in the extension decides. When a host outside it sends ssoxy's own browser to a
+see signed in. An agent can't change the list. Here the list is for ssoxy's own browser; under
+`extension` your permission in the extension decides, and `allow` is not read. When a host outside it sends ssoxy's own browser to a
 sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
 adds it to `allow` in your config file, keeping its comments and layout, and uses it at once) or

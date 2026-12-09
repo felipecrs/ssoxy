@@ -1,0 +1,4 @@
+# pnpm refuses a package published less than this many minutes ago: three days. pnpm 11's default is one day.
+# Renovate waits the same three days (renovate.json), so its PRs never meet this check on release day.
+# https://pnpm.io/settings#minimumreleaseage
+minimumReleaseAge: 4320

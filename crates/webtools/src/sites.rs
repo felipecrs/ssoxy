@@ -5,6 +5,7 @@
 //! https://ssoxy.felipecrs.com/web/sites/ documents the format (docs/adr/0039). An entry can also
 //! have actions (ADR 0019), next to its search or alone.
 use crate::browser::{self, Load};
+use crate::case::Case;
 use crate::dom;
 use crate::embedded;
 use crate::items::Hit;
@@ -63,7 +64,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
 pub const MAX_FILE: usize = 256 * 1024;
 
 /// Which tool a site serves.
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A web search engine, for `search`.
@@ -206,6 +207,13 @@ pub struct Site {
     /// store it was asked for has no page of that name.
     #[serde(default)]
     pub index: Option<Index>,
+    /// Whether its results need the user signed in to it, in their browser. `ssoxy web check` and
+    /// the docs' catalog say so.
+    #[serde(default)]
+    pub sign_in: bool,
+    /// A sample query and what a good answer to it looks like, for `ssoxy web check`.
+    #[serde(default)]
+    pub test: Option<Case>,
 }
 
 /// A page that lists a site's stores, each a link.
@@ -707,9 +715,15 @@ pub(crate) fn lenient<T: serde::de::DeserializeOwned>(
     what: &str,
 ) -> Result<T, serde_json::Error> {
     serde_ignored::deserialize(v, |path| {
-        let note = format!("unknown key `{path}` in {what}, skipped");
+        let note = format!("unknown key `{}` in {what}, skipped", key_path(&path));
         UNKNOWN.with_borrow_mut(|all| all.push(note));
     })
+}
+
+/// Where a skipped key is, as `entries.0.test.trip`: serde_ignored writes an optional value's
+/// place as `?`, which says nothing.
+fn key_path(path: &serde_ignored::Path) -> String {
+    path.to_string().replace(".?", "")
 }
 
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Error> {
@@ -1006,7 +1020,7 @@ impl Sites {
         let file: Option<File> = match value {
             Some(v) => Some(
                 serde_ignored::deserialize(v, |path| {
-                    skipped.push(format!("unknown key `{path}`, skipped"))
+                    skipped.push(format!("unknown key `{}`, skipped", key_path(&path)))
                 })
                 .map_err(|e| anyhow!("{e}"))?,
             ),
@@ -1143,6 +1157,11 @@ impl Sites {
             .map(|s| format!("`{}`", s.id))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// Every site, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &Site> {
+        self.0.iter()
     }
 
     pub fn of(&self, kind: Kind) -> impl Iterator<Item = &Site> {
@@ -1478,6 +1497,9 @@ impl Site {
                 checked().with_context(|| format!("field `{name}`"))?;
             }
         }
+        if let Some(case) = &self.test {
+            case.check(self).context("test")?;
+        }
         Ok(())
     }
 
@@ -1761,7 +1783,7 @@ fn schema_item(v: &Value, fields: &[(&str, &[&str])]) -> Item {
 }
 
 /// Where a schema.org Product keeps each field of a product, as JSON Pointers.
-const PRODUCT: &[(&str, &[&str])] = &[
+pub(crate) const PRODUCT: &[(&str, &[&str])] = &[
     ("title", &["/name"]),
     ("url", &["/url", "/offers/url", "/@id"]),
     (
@@ -1783,7 +1805,7 @@ const PRODUCT: &[(&str, &[&str])] = &[
 ];
 
 /// Where any other schema.org item keeps a search result's fields.
-const ARTICLE: &[(&str, &[&str])] = &[
+pub(crate) const ARTICLE: &[(&str, &[&str])] = &[
     ("title", &["/name", "/headline"]),
     ("url", &["/url", "/@id"]),
     ("snippet", &["/description"]),

@@ -39,7 +39,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |
 | `unfinished` | The page didn't finish loading what ssoxy waits for, or the user's answer to a confirmation never came. | Try again in a moment. |
 | `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
-| `site_not_allowed` | The user hasn't allowed the site in the ssoxy extension, so the browser won't let ssoxy read it. `message` names the host, and `user` the click. | Ask the user to click the extension's icon on that site and "Allow", then call again. |
+| `site_not_allowed` | The user hasn't allowed the site: in the ssoxy extension, so the browser won't let ssoxy read it (`message` names the host, and `user` the click), or in `allow` in ssoxy's config file, which `run`, `mcp`, `serve` and `cookies` check for every method (`message` says which, and the command to fix it). | Ask the user to click the extension's icon on that site and "Allow", or to run `ssoxy allow add <host>`, then call again. |
 | `extension_not_connected` | ssoxy can't reach the extension in the user's browser. `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
 | `extension_required` | The site loads only in the user's own browser, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`). | Use another source, or ask the user to switch `method` to `extension`. |
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
@@ -73,8 +73,8 @@ then, as in any browser. If it isn't, the page goes to you as a captcha does, be
 another way around one.
 
 A page that found nothing is an error as well when it may not have finished loading:
-it shows none of what its site's `wait` selector names and no text of its own (a blank page, a
-footer alone), or it lacks the data its site's `items` `script` reads. A page with text of its
+it shows none of what its site's `ready` selector names and no text of its own (a blank page, a
+footer alone), or it lacks the data its site's `each` `script` reads. A page with text of its
 own and no results, such as "no results for …", is an empty result, and so is a loading screen
 that shows any text of its own. A product search reports
 each store's outcome on its own, so one store's refusal doesn't hide the others' products, and an

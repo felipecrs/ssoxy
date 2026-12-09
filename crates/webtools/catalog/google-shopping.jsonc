@@ -6,6 +6,7 @@
       "id": "google_shopping",
       "name": "Google Shopping",
       "kind": "shop",
+      "test": { "query": "air fryer", "min": 3, "fields": ["title", "url", "price"] },
       // Only its results pages get the session: any other path could forward it elsewhere.
       "session_paths": ["/search"],
       // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
