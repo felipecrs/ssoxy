@@ -48,7 +48,9 @@ impl Status {
             Status::SignIn => Some("sign in to the site (or answer its page) in your browser"),
             Status::Allow => Some("allow the site in the ssoxy extension's popup"),
             Status::Blocked => Some("open the site in your browser, answer what it asks, wait"),
-            Status::Unreachable => Some("start the browser that runs the ssoxy extension"),
+            Status::Unreachable => Some(
+                "start the browser that runs the ssoxy extension, or set `method` to `extension`",
+            ),
             Status::Works | Status::Broken => None,
         }
     }
@@ -139,13 +141,27 @@ impl Checked {
                     "the site answered with an HTTP error, not its results page",
                 ),
             },
-            Code::BrowserUnreachable if crate::browser::refused_by_extension(failure) => (
+            Code::SiteNotAllowed => (
                 Status::Allow,
                 "the ssoxy extension is not allowed on the site",
             ),
-            Code::BrowserUnreachable => (
+            Code::ExtensionNotConnected => (
                 Status::Unreachable,
-                "ssoxy could not reach the browser that loads the pages",
+                "ssoxy could not reach the ssoxy extension in the browser that loads the pages",
+            ),
+            Code::ExtensionRequired => (
+                Status::Unreachable,
+                "the config has ssoxy's own browser load pages, and the site needs your own \
+                 browser through the extension",
+            ),
+            // The page loaded and showed no text. It may be a bot check ssoxy doesn't know or a
+            // page that builds itself with script, and a check can't tell which; either way it
+            // gave no results, so it counts as broken, and the report form asks what the user
+            // saw.
+            Code::EmptyPage => (
+                Status::Broken,
+                "the page loaded and showed no text: its script may not have finished, or the \
+                 site showed a bot check ssoxy does not know",
             ),
             Code::Unfinished => (
                 Status::Broken,
@@ -730,9 +746,30 @@ mod tests {
             (Code::HttpStatus, Some(404), Status::Broken),
             (Code::HttpStatus, Some(410), Status::Broken),
             (Code::HttpStatus, Some(503), Status::Broken),
+            (Code::Consent, None, Status::SignIn),
+            (Code::SiteNotAllowed, None, Status::Allow),
+            (Code::ExtensionNotConnected, None, Status::Unreachable),
+            (Code::ExtensionRequired, None, Status::Unreachable),
+            (Code::EmptyPage, None, Status::Broken),
         ] {
             assert_eq!(status(code, http).status, expected, "{code:?} {http:?}");
         }
+        // How a page was loaded stays with the failure: the run says its own method and browser.
+        let via = crate::tools::Loaded {
+            method: "extension".into(),
+            browser: Some("ViaBrowser".into()),
+            own: false,
+        };
+        let failure = Failure {
+            via: Some(Box::new(via)),
+            ..Failure::new(Code::EmptyPage, "x")
+        };
+        let got = checked("kabum", Status::Broken).failed(&failure);
+        let json = serde_json::to_string(&run(vec![got])).unwrap();
+        assert!(
+            !json.contains("ViaBrowser") && !json.contains("\"via\""),
+            "{json}"
+        );
         // A moved search path is the site's file to fix, and is reported as such.
         let moved = status(Code::HttpStatus, Some(404));
         let report = run(vec![moved]).report("kabum").unwrap();

@@ -9,6 +9,7 @@
 //! Tokens outlast a restart, so a host that starts `serve` again stays signed in. Connections from
 //! other users' programs are refused (`peer`).
 pub mod peer;
+mod theme;
 
 use crate::{
     ask::{self, Ask},
@@ -1064,7 +1065,8 @@ impl SignInPage<'_> {
             .replace("{id}", &esc(self.id))
             .replace("{script_nonce}", &nonce)
             .replace("{who}", self.who)
-            .replace("{done}", self.done);
+            .replace("{done}", self.done)
+            .replace("{theme}", theme::CSS);
         let csp = format!(
             "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; \
              connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
@@ -1086,15 +1088,13 @@ impl SignInPage<'_> {
 const PAGE: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Sign in to {site} - ssoxy</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<style>body{font:16px system-ui,sans-serif;max-width:36em;margin:3em auto;padding:0 1em;color:#222}
-button{font:inherit;padding:.5em 1.2em;margin-right:.5em;border-radius:6px;border:1px solid #888;background:#fff;color:#222;cursor:pointer}
-button.primary{background:#1a5fb4;border-color:#1a5fb4;color:#fff}.small{color:#555;font-size:.9em}</style></head>
+<style>{theme}</style></head>
 <body><h1>Sign in to {site}</h1>
 <p>{who} wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
 <div id="checking"><p>Checking your session…</p></div>
 <div id="out" hidden><p>You are not signed in to {site} where ssoxy reads your session.</p>
 <p class="small" id="why"></p>
-<p><button id="open" type="button">Open the sign-in page in {browser}</button></p>
+<p><button id="open" class="primary" type="button">Open the sign-in page in {browser}</button></p>
 <p class="small">Or open <code>{login}</code> in {browser} yourself. {guide} This page goes on by itself once ssoxy finds your session.</p></div>
 <div id="in" hidden>{done}</div>
 <script nonce="{script_nonce}">
@@ -1548,14 +1548,19 @@ fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response<R
 
 fn error_page(why: &str) -> Response<RespBody> {
     let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>ssoxy</title><h1>ssoxy can't sign in \
-         this client</h1><p>{}</p>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>ssoxy</title>\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <style>{}</style><h1>ssoxy can't sign in this client</h1><p>{}</p>",
+        theme::CSS,
         esc(why)
     );
     Response::builder()
         .status(StatusCode::BAD_REQUEST)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'",
+        )
         .body(full(html))
         .unwrap()
 }

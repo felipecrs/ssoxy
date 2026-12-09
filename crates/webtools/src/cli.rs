@@ -906,6 +906,8 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>, Env)> {
         Method::Cookies => "cookies",
         Method::Capture => "capture",
     };
+    // `capture` loads in ssoxy's own browser, as `cookies` does.
+    let web = web.with_method(how);
     Ok((web, browser, Env::here(how, shown)))
 }
 

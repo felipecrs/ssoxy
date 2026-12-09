@@ -35,6 +35,7 @@ pub fn eprint_line(line: String) {
 pub mod ask;
 pub mod bridge;
 pub mod browser;
+pub mod code;
 pub mod config;
 pub mod cookie;
 pub mod expiry;

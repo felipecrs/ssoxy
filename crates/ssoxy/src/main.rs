@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn keeps_nested_double_dash_for_the_child() {
-        // `mise x pkg -- cmd` must reach the child untouched (the README example relies on it).
+        // A `--` inside the command, as in `mise x pkg -- cmd`, must reach the child untouched.
         let cli = Cli::try_parse_from([
             "ssoxy",
             "run",

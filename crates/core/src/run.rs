@@ -445,16 +445,42 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
     if e.kind() != std::io::ErrorKind::NotFound {
         return anyhow::Error::new(e).context(format!("could not start {program}"));
     }
-    // Windows looks a bare name up as `<name>.exe` only, so script shims such as `npx.cmd` are
-    // not found, while they work in a shell. On Unix NotFound also means a script's `#!`
-    // interpreter is missing.
-    let hint = if cfg!(windows) {
-        ": install it or give its full path. On Windows only .exe files are found by name, so \
-         start Node and Python tools through `mise x`, as https://ssoxy.felipecrs.com/guides/mcp-servers/ shows"
+    // On Unix NotFound also means a script's `#!` interpreter is missing.
+    let interpreter = if cfg!(windows) {
+        ""
     } else {
-        ", or the interpreter its #! line names: install it or give its full path"
+        ", or the interpreter its #! line names"
     };
-    anyhow::anyhow!("could not find {program}{hint}")
+    // A name with a folder in it was not looked up on PATH.
+    if std::path::Path::new(program).components().count() > 1 {
+        return anyhow::anyhow!("could not find {program}{interpreter}: check the path");
+    }
+    let kinds = if cfg!(windows) {
+        " (.exe, .cmd or .bat)"
+    } else {
+        ""
+    };
+    anyhow::anyhow!(
+        "could not find {program}{kinds} on PATH{interpreter}: install it or give its full path; \
+         MCP hosts start it without your terminal's PATH, see \
+         https://ssoxy.felipecrs.com/guides/install-tools/"
+    )
+}
+
+/// What to start for the command's first word. Windows looks a bare name up as `<name>.exe` only,
+/// so `npx` would not start although `npx.cmd` runs in a shell. Look it up on the command's `PATH`
+/// as a shim does (ADR 0035): with the extensions of `PATHEXT` that a process can start, `.bat` and
+/// `.cmd` through `cmd.exe`, which Rust's `Command` quotes safely or refuses. A name that is not
+/// there goes on as it is, for the system's own lookup.
+fn program(args: &RunArgs) -> std::ffi::OsString {
+    let name = &args.command[0];
+    #[cfg(windows)]
+    if let Some(path) = child_var(args, "PATH")
+        && let Some(found) = crate::shim::find_program(name, path.as_ref())
+    {
+        return found.into_os_string();
+    }
+    name.into()
 }
 
 /// Fail before starting the command if it could never use the proxy: an argument has [`TOKEN`] or
@@ -563,7 +589,7 @@ fn build_child(
     secret: &str,
     ca: Option<&std::path::Path>,
 ) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(&args.command[0]);
+    let mut cmd = tokio::process::Command::new(program(args));
     let (own, typed) = split_typed(args);
     let ca = ca.map(|p| p.to_string_lossy()).unwrap_or_default();
     for arg in own {
@@ -772,6 +798,60 @@ pub fn random_secret() -> String {
 #[cfg(test)]
 mod tests {
     use super::{build_child, ensure_target_reachable, loopback_no_proxy, with_loopback};
+
+    /// The command is looked up on the `PATH` it will get: `tool.cmd` is found by `tool`, `.exe`
+    /// before `.cmd` in the same folder, and the first folder wins. A name that isn't there goes on
+    /// as typed, for the system's own lookup.
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_name_finds_a_cmd_script_on_the_commands_path() {
+        use super::program;
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (dir, file) in [
+            (&first, "only-cmd.cmd"),
+            (&first, "both.cmd"),
+            (&first, "both.exe"),
+            (&second, "both.cmd"),
+            (&second, "second.bat"),
+        ] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let path = std::env::join_paths([first.path(), second.path()]).unwrap();
+        let find = |name: &str| {
+            let path = format!("PATH={}", path.to_str().unwrap());
+            let args = run_args(&["https://app.test", "--env", &path, "--", name]);
+            program(&args)
+        };
+        assert_eq!(find("only-cmd"), first.path().join("only-cmd.cmd"));
+        assert_eq!(find("only-cmd.cmd"), first.path().join("only-cmd.cmd"));
+        assert_eq!(find("both"), first.path().join("both.exe"));
+        assert_eq!(find("second"), second.path().join("second.bat"));
+        assert_eq!(find("nowhere"), "nowhere");
+    }
+
+    /// A command given with a folder was not looked up on `PATH`, so the error doesn't say so.
+    #[test]
+    fn a_missing_full_path_is_not_blamed_on_path() {
+        let missing = |program| {
+            let e = std::io::Error::from(std::io::ErrorKind::NotFound);
+            super::spawn_error(program, e).to_string()
+        };
+        let by_name = missing("no-such-tool");
+        assert!(by_name.contains("could not find no-such-tool"), "{by_name}");
+        assert!(
+            by_name.contains("on PATH") && by_name.contains("install-tools"),
+            "{by_name}"
+        );
+        let by_path = missing(if cfg!(windows) {
+            r"C:\no\such\tool.exe"
+        } else {
+            "/no/such/tool"
+        });
+        assert!(
+            by_path.contains("check the path") && !by_path.contains("on PATH"),
+            "{by_path}"
+        );
+    }
 
     /// `t <argv>` parsed as `run`'s arguments.
     fn run_args(argv: &[&str]) -> crate::config::RunArgs {

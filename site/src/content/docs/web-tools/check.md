@@ -36,11 +36,11 @@ shopee: sign in to the site (or answer its page) in your browser, then check it 
 | Status | What happened | What to do |
 |--------|---------------|------------|
 | `works` | The page loaded and the answer is as good as the case asks. | Nothing. |
-| `broken` | The page loaded, or failed, in a way its definition answers for: no results, fields missing, a page that never showed its data, an HTTP error such as a 404 or 410 (the search path moved) or a 5xx. | [Report it](#report-a-broken-site), or fix the file. |
+| `broken` | The page loaded, or failed, in a way its definition answers for: no results, fields missing, a page that never showed its data, a page that showed no text at all (a script that never finished, or a bot check ssoxy doesn't know), an HTTP error such as a 404 or 410 (the search path moved) or a 5xx. | [Report it](#report-a-broken-site), or fix the file. |
 | `sign_in` | The site sent the browser to a sign-in page (or answered 401), or asked for cookie consent. | Sign in, or answer its page, in your browser, then check again. |
 | `allow` | The extension isn't allowed on the site's domain. | Allow the site in the extension's popup. |
 | `blocked` | A captcha, a rate limit (429) or a refusal (403): the site wouldn't show its page. | Open the site in your browser, answer what it asks, wait a few minutes. |
-| `unreachable` | ssoxy couldn't reach the browser that loads the pages. | Start the browser that runs the ssoxy extension. |
+| `unreachable` | ssoxy couldn't reach the extension in the browser that loads the pages, or the config has ssoxy's own browser load them. | Start the browser that runs the ssoxy extension, or set `method` to `extension`. |
 
 Only `works` and `broken` say something about the definition. The rest say a person has to act,
 and nothing was learned about the site.

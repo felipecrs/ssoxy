@@ -66,5 +66,6 @@ Sites with [actions](/web-tools/actions/) and nothing to search, so `ssoxy web c
 |------|---------|
 | [Epic Games Store](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/epic.jsonc) (`epic`) | `claim_free_games` |
 | [GOG](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/gog.jsonc) (`gog`) | `claim_free_games` |
+| [IndieGala](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/indiegala.jsonc) (`indiegala`) | `spin_wheel` |
 | [Amazon Luna](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/luna.jsonc) (`luna`) | `claim_free_games` |
 | [Méliuz](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/meliuz.jsonc) (`meliuz`) | `activate_cashback` |

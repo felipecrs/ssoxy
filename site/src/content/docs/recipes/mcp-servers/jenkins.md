@@ -6,6 +6,15 @@ description: "mcp-jenkins and Jenkins' MCP Server plugin through ssoxy: list job
 [mcp-jenkins](https://github.com/lanbaoshen/mcp-jenkins) works through ssoxy with
 your Jenkins login, for writes as well as reads: it can list jobs and start builds.
 
+Install it once, globally, and add `@3.6.0` to pin the version tested. The [project](https://github.com/lanbaoshen/mcp-jenkins) has
+its own install instructions, and [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH` your MCP host needs:
+
+```sh
+mise use -g uv pypi:mcp-jenkins
+```
+
+mise's Python backend needs uv or pipx, and `uv` in the command installs it.
+
 ```json
 {
   "mcpServers": {
@@ -13,8 +22,7 @@ your Jenkins login, for writes as well as reads: it can list jobs and start buil
       "command": "ssoxy",
       "args": [
         "run", "https://jenkins.example.org", "--mcp", "--env", "JENKINS_PASSWORD={token}",
-        "--env", "JENKINS_URL={url}", "--env", "JENKINS_USERNAME=ssoxy", "--",
-        "mise", "x", "uv", "pypi:mcp-jenkins", "--", "mcp-jenkins"
+        "--env", "JENKINS_URL={url}", "--env", "JENKINS_USERNAME=ssoxy", "--", "mcp-jenkins"
       ]
     }
   }

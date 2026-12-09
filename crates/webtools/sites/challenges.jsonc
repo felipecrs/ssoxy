@@ -3,10 +3,14 @@
 {
   "challenges": {
     // A captcha or bot check: reCAPTCHA, hCaptcha, Cloudflare, HUMAN (PerimeterX), DataDome,
-    // Fastly, Akamai and plain "robot check" pages.
+    // Fastly, Akamai, Anubis, AWS WAF, Imperva, DDoS-Guard, Sucuri, Vercel and plain "robot
+    // check" pages. ssoxy never answers one: a browser's own script may pass it while ssoxy
+    // waits, and otherwise the user answers it in their browser.
     "captcha": {
-      // Shopee sends a browser it blocks to `/verify/traffic/error`.
-      "paths": ["/captcha", "/challenge", "/verify/traffic"],
+      // Shopee sends a browser it blocks to `/verify/traffic/error`. Anubis, which open-source
+      // projects put in front of their sites, serves its script and its answers under
+      // `/.within.website/`.
+      "paths": ["/captcha", "/challenge", "/verify/traffic", "/.within.website"],
       // A widget's class, alone or first in a list: not the hidden `g-recaptcha-response`,
       // `h-captcha-response` or `cf-turnstile-response` field an invisible check leaves on
       // every page that uses it.
@@ -24,9 +28,29 @@
         "cf-chl-",
         "_px-captcha",
         "captcha-delivery.com",
-        "id=\"challenge-form\""
+        "id=\"challenge-form\"",
+        // Anubis's page holds its challenge in a `<script id="anubis_challenge">`, whatever
+        // language its title is in.
+        "id=\"anubis_challenge\"",
+        // AWS WAF's challenge page (Booking.com's): its script object and the host that serves
+        // its challenge script.
+        "window.gokuProps",
+        "token.awswaf.com",
+        "ddos-guard.net/",
+        ".well-known/ddos-guard/"
       ],
-      "titles": ["just a moment", "attention required", "access denied", "robot check", "client challenge"]
+      "titles": [
+        "just a moment",
+        "attention required",
+        "access denied",
+        "robot check",
+        "client challenge",
+        "making sure you're not a bot",
+        "pardon our interruption",
+        "vercel security checkpoint",
+        "sucuri website firewall",
+        "ddos-guard"
+      ]
     },
     "signin": {
       "hosts": ["accounts.", "login.", "signin."],

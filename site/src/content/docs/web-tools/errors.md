@@ -11,17 +11,65 @@ that says which, and what to do: try another source, wait, or ask you to sign in
 
 Every failure is the same object, in `structuredContent` (each tool's output schema describes
 it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
-of `search_products` and each action of `list_actions` has its own `error`.
+of `search_products` and each action of `list_actions` has its own `error`. `ssoxy web ... --json` prints the same JSON.
 
 | Field | What it holds |
 |-------|---------------|
-| `code` | What kind, to branch on: `captcha`, `sign_in`, `consent`, `rate_limited`, `http_status`, `unfinished`, `not_allowed`, `browser_unreachable`, `wrong_tool`, `invalid_input`, `not_found`, `unsupported` or `other`. |
+| `code` | What kind, to branch on: one of the codes below. |
 | `site` | The host that failed. |
 | `message` | What happened. |
 | `status` | The HTTP status, with `http_status`. |
-| `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish. |
+| `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish or came back empty. |
 | `agent` | What the agent can do now: usually another source to try, and for `wrong_tool` the exact call to make. |
 | `user` | What to ask you, when only you can change the answer. |
+| `via` | How the page was loaded, on a failure of a load: the same object a result carries (see [How a page was loaded](#how-a-page-was-loaded)). A store's or site's failure inside a result has none: the result's `via` covers it. |
+
+## Error codes
+
+The list is stable: a code keeps its meaning, and a new kind of failure gets a new code. Branch on
+`code`, never on the text of `message`.
+
+| Code | When | What to do |
+|------|------|------------|
+| `captcha` | The site showed a captcha or bot check. ssoxy never answers one. | Use another source and leave the site alone for `retry_after_s`; the user can answer it in their browser. |
+| `sign_in` | The site sent the browser to a sign-in page. | Ask the user to sign in, in their browser. |
+| `consent` | The site asks for cookie consent first. | Ask the user to answer it, in their browser. |
+| `rate_limited` | The site asked ssoxy to slow down (HTTP 429, or its own page). | Wait `retry_after_s`. |
+| `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |
+| `unfinished` | The page didn't finish loading what ssoxy waits for, or the user's answer to a confirmation never came. | Try again in a moment. |
+| `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
+| `site_not_allowed` | The user hasn't allowed the site in the ssoxy extension, so the browser won't let ssoxy read it. `message` names the host, and `user` the click. | Ask the user to click the extension's icon on that site and "Allow", then call again. |
+| `extension_not_connected` | ssoxy can't reach the extension in the user's browser. `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
+| `extension_required` | The site loads only in the user's own browser, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`). | Use another source, or ask the user to switch `method` to `extension`. |
+| `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
+| `invalid_input` | An argument is wrong, or the URL isn't http or https; `message` says which. | Fix it and call again. |
+| `not_found` | There is nothing at that address, or the site lists nothing for it. | Check the address or the name. |
+| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, a redirect through more than five other sites, or redirects in a loop. It can't run an action in your own browser through the extension yet either. | Use another source. |
+| `other` | Any other failure; `message` has its text. | Read `message`. |
+
+## How a page was loaded
+
+Every answer has a `via` field, so an agent can say which browser read the pages:
+
+```json
+"via": { "method": "extension", "browser": "Chrome", "own": false }
+```
+
+`method` is the config's `method`. `extension` loads every page in your running browser, through the
+ssoxy extension, and nothing else loads one: no plain request, no other browser. `cookies` and
+`capture` load in ssoxy's own browser (`own` is true), started without a window. `browser` is the
+browser's name when ssoxy knows it.
+
+Right after you upgrade ssoxy, the extension's host that is still running from before reports its
+version as unknown, and ssoxy lists it that way in `extension_not_connected`, until the browser
+reconnects the extension (restart the browser, or reload the extension).
+
+A page that shows no text at all is the `empty_page` error, so a blank page isn't mistaken for an
+empty one; this is `fetch`, where the page is the answer. When a page is a bot check ssoxy
+recognizes, such as Anubis's, ssoxy first looks at its tab every two seconds for eight seconds,
+without touching the page: a proof of work or a script that sets a cookie and reloads is past by
+then, as in any browser. If it isn't, the page goes to you as a captcha does, below. ssoxy never answers a check or looks for
+another way around one.
 
 A page that found nothing is an error as well when it may not have finished loading:
 it shows none of what its site's `wait` selector names and no text of its own (a blank page, a

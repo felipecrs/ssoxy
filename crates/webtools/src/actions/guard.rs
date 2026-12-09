@@ -278,13 +278,19 @@ static PURCHASE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Whether a button reading `text` spends money: it says so in [`PURCHASE_VERBS`], or it shows
-/// an amount other than zero ("Rent HD R$ 14,90").
+/// an amount other than zero ("Rent HD R$ 14,90") that isn't a discount ("20 reais OFF").
 pub fn purchase(text: &str) -> bool {
     PURCHASE.is_match(text)
-        || PRICE
-            .find_iter(text)
-            .any(|m| money(m.as_str(), Style::default()).is_some_and(|(v, _)| v > 0.0))
+        || PRICE.find_iter(text).any(|m| {
+            !DISCOUNT.is_match(&text[m.end()..])
+                && money(m.as_str(), Style::default()).is_some_and(|(v, _)| v > 0.0)
+        })
 }
+
+/// What follows an amount taken off a price, not paid: a coupon's "R$ 20 OFF", "20 reais de
+/// desconto".
+static DISCOUNT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:off\b|de\s+desconto\b)").expect("discount"));
 
 /// Whether `url` is a payment provider's.
 pub fn payment_host(url: &Url) -> bool {
@@ -302,16 +308,28 @@ pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
 
 /// [`check`] on a page already parsed. Inside a frame, both the frame and the top page.
 pub fn check_in(action: &Action, p: &Parsed) -> Option<Halt> {
-    judge(action, p).map(|(h, _)| h)
+    judge(action, p, false).map(|(h, _)| h)
 }
 
-/// What made [`check`] stop at `page`, for the audit log: the element, path or title, and the
-/// page or frame it was on.
-pub fn cause(action: &Action, page: &Snapshot) -> Option<String> {
-    judge(action, &Parsed::new(page)).map(|(_, why)| why)
+/// [`check`], for a page that has had its time to draw itself: right before a click, once a
+/// wait runs out, while the user is asked. A recipe's `signed_in` mark that still isn't there
+/// then means the user is signed out.
+pub fn settled(action: &Action, page: &Snapshot) -> Option<Halt> {
+    judge(action, &Parsed::new(page), true).map(|(h, _)| h)
 }
 
-fn judge(action: &Action, p: &Parsed) -> Option<(Halt, String)> {
+/// What made [`check`] or [`settled`] stop at `page` with `halt`, for the audit log: the
+/// element, path or title, and the page or frame it was on. None when neither finds that halt
+/// there, as for one the browser found while clicking.
+pub fn cause(action: &Action, page: &Snapshot, halt: &Halt) -> Option<String> {
+    let p = Parsed::new(page);
+    [false, true]
+        .into_iter()
+        .filter_map(|settled| judge(action, &p, settled))
+        .find_map(|(h, why)| (h == *halt).then_some(why))
+}
+
+fn judge(action: &Action, p: &Parsed, settled: bool) -> Option<(Halt, String)> {
     // Payment first, in the top page and the frame a step entered (other frames by their
     // `src`): it is never waited for, so a captcha, a sign-in or a `needs_you` beside it
     // mustn't make it a wait that ends with the item run again.
@@ -324,12 +342,16 @@ fn judge(action: &Action, p: &Parsed) -> Option<(Halt, String)> {
     {
         return Some(h);
     }
-    if crate::actions::list::signed_in(action, p.main()) == Some(false) {
-        let mark = match (&action.signed_in, &action.signed_out) {
-            (Some(t), _) => format!("no `signed_in` mark `{}`", t.css),
-            (None, Some(t)) => format!("the `signed_out` mark `{}`", t.css),
-            (None, None) => unreachable!("signed_in() is None without a mark"),
-        };
+    // A `signed_in` mark that isn't there yet proves nothing: a page's script may draw it after
+    // the load. Only once the page has had its time ([`settled`]) does its absence count.
+    let root = p.main().select("html");
+    let shown = |t: &Target| matches(&root, t) > 0;
+    let mark = match (&action.signed_out, &action.signed_in) {
+        (Some(t), _) if shown(t) => Some(format!("the `signed_out` mark `{}`", t.css)),
+        (_, Some(t)) if settled && !shown(t) => Some(format!("no `signed_in` mark `{}`", t.css)),
+        _ => None,
+    };
+    if let Some(mark) = mark {
         let at = short(&p.top.as_ref().map_or(p.page, |(t, _)| *t).url);
         return Some((Halt::SignIn, format!("{mark} on {at}")));
     }
@@ -628,6 +650,10 @@ mod tests {
             "Place your order",
             "Place bid",
             "Confirm bid",
+            // A charge next to a discount is still a charge.
+            "R$ 99,90 R$ 20 OFF",
+            "Pay R$ 20 OFF",
+            "R$ 20 office chair",
         ] {
             assert!(purchase(b), "{b}");
         }
@@ -642,6 +668,10 @@ mod tests {
             "R$ 0,00",
             "Get game",
             "2 items",
+            // Mercado Livre's coupon buttons, as the click reads them (text and aria-label).
+            "Aplicar Aplicar cupom 20 reais OFF Black Friday Em produtos selecionados",
+            "Aplicar cupom R$ 90 OFF",
+            "R$ 15 de desconto",
         ] {
             assert!(!purchase(b), "{b}");
         }
