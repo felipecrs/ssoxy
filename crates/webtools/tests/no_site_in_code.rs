@@ -2,9 +2,10 @@
 //! A quirk of one site is a field in its file under `sites/`, in a format users can write too.
 //!
 //! This reads the Rust source of every crate (`crates/*/src`) and the extension's JavaScript,
-//! minus comments and `#[cfg(test)]` items, and fails on a line that names a site of the built-in
-//! catalog by its id, its name or its host's name. A name that has to stay goes in [`ALLOWED`] or
-//! [`REGISTRY`], with the reason.
+//! minus comments, `#[cfg(test)]` items and test-only files (`tests.rs`, anything under `tests/`,
+//! and a file a `#[cfg(test)] mod x;` declares), and fails on a line that names a site of the
+//! built-in catalog by its id, its name or its host's name. A name that has to stay goes in
+//! [`ALLOWED`], [`ALLOWED_LINES`] or [`REGISTRY`], with the reason.
 use ssoxy_webtools::sites::{Kind, Sites};
 use std::collections::BTreeSet;
 use std::fs;
@@ -39,6 +40,13 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Lines that may name a site, as `(file under crates/, text the line contains, why)`.
+const ALLOWED_LINES: &[(&str, &str, &str)] = &[(
+    "webtools/src/actions/guard.rs",
+    "\"pay.google.com\"",
+    "one host in a list of payment providers: a payment provider is a concept, not a catalog site",
+)];
+
 /// Items that list the sites by file name: the built-in catalog itself, as `(file, the item's
 /// first line)`.
 const REGISTRY: &[(&str, &str)] = &[("webtools/src/sites.rs", "pub const BUILT_IN")];
@@ -52,23 +60,36 @@ fn shipped_code_names_no_built_in_site() {
     );
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut found = Vec::new();
-    for file in source_files(&crates) {
+    let files: Vec<_> = source_files(&crates)
+        .into_iter()
+        .map(|file| (fs::read_to_string(&file).unwrap(), file))
+        .collect();
+    let test_only: BTreeSet<_> = files
+        .iter()
+        .flat_map(|(source, file)| test_module_files(source, file))
+        .collect();
+    for (source, file) in &files {
         let rel = file.strip_prefix(&crates).unwrap().to_string_lossy();
         let rel = rel.replace('\\', "/");
+        if test_only.contains(file) || rel.ends_with("/tests.rs") || rel.contains("/tests/") {
+            continue;
+        }
         let allowed: Vec<_> = ALLOWED
             .iter()
             .filter(|(prefix, ..)| rel.starts_with(prefix))
             .map(|(_, name, _)| *name)
             .collect();
         let registry = REGISTRY.iter().filter(|(f, _)| *f == rel).map(|(_, m)| *m);
-        let source = fs::read_to_string(&file).unwrap();
-        for (n, line) in shipped(&source, &registry.collect::<Vec<_>>()) {
+        for (n, line) in shipped(source, &registry.collect::<Vec<_>>()) {
             let line_lower = line.to_lowercase();
             let hit = names
                 .iter()
                 .filter(|name| !allowed.contains(&name.as_str()))
                 .find(|name| has_word(&line_lower, name));
-            if let Some(name) = hit {
+            let allowed_line = ALLOWED_LINES
+                .iter()
+                .any(|(f, text, _)| *f == rel && line.contains(text));
+            if let Some(name) = hit.filter(|_| !allowed_line) {
                 found.push(format!("{rel}:{n}: `{name}`: {}", line.trim()));
             }
         }
@@ -120,6 +141,29 @@ fn last() {}
             "fn last() {}",
         ]
     );
+    let declared = test_module_files(
+        "#[cfg(test)]
+mod tests;
+mod real;
+    #[cfg(test)]
+    #[allow(dead_code)]
+    mod more;
+",
+        Path::new("src/actions.rs"),
+    );
+    let declared: Vec<_> = declared
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            "src/actions/tests.rs",
+            "src/actions/tests/mod.rs",
+            "src/actions/more.rs",
+            "src/actions/more/mod.rs"
+        ]
+    );
     assert!(has_word("a bing b", "bing"));
     assert!(!has_word("a string b", "bing"));
     assert!(has_word("google_hotels", "google"));
@@ -153,6 +197,31 @@ fn site_names() -> BTreeSet<String> {
     let all = names.clone();
     names.retain(|n| !all.iter().any(|o| o != n && has_word(n, o)));
     names
+}
+
+/// The files `source`, the file at `file`, declares as test-only modules (`#[cfg(test)] mod x;`),
+/// where Rust looks for them: `x.rs` or `x/mod.rs` beside a `lib.rs`, `main.rs` or `mod.rs`, and
+/// under the folder named for the file otherwise (`actions.rs` has `actions/x.rs`).
+fn test_module_files(source: &str, file: &Path) -> Vec<PathBuf> {
+    let parent = file.parent().unwrap();
+    let dir = match file.file_stem().and_then(|s| s.to_str()) {
+        Some("lib" | "main" | "mod") => parent.to_path_buf(),
+        Some(stem) => parent.join(stem),
+        None => return Vec::new(),
+    };
+    let mut lines = source.lines().map(str::trim_start);
+    let mut files = Vec::new();
+    while let Some(line) = lines.next() {
+        if line.starts_with("#[cfg(test)]") {
+            let item = lines.by_ref().find(|l| !l.starts_with("#["));
+            let name = item.and_then(|l| l.strip_prefix("mod "));
+            if let Some(name) = name.and_then(|n| n.strip_suffix(';')) {
+                files.push(dir.join(format!("{name}.rs")));
+                files.push(dir.join(name).join("mod.rs"));
+            }
+        }
+    }
+    files
 }
 
 /// Whether `text` has `word` as a whole word: not inside a longer run of letters and digits

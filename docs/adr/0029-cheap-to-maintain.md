@@ -22,7 +22,8 @@ config file. Prefer removing to adding: a flag, option or code path with a bette
 used by almost no one, goes. AGENTS.md and CONTRIBUTING.md say so.
 
 `crates/webtools/tests/no_site_in_code.rs` enforces the first half. It reads the Rust source of
-every crate and the extension's JavaScript, minus comments and `#[cfg(test)]` items, and fails when
+every crate and the extension's JavaScript, minus comments, `#[cfg(test)]` items and test-only files
+(`tests.rs`, anything under `tests/`, a file a `#[cfg(test)] mod x;` declares), and fails when
 a line names a site of the built-in catalog by id, name or host. When it first ran, only three kinds
 of line passed: the catalog's own list of files (`BUILT_IN`), Google as Chrome's vendor and web
 store (install folders, registry keys, the browser's name), and the `compare-prices` prompt, which
