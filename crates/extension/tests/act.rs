@@ -780,12 +780,15 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   out.popupTabs = (await chrome.tabs.query({})).length - before;
   // A page in scope reads as before, and so does one without a scope.
   // A page whose load event comes 3 s after its content, and one whose load never ends in time.
-  // A read that waits for the load event is slow every time, one that met a stalled machine only
-  // once: the 3 s page gets a second try (the 30 s one is far past any stall, a wait for its load
-  // would end at 25 s). Each try is logged with what it spent its time on: the tab, scripting and
-  // rule calls that took 300 ms or more or threw, how often each ran, and the tabs' load states.
+  // A read that waits for the load event idles for the page's lag, outside any browser call, every
+  // time. One that met a stalled machine is slow once: on a shared macOS runner a single
+  // `tabs.create` took 2 s and a whole read 5 s (#213), so the wall time of a read says nothing
+  // about the wait. The read's own time does: its wall time less what the tab, scripting and rule
+  // calls it made took. Each page gets a second try, and each try is logged with what it spent its
+  // time on: those calls that took 300 ms or more or threw, how often each ran, and the tabs' load
+  // states.
   const watching = () => {
-    const seen = { slow: [], calls: {}, states: [] };
+    const seen = { slow: [], calls: {}, states: [], inCalls: 0 };
     const t0 = Date.now();
     const undo = [];
     for (const [label, api, names] of [
@@ -806,6 +809,7 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
             seen.slow.push(`${at} threw "${e.message}" at ${t - t0} ms`);
             throw e;
           } finally {
+            seen.inCalls += Date.now() - t;
             if (Date.now() - t >= 300) seen.slow.push(`${at} took ${Date.now() - t} ms, at ${t - t0} ms`);
           }
         };
@@ -819,16 +823,17 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   };
   out.slow = {};
   out.tries = [];
-  for (const [ms, tries, limit] of [[3000, 2, 2500], [30000, 1, 10000]]) {
+  for (const [ms, tries, limit] of [[3000, 2, 2500], [30000, 2, 10000]]) {
     for (let i = 0; i < tries; i++) {
       const { seen, stop } = watching();
       const t = Date.now();
       const page = ok(await readPage(`BASE/heavy?${ms}`, { scope: ["127.0.0.1"], ready: "main" }));
       const took = Date.now() - t;
       stop();
-      out.tries.push({ ms, took, ...seen });
-      out.slow[ms] = [page, took];
-      if (took < limit) break;
+      const own = Math.max(took - seen.inCalls, 0);
+      out.tries.push({ ms, took, own, ...seen });
+      out.slow[ms] = [page, took, own];
+      if (own < limit) break;
     }
   }
   out.inScope = ok(await readPage("BASE/page", { scope: ["127.0.0.1"] }));
@@ -883,16 +888,20 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(on("localhost /beacons"), 1, "{hits:?}");
     assert!(beacons <= 2, "the tab ran there: {beacons} beacons");
     eprintln!(
-        "READ GUARD time to read: load 3 s later {} ms, load 30 s later {} ms",
-        out["slow"]["3000"][1], out["slow"]["30000"][1]
+        "READ GUARD time to read: load 3 s later {} ms ({} ms of its own), load 30 s later {} ms ({} ms of its own)",
+        out["slow"]["3000"][1],
+        out["slow"]["3000"][2],
+        out["slow"]["30000"][1],
+        out["slow"]["30000"][2]
     );
     for try_ in out["tries"].as_array().unwrap() {
         eprintln!("READ GUARD try: {try_}");
     }
-    // The content is there at once: the read doesn't wait for the load event.
+    // The content is there at once: the read doesn't wait for the load event, which would add the
+    // page's 3 s or 25 s to its own time however slow the browser's calls were.
     for (ms, limit) in [("3000", 2500), ("30000", 10000)] {
         assert_eq!(out["slow"][ms][0], json!([true, false]), "{out:#}");
-        assert!(out["slow"][ms][1].as_u64().unwrap() < limit, "{out:#}");
+        assert!(out["slow"][ms][2].as_u64().unwrap() < limit, "{out:#}");
     }
     assert_eq!(out["inScope"], json!([true, false]), "{out:#}");
     // 15 hosts each, the second's repeated host once.

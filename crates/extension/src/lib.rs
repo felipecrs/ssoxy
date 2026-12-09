@@ -344,7 +344,7 @@ fn said(reply: serde_json::Value) -> Said {
             code: reply["code"].as_str().unwrap_or("failed").to_owned(),
             text: text.unwrap_or_else(|| "the ssoxy extension failed".to_owned()),
         },
-        // TODO: remove once the stores serve extension 0.11 or newer (https://github.com/felipecrs/ssoxy/issues/N)
+        // TODO: remove once the stores serve extension 0.11 or newer (https://github.com/felipecrs/ssoxy/issues/217)
         // Before protocol 2 an answer had no `type` and an error no `code`: an extension (0.4.0 is
         // still in the stores) behind a host the browser started before ssoxy was updated. Only a
         // site the user hasn't allowed needs a code from its text, as `allowed()` in
