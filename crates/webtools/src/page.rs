@@ -698,6 +698,49 @@ mod tests {
     }
 
     #[test]
+    fn anubis_and_other_checks_are_bot_checks() {
+        let by = |p: &Page| match check(p, false) {
+            Err(Refusal::Challenge { by, .. }) => by,
+            other => panic!("{other:?}"),
+        };
+        let html = include_str!("../tests/fixtures/anubis-challenge.html");
+        let mut anubis = page("https://bugs.example.org/show_bug.cgi?id=1", html);
+        anubis.title = "Making sure you're not a bot!".into();
+        assert_eq!(by(&anubis), "title \"making sure you're not a bot\"");
+        // Anubis translates its title: its challenge element is the same in every language.
+        anubis.title = "Verificando que você não é um robô!".into();
+        assert_eq!(
+            by(&anubis),
+            "HTML \"id=\\\"anubis_challenge\\\"\" beside 194 characters of main or article text"
+        );
+        // And what it serves, which a page that already passed it may still be at.
+        let api = page(
+            "https://x.example/.within.website/x/cmd/anubis/api/check",
+            "",
+        );
+        assert_eq!(by(&api), "path \"/.within.website\"");
+        let waf = include_str!("../tests/fixtures/awswaf-challenge.html");
+        let waf = page("https://shop.example/hotel", waf);
+        assert_eq!(
+            by(&waf),
+            "HTML \"window.gokuProps\" beside 0 characters of main or article text"
+        );
+        let mut imperva = page("https://shop.example/", "<p>Pardon Our Interruption</p>");
+        imperva.title = "Pardon Our Interruption".into();
+        assert!(matches!(
+            check(&imperva, false),
+            Err(Refusal::Challenge { .. })
+        ));
+        // A page with its content that is about Anubis, or carries its script, is the page.
+        let article =
+            "<main><p>How Anubis protects a site: its challenge is a proof of work.</p></main>";
+        assert_eq!(
+            check(&page("https://blog.example/anubis", article), true),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn a_page_with_its_content_is_not_a_challenge() {
         let article = page(
             "https://blog.test/captchas",

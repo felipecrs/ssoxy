@@ -773,6 +773,11 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Some(source) => web.with_cookies(source),
         None => web,
     };
+    let web = match method {
+        Method::Capture => web.with_method("capture"),
+        Method::Cookies => web.with_method("cookies"),
+        Method::Extension => web.with_method("extension"),
+    };
     Ok((web, browser))
 }
 

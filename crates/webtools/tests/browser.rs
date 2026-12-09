@@ -1,7 +1,7 @@
 //! `ssoxy web`'s own browser against a local cookie lab: a real headless Chrome over its pipe,
-//! on its throwaway profile, never a window, and the plain request that stands in for the user's
-//! browser outside their session. It needs Chrome and runs only when `SSOXY_REQUIRE_BROWSER` is
-//! set (as it is in CI), so a routine check never starts a browser.
+//! on its throwaway profile, never a window, and the refusal to start it under the extension. It
+//! needs Chrome and runs only when `SSOXY_REQUIRE_BROWSER` is set (as it is in CI), so a routine
+//! check never starts a browser.
 //!
 //! The lab answers on two hosts, `127.0.0.1` (the session's) and `localhost` (outside it), which
 //! keep separate cookies. Each holds a `secret` cookie, and the lab records the cookies of every
@@ -362,16 +362,12 @@ async fn the_session_stays_on_its_hosts() {
         .collect();
     assert!(left.is_empty(), "left behind: {left:?}");
 
-    // Under the extension, a page outside the session is a plain request: no browser, and no
-    // cookie, though the lab set one for the host.
+    // Under the extension, ssoxy's own browser never starts: with no extension connected the page
+    // fails, and nothing reaches the lab, however the page would have loaded.
     let theirs = Browser::new(BrowserKind::Chrome, None, Via::User);
-    let page = theirs
-        .open(&lab.url("localhost", "/echo?via=plain"), load(true, &[]))
-        .await
-        .unwrap();
-    assert!(page.html.contains("cookie=[]"), "{}", page.html);
-    assert_eq!((page.status, page.title.as_str()), (200, "echo"));
-    assert_eq!(lab.sent("localhost", "/echo?via=plain"), [""]);
+    let url = lab.url("localhost", "/echo?via=extension");
+    assert!(theirs.open(&url, load(true, &[])).await.is_err());
+    assert!(lab.sent("localhost", "/echo?via=extension").is_empty());
 }
 
 /// ssoxy's own browser refuses to start, with a message naming `policy`.

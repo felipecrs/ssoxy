@@ -1,6 +1,6 @@
 //! `search_stays`: places to stay for a trip, from the `stay` sites side by side, as
 //! `search_products` searches the stores.
-use super::{Sort, Web, at_least_one, given, merge, net, noted, server_error};
+use super::{Loaded, Sort, Web, at_least_one, given, merge, net, noted, server_error};
 use crate::browser::{Browse, Load};
 use crate::failure::{Code, Failure};
 use crate::items::{self, OFFERS_MAX, Stay, StayOffer};
@@ -29,6 +29,8 @@ pub struct Stayed {
     /// Default lodging sites left out, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// How the pages were loaded.
+    pub via: Loaded,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
@@ -326,7 +328,7 @@ impl<B: Browse + 'static> Web<B> {
             if chosen.is_empty() {
                 let code = match skipped.is_empty() {
                     true => Code::Other,
-                    false => Code::BrowserUnreachable,
+                    false => self.no_user_browser_code(),
                 };
                 let why = match skipped.is_empty() {
                     true => "no lodging site is defined".to_owned(),
@@ -376,7 +378,7 @@ impl<B: Browse + 'static> Web<B> {
                         found.truncate(per_site);
                         (found, total > per_site, None)
                     }
-                    Err(e) => (Vec::new(), false, Some(Failure::of(&e))),
+                    Err(e) => (Vec::new(), false, Some(Failure::of(&e).without_via())),
                 };
                 // Prices for other guests than asked: only a site that can't be told says so,
                 // unless it prices for as many as asked.
@@ -414,6 +416,7 @@ impl<B: Browse + 'static> Web<B> {
                 stays,
                 sites: answered,
                 skipped,
+                via: self.loaded().await,
                 notice: self.notice(),
             })
         })
@@ -480,7 +483,7 @@ impl<B: Browse + 'static> Web<B> {
         if got.0.is_empty()
             && let Some(f) = server_error(&page, &url)
         {
-            return Err(f.into());
+            return Err(self.loaded_failure(f).await.into());
         }
         Ok(got)
     }
@@ -601,6 +604,20 @@ mod tests {
                 "its page did not say how many adults it priced for"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_site_that_fails_is_a_site_answer_and_the_result_says_how_it_loaded() {
+        let mut refused = Page::from_html("about:blank", "");
+        refused.status = 403;
+        let w = web(vec![("www.google.com", refused)]);
+        let trip = on("2026-12-30", "2027-01-02", 2);
+        let got = (w.stays("x", &trip, false, &[], Sort::Price, 10, 3))
+            .await
+            .unwrap();
+        let e = got.sites[0].error.as_ref().unwrap();
+        assert_eq!((e.code, e.status), (Code::HttpStatus, Some(403)));
+        assert!(e.via.is_none() && got.via.own);
     }
 
     /// The address the saved list gives Gran Chevalier Hotel, which the saved place page is for.
@@ -764,6 +781,7 @@ mod tests {
     #[test]
     fn stay_lines_say_a_night_the_total_and_who_sells_it() {
         let got = Stayed {
+            via: Default::default(),
             requested: requested(),
             stays: vec![stay("Mercure")],
             sites: vec![SiteAnswer {
@@ -801,6 +819,7 @@ mod tests {
         place.offers[0].cancellation = Some(long.clone());
         place.warnings = vec![long.clone()];
         let got = Stayed {
+            via: Default::default(),
             requested: requested(),
             stays: vec![place],
             sites: vec![SiteAnswer {

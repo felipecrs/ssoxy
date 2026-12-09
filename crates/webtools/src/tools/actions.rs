@@ -222,7 +222,7 @@ impl<B: Acts> Web<B> {
                  Nothing was done.",
                 s.name,
             );
-            return Err(Failure::new(Code::BrowserUnreachable, why).into());
+            return Err(Failure::new(Code::ExtensionRequired, why).into());
         }
         Ok(Plan {
             site: s.id.clone(),
@@ -501,7 +501,7 @@ impl<B: Acts> Web<B> {
         let via = self.browser.via();
         if via == Via::Own && site.browser == Backend::User {
             let f = Failure::new(
-                Code::BrowserUnreachable,
+                Code::ExtensionRequired,
                 format!(
                     "{} turns automated browsers away: ssoxy runs its actions only in your own \
                      browser, through the ssoxy extension, and its config has ssoxy's own \
@@ -607,7 +607,7 @@ impl<B: Acts> Web<B> {
                     Ok(got)
                 };
                 let first = self
-                    .visit_as(&url, load.clone(), backend, &read, own.clone(), None)
+                    .visit_on(&url, load.clone(), backend, &read, own.clone())
                     .await?;
                 // Signed out in ssoxy's own browser: copy the origins' session from the user's
                 // browser, as a sign-in wall does for any page, and read once more.
@@ -615,7 +615,7 @@ impl<B: Acts> Web<B> {
                     && (first.0.signed_in == Some(false) || sign_in_page(&first.1))
                     && self.seed_origins(action).await
                 {
-                    return on_origins(self.visit_as(&url, load, backend, &read, own, None).await?);
+                    return on_origins(self.visit_on(&url, load, backend, &read, own).await?);
                 }
                 on_origins(first)
             }
@@ -817,6 +817,9 @@ pub(crate) mod tests {
             }
             Ok(Page::from_html(url.as_str(), self.0.clone()))
         }
+        async fn browser(&self) -> Option<String> {
+            None
+        }
         async fn unreachable(&self) -> Option<String> {
             None
         }
@@ -894,6 +897,9 @@ pub(crate) mod tests {
                 Page::from_html(self.0, "<li><a href='/g/1'>Game from elsewhere</a></li>");
             page.status = self.1;
             Ok(page)
+        }
+        async fn browser(&self) -> Option<String> {
+            None
         }
         async fn unreachable(&self) -> Option<String> {
             None
@@ -1205,7 +1211,7 @@ pub(crate) mod tests {
         );
         assert_eq!(w.ready_via(gog).await.unwrap(), Via::Own);
         let e = w.ready_via(epic).await.unwrap_err();
-        assert_eq!(code(&e), Code::BrowserUnreachable);
+        assert_eq!(code(&e), Code::ExtensionRequired);
         assert!(
             format!("{e:#}").contains("turns automated browsers away"),
             "{e:#}"
@@ -1318,6 +1324,9 @@ pub(crate) mod tests {
         }
         async fn open(&self, _: &Url, _: Load) -> Result<Page> {
             bail!("not used")
+        }
+        async fn browser(&self) -> Option<String> {
+            None
         }
         async fn unreachable(&self) -> Option<String> {
             None
@@ -1934,7 +1943,7 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("Nothing was done"), "{e:#}");
-        assert_eq!(code(&e), Code::BrowserUnreachable);
+        assert_eq!(code(&e), Code::ExtensionRequired);
 
         let dir = tempfile::tempdir().unwrap();
         let acting = Acting::new(dir.path().join("actions.jsonl"));

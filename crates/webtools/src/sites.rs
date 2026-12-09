@@ -166,7 +166,8 @@ pub struct Site {
     /// The only paths on the site's hosts that load with the session, such as `["/search"]`,
     /// matched from the start, segment by segment, as written. The lists hold per host: on a
     /// host where any site lists some, only those of all its sites get the session, and a site
-    /// there without a list adds none. Any other path loads in a private context. With no list
+    /// there without a list adds none. Any other path loads in a private context of ssoxy's own
+    /// browser; under the extension it loads in the user's browser. With no list
     /// on the host, every path gets the session.
     #[serde(default)]
     pub session_paths: Vec<String>,

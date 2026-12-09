@@ -81,7 +81,7 @@ impl HostBrowser {
             .find(|b| b.kind() == kind)
     }
 
-    pub(crate) fn kind(self) -> BrowserKind {
+    pub fn kind(self) -> BrowserKind {
         match self {
             Self::Chrome => BrowserKind::Chrome,
             Self::Edge => BrowserKind::Edge,

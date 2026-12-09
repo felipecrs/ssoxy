@@ -64,7 +64,7 @@ pub trait Acts: Browse {
 /// Why an action can't run in the user's browser: ssoxy drives only its own over DevTools.
 fn no_user_browser() -> anyhow::Error {
     crate::failure::Failure::new(
-        crate::failure::Code::BrowserUnreachable,
+        crate::failure::Code::Unsupported,
         "ssoxy can't run actions through the ssoxy extension yet, and it reaches your own \
          browser only through the extension.",
     )

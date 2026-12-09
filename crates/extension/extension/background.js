@@ -46,7 +46,11 @@ function connect() {
   // First, so the host listens on this browser's endpoint: one per browser. A port whose host is
   // missing may already be closed, and a throw here would stop the rest of this script.
   try {
-    port.postMessage({ browser: browserId(), protocol: PROTOCOL });
+    port.postMessage({
+      browser: browserId(),
+      protocol: PROTOCOL,
+      version: chrome.runtime.getManifest().version,
+    });
   } catch {}
   port.onDisconnect.addListener(() => {
     // A host that was serving: no client can drive an action without it.
