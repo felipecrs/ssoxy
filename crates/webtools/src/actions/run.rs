@@ -2,8 +2,8 @@
 //! [`crate::actions::guard`] after every page load and before every click.
 use crate::actions::Job;
 use crate::actions::guard::{self, Halt, Parsed, Snapshot};
-use crate::actions::list::Item;
-use crate::actions::recipe::{Action, Expect, Step, Stop, Target, fill_url};
+use crate::actions::list::{self, Item, Row};
+use crate::actions::recipe::{Action, Expect, List, Step, Stop, Target, fill_url};
 use anyhow::Result;
 use serde::Serialize;
 use std::time::Duration;
@@ -21,6 +21,9 @@ pub struct Locate<'a> {
     pub origins: &'a [Url],
     /// The recipe's `zero` total, read in the same evaluation that aims the click.
     pub zero: Option<&'a Target>,
+    /// For an `in_item` target: the list's `each` selector and the item's row there. The tab
+    /// finds the row again by its place, and clicks nothing when the rows changed in between.
+    pub row: Option<(&'a str, Row)>,
 }
 
 /// What a click would activate, read as it aims.
@@ -120,7 +123,7 @@ async fn steps<T: Tab>(
     let (site, action) = (job.name, job.recipe);
     let halted = |h: Halt, page: &Snapshot| Outcome::NeedsYou {
         cause: matches!(h, Halt::Challenge | Halt::SignIn)
-            .then(|| guard::cause(action, page))
+            .then(|| guard::cause(action, page, &h))
             .flatten(),
         why: h.message(site, &page.url),
         page: guard::short(&page.url),
@@ -187,7 +190,7 @@ async fn steps<T: Tab>(
                     return Ok(halted(h, &page));
                 }
             }
-            Step::Wait(w) => match until(action, tab, Want::Shown(&w.0)).await? {
+            Step::Wait(w) => match until(action, item, tab, Want::Shown(&w.0)).await? {
                 Wait::Held => {}
                 Wait::Halted(h, page) => return Ok(halted(h, &page)),
                 Wait::Timeout(page) => {
@@ -199,10 +202,14 @@ async fn steps<T: Tab>(
             },
             Step::StopIf(s) => {
                 let page = tab.read().await?;
-                if Parsed::new(&page).shows(&s.target) {
+                if shows(action, item, &Parsed::new(&page), &s.target) {
                     return Ok(match s.outcome {
-                        Stop::Done => Outcome::Done {
-                            detail: s.why.clone(),
+                        // A page that hasn't drawn its `signed_in` mark yet can't say "done".
+                        Stop::Done => match guard::settled(action, &page) {
+                            Some(h) => halted(h, &page),
+                            None => Outcome::Done {
+                                detail: s.why.clone(),
+                            },
                         },
                         Stop::NeedsYou => halted(Halt::Wall(s.why.clone()), &page),
                     });
@@ -212,13 +219,31 @@ async fn steps<T: Tab>(
                 // Pace first, so the page is read right before acting on it.
                 tab.pace(host, action.pace()).await;
                 let page = tab.read().await?;
-                if let Some(h) = guard::check(action, &page) {
+                if let Some(h) = guard::settled(action, &page) {
                     return Ok(halted(h, &page));
                 }
+                let row = match (t.in_item, &action.list) {
+                    (true, Some(List::Page(l))) => {
+                        let doc = dom_query::Document::from(page.html.as_str());
+                        let id = item.fields.get("id").map_or("", String::as_str);
+                        match list::row(l, &doc, &page.url, id) {
+                            Some((r, _)) => Some((l.each.as_str(), r)),
+                            None => {
+                                return failed(format!(
+                                    "\"{}\" is no longer on {}, so nothing was clicked",
+                                    item.title,
+                                    guard::short(&page.url)
+                                ));
+                            }
+                        }
+                    }
+                    _ => None,
+                };
                 let at = Locate {
                     target: t,
                     origins: &action.origins,
                     zero: action.zero.as_ref(),
+                    row,
                 };
                 let built_in = job.built_in;
                 let veto = move |a: &Aimed| {
@@ -247,7 +272,7 @@ async fn steps<T: Tab>(
                     Expect::Gone(t) => Want::Gone(t),
                     Expect::Away => Want::Away,
                 };
-                match until(action, tab, want).await? {
+                match until(action, item, tab, want).await? {
                     // The hand-off: the user carries on in that tab, which ssoxy leaves open.
                     Wait::Held if matches!(e, Expect::Away) => {
                         let at = guard::short(&tab.url().await?);
@@ -301,11 +326,12 @@ enum Wait {
 }
 
 /// Reads the page until `want` holds, a guard halts, or [`WAIT`] runs out. The guards come
-/// first: a page that needs the user never counts as done. Leaving the origins is what `Away`
+/// first: a page that needs the user never counts as done. Once the wait runs out, a missing
+/// `signed_in` mark counts too ([`guard::settled`]). Leaving the origins is what `Away`
 /// waits for, so it holds once the tab rests on an http(s) page: the same URL two reads in a
 /// row, past the hand-off's redirects. Off the origins it reads only the address, never the
 /// page: the store's page is the user's.
-async fn until<T: Tab>(action: &Action, tab: &mut T, want: Want<'_>) -> Result<Wait> {
+async fn until<T: Tab>(action: &Action, item: &Item, tab: &mut T, want: Want<'_>) -> Result<Wait> {
     let end = Instant::now() + WAIT;
     let mut last: Option<Url> = None;
     loop {
@@ -333,8 +359,10 @@ async fn until<T: Tab>(action: &Action, tab: &mut T, want: Want<'_>) -> Result<W
                     (real && last.as_ref() == Some(&page.url)).then_some(None)
                 }
                 (Some(h), _) => Some(Some(h)),
-                (None, Want::Shown(ts)) => ts.iter().any(|t| p.shows(t)).then_some(None),
-                (None, Want::Gone(t)) => (!p.shows(t)).then_some(None),
+                (None, Want::Shown(ts)) => (ts.iter())
+                    .any(|t| shows(action, item, &p, t))
+                    .then_some(None),
+                (None, Want::Gone(t)) => (!shows(action, item, &p, t)).then_some(None),
                 (None, Want::Away) => None,
             }
         };
@@ -344,11 +372,24 @@ async fn until<T: Tab>(action: &Action, tab: &mut T, want: Want<'_>) -> Result<W
             None => {}
         }
         if Instant::now() >= end {
-            return Ok(Wait::Timeout(page));
+            return Ok(match guard::settled(action, &page) {
+                Some(h) if !matches!(want, Want::Away) => Wait::Halted(h, page),
+                _ => Wait::Timeout(page),
+            });
         }
         last = Some(page.url);
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Whether the document read shows `t`: anywhere, or for an `in_item` target inside the item's
+/// own row, which a page that no longer lists the item doesn't have.
+fn shows(action: &Action, item: &Item, p: &Parsed, t: &Target) -> bool {
+    let Some(List::Page(l)) = action.list.as_ref().filter(|_| t.in_item) else {
+        return p.shows(t);
+    };
+    let id = item.fields.get("id").map_or("", String::as_str);
+    list::row(l, &p.doc, &p.page.url, id).is_some_and(|(_, r)| guard::matches(&r, t) > 0)
 }
 
 /// What a page had instead of what a step waited for, for its error: its open dialogs and the

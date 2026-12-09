@@ -47,7 +47,7 @@ No account was signed in, nothing was claimed and no cashback was activated.
 | Epic | `store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions` (plain GET) | 200, 45 KB of JSON: 12 offers, one free now (Strange Antiquities, R$0 from R$46.99, until 2026-12-10). TerraScape also has a current promotion, at 70% off: "free" has to mean a price of 0, not "on promotion" |
 | Epic | `store.epicgames.com/en-US/free-games`, `/p/<slug>` | Cloudflare's "Just a moment..." both times: the store turns away a browser marked as automated |
 | GOG | `www.gog.com/en/` | The giveaway banner (`selenium-id="giveawaySection"`): Overclocked: A History of Violence, 33 h left, "Add to library". The text under the button: clicking it agrees to marketing email from GOG and its partners |
-| IndieGala | `freebies.indiegala.com`, a product page | 9 free games. Signed out, "ADD TO LIBRARY" only sends you to sign in (`loginRedirectAnchor`). Signed in (the owner's browser, 2026-12-04), the page has no claim button at all: an icon links to the library, and the text says the game is in its "Showcase" section. There is nothing to claim, so IndieGala has no built-in action |
+| IndieGala | `freebies.indiegala.com`, a product page | 9 free games. Signed out, "ADD TO LIBRARY" only sends you to sign in (`loginRedirectAnchor`). Signed in (the owner's browser, 2026-12-04), the page has no claim button at all: an icon links to the library, and the text says the game is in its "Showcase" section. There is nothing to claim, so IndieGala's built-in action is its daily Wheel of Fortune instead |
 | Prime Gaming | `gaming.amazon.com/home` | Redirects to `luna.amazon.com/claims/home`: Prime Gaming is now Amazon Luna. 11 games (`data-a-target="FGWPOffer"`); a game delivered on Epic says "Link your Epic Games Store account to get this game" |
 | Méliuz | `www.meliuz.com.br/desconto/cupom-magazine-luiza`, `.../cupom-desconto-amazon`, `.../cupom-aliexpress` | Each store's page has one hero section with `data-has-cashback` and a button "Ativar até 10% de cashback" whose `data-redirect-url` is `meliuz.com.br/redirecionar2/oferta/<id>`: activating means following Méliuz's redirect to the store. Amazon shows `data-has-cashback="false"`. Every page also holds a hidden sign-up form with a password field |
 
@@ -108,14 +108,21 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   date and notes) is made one line the same way before anyone sees it: line breaks, control
   characters and blank-drawing ones become spaces and the other hidden ones go, so a title
   can't add a line that reads like ssoxy's own. Each field is cut with "…" (an id or a link at
-  500 characters, a title at 120) and a list keeps 50 items; picking by an id that two items
+  500 characters, a title at 120) and a list keeps 50 open items and 50 others, so items done
+  already can't keep open ones off it; picking by an id that two items
   show alike runs nothing. A message names a page by its whole origin and a cut path, never
   its query, so a long host can't push its real domain out of view.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
-  fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
+  fields, each the first element it matches, or with `join` every one, joined) or a public JSON
+  endpoint (JSON pointers, with `when` conditions such as "the price is
   0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is
   the id), an end date, notes (the site's own words about what acting implies) and a **state**:
-  `open`, or a name the recipe gives (`done`, `no_cashback`) from its `states` mapping. Without a list the action runs once.
+  `open`, or a name the recipe gives (`done`, `no_cashback`) from its `states` mapping. Without
+  a list the action runs once. Rows of a page whose ids read the same are one thing shown twice
+  (Luna's "top" and "all"), listed once, unless the list says they are `distinct`: then each
+  after the first gets ` #2`, ` #3` on its id and title, in page order, skipping a number whose
+  id another row already has, and a step finds its row by that number. The number goes on after
+  the title is cut to its length, so a long title keeps it.
   Whether an item counts is the recipe's call: ssoxy's code has no notion of a price, a claim or
   a library.
 - **`steps`** run once per item, with six kinds: `goto`, `wait` (for a target, or for any of
@@ -132,6 +139,17 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   exists for hand-offs like Méliuz's, where success is being sent to the store, and it must be
   the last step. The guards come before any `expect`: a page that needs the user never counts as
   done. Leaving the origins is the one guard `away` waits through.
+- **`in_item` scopes a step to the item's row.** Some items have no page of their own: a
+  coupon is a card on a page of cards, each with an "Aplicar" button alike. A step's target
+  with `"in_item": true` looks only inside the item's row of the list page: the first of the
+  list's `each` elements whose `id` field reads as the item's. Before a click, the run reads the
+  page and finds the row's place among the rows and its text; the browser then finds the rows
+  again in the isolated world and clicks nothing when their number changed or that row reads
+  otherwise, so a card added, removed or moved in between can't shift the click to another
+  card. An item no longer on the page fails with
+  nothing clicked. Only steps take `in_item`, and only with a list read from a page; ssoxy
+  refuses it on a mark, a state or a `needs_you`. Everything else about a click holds: one
+  element, found and hit-tested as it acts, with no typing.
 - **No script, no typing.** A recipe can run no JavaScript and type nothing. A recipe added from
   a URL can't read cookies or send them anywhere. ssoxy reads the page, and finds what it clicks, in an isolated world
   (`Page.createIsolatedWorld`): the page's DOM through ssoxy's own copy of the DOM functions, so
@@ -169,8 +187,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   own browser (Méliuz's file says `"browser": "user"`), and where ssoxy can't drive it the run
   is refused before the user is asked. A run hands off one item: the items after it don't run,
   since the next would take that tab away.
-- **Every click must match exactly one element.** A redesign shows up as "found
-  nothing" or `needs_you`, never as a click on the wrong thing.
+- **Every click must match exactly one element**, in the page or, with `in_item`, in the
+  item's row. A redesign shows up as "found nothing" or `needs_you`, never as a click on the
+  wrong thing.
 
 ### Guards that the recipe can't turn off
 
@@ -208,7 +227,10 @@ page beside one never makes it a page to wait on:
   reCAPTCHA (`size=invisible`, a `.g-recaptcha` submit button) or hCaptcha
   (`checkbox-invisible` frames, an `.h-captcha` submit button) is no challenge. A recipe adds
   the site's own check in `challenge`, judged the same way (Epic's Talon error box);
-- a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark;
+- a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark. A `signed_out`
+  mark stops the run as soon as it shows. A missing `signed_in` mark counts only once the page
+  has had its time (right before a click, when a wait runs out, while the user is asked), since
+  some sites send every visitor the same page and draw the account menu by script (IndieGala);
 - what the recipe names in `needs_you`: account linking, an age gate, a parental PIN, a
   terms checkbox;
 - something else on top of the element a click would land on, such as a dialog.
@@ -379,6 +401,25 @@ the config's method picks.
     reads as no purchase; a checkout that asks to pay has no such button, so the run stops there,
     with only "Get" clicked, and one that holds Epic's payment frame (its `payment`) stops at
     once, never waited for. It then checks the library.
+  - **Mercado Livre**: activate the coupons on its `/cupons` page, each in its own card
+    (`in_item`). Only a card's "Aplicar cupom" button is clicked, never "Conferir" (an active
+    coupon's products), "Inserir código" or a store's follow button, and a coupon counts as
+    active once the page, loaded again, says "ativado" in its card. Mercado Livre then applies
+    it by itself at checkout. Cards carry no id, and two coupons can share a title ("8% OFF
+    INTERNACIONAL" for products and for electronics), so a coupon is known by its title and
+    every subtitle line (what it applies to, its minimum purchase, its limit, with `join`), and
+    shown by all of them, so two that differ only in their limit read apart. Cards alike in all
+    of them are still two coupons (`distinct`): the second reads "#2". The page shows about 80
+    cards, most of them active already; the list keeps 50 open coupons, so any past those wait
+    for a later run, within the daily limit like any action. Its aria-labels read "Aplicar cupom
+    20 reais OFF", so the purchase check takes an amount followed by "OFF" or "de desconto" as a
+    discount, not a price.
+  - **IndieGala**: spin the daily Wheel of Fortune. Its free games need no claim (above), but
+    the wheel is free once a day: its one button sends `POST /ajax/fortune-wheel-redeem` with
+    nothing in it, and IndieGala picks the prize. The account menu shows whether a spin is due
+    (a "Wheel of Fortune ready!" link) once the page's script has the user's data, so the list
+    reads that entry and `actions check` can say when a spin is due. A due wheel opens by itself;
+    one the user closed unspun today stays closed, and the run then fails with nothing clicked.
   - **Méliuz**: activate cashback at a store, an action that isn't a claim and takes a param.
     It shows that the language covers more than free games: a param, a state the recipe names
     and a hand-off to another site. Tests use saved pages only: ssoxy's tests never activate

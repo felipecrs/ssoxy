@@ -129,6 +129,12 @@ pub struct PageList {
     /// wins. Only `open` items can be acted on.
     #[serde(default)]
     pub states: BTreeMap<String, Target>,
+    /// Rows whose `id` reads the same are different things, such as two coupons worded alike:
+    /// each after the first gets ` #2`, ` #3` on its id and title, in page order, skipping a
+    /// number whose id another row already has; on the title it goes after the title's cut.
+    /// Without it they are one thing shown twice (Luna's "top" and "all" rows), listed once.
+    #[serde(default)]
+    pub distinct: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -178,6 +184,11 @@ pub enum Field {
         /// Words to cut from the end, like " giveaway" after GOG's game names.
         #[serde(default)]
         strip: Option<String>,
+        /// Read every element `css` matches, in page order, and join their values with this:
+        /// for an id no one element holds, like a coupon's title and what it applies to. Each
+        /// element's text has a space between its text nodes ("Compra mínima" "R$" "200").
+        #[serde(default)]
+        join: Option<String>,
     },
 }
 
@@ -188,6 +199,9 @@ pub enum Field {
 pub struct Target {
     pub css: String,
     pub text: Option<String>,
+    /// Only inside the item's own row of the list page, for items that have no page of their
+    /// own (a coupon's card): see [`crate::actions::list::row`]. Steps only.
+    pub in_item: bool,
 }
 
 #[derive(Deserialize)]
@@ -198,14 +212,20 @@ enum TargetDef {
         css: String,
         #[serde(default)]
         text: Option<String>,
+        #[serde(default)]
+        in_item: bool,
     },
 }
 
 impl From<TargetDef> for Target {
     fn from(d: TargetDef) -> Target {
         match d {
-            TargetDef::Css(css) => Target { css, text: None },
-            TargetDef::Full { css, text } => Target { css, text },
+            TargetDef::Css(css) => Target {
+                css,
+                text: None,
+                in_item: false,
+            },
+            TargetDef::Full { css, text, in_item } => Target { css, text, in_item },
         }
     }
 }
@@ -356,6 +376,13 @@ impl Action {
                 "state {n:?} must be lowercase letters, digits and _"
             );
         }
+        if let Some(List::Page(p)) = &self.list {
+            for f in p.fields.values() {
+                if let Field::Full { join: Some(j), .. } = f {
+                    line("a field's `join`", j, 20)?;
+                }
+            }
+        }
         ensure!(!self.steps.is_empty(), "an action needs steps");
         for w in &self.needs_you {
             line("a `needs_you` `why`", &w.why, 300)?;
@@ -380,6 +407,18 @@ impl Action {
             self.steps.iter().any(|s| matches!(s, Step::Expect(_))),
             "an action must say what success looks like (an `expect` step)"
         );
+        // A row is where an item shows on its list page: only steps, which run on one item, have
+        // one to look in.
+        for t in self.targets().into_iter().filter(|t| t.in_item) {
+            ensure!(
+                self.step_targets().any(|s| std::ptr::eq(s, t)),
+                "`in_item` is for steps' targets only"
+            );
+            ensure!(
+                matches!(self.list, Some(List::Page(_))),
+                "`in_item` needs a list read from a page, whose rows the items are"
+            );
+        }
         // Shown to the agent and the user when a step fails.
         for t in self.targets() {
             if let Some(text) = &t.text {
@@ -483,14 +522,19 @@ impl Action {
         if let Some(List::Page(p)) = &self.list {
             all.extend(p.states.values());
         }
-        all.extend(self.steps.iter().flat_map(|s| match s {
+        all.extend(self.step_targets());
+        all
+    }
+
+    /// The targets the steps look for.
+    fn step_targets(&self) -> impl Iterator<Item = &Target> {
+        self.steps.iter().flat_map(|s| match s {
             Step::Wait(w) => w.0.iter().collect(),
             Step::Click(t) => vec![t],
             Step::StopIf(s) => vec![&s.target],
             Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => vec![t],
             Step::Frame(_) | Step::Goto(_) | Step::Expect(Expect::Away) => vec![],
-        }));
-        all
+        })
     }
 
     /// Whether it ends by handing the user to another site (`expect: away`), where they carry on

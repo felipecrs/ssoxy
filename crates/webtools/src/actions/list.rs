@@ -7,7 +7,7 @@ use dom_query::{Document, NodeRef, Selection};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 /// The state of an item the action can be run on. Recipes name the others (`done`, `none`).
@@ -69,16 +69,28 @@ pub fn url(list: &List, params: &BTreeMap<String, String>) -> Result<Url> {
     fill_url(t, &BTreeMap::new(), params)
 }
 
-/// Reads a rendered page; relative links resolve against the page's URL.
+/// Reads a rendered page; relative links resolve against the page's URL. Open items and the
+/// rest are capped apart, so a page of items done already can't keep open ones off the list.
 pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
     let doc = Document::from(page.html.as_str());
+    let rows = doc.select(&list.each);
+    let nodes = rows.nodes();
     let mut items: Vec<Item> = Vec::new();
-    for node in doc.select(&list.each).nodes() {
+    let (mut open, mut other) = (0, 0);
+    for (node, id) in nodes.iter().zip(ids(list, nodes, &page.url)) {
         let mut fields = BTreeMap::new();
         for (name, f) in &list.fields {
             if let Some(v) = read(node, f, &page.url) {
                 fields.insert(name.clone(), v);
             }
+        }
+        // A distinct repeat: its number goes on the title too, so the user tells them apart.
+        let mut number = None;
+        if let (Some(id), Some(raw)) = (id, fields.get("id"))
+            && let Some(n) = id.strip_prefix(raw.as_str()).filter(|n| !n.is_empty())
+        {
+            number = Some(n.to_owned());
+            fields.insert("id".into(), id);
         }
         let here = Selection::from(*node);
         let state = list
@@ -86,14 +98,21 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
             .iter()
             .find(|(_, t)| matches(&here, t) > 0)
             .map_or(OPEN, |(s, _)| s.as_str());
-        if let Some(item) = item(fields, state)
+        let count = if state == OPEN { &mut open } else { &mut other };
+        if *count < MAX_ITEMS
+            && let Some(mut item) = item(fields, state)
             // The same thing shows in several rows of some pages (Luna's "top" and "all").
             // By the id the page gave, not the one shown: two cut alike are still two.
             && !items.iter().any(|i| i.fields.get("id") == item.fields.get("id"))
         {
+            // After the cut, so a long title keeps its number.
+            if let Some(n) = number {
+                item.title.push_str(&n);
+            }
+            *count += 1;
             items.push(item);
         }
-        if items.len() == MAX_ITEMS {
+        if open == MAX_ITEMS && other == MAX_ITEMS {
             break;
         }
     }
@@ -101,6 +120,66 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
         items,
         signed_in: signed_in(action, &doc),
     }
+}
+
+/// Each row's `id` as the list gives it: with `distinct`, a repeat gets ` #2`, ` #3` in page
+/// order, skipping a number whose id another row has already.
+fn ids(list: &PageList, nodes: &[NodeRef], url: &Url) -> Vec<Option<String>> {
+    let field = list.fields.get("id");
+    let raw: Vec<Option<String>> = nodes.iter().map(|n| read(n, field?, url)).collect();
+    if !list.distinct {
+        return raw;
+    }
+    let mut taken: BTreeSet<String> = raw.iter().flatten().cloned().collect();
+    let mut seen = BTreeSet::new();
+    raw.into_iter()
+        .map(|id| {
+            let id = id?;
+            if seen.insert(id.clone()) {
+                return Some(id);
+            }
+            (2..)
+                .map(|k| format!("{id} #{k}"))
+                .find(|n| taken.insert(n.clone()))
+        })
+        .collect()
+}
+
+/// Where an item's own row is on its list page: the first of the list's `each` elements whose
+/// `id` reads as the item's (rows with the same id show the same thing, as the list read them as
+/// one item, unless the list says they are `distinct`), how many rows there are, and the row's
+/// text, which the click checks again so a reordered list can't move it to another row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub index: usize,
+    pub count: usize,
+    pub text: String,
+}
+
+/// The row of the item whose `id` is `id` in `doc`, the page at `url`, and the row itself.
+pub fn row<'a>(
+    list: &PageList,
+    doc: &'a Document,
+    url: &Url,
+    id: &str,
+) -> Option<(Row, Selection<'a>)> {
+    let rows = doc.select(&list.each);
+    let nodes = rows.nodes();
+    let index = ids(list, nodes, url)
+        .iter()
+        .position(|i| i.as_deref() == Some(id))?;
+    let here = Selection::from(nodes[index]);
+    let row = Row {
+        index,
+        count: nodes.len(),
+        text: row_text(&here),
+    };
+    Some((row, here))
+}
+
+/// A row's text as the click checks it again in the browser, squashed as there.
+pub fn row_text(row: &Selection) -> String {
+    squash(&row.text())
 }
 
 /// Whether the page shows the user signed in, by the recipe's `signed_in` or `signed_out` mark.
@@ -205,16 +284,36 @@ pub fn one_line(s: &str) -> String {
     squash(&spaced)
 }
 
+/// `n`'s text with a space between its text nodes.
+fn spaced(n: &NodeRef) -> String {
+    let texts: Vec<_> = n
+        .descendants_it()
+        .filter(|d| d.is_text())
+        .map(|d| d.text().to_string())
+        .collect();
+    squash(&texts.join(" "))
+}
+
 fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
-    let (css, attr, strip) = match f {
-        Field::Text(css) => (Some(css.as_str()), None, None),
-        Field::Full { css, attr, strip } => (css.as_deref(), attr.as_deref(), strip.as_deref()),
+    let (css, attr, strip, join) = match f {
+        Field::Text(css) => (Some(css.as_str()), None, None, None),
+        Field::Full {
+            css,
+            attr,
+            strip,
+            join,
+        } => (
+            css.as_deref(),
+            attr.as_deref(),
+            strip.as_deref(),
+            join.as_deref(),
+        ),
     };
     let found: Vec<NodeRef> = match css {
         None => vec![*node],
         Some(css) => Selection::from(*node).select(css).nodes().to_vec(),
     };
-    found.iter().find_map(|n| {
+    let mut values = found.iter().filter_map(|n| {
         let v = match attr {
             Some(a) => {
                 let v = n.attr(a)?.trim().to_owned();
@@ -224,18 +323,25 @@ fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
                     v
                 }
             }
+            // Joined lines are often built of spans ("Compra mínima", "R$", "200"): spaced.
+            None if join.is_some() => spaced(n),
             None => squash(&n.text()),
         };
         let v = strip
             .map_or(v.as_str(), |s| v.strip_suffix(s).unwrap_or(&v))
             .trim();
         (!v.is_empty()).then(|| v.to_owned())
-    })
+    });
+    match join {
+        None => values.next(),
+        Some(j) => Some(values.collect::<Vec<_>>().join(j)).filter(|v| !v.is_empty()),
+    }
 }
 
 /// Text with runs of whitespace collapsed to one space.
 pub fn squash(s: &str) -> String {
-    s.split(|c: char| c.is_whitespace() || c == '\u{a0}')
+    // The browser's `squash` splits on the same characters: JavaScript's `\s` and U+0085.
+    s.split(|c: char| c.is_whitespace() || c == '\u{feff}')
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")

@@ -389,6 +389,9 @@ fn args(at: &Locate<'_>) -> Value {
         "css": at.target.css,
         "text": lower(&at.target.text),
         "zero": at.zero.map(|z| json!({ "css": z.css, "text": lower(&z.text) })),
+        "row": at.row.as_ref().map(|(each, r)| {
+            json!({ "each": each, "index": r.index, "count": r.count, "text": r.text })
+        }),
     })
 }
 
@@ -408,6 +411,9 @@ fn refused(v: &Value, at: &Locate<'_>) -> Result<Option<Halt>> {
                 .and_then(|u| Url::parse(u).ok())
                 .map_or("another site".into(), |u| guard::short(&u))
         ),
+        Some("row") => {
+            bail!("the list's rows changed before the click on {what}, so nothing was done")
+        }
         Some("count") => bail!(
             "{} elements match {what} on the page, where one should: the page changed, so \
              nothing was done",
@@ -469,15 +475,25 @@ const READ: &str = r#"async (a) => {
 }"#;
 
 /// The start of every script that acts on an element `a` locates: on one of `a.origins`, the
-/// only element matching `a.css` whose text contains `a.text`, as `e`.
+/// only element matching `a.css` whose text contains `a.text`, as `e`. With `a.row`, only inside
+/// the item's row, found by its place among `a.row.each`, while there are still as many rows
+/// and that one still reads as it did.
 macro_rules! find {
     () => {
         r#"(a) => {
-        const squash = s => (s ?? '').split(/[\s ]+/).filter(Boolean).join(' ');
+        // As Rust's `list::squash`: Unicode white space and U+FEFF.
+        const squash = s => (s ?? '').split(/[\s\u0085]+/).filter(Boolean).join(' ');
         const name = n => n.tagName.toLowerCase() + (n.id ? '#' + n.id : '')
             + [...n.classList].slice(0, 2).map(c => '.' + c).join('');
         if (!a.origins.includes(location.origin)) return {why: 'origin', url: location.href};
-        const all = [...document.querySelectorAll(a.css)].filter(e =>
+        let root = document;
+        if (a.row) {
+            const rows = document.querySelectorAll(a.row.each);
+            if (rows.length !== a.row.count) return {why: 'row'};
+            root = rows[a.row.index];
+            if (squash(root.textContent) !== a.row.text) return {why: 'row'};
+        }
+        const all = [...root.querySelectorAll(a.css)].filter(e =>
             a.text === null || squash(e.textContent).toLowerCase().includes(a.text));
         if (all.length !== 1) return {why: 'count', n: all.length};
         const e = all[0];
@@ -732,6 +748,7 @@ impl crate::actions::run::Tab for CdpTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::list::Row;
     use crate::actions::recipe::Target;
     use crate::actions::run::Tab as _;
     use ssoxy_core::config::BrowserKind;
@@ -762,7 +779,11 @@ mod tests {
                 <my-btn id="mb"><span id="slot-get">Get</span></my-btn>
                 <a id="broken" href="/broken">Broken</a>
                 <p id="total">R$ 0,00</p>
+                <ul><li class="row">Tea <button class="apply" onclick="this.textContent='On'">Apply</button></li>
+                <li class="row">Cake <button class="apply" onclick="this.textContent='On'">Apply</button></li></ul>
+                <ul><li class="odd">Pie&#xFEFF; <span id="nel"></span>crust<template>Hidden</template> <button class="odd-apply">Use</button></li></ul>
                 <script>
+                    document.querySelector('#nel').textContent = '\u0085';
                     document.querySelector('#mb').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy for R$ 9,99 <slot></slot></button>';
                     document.querySelector('#wc').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy ' + 'now</button>';
                     document.querySelector('#open-root').attachShadow({{mode: 'open'}}).innerHTML = '<p>in an ' + 'open root</p>';
@@ -867,6 +888,7 @@ mod tests {
             target,
             origins,
             zero: None,
+            row: None,
         }
     }
 
@@ -874,6 +896,7 @@ mod tests {
         Target {
             css: css.into(),
             text: None,
+            in_item: false,
         }
     }
 
@@ -941,6 +964,68 @@ mod tests {
         let under = target("#under");
         assert_eq!(tab.click(&at(&under), buy, false).await.unwrap(), None);
 
+        // In an item's row: the button in that row, of two alike, and nothing once the rows
+        // are not the ones the step read.
+        let apply = target(".apply");
+        let err = tab.click(&at(&apply), pass, false).await.unwrap_err();
+        assert!(err.to_string().starts_with("2 elements"), "{err}");
+        let in_row = |count, text: &str| Locate {
+            row: Some((
+                ".row",
+                Row {
+                    index: 1,
+                    count,
+                    text: text.into(),
+                },
+            )),
+            ..at(&apply)
+        };
+        // A row that no longer reads as the list read it, as after a reorder: nothing.
+        let err = tab
+            .click(&in_row(2, "Tea Apply"), pass, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("rows changed"), "{err}");
+        assert_eq!(
+            tab.click(&in_row(2, "Cake Apply"), pass, false)
+                .await
+                .unwrap(),
+            None
+        );
+        let read = tab.read().await.unwrap().html;
+        assert_eq!(
+            (
+                read.matches(">Apply<").count(),
+                read.matches(">On<").count()
+            ),
+            (1, 1)
+        );
+        assert!(read.find(">Apply<") < read.find(">On<"), "the second row's");
+        let err = tab
+            .click(&in_row(3, "Cake On"), pass, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("rows changed"), "{err}");
+        // A row's text as ssoxy reads it is what the browser checks there, though it holds a
+        // zero-width no-break space, a next-line character and a template.
+        let html = tab.read().await.unwrap().html;
+        let doc = dom_query::Document::from(html.as_str());
+        let text = crate::actions::list::row_text(&doc.select(".odd"));
+        assert_eq!(text, "Pie crust Use");
+        let odd = target(".odd-apply");
+        let in_odd = Locate {
+            row: Some((
+                ".odd",
+                Row {
+                    index: 0,
+                    count: 1,
+                    text,
+                },
+            )),
+            ..at(&odd)
+        };
+        assert_eq!(tab.click(&in_odd, pass, false).await.unwrap(), None);
+
         // The `zero` total is read as the click aims: a built-in recipe's veto lets a purchase
         // button through at zero, and not once the page shows another amount.
         let total = target("#total");
@@ -949,6 +1034,7 @@ mod tests {
             target: &in_buy,
             origins: &origins,
             zero: Some(&total),
+            row: None,
         };
         let built_in: Veto = &|a| {
             let zero = !a.totals.is_empty() && a.totals.iter().all(|t| guard::is_zero(t));
