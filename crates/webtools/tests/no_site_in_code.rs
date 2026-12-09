@@ -1,16 +1,16 @@
 //! Site behaviour stays data (AGENTS.md, ADR 0029): the code that ships names no built-in site.
 //! A quirk of one site is a field in its file under `sites/`, in a format users can write too.
 //!
-//! This reads the Rust source of `ssoxy-webtools` and `ssoxy-core`, minus comments and
-//! `#[cfg(test)]` items, and fails on a line that names a site of the built-in catalog by its id,
-//! its name or its host's name. A name that has to stay goes in [`ALLOWED`] or [`REGISTRY`], with
-//! the reason.
+//! This reads the Rust source of every crate (`crates/*/src`) and the extension's JavaScript,
+//! minus comments and `#[cfg(test)]` items, and fails on a line that names a site of the built-in
+//! catalog by its id, its name or its host's name. A name that has to stay goes in [`ALLOWED`] or
+//! [`REGISTRY`], with the reason.
 use ssoxy_webtools::sites::{Kind, Sites};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Names the shipped code may use, as `(source file, name, why)`.
+/// Names the shipped code may use, as `(start of the file's path under crates/, name, why)`.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "core/src/browser.rs",
@@ -23,10 +23,19 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "Chrome's vendor folder and policy keys, not a site",
     ),
     (
+        "extension/",
+        "google",
+        "Chrome's vendor folders, registry keys and web store, and its brand, not a site",
+    ),
+    ("capture/src/", "google", "Chrome's install folder"),
+    ("ui/src/", "google", "Chrome's window name"),
+    // TODO: remove once the site format can say how compare-prices treats a site's offers (its
+    // steps 3 and 4: an offer whose link opens the aggregator's page keeps its listed price, and
+    // is looked up for cashback by its seller, not by a store id): #TBD
+    (
         "webtools/src/mcp/prompts.rs",
         "google",
-        "compare-prices' steps tell the agent how to treat Google Shopping offers; move them into \
-         the site's file once the format can say it",
+        "compare-prices' steps tell the agent how to treat Google Shopping offers",
     ),
 ];
 
@@ -43,12 +52,12 @@ fn shipped_code_names_no_built_in_site() {
     );
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut found = Vec::new();
-    for file in rust_files(&["webtools/src", "core/src"].map(|d| crates.join(d))) {
+    for file in source_files(&crates) {
         let rel = file.strip_prefix(&crates).unwrap().to_string_lossy();
         let rel = rel.replace('\\', "/");
         let allowed: Vec<_> = ALLOWED
             .iter()
-            .filter(|(f, ..)| *f == rel)
+            .filter(|(prefix, ..)| rel.starts_with(prefix))
             .map(|(_, name, _)| *name)
             .collect();
         let registry = REGISTRY.iter().filter(|(f, _)| *f == rel).map(|(_, m)| *m);
@@ -161,8 +170,11 @@ fn has_word(text: &str, word: &str) -> bool {
 /// and the items that start with a line of `skip_items`.
 ///
 /// shortcut: relies on rustfmt's layout (`cargo fmt --check` enforces it): an item ends at the
-/// first line at its own indent that starts with `}` or `]`. A block comment, or ` // ` inside a
-/// string, would be read wrong; switch to `syn` if either turns up.
+/// first line at its own indent that starts with `}` or `]`, or is its first line when that ends
+/// in `;`. So a `#[cfg(test)]` item that is one line without a trailing `;` (`fn f() {}`), or that
+/// ends in `;` only on a later line (a multi-line `const`), also skips the code after it up to the
+/// next such closing line: a miss, never a false alarm. A block comment, or ` // ` inside a
+/// string, would be read wrong too; switch to `syn` if any of these turns up.
 fn shipped<'a>(source: &'a str, skip_items: &[&str]) -> Vec<(usize, &'a str)> {
     let lines: Vec<_> = source.lines().collect();
     let indent = |l: &str| l.len() - l.trim_start().len();
@@ -200,16 +212,22 @@ fn shipped<'a>(source: &'a str, skip_items: &[&str]) -> Vec<(usize, &'a str)> {
     kept
 }
 
-/// Every `.rs` file under `dirs`.
-fn rust_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+/// The `.rs` and `.js` files of the shipped code under `crates`: each crate's `src`, and the
+/// extension's own folder.
+fn source_files(crates: &Path) -> Vec<PathBuf> {
+    let mut todo: Vec<_> = fs::read_dir(crates)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("src"))
+        .filter(|src| src.is_dir())
+        .collect();
+    todo.push(crates.join("extension/extension"));
     let mut files = Vec::new();
-    let mut todo = dirs.to_vec();
     while let Some(dir) = todo.pop() {
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 todo.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
+            } else if path.extension().is_some_and(|e| e == "rs" || e == "js") {
                 files.push(path);
             }
         }

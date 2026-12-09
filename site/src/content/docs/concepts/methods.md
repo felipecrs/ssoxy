@@ -21,8 +21,8 @@ Each has one job. `extension` is for everyone who can add the extension. `cookie
 can't or won't: it reads the browser's own cookie store with nothing installed, and it is the only
 way to read Firefox. `capture` is the fallback for when neither works, for example when an admin
 hasn't approved the extension and the cookie store can't be read (Chrome and Edge 127 and later on
-Windows). It is mostly complete and stays supported, but new features reach `extension` and
-`cookies` first, and `capture` gets them when that is cheap
+Windows). It stays supported but is experimental and isn't the priority: new features reach
+`extension` and `cookies` first, and `capture` gets them when that is cheap
 ([ADR 0029](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0029-cheap-to-maintain.md)).
 
 ## extension

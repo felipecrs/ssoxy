@@ -22,12 +22,12 @@ config file. Prefer removing to adding: a flag, option or code path with a bette
 used by almost no one, goes. AGENTS.md and CONTRIBUTING.md say so.
 
 `crates/webtools/tests/no_site_in_code.rs` enforces the first half. It reads the Rust source of
-`ssoxy-webtools` and `ssoxy-core`, minus comments and `#[cfg(test)]` items, and fails when a line
-names a site of the built-in catalog by id, name or host. When it first ran, only three things
-passed: the catalog's own list of files (`BUILT_IN`), Chrome's vendor folder `Google` in `core`, and
-the `compare-prices` prompt, which tells the agent how to treat Google Shopping offers. The first two
-are legitimate. The prompt is a per-site rule in Rust, on the test's allow-list until the site
-format can say it.
+every crate and the extension's JavaScript, minus comments and `#[cfg(test)]` items, and fails when
+a line names a site of the built-in catalog by id, name or host. When it first ran, only three kinds
+of line passed: the catalog's own list of files (`BUILT_IN`), Google as Chrome's vendor and web
+store (install folders, registry keys, the browser's name), and the `compare-prices` prompt, which
+tells the agent how to treat Google Shopping offers. The first two are legitimate. The prompt is a
+per-site rule in Rust, on the test's allow-list until the site format can say it.
 
 ### One job per method
 
@@ -57,12 +57,15 @@ when they like (ADR 0002), so either may be newer. When ADR 0028 was written the
   needs the check below.
 - The extension's first message is `{browser, protocol}`. `browser` is ADR 0028's. `protocol` is a
   number, 1 now, that the extension raises when a new kind of request needs an extension that has
-  it. An extension that sends none is of unknown protocol, and the host serves it as before.
-- A feature that needs protocol N tells the host, and the host answers a request for it with "update
-  the extension" instead of forwarding it, when the extension announced less than N. Nothing needs
-  more than 1 yet, so nothing checks it: the first feature that does adds the check to `host.rs`.
-  The announcement ships first because it is the part that waits for a store review. An extension
-  that announces nothing can't be told apart from one that predates the check, so it passes.
+  it. A missing `protocol` counts as 0: the extensions released before protocol 1 (0.4.0 and every
+  release up to it) announce none, and the host keeps serving them only the request kinds they
+  already handle. Those kinds (cookies, page reads, action steps) need protocol 0 and still go to
+  every extension.
+- A feature that needs protocol N above 0 tells the host, and the host answers a request for it
+  with "update the extension" instead of forwarding it, when the extension's protocol (0 if it
+  announced none) is below N. Nothing needs more than 0 yet, so nothing checks it: the first
+  feature that does adds the check to `host.rs`. The announcement ships first because it is the
+  part that waits for a store review.
 - The manifest's `version` is the release tag's (docs/web-store.md), which says nothing about what
   the extension can do, and is `0.0.1` in a development build. So the check compares `protocol`.
 
@@ -82,4 +85,4 @@ the merged file took an input for each. They share only a checkout and `mise-act
 - A feature is weighed per method. A pull request that adds one for `extension` and `cookies` only
   says so, and doesn't owe `capture` a port.
 - The next extension release announces `protocol`, so later releases can rely on it. Extensions
-  released before it announce nothing.
+  released before it count as protocol 0, and a feature that needs more says so to their users.
