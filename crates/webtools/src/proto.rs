@@ -193,7 +193,8 @@ pub struct Read {
     /// `yyyy-mm-dd`.
     #[serde(default)]
     date: bool,
-    /// Read how many times the field is there, not its value; none when its message is not.
+    /// Read how many times the field is there, not its value; none when it is there no time or
+    /// its message is not.
     #[serde(default)]
     count: bool,
 }
@@ -238,7 +239,8 @@ impl Read {
             .map(|(_, w)| w)
             .collect();
         if self.count {
-            return Some(found.len().to_string());
+            // None is not zero: a message with no such field says nothing of how many.
+            return Some(found.len().to_string()).filter(|n| n != "0");
         }
         match (found.first()?, self.date) {
             (Wire::Bytes(b), true) => {
@@ -436,6 +438,8 @@ mod tests {
             "CAEaOQobEhkKCy9nLzF0ZDIxY3JmOgpTw6NvIFBhdWxvEhoSFAoHCOoPEAwYDxIHCOoPEAwYEBgBMgIQACoHCgU6A0JSTA",
         );
         assert_eq!(adults.read(&default), None);
+        // Nor does a guests field that holds no guest.
+        assert_eq!(adults.read(&link("CAESAhAB")), None);
         assert_eq!(checkout.read(&default).as_deref(), Some("2026-12-16"));
         // The nights, a plain number; a text.
         assert_eq!(read("3.2.2.3", "").read(&default).as_deref(), Some("1"));

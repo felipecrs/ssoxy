@@ -15,7 +15,7 @@ use url::Url;
 /// offers'. Providers price one room within a few percent of each other: a place read on
 /// 2026-12-09 had 16 offers from R$ 330 to R$ 370, its cheapest at 0.89 of the others' median.
 /// The outlier of #154 was R$ 337 against R$ 816, 841 and 926, at 0.40. 0.7 flags a price the
-/// others are 40% above.
+/// others are over 43% above (1 / 0.7).
 const OUTLIER: f64 = 0.7;
 
 #[derive(Serialize, schemars::JsonSchema)]

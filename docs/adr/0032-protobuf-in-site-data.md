@@ -1,4 +1,4 @@
-# ADR 0029: A site's protobuf parameters are written in its file, and read back from its links
+# ADR 0032: A site's protobuf parameters are written in its file, and read back from its links
 
 Status: accepted (2026-12-09). Amends ADR 0024, which left Google's `ts` out of `search_stays`.
 
@@ -44,7 +44,7 @@ provider (at most 5), the place's address and neighborhood, and `warnings`:
 
 - the cheapest offer is under 0.7 of the median of the others', given at least 2 others. A place read
   on 2026-12-09 had 16 offers from R$ 330 to R$ 370, its cheapest at 0.89 of the others' median; #154's
-  outlier sat at 0.40. 0.7 flags a price the others are 40% above and leaves the normal spread alone.
+  outlier sat at 0.40. 0.7 flags a price the others are over 43% above (1 / 0.7) and leaves the normal spread alone.
 - the cheapest offer is for other guests than asked (a hotel that sells only for 2 showed 2 guests on
   every offer for 1 adult).
 - the page listed no offer, which is said instead of returning the place with nothing.

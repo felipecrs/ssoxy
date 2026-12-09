@@ -122,8 +122,9 @@ pub struct Site {
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
     #[serde(default)]
     pub units: BTreeMap<String, u64>,
-    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for when its
-    /// address can't say, or how many its page means when it names none.
+    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for when
+    /// nothing in its address (the `url` or a `protobuf` template) asks for them, or how many its
+    /// page means when a link leaves the guests out.
     #[serde(default)]
     pub adults: Option<u8>,
     /// For a `stay`: the query parameters of `url` that hold a protobuf message, by the `{name}`
