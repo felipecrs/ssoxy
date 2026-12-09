@@ -39,8 +39,8 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 
 `mise x` installs ssoxy on first use and runs it. By default the pages load in your running
 browser through the ssoxy extension, so set that up once with `ssoxy install --browser <name>`, as
-in [Set up the extension method](/getting-started/extension/); `--browser` doesn't
-apply there. With `"method": "cookies"` or `"capture"` in
+in [Set up the extension](/getting-started/extension/). `--browser` picks one browser when the
+extension runs in several. With `"method": "cookies"` or `"capture"` in
 [ssoxy's config file](/reference/configuration/), ssoxy starts its own browser instead: the
 config's `browser` when that is Chromium-based, else the first of Chrome, Edge, Brave, Chromium and
 Vivaldi that is installed. Add `"--browser", "edge"` to pick one.

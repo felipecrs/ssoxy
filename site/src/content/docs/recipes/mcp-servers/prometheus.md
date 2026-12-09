@@ -26,6 +26,6 @@ ssoxy when Prometheus sits behind a login proxy such as
 builds them from `PROMETHEUS_URL`, which holds ssoxy's local URL, so they would
 point at the proxy and not open in a browser.
 
-Tested on 2026-12-02 with ssoxy 0.3.0 on Linux (Chromium), Prometheus 3.16.0 behind
+Tested on 2026-12-02 on Linux (Chromium), Prometheus 3.16.0 behind
 oauth2-proxy 7.15.6 with Dex as the identity provider, and prometheus-mcp-server 1.6.2:
 `execute_query`, `list_metrics` and `get_targets`, also from Claude Code.

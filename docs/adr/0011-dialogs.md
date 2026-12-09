@@ -1,6 +1,6 @@
 # ADR 0011: Ask in native dialogs before taking the screen, and to guide a sign-in
 
-Status: proposed (2026-12-02).
+Status: accepted (2026-12-02). Amended by ADR 0014 (2026-12-03): `serve`'s sign-in page, and a host that shows `mcp`'s sign-in page, replace the sign-in dialog. The `ssoxy-ui`, `ssoxy-browser` and `ssoxy-devtools` cases went with ADR 0025 (2026-12-05).
 
 ## Context
 
