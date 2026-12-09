@@ -20,7 +20,7 @@ the other way, and the numbers below show those too.
 |-------------|--------------|----------------------|---------------------|
 | [API token or service account](#api-tokens-and-service-accounts) | The app issues a narrow one, or nobody is signed in (CI, cron) | No token is on offer, or approval takes days | The job runs unattended, or you need a credential narrower than yours |
 | [An agent that drives your own browser](#an-agent-that-drives-your-own-browser) (Claude in Chrome, Playwright MCP's extension mode, Chrome DevTools MCP's `--autoConnect`, browser-use) | The app has no API, or the task is clicks and forms | The app has an MCP server or a CLI, so data comes back and not pages | The task needs the page itself |
-| [An agent that drives its own browser](#an-agent-that-drives-its-own-browser) (Playwright MCP, Chrome DevTools MCP) | You need clicks, forms, tests of your own app or another browser engine | You only read: 2.4 to 17 times fewer tokens per page than a snapshot (2.9 to 16.6 against Playwright MCP's, 2.4 to 11.1 against Chrome DevTools MCP's) | You need a click |
+| [An agent that drives its own browser](#an-agent-that-drives-its-own-browser) (Playwright MCP, Chrome DevTools MCP) | You need clicks, forms, tests of your own app or another browser engine | You only read: 2.4 to 16.6 times fewer tokens per page than a snapshot (2.9 to 16.6 against Playwright MCP's, 2.4 to 11.1 against Chrome DevTools MCP's) | You need a click |
 | [Copying the cookie](#copying-the-cookie) (a cookie exporter, `yt-dlp --cookies-from-browser`, "Copy as cURL") | A one-off, or a machine with no browser | The cookie would sit in a file, and the session will end | The machine has no browser |
 | [Search and fetch built into the agent](#the-search-and-fetch-built-into-agents) | You want nothing to install, or the agent runs in a cloud | The page needs a browser or your sign-in | Nobody is at the machine |
 | [A search API with a key](#search-apis-that-need-a-key) | The agent runs unattended or at volume | You search a few times a day and want no key | Almost everything else |
@@ -184,8 +184,10 @@ and [How it works](/concepts/how-it-works/#how-soon-a-new-login-counts).
 - Seconds are one machine's, and move with the network and the load.
 - Safe to run: nothing opens a window or touches your browser, your sessions or the extension.
   ssoxy runs with `SSOXY_NO_OPEN=1`. `ssoxy web` runs with its home, config and profile folders
-  pointed at empty ones, and the run stops if ssoxy can still find a browser profile. The other
-  ssoxy runs get a made-up cookie in place of a browser's cookie store.
+  pointed at empty ones, and before each start the script asks ssoxy, in that same setup, for
+  Chrome's cookies and stops unless ssoxy answers that it found no Chrome profile. That check was
+  tried on one machine. The other ssoxy runs get a made-up cookie in place of a browser's cookie
+  store.
 - Run it yourself: `cd benchmarks && mise install && mise run bench` takes about 15 minutes.
   The [scripts and every result](https://github.com/felipecrs/ssoxy/tree/master/benchmarks) are in the repository.
 

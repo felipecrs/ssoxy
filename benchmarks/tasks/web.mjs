@@ -1,7 +1,7 @@
 // Task: read a public web page. The same URLs through ssoxy's web tools and through the two
 // browser MCP servers an agent would use for it, each in its shortest flow.
 import { runFlow, selectedPage, openIn, closeOpened } from '../lib/flow.mjs';
-import { startSsoxyWeb, startPlaywright, startDevtools, scratch, assertNoRealCookies } from '../lib/paths.mjs';
+import { startSsoxyWeb, startPlaywright, startDevtools, scratch } from '../lib/paths.mjs';
 import { estimateTokens } from '../lib/mcp.mjs';
 
 /** `early` is on the page's first screen, `late` near its end (checked only for whole-page flows). */
@@ -42,7 +42,6 @@ const SEARCH_PATHS = [
 
 export async function run({ runs, log }) {
   const dir = scratch('web');
-  assertNoRealCookies(dir);
   const out = { pages: PAGES.map((p) => p.url), paths: {}, search: { paths: {} }, cold: {}, versions: {} };
   for (const server of Object.keys(SERVERS)) {
     const t0 = performance.now();

@@ -53,12 +53,17 @@ export function ssoxyEnv(dir, { sandbox = false } = {}) {
   return env;
 }
 
-/** Stop unless ssoxy, in the sandbox, finds no browser profile to read cookies from. */
+/**
+ * Stop unless ssoxy, in the sandbox, finds no Chrome profile to read cookies from. A failed read
+ * always starts "no chrome profile has cookies for", which a real profile without cookies for the
+ * site gives too, so this matches the line only the empty case adds: "no chrome profile was found".
+ * A changed message stops the run as well.
+ */
 export function assertNoRealCookies(dir) {
   const r = spawnSync('ssoxy', ['cookies', 'https://example.com', '--method', 'cookies', '--browser', 'chrome'], {
     cwd: BENCH_DIR, env: { ...process.env, ...ssoxyEnv(dir, { sandbox: true }) }, encoding: 'utf8', windowsHide: true,
   });
-  if (r.status === 0 || !/no chrome profile/i.test(r.stderr ?? '')) {
+  if (r.status === 0 || !/no chrome profile was found/i.test(r.stderr ?? '')) {
     throw new Error(`the sandbox lets ssoxy see a browser profile, so the benchmark stops (ssoxy said: ${(r.stderr ?? '').slice(0, 300)})`);
   }
 }
@@ -67,7 +72,10 @@ const mise = (tool, bin, args) => ['x', tool, '--', bin, ...args];
 const start = (cmd, args, opts) => McpClient.start(cmd, args, { cwd: BENCH_DIR, ...opts });
 
 /** `ssoxy web mcp`: web tools that load pages in ssoxy's own headless browser. */
-export const startSsoxyWeb = (dir) => start('ssoxy', ['web', 'mcp'], { env: ssoxyEnv(dir, { sandbox: true }) });
+export function startSsoxyWeb(dir) {
+  assertNoRealCookies(dir);
+  return start('ssoxy', ['web', 'mcp'], { env: ssoxyEnv(dir, { sandbox: true }) });
+}
 
 export const startPlaywright = (dir) =>
   start('mise', mise('npm:@playwright/mcp', 'playwright-mcp', ['--headless', '--isolated', '--browser', 'chrome', '--output-dir', join(dir, 'playwright')]));

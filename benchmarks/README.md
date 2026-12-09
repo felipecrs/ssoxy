@@ -48,8 +48,13 @@ on, and `ssoxy run` gets `--seed-cookie` in place of a browser's cookie store.
 
 `ssoxy web` could read your browser's cookies if a site in its catalog showed it a sign-in page. So
 it runs with `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and the XDG folders pointing at an
-empty folder, and the benchmark stops before it starts unless `ssoxy cookies` finds no browser
-profile there (`assertNoRealCookies` in `lib/paths.mjs`).
+empty folder. Before every start of `ssoxy web mcp`, the benchmark runs `ssoxy cookies` in that
+same environment against the Chrome its config names, and stops unless ssoxy answers
+`no chrome profile was found` (`assertNoRealCookies` in `lib/paths.mjs`). A machine where the
+override doesn't hide the profile, for example one with a `UserDataDir` browser policy, stops there
+and no benchmark runs. The check covers Chrome, the only browser the config names, and it was
+tried on Windows 11, where it passes with the override and stops when a made-up profile is put in
+the override folder. It reads no cookie values.
 
 ## Layout
 
