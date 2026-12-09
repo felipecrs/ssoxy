@@ -8,6 +8,15 @@ ssoxy when Alertmanager sits behind a login proxy such as
 [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/). It can list alerts and create and
 expire silences.
 
+Install it once, globally, and add `@1.4.0` to pin the version tested. The [project](https://github.com/ntk148v/alertmanager-mcp-server) has
+its own install instructions, and [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH` your MCP host needs:
+
+```sh
+mise use -g uv pypi:alertmanager-mcp-server
+```
+
+mise's Python backend needs uv or pipx, and `uv` in the command installs it.
+
 ```json
 {
   "mcpServers": {
@@ -15,8 +24,7 @@ expire silences.
       "command": "ssoxy",
       "args": [
         "run", "https://alertmanager.example.org", "--mcp", "--env", "ALERTMANAGER_PASSWORD={token}",
-        "--env", "ALERTMANAGER_URL={url}", "--env", "ALERTMANAGER_USERNAME=ssoxy", "--",
-        "mise", "x", "uv", "pypi:alertmanager-mcp-server", "--", "alertmanager-mcp-server"
+        "--env", "ALERTMANAGER_URL={url}", "--env", "ALERTMANAGER_USERNAME=ssoxy", "--", "alertmanager-mcp-server"
       ]
     }
   }

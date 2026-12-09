@@ -54,8 +54,7 @@ written need ssoxy 0.5.0 or later.
          "args": [
            "run", "https://grafana.example.org", "--mcp",
            "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
-           "--env", "GRAFANA_URL={url}", "--",
-           "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
+           "--env", "GRAFANA_URL={url}", "--", "mcp-grafana"
          ],
          "env": {
            "DISPLAY": "${env:DISPLAY}",
@@ -93,39 +92,27 @@ doesn't have ssoxy either, so the server never starts.
 
 ## Finding the command
 
-On Windows, mcpproxy starts servers with `cmd /c`, or with `$SHELL -l -c` when `SHELL` is set, as
-it is in Git Bash. It adds your user and system `Path` from the registry to its own `PATH`, unless
-its `PATH` already has Docker Desktop's `resources\bin` folder; then it keeps the `PATH` it started
-with. Add mise's shims folder, `%LOCALAPPDATA%\mise\shims`, to your user `Path` yourself: mise's
-Windows setup asks you to for programs that don't run PowerShell
-([mise: Shims](https://mise.jdx.dev/dev-tools/shims.html)). The example's `mise x` also needs
-`mise.exe` on `Path`. mise's PowerShell installer, winget and Scoop put it there; after a manual
-install, add its folder yourself
-([Installing mise](https://mise.jdx.dev/installing-mise.html#windows)). If mcpproxy still doesn't
-find the command, quit the tray and start it again, so that it picks up your current `Path`.
+mcpproxy starts servers without your terminal's `PATH`, so both `ssoxy` and the tool after `--`,
+`mcp-grafana` here, must be on the `PATH` it builds. Install the tool once, globally, and put
+mise's shims on the system `PATH`, as [Install the tools ssoxy runs](/guides/install-tools/)
+describes for each OS. What is particular to mcpproxy:
 
-On macOS and Linux, mcpproxy runs the command through your login shell, `$SHELL -l -c`. A login shell
-reads `~/.zprofile` (zsh) or `~/.bash_profile` or `~/.profile` (bash), but not `~/.zshrc` or
-`~/.bashrc`, so `mise activate` in `~/.zshrc` doesn't reach mcpproxy. mise's docs recommend shims in
-the login profile for programs that don't start from your terminal. Call mise by its full path
-there, since its folder may not be on the login shell's `PATH` yet: `~/.local/bin/mise` is where
-mise's install script puts it, and `command -v mise` prints yours. The line then adds that folder
-to `PATH` as well, which the example's `mise x` needs.
+- On Windows, mcpproxy starts servers with `cmd /c`, or with `$SHELL -l -c` when `SHELL` is set, as
+  it is in Git Bash. It adds your user and system `Path` from the registry to its own `PATH`,
+  unless its `PATH` already has Docker Desktop's `resources\bin` folder; then it keeps the `PATH`
+  it started with. Quit the tray and start it again after you change your `Path`, so that it picks
+  up the new one.
+- On macOS and Linux, mcpproxy runs the command through your login shell, `$SHELL -l -c`, so the
+  shims line goes in the login profile, as the guide shows. Check what a login shell finds,
+  starting from an environment as empty as a service's:
 
-```sh
-echo 'eval "$($HOME/.local/bin/mise activate zsh --shims)"' >> ~/.zprofile
-```
+  ```sh
+  env -i HOME="$HOME" "$SHELL" -l -c 'command -v ssoxy mcp-grafana'
+  ```
 
-For bash, write `bash` and use `~/.bash_profile`, or `~/.profile` if that's the file you have. Then
-check what a login shell finds, starting from an environment as empty as a service's:
-
-```sh
-env -i HOME="$HOME" "$SHELL" -l -c 'command -v ssoxy mise'
-```
-
-It should print both paths: the example also runs mise, to start mcp-grafana. If `ssoxy` is
-missing, the server fails at start, and its log has `ssoxy: command not found` (bash) or
-`command not found: ssoxy` (zsh).
+  It should print both paths. If `ssoxy` is missing, the server fails at start, and its log has
+  `ssoxy: command not found` (bash) or `command not found: ssoxy` (zsh). If the tool is missing,
+  ssoxy's own line in the log says `could not find mcp-grafana`.
 
 ## Environment
 
@@ -271,6 +258,8 @@ that explains it, such as `command not found`, so read the log too.
 | The log or error says | Fix |
 | --- | --- |
 | `ssoxy: command not found` or `command not found: ssoxy`, or on Windows `'ssoxy' is not recognized` | [Finding the command](#finding-the-command) |
+| `ssoxy: could not find mcp-grafana` (or another tool) | [Install the tools ssoxy runs](/guides/install-tools/#when-ssoxy-cant-find-it) |
+| `mise-shim: failed to execute mise: program not found` (Windows) | Put `mise.exe`'s folder on `Path` too: [Install the tools ssoxy runs](/guides/install-tools/#windows) |
 | `exec ssoxy failed: No such file or directory` | Add `"isolation": { "mode": "none" }`. |
 | `mise ERROR No version is set for shim`, or `is not provided by the active` | Install with `mise use -g`, and pass your `MISE_*` variables in `env`. |
 | `Failed to resolve secret reference` (in mcpproxy's own log, `main.log`) | A variable named in the server's `env` isn't set where mcpproxy runs. Remove it from `env`. |

@@ -22,7 +22,7 @@ real site with your browser session attached:
 
 ```sh
 ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
-  --env 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}' -- mise x github:grafana/mcp-grafana -- mcp-grafana
+  --env 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}' -- mcp-grafana
 ```
 
 - `{url}` becomes the proxy's address, and `{token}` a random token the command must send.

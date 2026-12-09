@@ -765,6 +765,73 @@ fn run_command_with(up: &common::FakeUpstream, flags: &[&str], command: &[&str])
     cmd
 }
 
+/// `ssoxy-test-tool.cmd` in a folder put first on `PATH`, as npm's global installs are: `cmd.exe`
+/// runs it, and a process can't start it by its bare name unless something looks it up.
+#[cfg(windows)]
+fn on_path_script(body: &str) -> (tempfile::TempDir, std::ffi::OsString) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ssoxy-test-tool.cmd"), body).unwrap();
+    let rest = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(dir.path().to_owned()).chain(std::env::split_paths(&rest)),
+    );
+    (dir, path.unwrap())
+}
+
+#[cfg(windows)]
+#[test]
+fn starts_a_cmd_script_by_its_bare_name() {
+    let up = common::start();
+    let (_dir, path) = on_path_script("@echo off\r\necho got %*\r\nexit /b 7\r\n");
+    for name in ["ssoxy-test-tool", "ssoxy-test-tool.cmd"] {
+        let out = run_command(&up, &[name, "a b", "c&d", "url={url}/x"])
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(7), "{name}: {out:?}");
+        // Rust quotes each argument for cmd.exe, so the `&` is not a command separator.
+        assert!(
+            stdout.contains("got \"a b\" \"c&d\" \"url=http://127.0.0.1:")
+                && stdout.contains("/x\""),
+            "{name}: {stdout}"
+        );
+    }
+}
+
+/// An argument that cmd.exe could not take safely, such as one with a newline, is refused with the
+/// reason, not run.
+#[cfg(windows)]
+#[test]
+fn refuses_arguments_a_cmd_script_cannot_take_safely() {
+    let up = common::start();
+    let (_dir, path) = on_path_script("@echo off\r\necho ran\r\n");
+    let out = run_command(&up, &["ssoxy-test-tool", "a\nb"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("ran"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("batch file arguments are invalid"),
+        "{stderr}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_command_that_is_not_on_path_says_what_to_install() {
+    let up = common::start();
+    let out = run_command(&up, &["ssoxy-no-such-tool"]).output().unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("could not find ssoxy-no-such-tool") && stderr.contains(".cmd"),
+        "{stderr}"
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn passes_on_exit_codes_wider_than_a_byte() {

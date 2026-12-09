@@ -49,7 +49,14 @@ internal property (see the Configuration table in the README of
 turns off only `/app/mcp`: TeamCity's REST API stays open to your account, so check that your
 organization allows agents to use it.
 Daghis' [teamcity-mcp](https://github.com/Daghis/teamcity-mcp), a separate project, runs on your
-machine and calls that REST API, which works through `ssoxy run` with your login:
+machine and calls that REST API, which works through `ssoxy run` with your login. Install it once, globally, and add `@2.16.1` to pin the version tested. The [project](https://github.com/Daghis/teamcity-mcp) has
+its own install instructions, and [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH` your MCP host needs:
+
+```sh
+mise use -g node npm:@daghis/teamcity-mcp
+```
+
+Then use this configuration:
 
 ```json
 {
@@ -58,8 +65,7 @@ machine and calls that REST API, which works through `ssoxy run` with your login
       "command": "ssoxy",
       "args": [
         "run", "https://teamcity.example.org", "--mcp", "--env", "TEAMCITY_TOKEN={token}",
-        "--env", "TEAMCITY_URL={url}", "--env", "MCP_MODE=dev", "--",
-        "mise", "x", "npm:@daghis/teamcity-mcp", "--", "teamcity-mcp"
+        "--env", "TEAMCITY_URL={url}", "--env", "MCP_MODE=dev", "--", "teamcity-mcp"
       ]
     }
   }

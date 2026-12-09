@@ -1,0 +1,45 @@
+{
+  "name": "TeamCity CLI",
+  "kind": "cli",
+  "app": "TeamCity",
+  "status": "tested",
+  "summary": "JetBrains' teamcity CLI, run through a shim with your browser session.",
+  "project": "https://github.com/JetBrains/teamcity-cli",
+  "install": "mise use -g github:JetBrains/teamcity-cli",
+  "ssoxy": [
+    "shim",
+    "add",
+    "teamcity",
+    "https://teamcity.example.org",
+    "--env",
+    "TEAMCITY_TOKEN={token}",
+    "--env",
+    "TEAMCITY_URL=https://teamcity.example.org",
+    "--env",
+    "HTTPS_PROXY={proxy}",
+    "--env",
+    "NO_PROXY=",
+    "--env",
+    "no_proxy=",
+    "--env",
+    "SSL_CERT_FILE={ca}",
+    "--env",
+    "GODEBUG=x509sslcertoverrideplatform=1"
+  ],
+  "tested": {
+    "version": "1.9.1",
+    "date": "2026-12-02",
+    "setup": "TeamCity 2026.2.3 with its own login, as a user without admin rights: auth status, project list, run list, api /app/rest/server and run start, on Linux with Chromium and on Windows 11 with the extension method. The HTTPS form in the command was checked on 2026-12-05 on Windows 11 and Linux up to TLS, without a TeamCity session."
+  },
+  "notes": [
+    "It also installs with winget, Homebrew and Scoop.",
+    "Add --env DO_NOT_TRACK=1 to keep the CLI from sending usage analytics to JetBrains.",
+    "Writes such as run start work: ssoxy fetches the CSRF token after the first refusal."
+  ],
+  "limits": [
+    "agent term and agent exec use WebSocket, which ssoxy doesn't carry.",
+    "run start --local-changes and server plugin upload weren't tested.",
+    "Run teamcity auth login and logout as SSOXY_SHIM_BYPASS=1 teamcity auth login. With ssoxy you do not need them."
+  ],
+  "page": "/recipes/cli/teamcity/"
+}

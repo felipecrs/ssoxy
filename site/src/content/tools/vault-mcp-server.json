@@ -1,0 +1,39 @@
+{
+  "name": "vault-mcp-server (HashiCorp)",
+  "kind": "mcp-server",
+  "app": "Vault",
+  "status": "tested",
+  "summary": "Lists, reads and writes Vault secrets, for a Vault behind an identity-aware proxy such as Google IAP.",
+  "project": "https://github.com/hashicorp/vault-mcp-server",
+  "install": "mise use -g \"http:vault-mcp-server[url=https://releases.hashicorp.com/vault-mcp-server/{{version}}/vault-mcp-server_{{version}}_{{os(macos='darwin')}}_{{arch(x64='amd64')}}.zip]@0.2.0\"",
+  "ssoxy": [
+    "run",
+    "https://vault.example.com",
+    "--mcp",
+    "--env",
+    "VAULT_ADDR={url}",
+    "--env",
+    "VAULT_HEADERS={\"Authorization\":\"Bearer {token}\"}",
+    "--",
+    "vault-mcp-server",
+    "stdio"
+  ],
+  "env": {
+    "VAULT_TOKEN": "<your Vault token>"
+  },
+  "tested": {
+    "version": "0.2.0",
+    "date": "2026-12-02",
+    "setup": "Vault 2.2.2 (a dev server) in the SSO lab behind oauth2-proxy standing in for Google IAP, cookies method, Chromium on Linux."
+  },
+  "notes": [
+    "ssoxy adds the proxy's session. You still bring the Vault token, from vault login or the Vault web UI.",
+    "VAULT_HEADERS carries ssoxy's token, since Vault's clients send nothing in Authorization. Vault's own token stays in VAULT_TOKEN.",
+    "HashiCorp publishes the server on releases.hashicorp.com, not as GitHub releases, so mise installs it with its http backend."
+  ],
+  "limits": [
+    "It reads the token only from VAULT_TOKEN, not from ~/.vault-token.",
+    "Every KV tool reads sys/mounts first, so the token's policy needs read on it."
+  ],
+  "page": "/recipes/mcp-servers/vault/"
+}

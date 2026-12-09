@@ -1,0 +1,29 @@
+---
+title: Tested tools
+description: "The MCP servers and CLIs tried through ssoxy: how to install each, the command that works, what was tested, and what does not work."
+tableOfContents: false
+---
+
+import ToolCatalog from '../../components/ToolCatalog.astro';
+
+Each entry says what ran, with which version, and when. Install the tool once, as its entry says
+([Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH`), then use the command it
+shows. The commands use the extension method, the default. Most entries were tested with the
+cookies method on Linux, which takes the same arguments: to run one as tested, add
+`"--method", "cookies", "--browser", "<name>"`.
+
+<ToolCatalog />
+
+## Add a tool
+
+You tried a tool, working or not? Add it as one file.
+
+1. Copy a file in [`site/src/content/tools/`](https://github.com/felipecrs/ssoxy/tree/master/site/src/content/tools)
+   that looks like your tool, and name the copy after it.
+2. Fill in the fields. A tool that works needs `ssoxy` (the arguments after `ssoxy`, with the tool
+   called by name) and `tested` (its version, the date, and how you ran it). A tool that doesn't
+   work needs `reason`. Claim only what you ran.
+3. From `site/`, run `pnpm build`. It fails on a missing field or a broken link.
+
+Rather not open a pull request? Fill in the
+[I tested a tool](https://github.com/felipecrs/ssoxy/issues/new?template=tested-a-tool.yml) form.

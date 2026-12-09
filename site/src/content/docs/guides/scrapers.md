@@ -48,6 +48,11 @@ Each was tested on Windows 11 on 2026-12-04, with httpbin.org standing in for th
 [ADR 0018](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0018-open-source-actors.md). `NO_PROXY=` and `no_proxy=` keep an inherited list
 from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY` alike.
 
+The commands call each tool by name and assume it is installed, as
+[Install the tools ssoxy runs](/guides/install-tools/) describes: `mise use -g node` for the Node.js
+recipes, `mise use -g uv` for `uv run`, `mise use -g uv pypi:scrapy` for Scrapy, and
+`mise use -g node npm:apify-cli npm:pnpm` for the Apify actor.
+
 ## curl
 
 ```sh
@@ -67,7 +72,7 @@ Node 24 and later use `HTTPS_PROXY` for `fetch` once `NODE_USE_ENV_PROXY=1` is s
 `NODE_EXTRA_CA_CERTS` to their own roots:
 
 ```sh
-ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x node -- node scrape.mjs
+ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}' -- node scrape.mjs
 ```
 
 ## Python
@@ -75,14 +80,14 @@ ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= -
 Scrapy uses `HTTPS_PROXY` and doesn't check certificates unless told to, so it needs no `{ca}`:
 
 ```sh
-ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- mise x pipx:scrapy -- scrapy runspider spider.py -o items.jsonl
+ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- scrapy runspider spider.py -o items.jsonl
 ```
 
 `requests` takes the CA from `REQUESTS_CA_BUNDLE`, which replaces its roots: the site works and
 every other HTTPS host fails. A script that needs both loads `{ca}` into its own SSL context.
 
 ```sh
-ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'REQUESTS_CA_BUNDLE={ca}' -- mise x uv -- uv run --with requests scrape.py
+ssoxy run https://shop.example.org --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'REQUESTS_CA_BUNDLE={ca}' -- uv run --with requests scrape.py
 ```
 
 ## Playwright and other Chromium scrapers
@@ -115,7 +120,7 @@ with sync_playwright() as p:
 ```
 
 ```sh
-ssoxy run https://shop.example.org --env 'PROXY={url}' --env 'TOKEN={token}' --env 'CA={ca}' -- mise x uv -- uv run --with playwright --with cryptography scrape.py
+ssoxy run https://shop.example.org --env 'PROXY={url}' --env 'TOKEN={token}' --env 'CA={ca}' -- uv run --with playwright --with cryptography scrape.py
 ```
 
 ## Other ways to trust `{ca}`
@@ -201,7 +206,7 @@ process.exit(run.status ?? 1);
 
 ```sh
 cd actor-scraper/packages/actor-scraper/cheerio-scraper
-ssoxy run https://shop.example.org --env 'SSOXY_PROXY={proxy}' --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x npm:apify-cli npm:pnpm -- node run-actor.mjs
+ssoxy run https://shop.example.org --env 'SSOXY_PROXY={proxy}' --env 'NODE_EXTRA_CA_CERTS={ca}' -- node run-actor.mjs
 ```
 
 The items land in `storage/datasets/default/`. `apify run` also writes its input, the token in

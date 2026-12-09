@@ -10,7 +10,9 @@ tool's own name that runs the tool through ssoxy, so you keep typing `teamcity r
 
 ```sh
 ssoxy shim add teamcity https://teamcity.example.org \
-  --env 'TEAMCITY_TOKEN={token}' --env TEAMCITY_URL=https://teamcity.example.org \n  --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'SSL_CERT_FILE={ca}' \n  --env GODEBUG=x509sslcertoverrideplatform=1
+  --env 'TEAMCITY_TOKEN={token}' --env TEAMCITY_URL=https://teamcity.example.org \
+  --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'SSL_CERT_FILE={ca}' \
+  --env GODEBUG=x509sslcertoverrideplatform=1
 ```
 
 `shim add` takes the arguments of a `run`, without the command, and saves the ones you type as a new
@@ -21,8 +23,9 @@ a shim, and you change the site by editing the file.
 It puts a `teamcity` that starts ssoxy in ssoxy's shim directory. Add that directory to `PATH` ahead
 of the real tool, once: `shim add` prints the line for your shell. From then on, `teamcity run list`
 runs that `run` with the real `teamcity`, found further down `PATH`, and passes what you type after
-`teamcity` as you typed it. After `--`, give the command when it is not the name, such as
-`-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
+`teamcity` as you typed it. The real tool must be installed, as
+[Install the tools ssoxy runs](/guides/install-tools/) says. After `--`, give the command when it
+is not the name, such as `-- teamcity-cli`.
 
 ## When a shim reads your session
 

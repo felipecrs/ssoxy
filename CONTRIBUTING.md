@@ -72,6 +72,14 @@ Windows) and on an Ubuntu runner.
 - User docs live in [`site/`](site), an [Astro Starlight](https://starlight.astro.build) site
   published at <https://ssoxy.felipecrs.com>. Pages are Markdown in `site/src/content/docs/`, and
   the sidebar follows its folders.
+- Examples call a tool by its own name and assume it is installed: never `mise x`, `npx` or `uvx`.
+  A recipe gives the install line once (mise suggested, for example
+  `mise use -g github:grafana/mcp-grafana`) and links the project's own instructions; the guide
+  `guides/install-tools.md` says how the tool gets onto the `PATH` that ssoxy and MCP hosts see.
+- The [tested tools catalog](https://ssoxy.felipecrs.com/tools/) is built from one JSON file per
+  tool in [`site/src/content/tools/`](site/src/content/tools). To add a tool, copy a file there and
+  fill it in; `pnpm build` fails on a missing field. Say only what you ran: its version, the date,
+  and the method.
 - Design decisions are ADRs in [`docs/adr/`](docs/adr). Add one for a decision a later contributor
   would otherwise question, with the measurements behind it.
 - The README is a short pitch. Put details on the site and link them.
