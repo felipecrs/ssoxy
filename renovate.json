@@ -1,6 +1,11 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
+  "description": [
+    "Waits two days after a release: pnpm refuses lockfile entries younger than a day (the docs build), so an earlier PR only fails its build and spends CI. Works on Mondays, so a master that keeps moving does not rebase the open PRs and rerun their CI all week. Vulnerability fixes ignore both."
+  ],
+  "minimumReleaseAge": "2 days",
+  "schedule": ["before 6am on monday"],
   "rangeStrategy": "bump",
   "osvVulnerabilityAlerts": true,
   "lockFileMaintenance": {
