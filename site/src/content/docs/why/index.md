@@ -52,7 +52,8 @@ Nothing needs pasting or rotating. The MCP config holds the ssoxy command and a 
 placeholder becomes a random value for each run. That value is useless to anyone else.
 
 There is less to leak. The command never sees your cookie. ssoxy keeps the cookies in memory and
-writes no cookie value to disk, to a log or to an error message.
+writes no cookie value to a log or to an error message. It writes none to disk either, except that
+reading Firefox's cookies with the cookies method copies Firefox's own database for a moment.
 
 One sign-in covers every tool. The same browser session serves your MCP servers, your CLIs and your
 scripts. When it ends, you sign in once and all of them carry on.

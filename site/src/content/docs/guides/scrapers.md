@@ -178,6 +178,7 @@ Tested with Crawlee 4.0.0 and Playwright's headless shell. Crawlee 4 still start
 proxy-chain server for each browser, with no password and no upstream; it never reaches ssoxy, so it
 carries no session.
 
+<!-- TODO: drop FetchHttpClient and its note above once https://github.com/apify/impit/issues/649 is fixed and released in Crawlee's impit. -->
 
 ## An open-source Apify actor
 

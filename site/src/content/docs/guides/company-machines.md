@@ -255,6 +255,7 @@ place the extension's host manifest.
 Two things don't follow it:
 
 - The cookies method: its cookie library looks only in the default folders.
+  <!-- TODO: remove this limit once https://github.com/teng-lin/rookie-cookies/issues/TBD is fixed and released. -->
 - The policy beats `--user-data-dir`, so the headless browser `ssoxy web` starts to check the
   policies, and its own browser, open the managed profile instead of their throwaway ones, as Chrome 158 did on a macOS 26.7 runner.
 

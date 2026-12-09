@@ -162,6 +162,22 @@ Gatekeeper doesn't block it. An archive saved by a browser does carry the flag. 
 
 To update, run the same commands again. They replace the program.
 
+On Windows, a running program can't be overwritten, and `tar.exe` fails with "Can't unlink
+already-existing object". The browser runs `ssoxy.exe` as the extension's host for as long as it is
+open, and an MCP host keeps the servers it wraps running. Close them first, or rename the running
+program before you extract:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\ssoxy"
+Remove-Item "$dir\ssoxy.old.exe" -ErrorAction SilentlyContinue
+Rename-Item "$dir\ssoxy.exe" ssoxy.old.exe
+```
+
+Then run the download commands, and delete `ssoxy.old.exe` once the browser and the MCP host have
+closed. The browser's registration points at the path of `ssoxy.exe`, which now holds the new
+program, so the browser starts the new one the next time it starts the host. Linux and macOS
+replace a running program without trouble.
+
 To remove ssoxy, undo the browser registration, then delete the program:
 
 ```sh
