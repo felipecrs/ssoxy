@@ -1,0 +1,219 @@
+//! Site behaviour stays data (AGENTS.md, ADR 0029): the code that ships names no built-in site.
+//! A quirk of one site is a field in its file under `sites/`, in a format users can write too.
+//!
+//! This reads the Rust source of `ssoxy-webtools` and `ssoxy-core`, minus comments and
+//! `#[cfg(test)]` items, and fails on a line that names a site of the built-in catalog by its id,
+//! its name or its host's name. A name that has to stay goes in [`ALLOWED`] or [`REGISTRY`], with
+//! the reason.
+use ssoxy_webtools::sites::{Kind, Sites};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Names the shipped code may use, as `(source file, name, why)`.
+const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "core/src/browser.rs",
+        "google",
+        "Chrome's vendor folder, not a site",
+    ),
+    (
+        "core/src/policy.rs",
+        "google",
+        "Chrome's vendor folder and policy keys, not a site",
+    ),
+    (
+        "webtools/src/mcp/prompts.rs",
+        "google",
+        "compare-prices' steps tell the agent how to treat Google Shopping offers; move them into \
+         the site's file once the format can say it",
+    ),
+];
+
+/// Items that list the sites by file name: the built-in catalog itself, as `(file, the item's
+/// first line)`.
+const REGISTRY: &[(&str, &str)] = &[("webtools/src/sites.rs", "pub const BUILT_IN")];
+
+#[test]
+fn shipped_code_names_no_built_in_site() {
+    let names = site_names();
+    assert!(
+        names.contains("mercadolivre"),
+        "the catalog's names aren't being read: {names:?}"
+    );
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    for file in rust_files(&["webtools/src", "core/src"].map(|d| crates.join(d))) {
+        let rel = file.strip_prefix(&crates).unwrap().to_string_lossy();
+        let rel = rel.replace('\\', "/");
+        let allowed: Vec<_> = ALLOWED
+            .iter()
+            .filter(|(f, ..)| *f == rel)
+            .map(|(_, name, _)| *name)
+            .collect();
+        let registry = REGISTRY.iter().filter(|(f, _)| *f == rel).map(|(_, m)| *m);
+        let source = fs::read_to_string(&file).unwrap();
+        for (n, line) in shipped(&source, &registry.collect::<Vec<_>>()) {
+            let line_lower = line.to_lowercase();
+            let hit = names
+                .iter()
+                .filter(|name| !allowed.contains(&name.as_str()))
+                .find(|name| has_word(&line_lower, name));
+            if let Some(name) = hit {
+                found.push(format!("{rel}:{n}: `{name}`: {}", line.trim()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "code names a built-in site. Put what is special about it in its file under \
+         crates/webtools/sites/, or, if the code must name it, in ALLOWED (docs/adr/0029):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_scan_skips_comments_and_test_items() {
+    let source = "\
+// amazon
+/// amazon
+fn a() {
+    let url = \"https://www.amazon.com.br\"; // amazon
+    let words = \"bing\";
+    #[cfg(test)]
+    fn b() {
+        amazon();
+    }
+    let rest = 1;
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {}
+}
+const BUILT_IN: &[&str] = &[
+    \"amazon\",
+];
+fn last() {}
+";
+    let lines: Vec<_> = shipped(source, &["const BUILT_IN"])
+        .into_iter()
+        .map(|(_, l)| l.trim())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "fn a() {",
+            "let url = \"https://www.amazon.com.br\";",
+            "let words = \"bing\";",
+            "let rest = 1;",
+            "}",
+            "fn last() {}",
+        ]
+    );
+    assert!(has_word("a bing b", "bing"));
+    assert!(!has_word("a string b", "bing"));
+    assert!(has_word("google_hotels", "google"));
+}
+
+/// What names a built-in site, lowercase: its id, its name and its host's own name (`kabum` for
+/// `www.kabum.com.br`), without the ones that contain another (`google_hotels` has `google`).
+fn site_names() -> BTreeSet<String> {
+    let sites = Sites::built_in().unwrap();
+    let mut names = BTreeSet::new();
+    for kind in [
+        Kind::Search,
+        Kind::Shop,
+        Kind::Cashback,
+        Kind::Stay,
+        Kind::Site,
+    ] {
+        for site in sites.of(kind) {
+            names.insert(site.id.to_lowercase());
+            names.insert(site.name.to_lowercase());
+            let host = site.host().unwrap_or_default();
+            let mut labels: Vec<_> = host.split('.').collect();
+            labels.pop();
+            if matches!(labels.last(), Some(&("com" | "co" | "org" | "net"))) {
+                labels.pop();
+            }
+            names.extend(labels.last().map(|l| l.to_lowercase()));
+        }
+    }
+    names.retain(|n| n.len() >= 4);
+    let all = names.clone();
+    names.retain(|n| !all.iter().any(|o| o != n && has_word(n, o)));
+    names
+}
+
+/// Whether `text` has `word` as a whole word: not inside a longer run of letters and digits
+/// (`bing` is not in `string`, and is in `bing_url` and `Bing.com`).
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + word.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+    })
+}
+
+/// The numbered lines of `source` that run in the binary: without comments, `#[cfg(test)]` items
+/// and the items that start with a line of `skip_items`.
+///
+/// shortcut: relies on rustfmt's layout (`cargo fmt --check` enforces it): an item ends at the
+/// first line at its own indent that starts with `}` or `]`. A block comment, or ` // ` inside a
+/// string, would be read wrong; switch to `syn` if either turns up.
+fn shipped<'a>(source: &'a str, skip_items: &[&str]) -> Vec<(usize, &'a str)> {
+    let lines: Vec<_> = source.lines().collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        let test_item = trimmed.starts_with("#[cfg(test)]");
+        if test_item || skip_items.iter().any(|item| trimmed.starts_with(item)) {
+            let at = indent(line);
+            // The item's first line, past the attributes of a test item.
+            let mut first = i;
+            while test_item && lines[first].trim_start().starts_with("#[") {
+                first += 1;
+            }
+            i = first + 1;
+            // A one-line item (`use x;`) ends here; any other, at its closing line.
+            if !lines[first].ends_with(';') {
+                while !(indent(lines[i]) == at && lines[i].trim_start().starts_with(['}', ']'])) {
+                    i += 1;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if !trimmed.starts_with("//") {
+            let cut = line
+                .match_indices(" // ")
+                .find(|(at, _)| line[..*at].matches('"').count() % 2 == 0);
+            kept.push((i + 1, cut.map_or(line, |(at, _)| &line[..at])));
+        }
+        i += 1;
+    }
+    kept
+}
+
+/// Every `.rs` file under `dirs`.
+fn rust_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut todo = dirs.to_vec();
+    while let Some(dir) = todo.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
