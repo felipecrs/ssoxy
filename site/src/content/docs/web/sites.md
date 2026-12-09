@@ -143,7 +143,9 @@ or a list of these, where the first that finds a value wins.
 ssoxy checks the file when it starts: a bad selector (also inside a template's braces), a bad
 regular expression, a `css` on JSON items or a `pointer` on elements, or an empty mark is an error
 that names the entry. A key it doesn't know is skipped with a warning that says where it is, as in
-the config file: another machine's newer ssoxy may have added it. The
+the config file: another machine's newer ssoxy may have added it. When it is a key an earlier
+version read (`sites`, `items`, `select`, `wait`, `path`, `signin`), the warning says what it is now,
+and so does the error of an entry that fails for want of it. The
 [schema](https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json) named by `$schema` makes an
 editor flag a typo.
 

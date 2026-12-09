@@ -119,7 +119,11 @@ impl Allow {
     pub fn of(config: &Config) -> Result<Self> {
         check_allow(&config.allow)?;
         Ok(Self {
-            patterns: config.allow.iter().map(|p| p.to_ascii_lowercase()).collect(),
+            patterns: config
+                .allow
+                .iter()
+                .map(|p| p.to_ascii_lowercase())
+                .collect(),
             file: config.path.clone(),
         })
     }
@@ -269,7 +273,9 @@ pub fn save(add: &[String], remove: &[String]) -> Result<Config> {
         |top| {
             let allow = top.array_value_or_set("allow");
             let holds = |e: &jsonc_parser::cst::CstNode, host: &str| {
-                e.to_serde_value().and_then(|v| v.as_str().map(|v| v == host)) == Some(true)
+                e.to_serde_value()
+                    .and_then(|v| v.as_str().map(|v| v == host))
+                    == Some(true)
             };
             for host in remove {
                 for e in allow.elements() {
@@ -309,8 +315,16 @@ mod tests {
             patterns: vec!["a.example".into(), "*.b.example".into()],
             file: PathBuf::from("config.jsonc"),
         };
-        assert!(allow.check(&Url::parse("https://a.example/x").unwrap()).is_ok());
-        assert!(allow.check(&Url::parse("https://c.b.example/").unwrap()).is_ok());
+        assert!(
+            allow
+                .check(&Url::parse("https://a.example/x").unwrap())
+                .is_ok()
+        );
+        assert!(
+            allow
+                .check(&Url::parse("https://c.b.example/").unwrap())
+                .is_ok()
+        );
         let e = allow.check(&Url::parse("https://c.example/").unwrap());
         let e = e.unwrap_err().to_string();
         assert!(e.starts_with("site_not_allowed: c.example"), "{e}");

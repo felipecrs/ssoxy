@@ -449,8 +449,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
     let card_price = (list.map(|l| l.0)).filter(|l| price.as_ref().is_some_and(|p| *l > p.0));
     // A price before a discount is above what the buyer pays by card too.
     let above = card_price.or(price.as_ref().map(|p| p.0));
-    let was_price =
-        (money("was_price").map(|p| p.0)).filter(|o| above.is_none_or(|a| *o > a));
+    let was_price = (money("was_price").map(|p| p.0)).filter(|o| above.is_none_or(|a| *o > a));
     // schema.org's own URL for it, as its short name.
     let availability = i.remove("availability").map(|a| {
         (a.trim_start_matches("https://schema.org/"))
@@ -788,10 +787,7 @@ mod tests {
         assert_eq!(p.shipping.as_deref(), Some("Grátis"));
         assert!(!p.sponsored);
         let discounted = &got[2];
-        let (now, was) = (
-            discounted.price.unwrap(),
-            discounted.was_price.unwrap(),
-        );
+        let (now, was) = (discounted.price.unwrap(), discounted.was_price.unwrap());
         assert!(now < was, "{now} {was}");
         // An official store's card names the seller after the brand.
         assert_eq!(discounted.brand.as_deref(), Some("CLAMPER"));

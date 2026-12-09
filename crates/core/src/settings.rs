@@ -657,7 +657,9 @@ impl Config {
 fn renamed(keys: &[String]) -> Option<&'static str> {
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     Some(match keys.as_slice() {
-        ["webtools"] => "`allow` (was `webtools.allow`) and `lang` (was `webtools.lang`), at the top",
+        ["webtools"] => {
+            "`allow` (was `webtools.allow`) and `lang` (was `webtools.lang`), at the top"
+        }
         ["sites", _, "no-xhr-header"] => "`\"xhr-header\": false`",
         ["sites", _, "no-rewrite"] => "`\"rewrite\": false`",
         ["sites", _, "attach"] => "`capture.attach`",
@@ -782,10 +784,8 @@ fn flags(mut members: Map<String, Value>) -> Map<String, Value> {
         }
     }
     for (key, flag) in [("xhr-header", "no-xhr-header"), ("rewrite", "no-rewrite")] {
-        if let Some(on) = members.remove(key).and_then(|v| v.as_bool()) {
-            if !on {
-                members.insert(flag.to_owned(), Value::Bool(true));
-            }
+        if members.remove(key).and_then(|v| v.as_bool()) == Some(false) {
+            members.insert(flag.to_owned(), Value::Bool(true));
         }
     }
     members
@@ -794,7 +794,13 @@ fn flags(mut members: Map<String, Value>) -> Map<String, Value> {
 /// [`flags`] the other way: the keys of a site's file for the flags a run was given.
 fn unflag(mut site: Map<String, Value>) -> Map<String, Value> {
     let mut capture = Map::new();
-    for flag in ["attach", "launch", "user-data-dir", "capture-url", "capture-timeout"] {
+    for flag in [
+        "attach",
+        "launch",
+        "user-data-dir",
+        "capture-url",
+        "capture-timeout",
+    ] {
         if let Some(v) = site.remove(flag) {
             capture.insert(flag.strip_prefix("capture-").unwrap_or(flag).to_owned(), v);
         }
@@ -2359,14 +2365,38 @@ mod tests {
     #[test]
     fn the_keys_of_an_earlier_version_are_skipped_with_a_hint_naming_the_new_one() {
         for (text, hint) in [
-            (r#"{"webtools": {"allow": ["a.test"]}}"#, "`allow` (was `webtools.allow`)"),
-            (r#"{"sites": {"a": {"url": "https://a.test", "no-xhr-header": true}}}"#, "`\"xhr-header\": false`"),
-            (r#"{"sites": {"a": {"url": "https://a.test", "no-rewrite": true}}}"#, "`\"rewrite\": false`"),
-            (r#"{"sites": {"a": {"url": "https://a.test", "attach": true}}}"#, "it is now `capture.attach`"),
-            (r#"{"sites": {"a": {"url": "https://a.test", "launch": true}}}"#, "it is now `capture.launch`"),
-            (r#"{"sites": {"a": {"url": "https://a.test", "user-data-dir": "/p"}}}"#, "it is now `capture.user-data-dir`"),
-            (r#"{"sites": {"a": {"url": "https://a.test", "capture-url": "https://a.test/x"}}}"#, "it is now `capture.url`"),
-            (r#"{"sites": {"a": {"url": "https://a.test", "timeout": 3}}}"#, "it is now `capture.timeout`"),
+            (
+                r#"{"webtools": {"allow": ["a.test"]}}"#,
+                "`allow` (was `webtools.allow`)",
+            ),
+            (
+                r#"{"sites": {"a": {"url": "https://a.test", "no-xhr-header": true}}}"#,
+                "`\"xhr-header\": false`",
+            ),
+            (
+                r#"{"sites": {"a": {"url": "https://a.test", "no-rewrite": true}}}"#,
+                "`\"rewrite\": false`",
+            ),
+            (
+                r#"{"sites": {"a": {"url": "https://a.test", "attach": true}}}"#,
+                "it is now `capture.attach`",
+            ),
+            (
+                r#"{"sites": {"a": {"url": "https://a.test", "launch": true}}}"#,
+                "it is now `capture.launch`",
+            ),
+            (
+                r#"{"sites": {"a": {"url": "https://a.test", "user-data-dir": "/p"}}}"#,
+                "it is now `capture.user-data-dir`",
+            ),
+            (
+                r#"{"sites": {"a": {"url": "https://a.test", "capture-url": "https://a.test/x"}}}"#,
+                "it is now `capture.url`",
+            ),
+            (
+                r#"{"sites": {"a": {"url": "https://a.test", "timeout": 3}}}"#,
+                "it is now `capture.timeout`",
+            ),
         ] {
             let config = Config::parse(text).unwrap();
             assert_eq!(config.warnings.len(), 1, "{text}: {:?}", config.warnings);
@@ -2382,7 +2412,8 @@ mod tests {
 
     #[test]
     fn allow_and_lang_are_top_level_keys() {
-        let config = Config::parse(r#"{"allow": ["a.test", "*.b.test"], "lang": "pt-BR"}"#).unwrap();
+        let config =
+            Config::parse(r#"{"allow": ["a.test", "*.b.test"], "lang": "pt-BR"}"#).unwrap();
         assert_eq!(config.allow, ["a.test", "*.b.test"]);
         assert_eq!(config.lang.as_deref(), Some("pt-BR"));
         assert!(config.warnings.is_empty());
@@ -2390,10 +2421,27 @@ mod tests {
 
     #[test]
     fn one_rule_names_every_id() {
-        for ok in ["teamcity", "a", "docker-compose", "google_flights", "0x", &"a".repeat(ID_MAX)] {
+        for ok in [
+            "teamcity",
+            "a",
+            "docker-compose",
+            "google_flights",
+            "0x",
+            &"a".repeat(ID_MAX),
+        ] {
             check_id(ok).unwrap();
         }
-        for bad in ["", "Teamcity", "-a", "_a", "a.b", "a b", "ssoxy", "ssoxy-x", &"a".repeat(ID_MAX + 1)] {
+        for bad in [
+            "",
+            "Teamcity",
+            "-a",
+            "_a",
+            "a.b",
+            "a b",
+            "ssoxy",
+            "ssoxy-x",
+            &"a".repeat(ID_MAX + 1),
+        ] {
             assert!(check_id(bad).is_err(), "{bad:?}");
         }
     }

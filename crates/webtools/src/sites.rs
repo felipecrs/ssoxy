@@ -32,7 +32,10 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("google", include_str!("../catalog/google.jsonc")),
     ("bing", include_str!("../catalog/bing.jsonc")),
     ("duckduckgo", include_str!("../catalog/duckduckgo.jsonc")),
-    ("mercadolivre", include_str!("../catalog/mercadolivre.jsonc")),
+    (
+        "mercadolivre",
+        include_str!("../catalog/mercadolivre.jsonc"),
+    ),
     ("amazon", include_str!("../catalog/amazon.jsonc")),
     ("aliexpress", include_str!("../catalog/aliexpress.jsonc")),
     ("kabum", include_str!("../catalog/kabum.jsonc")),
@@ -43,7 +46,10 @@ pub const BUILT_IN: &[(&str, &str)] = &[
         "google-shopping",
         include_str!("../catalog/google-shopping.jsonc"),
     ),
-    ("comparemania", include_str!("../catalog/comparemania.jsonc")),
+    (
+        "comparemania",
+        include_str!("../catalog/comparemania.jsonc"),
+    ),
     ("booking", include_str!("../catalog/booking.jsonc")),
     (
         "google-flights",
@@ -715,9 +721,34 @@ pub(crate) fn lenient<T: serde::de::DeserializeOwned>(
     what: &str,
 ) -> Result<T, serde_json::Error> {
     serde_ignored::deserialize(v, |path| {
-        let note = format!("unknown key `{}` in {what}, skipped", key_path(&path));
+        let note = format!(
+            "unknown key `{}` in {what}, skipped{}",
+            key_path(&path),
+            renamed(&path)
+        );
         UNKNOWN.with_borrow_mut(|all| all.push(note));
     })
+}
+
+/// The keys an earlier version read, and what they are now (ADR 0039): a skipped key that is one
+/// says so, since an entry that lost its `select` would read the whole result as the value.
+const RENAMED: &[(&str, &str)] = &[
+    ("sites", "entries"),
+    ("items", "each"),
+    ("select", "css"),
+    ("wait", "ready"),
+    ("path", "pointer"),
+    ("signin", "sign_in"),
+];
+
+/// ` (it is `css` now)` for a skipped key an earlier version read, else nothing.
+fn renamed(path: &serde_ignored::Path) -> String {
+    let path = key_path(path);
+    let key = path.rsplit('.').next().unwrap_or_default();
+    match RENAMED.iter().find(|(old, _)| *old == key) {
+        Some((_, new)) => format!(" (it is `{new}` now)"),
+        None => String::new(),
+    }
 }
 
 /// Where a skipped key is, as `entries.0.test.trip`: serde_ignored writes an optional value's
@@ -990,7 +1021,8 @@ impl Sites {
     /// The sites and marks of a site file. Its errors quote the file, so they show its control
     /// and format characters escaped: `add` prints them before asking.
     pub fn parse(text: &str) -> Result<Sites> {
-        let mut sites = Sites::parse_raw(text).map_err(|e| anyhow!("{}", shown(&format!("{e:#}"))))?;
+        let mut sites =
+            Sites::parse_raw(text).map_err(|e| anyhow!("{}", shown(&format!("{e:#}"))))?;
         // A skipped key's name is the file's own text too.
         sites.2.iter_mut().for_each(|w| *w = shown(w));
         Ok(sites)
@@ -1020,7 +1052,11 @@ impl Sites {
         let file: Option<File> = match value {
             Some(v) => Some(
                 serde_ignored::deserialize(v, |path| {
-                    skipped.push(format!("unknown key `{}`, skipped", key_path(&path)))
+                    skipped.push(format!(
+                        "unknown key `{}`, skipped{}",
+                        key_path(&path),
+                        renamed(&path)
+                    ))
                 })
                 .map_err(|e| anyhow!("{e}"))?,
             ),
@@ -1035,7 +1071,17 @@ impl Sites {
             // Checked first: the errors below name the entry by it, and it names files. Like
             // `name`, it goes into every tool description that lists the entry.
             ssoxy_core::settings::check_id(&s.id).context("an entry's `id`")?;
-            s.check().with_context(|| format!("entry `{}`", s.id))?;
+            if let Err(e) = s.check().with_context(|| format!("entry `{}`", s.id)) {
+                // An entry that still has a key an earlier version read fails for want of what
+                // that key was, and the skipped key says so.
+                let old: Vec<&str> = (skipped.iter().map(String::as_str))
+                    .filter(|w| w.contains("(it is `"))
+                    .collect();
+                match old.is_empty() {
+                    true => return Err(e),
+                    false => bail!("{e:#}; {}", old.join("; ")),
+                }
+            }
         }
         Ok(Sites(sites, marks, skipped))
     }
@@ -1451,7 +1497,9 @@ impl Site {
                     // What reads elements and what reads JSON don't mix: a `css` on JSON items, or
                     // a `pointer` on elements, would read nothing.
                     if element && r.pointer.is_some() {
-                        bail!("`pointer` reads JSON data, and these results are elements: use `css`");
+                        bail!(
+                            "`pointer` reads JSON data, and these results are elements: use `css`"
+                        );
                     }
                     if !element
                         && [
@@ -1468,10 +1516,14 @@ impl Site {
                              these results are JSON data: use `pointer`"
                         );
                     }
-                    if let Some(p) = r.pointer.as_deref().filter(|p| !p.is_empty()) {
-                        if !p.starts_with('/') {
-                            bail!("`pointer` {p:?} is a JSON Pointer: it starts with `/`, as in \"/offers/price\"");
-                        }
+                    if let Some(p) = r
+                        .pointer
+                        .as_deref()
+                        .filter(|p| !p.is_empty() && !p.starts_with('/'))
+                    {
+                        bail!(
+                            "`pointer` {p:?} is a JSON Pointer: it starts with `/`, as in \"/offers/price\""
+                        );
                     }
                     for key in r.template.iter().flat_map(|t| keys(t)) {
                         match key {
@@ -1799,7 +1851,10 @@ pub(crate) const PRODUCT: &[(&str, &[&str])] = &[
     ("rating", &["/aggregateRating/ratingValue"]),
     (
         "reviews",
-        &["/aggregateRating/reviewCount", "/aggregateRating/ratingCount"],
+        &[
+            "/aggregateRating/reviewCount",
+            "/aggregateRating/ratingCount",
+        ],
     ),
     ("seller", &["/offers/seller/name"]),
 ];
@@ -2648,16 +2703,8 @@ mod tests {
             ))
         };
         for (id, name, says) in [
-            (
-                format!("t{erase}"),
-                "T".to_owned(),
-                "an id is lowercase",
-            ),
-            (
-                r"t\u202egnp.exe".into(),
-                "T".into(),
-                "an id is lowercase",
-            ),
+            (format!("t{erase}"), "T".to_owned(), "an id is lowercase"),
+            (r"t\u202egnp.exe".into(), "T".into(), "an id is lowercase"),
             ("Bing".into(), "T".into(), "an id is lowercase"),
             ("".into(), "T".into(), "an id is lowercase"),
             (
@@ -3131,7 +3178,9 @@ mod tests {
         assert!(Sites::install(text, url, &dir, false, |_| Ok(())).is_err());
         assert!(Sites::install(text, url, &dir, true, |_| Ok(())).is_ok());
         // Nothing is saved that would not load.
-        assert!(Sites::install("{\"entries\": [{}]}", "bad.jsonc", &dir, false, |_| Ok(())).is_err());
+        assert!(
+            Sites::install("{\"entries\": [{}]}", "bad.jsonc", &dir, false, |_| Ok(())).is_err()
+        );
         assert!(!dir.join("bad.jsonc").exists());
         let (bing, _) =
             Sites::install(BUILT_IN[1].1, "C:\\x\\bing.jsonc", &dir, false, |_| Ok(())).unwrap();
@@ -3210,10 +3259,39 @@ mod tests {
         assert_eq!(w, ["unknown key `extras`, skipped"]);
         // A key name with a terminal escape is shown escaped.
         let w = warnings(file(r#""\u001b[2Jx": 1,"#, r#"{"css": "a"}"#));
-        assert!(w[0].contains(r"\u{1b}[2Jx") && crate::browser::tests::shown_safely(&w[0]), "{w:?}");
+        assert!(
+            w[0].contains(r"\u{1b}[2Jx") && crate::browser::tests::shown_safely(&w[0]),
+            "{w:?}"
+        );
         // The key an earlier version used is skipped too, and the rule it was in is read without it.
         let old = file("", r#"{"select": "a"}"#);
-        assert_eq!(warnings(old), ["unknown key `select` in a field's rule, skipped"]);
+        assert_eq!(
+            warnings(old),
+            ["unknown key `select` in a field's rule, skipped (it is `css` now)"]
+        );
+        // Each key an earlier version read says what it is now, wherever it was.
+        for (text, says) in [
+            (r#"{"sites": []}"#, "`sites`, skipped (it is `entries` now)"),
+            (
+                r#"{"entries": [{"id": "t", "name": "T", "kind": "search", "url": "https://t.example/?q={query}", "items": "li", "fields": {"title": "a"}}]}"#,
+                "`entries.0.items`, skipped (it is `each` now)",
+            ),
+            (
+                r#"{"entries": [{"id": "t", "name": "T", "kind": "search", "url": "https://t.example/?q={query}", "wait": "li", "each": "li", "fields": {"title": "a"}}]}"#,
+                "`entries.0.wait`, skipped (it is `ready` now)",
+            ),
+            (
+                r#"{"challenges": {"signin": {}}}"#,
+                "`challenges.signin`, skipped (it is `sign_in` now)",
+            ),
+        ] {
+            let got = Sites::parse(text);
+            let all = match got {
+                Ok(s) => s.warnings().join("; "),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(all.contains(says), "{text}: {all}");
+        }
     }
 
     #[test]

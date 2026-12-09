@@ -40,13 +40,14 @@ reads your real session: `mise run test` sets `SSOXY_NO_OPEN`, `SSOXY_HOME`, `SS
 other variables in `mise.toml` so that nothing opens in your browser and nothing reaches your
 extension or your folders.
 
-Three files are generated from the code or the site files, and a test fails when one is stale:
+Four files are generated from the code or the site files, and a test fails when one is stale:
 
 | File | Regenerate with |
 |------|-----------------|
 | `schema/config.schema.json` | `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema` |
+| `schema/catalog-entry.schema.json` | `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema` |
 | `site/src/content/docs/reference/cli.mdx` | `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference` |
-| `site/src/content/docs/web-tools/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
+| `site/src/content/docs/web/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
 
 ## Sites
 

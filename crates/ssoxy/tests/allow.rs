@@ -86,12 +86,39 @@ fn a_host_outside_allow_is_refused_by_every_method_before_any_session_is_read() 
     }
     // `cookies` and `serve` stop at it too.
     for args in [
-        &["cookies", SITE, "--method", "cookies", "--browser", "chrome"][..],
-        &["cookies", SITE, "--method", "extension", "--browser", "chrome"],
-        &["serve", SITE, "--port", "0", "--method", "cookies", "--browser", "chrome"],
+        &[
+            "cookies",
+            SITE,
+            "--method",
+            "cookies",
+            "--browser",
+            "chrome",
+        ][..],
+        &[
+            "cookies",
+            SITE,
+            "--method",
+            "extension",
+            "--browser",
+            "chrome",
+        ],
+        &[
+            "serve",
+            SITE,
+            "--port",
+            "0",
+            "--method",
+            "cookies",
+            "--browser",
+            "chrome",
+        ],
     ] {
         let o = home.ssoxy(args);
-        assert!(err(&o).contains("site_not_allowed"), "{args:?}: {}", err(&o));
+        assert!(
+            err(&o).contains("site_not_allowed"),
+            "{args:?}: {}",
+            err(&o)
+        );
     }
 }
 
@@ -146,7 +173,12 @@ fn allow_add_remove_and_list_keep_the_file_as_the_user_wrote_it() {
     let o = home.ssoxy(&["allow", "add", "https://b.example/path", "*.c.example"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(home.config()).unwrap();
-    for kept in ["// my notes", "// kept", "// trailing", "\"method\": \"cookies\""] {
+    for kept in [
+        "// my notes",
+        "// kept",
+        "// trailing",
+        "\"method\": \"cookies\"",
+    ] {
         assert!(text.contains(kept), "{kept} stays: {text}");
     }
     let listed = out(&home.ssoxy(&["allow", "list"]));

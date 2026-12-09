@@ -1316,9 +1316,7 @@ impl<B: Browse> Web<B> {
                         Err(granted(false))
                     }
                     Err(e) => {
-                        note(format!(
-                            "ssoxy could not add {host} to `allow`: {e:#}"
-                        ));
+                        note(format!("ssoxy could not add {host} to `allow`: {e:#}"));
                         Err(granted(true))
                     }
                 }
@@ -6088,10 +6086,7 @@ pub(crate) mod tests {
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!(f.code, Code::Captcha);
         assert!(
-            f.user
-                .as_deref()
-                .unwrap_or_default()
-                .contains("`allow`"),
+            f.user.as_deref().unwrap_or_default().contains("`allow`"),
             "{f:?}"
         );
         assert!(!f.agent.unwrap().contains("engine"));

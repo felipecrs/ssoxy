@@ -8,7 +8,9 @@ build, test and release details for everyone.
 - `mise run check` runs fmt, clippy and the tests. Run it before you commit.
 - `mise run fmt:fix` formats.
 - Regenerate what a test reports as stale: `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema`
-  for `schema/config.schema.json`, `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
+  for `schema/config.schema.json`, `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema` for
+  `schema/catalog-entry.schema.json` (the docs build publishes both at `/schema/v0/`),
+  `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
   for the site's CLI reference, `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` for the
   site catalog page.
 - The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails
