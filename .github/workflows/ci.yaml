@@ -952,16 +952,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Update the formula in the tap
+      - name: Check the deploy key
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAP: ${{ github.repository_owner }}/homebrew-tap
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         shell: bash
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error title=Homebrew tap::The homebrew-tap environment needs the secret HOMEBREW_TAP_TOKEN (packaging/README.md)."
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error title=Homebrew tap::The homebrew-tap environment needs the secret HOMEBREW_TAP_DEPLOY_KEY (packaging/README.md)."
             exit 1
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/tap
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }} # a deploy key of that one repository, with write access
+      - name: Update the formula in the tap
+        shell: bash
+        run: |
           version=${GITHUB_REF_NAME#v}
           curl -fsSLO "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/SHA256SUMS"
           formula=$(<packaging/homebrew/ssoxy.rb.in)
@@ -979,9 +986,15 @@ jobs:
             echo "::error title=Homebrew tap::The formula still has a placeholder."
             exit 1
           fi
-          printf '%s\n' "$formula" > ssoxy.rb
-          # The contents API wants the file's current SHA to replace it, and none to create it.
-          current=$(gh api "repos/$TAP/contents/Formula/ssoxy.rb" --jq .sha 2> /dev/null) || current=
-          args=(-f "message=ssoxy $version" -f "content=$(base64 -w0 ssoxy.rb)")
-          [ -z "$current" ] || args+=(-f "sha=$current")
-          gh api -X PUT "repos/$TAP/contents/Formula/ssoxy.rb" "${args[@]}" > /dev/null
+          mkdir -p tap/Formula
+          printf '%s\n' "$formula" > tap/Formula/ssoxy.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/ssoxy.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has ssoxy $version."
+            exit 0
+          fi
+          git commit -m "ssoxy $version"
+          git push
