@@ -1,0 +1,32 @@
+{
+  "name": "vault CLI",
+  "kind": "cli",
+  "app": "Vault",
+  "status": "tested",
+  "summary": "HashiCorp's vault CLI, run through a shim, for a Vault behind an identity-aware proxy such as Google IAP.",
+  "project": "https://github.com/hashicorp/vault",
+  "install": "mise use -g vault",
+  "ssoxy": [
+    "shim",
+    "add",
+    "vault",
+    "https://vault.example.org",
+    "--env",
+    "VAULT_ADDR={url}",
+    "--env",
+    "VAULT_HEADERS={\"Authorization\":\"Bearer {token}\"}"
+  ],
+  "tested": {
+    "version": "2.2.2",
+    "date": "2026-12-02",
+    "setup": "Linux (Chromium) against Vault 2.2.2 behind a stand-in for Google IAP (oauth2-proxy), with a Vault token: kv get, kv put and the value read back, and a read the token's policy denies."
+  },
+  "notes": [
+    "ssoxy adds the proxy's session. You still bring the Vault token, in VAULT_TOKEN or from vault login.",
+    "Vault adds the headers of VAULT_HEADERS to every request, and ssoxy puts its token where that value says {token}. It removes that header before the request leaves."
+  ],
+  "limits": [
+    "On Windows, run the shim command in pwsh: Windows PowerShell 5.1 drops the double quotes inside VAULT_HEADERS."
+  ],
+  "page": "/recipes/cli/vault/"
+}

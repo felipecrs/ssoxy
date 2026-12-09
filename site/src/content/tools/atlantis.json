@@ -1,0 +1,9 @@
+{
+  "name": "Atlantis",
+  "kind": "mcp-server",
+  "app": "Atlantis",
+  "status": "not-working",
+  "summary": "Pull request automation for Terraform.",
+  "project": "https://www.runatlantis.io",
+  "reason": "Atlantis has no MCP server."
+}

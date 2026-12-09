@@ -5,20 +5,25 @@ description: "A shim for JetBrains' teamcity CLI, with your browser session."
 
 JetBrains' [TeamCity CLI](https://github.com/JetBrains/teamcity-cli), `teamcity`, works through a
 shim with a TeamCity you log in to in the browser. It reads the server from `TEAMCITY_URL` and sends
-`TEAMCITY_TOKEN` as `Authorization: Bearer`:
+`TEAMCITY_TOKEN` as `Authorization: Bearer`.
+
+Install it once, globally (winget, Homebrew and Scoop install it too), and add `@1.9.1` to pin the version tested. The [project](https://github.com/JetBrains/teamcity-cli) has
+its own install instructions, and [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH` your shell needs:
+
+```sh
+mise use -g github:JetBrains/teamcity-cli
+```
+
+Then add the shim:
 
 ```sh
 ssoxy shim add teamcity https://teamcity.example.org \
   --env 'TEAMCITY_TOKEN={token}' --env TEAMCITY_URL=https://teamcity.example.org \
   --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'SSL_CERT_FILE={ca}' \
-  --env GODEBUG=x509sslcertoverrideplatform=1 \
-  -- mise x github:JetBrains/teamcity-cli -- teamcity
+  --env GODEBUG=x509sslcertoverrideplatform=1
 ```
 
-The part from `--` on has mise fetch the CLI on first use; leave it out when `teamcity` is already
-installed (winget, Homebrew, Scoop, `mise use -g github:JetBrains/teamcity-cli`), which also saves
-mise's start on every command (about 0.1 s on Linux). Then
-`teamcity` works as usual:
+Then `teamcity` works as usual:
 
 ```sh
 teamcity run list --limit 3

@@ -15,7 +15,6 @@ command is a stdio MCP server:
       "command": "ssoxy",
       "args": [
         "run", "https://app.example.org", "--mcp", "--env", "APP_TOKEN={token}", "--",
-        "mise", "x", "npm:some-mcp-server", "--",
         "some-mcp-server", "--url", "{url}"
       ]
     }
@@ -26,14 +25,12 @@ command is a stdio MCP server:
 The server must send `APP_TOKEN` as its API token, as [Connect a tool](/guides/connect-a-tool/)
 describes.
 
-## Start servers with mise x
+## Install the server first
 
-`mise x` installs the server on first use and runs it, as `npx` or `uvx` would.
-
-- For a Python server, write `mise x uv pypi:<package>`: mise's Python backend needs uv or pipx,
-  and naming `uv` in the command installs it.
-- On Windows `mise x` also avoids a problem: `npx` is a `.cmd` script there, and ssoxy starts
-  commands directly, which only finds `.exe` files by name.
+The command after `--` is the server's own name, so it has to be installed, and on the `PATH` that
+your MCP host gives ssoxy. Install it once, globally, with mise or any other way, and ssoxy finds it
+on Linux, macOS and Windows alike. [Install the tools ssoxy runs](/guides/install-tools/) covers
+both, including Python servers (they need uv or pipx) and mise's shims for the host's `PATH`.
 
 ## What --mcp changes
 
@@ -48,8 +45,8 @@ lists it as connected instead of failed (see
 
 ## Tested servers
 
-[MCP server recipes](/recipes/mcp-servers/) has tested configs for specific servers, and lists the
-ones known not to work. [Argo CD](/recipes/mcp-servers/argocd/) and
+The [tested tools](/tools/?kind=mcp-server) catalog has configs for specific servers, with how each
+was tested, and lists the ones known not to work. [Argo CD](/recipes/mcp-servers/argocd/) and
 [Grafana](/recipes/mcp-servers/grafana/) are verified in the SSO lab, with what to expect from each.
 
 To keep servers running in the background under [MCPProxy](https://mcpproxy.app), see

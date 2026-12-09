@@ -1,0 +1,26 @@
+{
+  "name": "Jenkins MCP Server plugin",
+  "kind": "mcp-server",
+  "app": "Jenkins",
+  "status": "tested",
+  "summary": "Jenkins' own MCP server, at /mcp-server/mcp, reached with your Jenkins login through ssoxy mcp.",
+  "project": "https://plugins.jenkins.io/mcp-server/",
+  "ssoxy": [
+    "mcp",
+    "https://jenkins.example.org/mcp-server/mcp"
+  ],
+  "tested": {
+    "version": "0.231",
+    "date": "2026-12-02",
+    "ssoxy": "a development build after 0.4.1",
+    "setup": "Linux (Chromium), Jenkins 2.580.3: getJobs, triggerBuild and getBuild."
+  },
+  "notes": [
+    "Nothing to install on your machine: add the plugin to Jenkins.",
+    "The plugin exempts a POST from the crumb check only with an Authorization header, so ssoxy fetches a crumb with your session after the first refusal."
+  ],
+  "limits": [
+    "Jenkins logs one \"No valid crumb\" warning per session for that first refusal."
+  ],
+  "page": "/recipes/mcp-servers/jenkins/#the-mcp-server-plugin"
+}

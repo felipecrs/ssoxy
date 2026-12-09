@@ -23,8 +23,9 @@ a shim, and you change the site by editing the file.
 It puts a `teamcity` that starts ssoxy in ssoxy's shim directory. Add that directory to `PATH` ahead
 of the real tool, once: `shim add` prints the line for your shell. From then on, `teamcity run list`
 runs that `run` with the real `teamcity`, found further down `PATH`, and passes what you type after
-`teamcity` as you typed it. After `--`, give the command when it is not the name, such as
-`-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
+`teamcity` as you typed it. The real tool must be installed, as
+[Install the tools ssoxy runs](/guides/install-tools/) says. After `--`, give the command when it
+is not the name, such as `-- teamcity-cli`.
 
 ## When a shim reads your session
 
