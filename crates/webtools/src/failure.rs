@@ -28,8 +28,9 @@ pub struct Failure {
 }
 
 /// What kind of failure, to branch on: `captcha`, `sign_in` or `consent` (a page that needs the
-/// user), `subscription` (a page for the site's paying subscribers), `rate_limited`, `http_status` (in `status`), `unfinished` (the page didn't finish
-/// loading), `not_allowed` (ssoxy won't load it), `browser_unreachable` (the user's browser),
+/// user), `subscription` (a page for the site's paying subscribers), `rate_limited`,
+/// `http_status` (in `status`), `unfinished` (the page didn't finish loading), `not_allowed`
+/// (ssoxy won't load it), `browser_unreachable` (the user's browser),
 /// `wrong_tool` (`agent` names the call), `invalid_input` (`message` says which), `not_found`,
 /// `unsupported` (ssoxy can't read it) or `other`.
 // The variants carry no doc comments: schemars would list them as `oneOf` choices, whose

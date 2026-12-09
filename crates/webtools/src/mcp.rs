@@ -132,12 +132,13 @@ pub struct FlightArgs {
     pub to: String,
     /// The day you leave, as yyyy-mm-dd: today or later.
     pub depart: String,
-    /// The day you fly back, as yyyy-mm-dd, for a round trip priced both ways. Leave it out for
-    /// one way.
+    /// The day you fly back, as yyyy-mm-dd, for a round trip: each flight listed is then the
+    /// outbound leg, priced both ways, and the return legs are not listed. Leave it out for one
+    /// way.
     #[serde(rename = "return")]
     pub ret: Option<String>,
-    /// How many adults, 1 to 20; 1 when left out. A site whose address can't take it (Google
-    /// Flights) prices for its own number, and says so when you name another.
+    /// How many adults, 1 to 20; 1 when left out. A site whose address can't take it prices
+    /// for its own number, and says so when you name another.
     #[schemars(range(min = 1, max = 20))]
     pub adults: Option<u8>,
     /// Flight search sites to search, by the ids in this tool's description. Leave it out to

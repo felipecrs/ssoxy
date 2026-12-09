@@ -37,7 +37,7 @@
         // The first logo is where the points come from, the last where they go.
         "from": { "select": "img[alt]:first-of-type", "attr": "alt" },
         "to": { "select": "img[alt]:last-of-type", "attr": "alt" },
-        "bonus": { "select": "p", "matches": "até ([\\d,]+)% de bônus" },
+        "bonus": { "select": "p", "matches": "(?:até )?([\\d,]+)% de bônus" },
         "until": { "select": "span", "matches": "Válido até (\\d\\d/\\d\\d/\\d{4})" },
         "kind": { "closest": ".tab-pane", "select": "h3", "matches": "^(.+?) ativ[ao]s e encerrad[ao]s$" }
       }

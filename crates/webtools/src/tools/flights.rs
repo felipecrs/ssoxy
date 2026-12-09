@@ -235,7 +235,7 @@ impl<B: Browse + 'static> Web<B> {
             for answer in answers {
                 let (s, url, got) = answer?;
                 let mut caveats = Vec::new();
-                if adults_named && !s.url.contains("{adults}") && s.adults != Some(journey.adults) {
+                if adults_named && !s.takes_adults() && s.adults != Some(journey.adults) {
                     caveats.push(match s.adults {
                         Some(n) => {
                             format!("its address can't say how many adults: its prices are for {n}")

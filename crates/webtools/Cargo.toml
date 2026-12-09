@@ -56,7 +56,7 @@ unicode-normalization = "0.1.26"
 # The throwaway profile of ssoxy's own browser.
 tempfile = "3.27.0"
 # A stay's dates: rmcp already builds it with these features.
-jiff = { version = "1.1.0", default-features = false, features = ["std"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 
 [dev-dependencies]
 # A paused clock, for the five-minute wait for the user.

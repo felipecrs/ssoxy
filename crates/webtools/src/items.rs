@@ -189,7 +189,8 @@ pub struct Offer {
 }
 
 /// One flight as a flight search site lists it: paid in cash (`price`), in points (`points`
-/// of a `program`, plus `taxes`), or either.
+/// of a `program`, plus `taxes`), or either. On a round trip it is the outbound leg, priced for
+/// both ways: the return legs are not listed.
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Flight {
     /// The airline, or airlines, as the site names them.

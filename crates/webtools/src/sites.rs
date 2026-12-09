@@ -965,6 +965,11 @@ impl Site {
                         "`round_trip_url` needs `{{from}}`, `{{to}}`, `{{depart}}` and `{{return}}`"
                     );
                 }
+                if (self.round_trip_url.as_ref())
+                    .is_some_and(|r| r.contains("{adults}") != self.takes_adults())
+                {
+                    bail!("`url` and `round_trip_url` both take `{{adults}}`, or neither does");
+                }
                 self.adults_fit()?;
                 let day = |d: &str| d.parse().expect("a date");
                 let mut journey = Journey {
@@ -1161,11 +1166,16 @@ impl Site {
             Some(n) if !(1..=ADULTS_MAX).contains(&n) => {
                 bail!("`adults` is 1 to {ADULTS_MAX}, not {n}")
             }
-            Some(_) if self.url.contains("{adults}") => bail!(
+            Some(_) if self.takes_adults() => bail!(
                 "`adults` is for a `url` without `{{adults}}`: this one prices the adults asked"
             ),
             _ => Ok(()),
         }
+    }
+
+    /// Whether the site's addresses say how many adults: `check` makes a flight's two agree.
+    pub fn takes_adults(&self) -> bool {
+        self.url.contains("{adults}")
     }
 
     fn filled(&self, template: &str, query: &str, page: u32) -> Result<Url> {
@@ -2121,6 +2131,11 @@ mod tests {
         ))
         .unwrap_err();
         assert!(e.contains("`round_trip_url` needs"), "{e}");
+        let e = site(&format!(
+            r#"{one_way}, "round_trip_url": "https://s.example/{{from}}/{{to}}/{{depart}}/{{return}}?n={{adults}}""#
+        ))
+        .unwrap_err();
+        assert!(e.contains("both take `{adults}`, or neither"), "{e}");
         let e = site(&format!(r#"{one_way}, "dates": "dd/mm/yyyy""#)).unwrap_err();
         assert!(e.contains("`dates` is for a `promo`"), "{e}");
         let s = Sites::parse(&format!(

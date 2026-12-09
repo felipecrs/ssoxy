@@ -89,9 +89,8 @@ impl<B: Browse + 'static> Web<B> {
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
                 .map(str::to_lowercase);
-            let today = (jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now())).date();
-            // A promotion that ended yesterday may still run where the user is.
-            let today = today.yesterday().unwrap_or(today);
+            // A promotion runs through its last day, where the user is.
+            let today = jiff::ZonedDateTime::now().date();
             let answers = join_all(chosen.iter().map(|s| async move {
                 let url = s.url("", 1)?;
                 let got = self.read(s, &url, "").await;
@@ -149,6 +148,29 @@ mod tests {
         ))
         .unwrap();
         Page::from_html("about:blank", html)
+    }
+
+    #[test]
+    fn a_promo_runs_through_its_last_day_where_the_user_is() {
+        // 23:30 in Brazil on 2026-12-09 is already 2026-12-10 in UTC.
+        let brt = jiff::tz::TimeZone::fixed(jiff::tz::offset(-3));
+        let now = jiff::civil::date(2026, 12, 9)
+            .at(23, 30, 0, 0)
+            .to_zoned_datetime(brt)
+            .unwrap();
+        let promo = |until: &str| -> crate::sites::Item {
+            [("title", "T"), ("url", "https://p.test/"), ("until", until)]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        };
+        let kept = |until: &str| {
+            !items::promos(vec![promo(until)], "s", Some("dd/mm/yyyy"), now.date())
+                .0
+                .is_empty()
+        };
+        assert!(kept("09/12/2026"));
+        assert!(!kept("08/12/2026"));
     }
 
     #[tokio::test]

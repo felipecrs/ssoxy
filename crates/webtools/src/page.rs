@@ -451,12 +451,11 @@ impl Marks {
         }
         let path = page.url.path().to_ascii_lowercase();
         let title = page.title.to_lowercase();
-        // The notice stands beside the page's own text, which says nothing of the content.
-        if self.subscription.path(&path).is_some() || self.subscription.body(page, &title) {
-            return Err(Refusal::Subscription { site, url });
-        }
         if has_content {
             return Ok(());
+        }
+        if self.subscription.path(&path).is_some() || self.subscription.body(page, &title) {
+            return Err(Refusal::Subscription { site, url });
         }
         if self.signin.path(&path).is_some() || self.signin.body(page, &title) {
             return Err(Refusal::SignIn { site, url });
@@ -717,12 +716,14 @@ mod tests {
     }
 
     #[test]
-    fn a_page_for_subscribers_says_so_even_beside_its_text() {
+    fn a_page_for_subscribers_says_so_unless_it_has_the_content() {
         // CompareMania's flights in points, to a visitor without the plan.
         let html = "<main><h1>Passagens com pontos</h1><p>Somente assinantes podem visualizar \
                     as passagens.</p><p>Nenhum registro encontrado</p></main>";
         let locked = page("https://www.comparemania.com.br/passagem-com-pontos", html);
-        let e = check(&locked, true).unwrap_err();
+        // The results asked for, with one locked widget beside them, are still the results.
+        assert_eq!(check(&locked, true), Ok(()));
+        let e = check(&locked, false).unwrap_err();
         assert!(matches!(e, Refusal::Subscription { .. }), "{e:?}");
         assert_eq!(e.page(), None);
         let f = crate::failure::Failure::from(&e);

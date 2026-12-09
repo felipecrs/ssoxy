@@ -141,8 +141,9 @@ and a site's file can add its own next to its `sites`:
 ```
 
 A `subscription` mark tells a page the site shows only to its paying subscribers, such as
-CompareMania's "Somente assinantes podem visualizar": it counts even beside the page's own text,
-and the tool answers `subscription`, not an empty result.
+CompareMania's "Somente assinantes podem visualizar". On a page that holds none of the results
+asked for, the tool answers `subscription` instead of an empty result; a page with results is
+read as usual, whatever else it says.
 
 Each of `captcha`, `signin`, `consent` and `subscription` takes `hosts` (the host starts with one), `paths` (the
 path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
