@@ -266,7 +266,7 @@ Install warnings (`management.getPermissionWarningsByManifest`, store manifest, 
 
 - The extension asks for `declarativeNetRequest`: "Block content on any page" at install, and an
   update from a version without it disables the extension until the user accepts. The store
-  listings have no users yet, so the cost is the warning alone. The store justification and
+  listings had no users yet, so the cost was the warning alone. The store justification and
   `PRIVACY.md` say what the rules can block of the user's own browsing, and only while the action
   runs.
 - `storage` lists the extension's own tabs, so cleanup after a worker restart or an update closes

@@ -5,7 +5,7 @@ description: "mcp-grafana through ssoxy: search dashboards, query datasources an
 
 [mcp-grafana](https://github.com/grafana/mcp-grafana), Grafana's official MCP server, works through
 ssoxy with a Grafana you log in to through single sign-on: behind an identity-aware proxy
-such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2.4.0 and Grafana
+such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2.5.0 and Grafana
 13.3.2 in the [SSO lab](https://github.com/felipecrs/ssoxy/blob/master/docs/e2e-tests.md#the-sso-lab).
 
 ## Configuration

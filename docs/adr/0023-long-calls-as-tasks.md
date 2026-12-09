@@ -1,6 +1,6 @@
 # ADR 0023: ssoxy-webtools turns calls that wait for the user into MCP tasks
 
-Status: proposed (2026-12-05)
+Status: accepted (2026-12-05).
 
 ## Context
 

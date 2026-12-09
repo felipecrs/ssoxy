@@ -44,8 +44,10 @@ option:
 - Web search for agents: `ssoxy web mcp` gives an agent web search, pages as Markdown, and
   product, hotel and cashback search, loaded by your own browser, with no API key.
 
-Skip it when you can get an API token (use the token), when the app refuses cookie-only API calls,
-or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawler.
+Prefer an API token when you can get a narrow one, or when the job runs with nobody signed in. Skip
+ssoxy when the app refuses cookie-only API calls, or when you need WebSockets. ssoxy never solves a
+captcha, and it is not a crawler. [Why ssoxy](https://ssoxy.felipecrs.com/why/) says when each fits,
+and [Alternatives](https://ssoxy.felipecrs.com/why/alternatives/) compares it with the other tools.
 
 ## Compared with the workarounds
 
@@ -62,7 +64,8 @@ or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawl
 ## Security
 
 - ssoxy sends your cookies only to the site you name, and only from the browser you allowed.
-- Cookie values never go to disk, logs or error messages. The command never sees them.
+- Cookie values never go to logs or error messages, and the command never sees them. ssoxy writes
+  none to disk, except that reading Firefox's cookies copies Firefox's own database for a moment.
 - Every request to the proxy needs the random token, so web pages and other programs on the machine
   can't use your session.
 - The extension reads nothing until you allow a site in its popup. It runs no content scripts on
@@ -100,8 +103,9 @@ in its popup:
 ssoxy install --browser chrome
 ```
 
-Builds for Linux, macOS and Windows, on x86_64 and ARM64. Other ways to install, and company
-machines: [Install](https://ssoxy.felipecrs.com/getting-started/install/).
+Builds for Linux, macOS and Windows, on x86_64 and ARM64. No mise? The
+[install page](https://ssoxy.felipecrs.com/getting-started/install/) has plain download commands,
+and it covers company machines.
 
 ## Try it
 
@@ -136,6 +140,10 @@ The answer has your user name. In an MCP host, put ssoxy in front of the server'
 - [Design decisions](docs/adr): why ssoxy works the way it does, with the measurements.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test and release.
 - [PRIVACY.md](PRIVACY.md): what the extension reads and where it goes.
+
+## Support
+
+ssoxy is free. If it saves you time, you can [sponsor it](https://github.com/sponsors/felipecrs).
 
 ## License
 

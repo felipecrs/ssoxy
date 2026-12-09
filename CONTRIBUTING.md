@@ -101,4 +101,5 @@ A maintainer pushes a `vX.Y.Z` tag on a master commit whose CI run passed. The r
 builds every target, signs a [packslip](https://packslip.dev) for mise, attaches build-provenance
 attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store and Edge Add-ons when
 the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how
-publishing works.
+publishing works. It also updates the Homebrew tap once the tap exists
+([packaging/README.md](packaging/README.md)).

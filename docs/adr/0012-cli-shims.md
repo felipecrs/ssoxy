@@ -1,6 +1,6 @@
 # ADR 0012: Shims run a command-line tool through ssoxy under its own name
 
-Status: proposed (2026-12-02)
+Status: accepted (2026-12-02). Amended by ADR 0015 (2026-12-03), which declares shims as config-file sites, and by ADR 0025 (2026-12-05), which made the one `ssoxy` binary every shim's target.
 
 ## Context
 

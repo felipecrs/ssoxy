@@ -18,7 +18,10 @@ export default defineConfig({
         'Run CLIs, MCP servers and scrapers with the session you are already signed in to in your browser.',
       favicon: '/favicon.svg',
       logo: { src: './public/favicon.svg' },
-      social: [{ icon: 'github', label: 'GitHub', href: repo }],
+      social: [
+        { icon: 'github', label: 'GitHub', href: repo },
+        { icon: 'heart', label: 'Sponsor', href: 'https://github.com/sponsors/felipecrs' },
+      ],
       editLink: { baseUrl: `${repo}/edit/master/site/` },
       lastUpdated: true,
       sidebar: [
