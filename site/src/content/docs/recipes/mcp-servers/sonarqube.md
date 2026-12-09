@@ -7,6 +7,10 @@ SonarSource's [SonarQube MCP server](https://github.com/SonarSource/sonarqube-mc
 through ssoxy with your SonarQube login, for writes as well as reads: it can search
 projects and issues and change an issue's status.
 
+The server runs as a Docker image, which `docker run --pull=always` fetches at each start, so
+there is nothing to install but Docker. See the [project](https://github.com/SonarSource/sonarqube-mcp-server)
+for the JAR, which runs without it, and [Install the tools ssoxy runs](/guides/install-tools/) for the `PATH` your MCP host needs to find `docker`.
+
 ```json
 {
   "mcpServers": {

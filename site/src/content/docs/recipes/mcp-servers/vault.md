@@ -17,6 +17,17 @@ with `X-Vault-` in `VAULT_HEADERS`, and the CLI and `vault-mcp-server` then fail
 ([`NewClient`](https://github.com/hashicorp/vault/blob/api/v1.23.0/api/client.go#L673-L695);
 `vault-mcp-server` 0.2.0 links api v1.21.0, with the same code).
 
+## Install
+
+HashiCorp publishes `vault-mcp-server` on releases.hashicorp.com, not as GitHub releases, so mise
+installs it with its [http backend](https://mise.jdx.dev/dev-tools/backends/http.html). Install it
+once, globally; the `@0.2.0` is the version tested. The [project](https://github.com/hashicorp/vault-mcp-server)
+has its own install instructions, and [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH` your MCP host needs:
+
+```sh
+mise use -g "http:vault-mcp-server[url=https://releases.hashicorp.com/vault-mcp-server/{{version}}/vault-mcp-server_{{version}}_{{os(macos='darwin')}}_{{arch(x64='amd64')}}.zip]@0.2.0"
+```
+
 ## MCP host configuration
 
 ```json
@@ -28,7 +39,6 @@ with `X-Vault-` in `VAULT_HEADERS`, and the CLI and `vault-mcp-server` then fail
         "run", "https://vault.example.com", "--mcp",
         "--env", "VAULT_ADDR={url}",
         "--env", "VAULT_HEADERS={\"Authorization\":\"Bearer {token}\"}", "--",
-        "mise", "x", "http:vault-mcp-server[url=https://releases.hashicorp.com/vault-mcp-server/{{version}}/vault-mcp-server_{{version}}_{{os(macos='darwin')}}_{{arch(x64='amd64')}}.zip]@0.2.0", "--",
         "vault-mcp-server", "stdio"
       ],
       "env": { "VAULT_TOKEN": "<your Vault token>" }
@@ -37,9 +47,7 @@ with `X-Vault-` in `VAULT_HEADERS`, and the CLI and `vault-mcp-server` then fail
 }
 ```
 
-HashiCorp publishes `vault-mcp-server` on releases.hashicorp.com, not as GitHub releases, so mise
-installs it with its [http backend](https://mise.jdx.dev/dev-tools/backends/http.html). ssoxy puts
-its local URL in `VAULT_ADDR` and its per-run token in place of `{token}`. It removes
+ssoxy puts its local URL in `VAULT_ADDR` and its per-run token in place of `{token}`. It removes
 `Authorization` before forwarding, so Vault gets only your token and the IAP cookie. Add
 `"VAULT_NAMESPACE"` to `env` if your Vault uses namespaces.
 
@@ -48,10 +56,11 @@ its KV tools reads `sys/mounts` first, so the token's policy needs `read` on `sy
 
 ## The vault CLI
 
-The `vault` CLI works the same way:
+The `vault` CLI works the same way. Install it with `mise use -g vault`, or as
+[HashiCorp describes](https://developer.hashicorp.com/vault/install):
 
 ```sh
-ssoxy run https://vault.example.com --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault kv get secret/app
+ssoxy run https://vault.example.com --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- vault kv get secret/app
 ```
 
 The line runs as it is in sh, bash, zsh, fish and PowerShell 7.3 or later. The single quotes keep

@@ -33,14 +33,15 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 {
   "mcpServers": {
     "web": {
-      "command": "mise",
-      "args": ["x", "packslip:github.com/felipecrs/ssoxy", "--", "ssoxy", "web", "mcp"]
+      "command": "ssoxy",
+      "args": ["web", "mcp"]
     }
   }
 }
 ```
 
-`mise x` installs ssoxy on first use and runs it. By default the pages load in your running
+[Install ssoxy](/getting-started/install/) first, with mise's shims on the `PATH` your host sees
+([Install the tools ssoxy runs](/guides/install-tools/)). By default the pages load in your running
 browser through the ssoxy extension, so set that up once with `ssoxy install --browser <name>`, as
 in [Set up the extension](/getting-started/extension/). `--browser` picks one browser when the
 extension runs in several. With `"method": "cookies"` or `"capture"` in

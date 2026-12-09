@@ -1,0 +1,71 @@
+name: I tested a tool
+description: Tell us about an MCP server or CLI you ran through ssoxy, working or not, for the tool catalog.
+title: "Tested: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks. The [tested tools](https://ssoxy.felipecrs.com/tools/) catalog is one small file per tool. This form is for people who would rather report than open a pull request.
+  - type: input
+    id: tool
+    attributes:
+      label: The tool and its project link
+      placeholder: mcp-grafana, https://github.com/grafana/mcp-grafana
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - MCP server
+        - CLI
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - It works
+        - It works with limits
+        - It does not work
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions and setup
+      description: The tool's version, ssoxy's version, the method (extension, cookies or capture), the OS and the browser, and the app's version.
+      placeholder: mcp-grafana 2.4.0, ssoxy 0.10.0, extension, Windows 11, Chrome, Grafana 13.3.2
+    validations:
+      required: true
+  - type: input
+    id: date
+    attributes:
+      label: The date you tried it
+      placeholder: 2026-12-09
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: The ssoxy command line that worked, or the one that failed
+      description: With the tool called by name, and without a cookie, a token or a password.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What you ran, what happened, and what it can't do
+      description: The calls you made and the answers. If it failed, the error ssoxy or the tool printed.
+    validations:
+      required: true
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Nothing private
+      options:
+        - label: This report has no cookie, token, password or private address.
+          required: true
