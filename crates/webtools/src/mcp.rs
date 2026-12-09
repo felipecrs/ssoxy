@@ -188,7 +188,8 @@ impl Host {
         };
         match &self.1 {
             // A question that timed out stays in the task's `inputRequests` until the call ends.
-            // TODO: remove once https://github.com/modelcontextprotocol/rust-sdk/issues/1579 is fixed and released
+            // TODO: remove once rmcp 3.13.0 is released (https://github.com/modelcontextprotocol/rust-sdk/pull/1551):
+            // it withdraws a request when its future is dropped (https://github.com/modelcontextprotocol/rust-sdk/pull/1588).
             Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(text, params))
                 .await
                 .ok()
