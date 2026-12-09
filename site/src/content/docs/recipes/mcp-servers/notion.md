@@ -13,7 +13,7 @@ yet**: what was tested, and the check a guest can run, are at the end.
 | Route | A guest? | Why |
 |-------|----------|-----|
 | Notion's hosted MCP server, `https://mcp.notion.com/mcp` | No | [Notion's FAQ](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs): only workspace members can connect, and Notion refuses a guest's authorization |
-| The official open-source server (`@notionhq/notion-mcp-server`) and any server that asks for an integration token | No | An [internal connection](https://developers.notion.com/guides/connections-and-tokens/internal-connections) takes a workspace owner, and guests can't own one |
+| The official open-source server (`@notionhq/notion-mcp-server`) and any server that asks for an integration token | No, alone | An [internal connection](https://developers.notion.com/guides/connections-and-tokens/internal-connections) takes a workspace owner, and guests can't own one. An owner could create a token and hand it over |
 | A personal access token, and the `ntn` CLI | No | [Notion's docs](https://developers.notion.com/guides/connections-and-tokens/personal-access-tokens#who-can-create-pats): guests and restricted members can't create one or run `ntn login` |
 
 Read on 2026-12-09. Notion also calls the open-source server no longer actively maintained.
@@ -27,8 +27,9 @@ Read on 2026-12-09. Notion also calls the open-source server no longer actively 
 Notion is moving its web app from `www.notion.so` to `app.notion.com`: a Notion engineer wrote in
 August 2026 that the old domain is being decommissioned
 ([react-notion-x#710](https://github.com/NotionX/react-notion-x/issues/710)), and a
-`www.notion.so/<page-id>` link redirects to `app.notion.com/p/<page-id>` (checked 2026-12-09).
-Use `app.notion.com` links, or allow both hosts.
+`www.notion.so` link redirects to `app.notion.com/p/...` when the request carries a browser's
+User-Agent, with the workspace and title in front of the ID or without. `curl`'s own User-Agent got
+a `200` and no redirect (checked 2026-12-09). Use `app.notion.com` links, or allow both hosts.
 
 ## Read pages with ssoxy web
 
@@ -133,8 +134,7 @@ On 2026-12-09, with a development build of ssoxy on Windows 11:
   selection tests cover which cookies reach which host: a cookie on `.example.com` reaches the
   host and its subdomains, and a host-only cookie reaches only that host.
 - A cookie's value stays out of the command's output and environment, ssoxy's output and the
-  files ssoxy writes, in an end-to-end run with the real `ssoxy` binary against a fake site. The
-  same check fails when the site echoes the cookie back, so it does catch a leak.
+  files ssoxy writes, in an end-to-end run with the real `ssoxy` binary against a fake site.
 - Notion's docs and redirects above, read with `curl` and web search, with no account.
   `POST https://mcp.notion.com/mcp` with no login answers `401`, with an OAuth challenge.
 - notion-private-mcp 0.2.0, read before anything ran it: its one network call is a `fetch` to the
@@ -152,9 +152,11 @@ say the web app takes it from `app.notion.com`.
 Please run these in the browser and account you read Notion with, and send back the answers marked
 **Send**. None of them needs you to send a page's content.
 
-1. Install ssoxy and the extension, and allow `app.notion.com` as above. Open a page shared with
-   you in that browser, and copy its link. Where it starts with `www.notion.so`, write
-   `app.notion.com/p/` and the 32-character ID at the end of the link in its place.
+1. [Install ssoxy](/getting-started/install/) and the extension, and allow `app.notion.com` as
+   above. Open a page shared with you in that browser, and copy its link. Where it starts with
+   `www.notion.so`, write `app.notion.com/p/` and the 32-character ID at the end of the link in its
+   place. **Send**: the output of `ssoxy --version` and `node --version`, your operating system,
+   and your browser and its version.
 2. Read the page:
 
    ```sh
@@ -164,16 +166,32 @@ Please run these in the browser and account you read Notion with, and send back 
    **Send**: which it is. *Good*: the answer starts with the page's title and text. *Bad*: only the
    sidebar's words (Search, Home, Inbox, Settings), or an error: send its `code`. Run it again
    after ten seconds and send whether the answer changed.
-3. Ask Notion's web API for your spaces, through ssoxy, with `curl`:
+3. Ask Notion's web API for the page, through ssoxy, with `curl`: the call notion-private-mcp falls
+   back to when its first one fails. Save this as `page.json`, with the page's ID in 8-4-4-4-12 form (`53b09fb2-e997-402b-967d-01471f8a569f`
+   for `53b09fb2e997402b967d01471f8a569f`):
 
-   ```sh
-   ssoxy run https://app.notion.com --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' -X POST https://app.notion.com/api/v3/getSpaces -H 'content-type: application/json' -d '{}' -w '\nHTTP %{http_code}\n'
+   ```json
+   {"pageId":"<page-id-with-dashes>","limit":1,"cursor":{"stack":[]},"chunkNumber":0,"verticalColumns":false}
    ```
 
-   **Send**: the `HTTP` number, and whether the JSON before it names the workspace you are a guest
-   in (yes or no). Not the JSON. `200` and a yes is *good*. `401` means Notion got no session:
-   allow `notion.com` in the extension's popup. `403` with an HTML page is Cloudflare turning the
-   request away.
-4. To try the MCP server, add the configuration above, restart your MCP host and ask the agent to
-   read the page by its link. **Send**: whether `get_page` returned a title, and the text of any
-   error.
+   Then run it:
+
+   ```sh
+   ssoxy run https://app.notion.com --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' -X POST https://app.notion.com/api/v3/loadPageChunk -H 'content-type: application/json' -d '@page.json' -w '\nHTTP %{http_code}\n'
+   ```
+
+   **Send**: the `HTTP` number, and whether the page's title appears in the JSON before it (yes or
+   no). Not the JSON. `200` and a yes is *good*. `200` and no, with a JSON that holds little more
+   than `"recordMap":{"__version__":3}`, is how Notion answers a page the session can't see, or no
+   session at all: compare it with step 2. `401` means Notion got no session: allow `notion.com` in
+   the extension's popup. `403` with an HTML page is Cloudflare turning the request away.
+4. Optional: the same request for your spaces, with `-d '{}'` in place of `-d '@page.json'` and
+   `getSpaces` in place of `loadPageChunk`. **Send**: the `HTTP` number only. A guest has access to
+   pages and may not be a member of any space, so `200` with no space in it is expected and says
+   nothing against step 3.
+5. To try the MCP server, add the configuration above, and first deny its write tools in your MCP
+   host: `create_page`, `append_blocks`, `replace_page_content`, `update_block_text`,
+   `delete_blocks` and `sync_markdown_file`, which can copy a local file into a Notion page.
+   Restart your MCP host and ask the agent to read the page by its link. **Send**: whether
+   `get_page` returned a title, the text of any error, and the version of notion-private-mcp
+   (`mise ls` lists it).
