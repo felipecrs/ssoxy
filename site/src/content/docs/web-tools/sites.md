@@ -53,7 +53,7 @@ A site file looks like this:
 | Key | Meaning |
 |-----|---------|
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
-| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `cashback` or `site` (`search_site`). |
+| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `cashback` or `site` (`search_site`, which takes the site's id or its domain: a defined site is searched with its definition, not through OpenSearch). |
 | `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); `{adults}` and `{nights}`. A `{name}` of the `protobuf` key is that message, encoded. |
 | `protobuf` | For a `stay` whose address keeps the trip in a query parameter that holds an encoded protobuf message (Google Hotels' `ts`): the message for each `{name}` in `url`, as JSON, written as `url` is, and encoded as base64url without padding. An object of field numbers; a field is a number (a varint), a string, `{ "int": "{nights}" }` (a whole number the trip fills in: `{adults}`, `{nights}` or a date part such as `{checkin:yyyy}`), `{ "times": "{adults}", "of": value }` (`value`, that many times, up to 255), or an object (a message inside it); a list holds a field's values one after the other. Fields are written in order of number, and a message is at most 4,096 bytes. [Google Hotels' definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/google-hotels.jsonc) has one. |
 | `place` | For a `stay`: how to read a place's own page, which a result's `url` opens. `items` is a CSS selector for each offer on it (and `wait` one that matches once they are in); `fields` read each offer, with `provider`, `price` (a night), `cancellation` (when the offer is free to cancel) and `guests`; `page` reads the page's own `address` and `neighborhood`. `search_stays` opens the first `offers` places this way, and notes the places whose page listed no offer. |
@@ -71,8 +71,9 @@ A site file looks like this:
 | `thousands` | For a `shop` or a `stay` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `adults` | For a `stay` whose `url` has no `{adults}`, two things. How many adults its prices are for when nothing in its address (the `url` or a `protobuf` template) asks for them, which an agent that names another number is told. And how many adults its `page` means when a link leaves the guests out (Google Hotels: 2, its default, though its `protobuf` does ask for the adults). |
-| `default` | `false` to search it only when named. |
+| `default` | `false` to search it only when named: a store that mostly shows a bot check, such as Shopee. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
+| `index` | For a `cashback` site whose store pages have no rule a URL can follow (CompareMania names Hoteis.com `hoteiscom` and Booking.com `Booking`): `{ "url", "wait", "items" }`, the page that lists its stores, as `cashback` reads it when a store's own page has no offers. It needs only one page: a site that lists the rest on more pages (CompareMania lists its most popular stores) gets an error that says its list may leave the store out. `items` is a CSS selector for each store's link: its text is the store's name, its `href` the store's page. The store is looked up there by its letters and digits, as given and then without a domain at the end, and the error for a store that isn't there names the closest ones and the pages tried. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
@@ -150,6 +151,13 @@ on the whole page, also while it waits for you to answer one. Write a widget's c
 leaves on ordinary pages doesn't match. A refusal names the mark that told it and how much main
 or article text stood beside it, such as `by its HTML "g-recaptcha\"" beside 0 characters of main
 or article text`.
+
+Two built-in sites rely on this. Shopee (`search_products`, only when named) draws its results with
+scripts and shows a bot check, or its sign-in page, to a browser that isn't signed in to it; the
+definition lists `shopee.com.br` as its `session` and waits for a product link. Booking.com
+(`search_site`, as `booking` or `booking.com`) loads only in your browser and names its own
+CAPTCHA page. When either shows a check, the tool says the page needs you and, in your running
+browser, waits for you to answer it there.
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
 description (its home page links one), and `fetch` reads schema.org products from any page, and a

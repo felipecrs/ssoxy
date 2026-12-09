@@ -6,6 +6,7 @@
 use crate::browser::{self, Load};
 use crate::dom;
 use crate::embedded;
+use crate::items::Hit;
 use crate::page::{Marks, Page};
 use crate::proto;
 use crate::schema;
@@ -30,11 +31,13 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("kabum", include_str!("../sites/kabum.jsonc")),
     ("magalu", include_str!("../sites/magalu.jsonc")),
     ("casasbahia", include_str!("../sites/casasbahia.jsonc")),
+    ("shopee", include_str!("../sites/shopee.jsonc")),
     (
         "google-shopping",
         include_str!("../sites/google-shopping.jsonc"),
     ),
     ("comparemania", include_str!("../sites/comparemania.jsonc")),
+    ("booking", include_str!("../sites/booking.jsonc")),
     (
         "google-hotels",
         include_str!("../sites/google-hotels.jsonc"),
@@ -157,6 +160,48 @@ pub struct Site {
     /// store's `name`: `{"amazon": "Amazon"}`. `cashback` takes a store's id as well as its name.
     #[serde(default)]
     pub stores: BTreeMap<String, String>,
+    /// For a `cashback` site: the page that lists its stores, which `cashback` reads when the
+    /// store it was asked for has no page of that name.
+    #[serde(default)]
+    pub index: Option<Index>,
+}
+
+/// A page that lists a site's stores, each a link.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Index {
+    /// The page.
+    pub url: String,
+    /// A CSS selector that matches once the list is on the page.
+    #[serde(default)]
+    pub wait: Option<String>,
+    /// A CSS selector for each store's link: its text is the store's name, its `href` its page.
+    pub items: String,
+}
+
+impl Index {
+    pub fn load(&self) -> Load {
+        Load {
+            ready: self.wait.clone(),
+            ..Load::default()
+        }
+    }
+
+    /// The stores `page` lists, each as a `title` and a `url`.
+    pub fn read(&self, page: &Page) -> Vec<Item> {
+        let doc = Document::from(page.html.as_str());
+        let Some(links) = doc.try_select(&self.items) else {
+            return Vec::new();
+        };
+        let item = |n: &NodeRef| {
+            let href = n.attr("href")?;
+            Some(Item::from([
+                ("title".to_owned(), dom::text(n)),
+                ("url".to_owned(), link(&href, &page.url, None)),
+            ]))
+        };
+        links.nodes().iter().filter_map(item).collect()
+    }
 }
 
 /// A site's product pages: where they are, and how to read their product.
@@ -1002,6 +1047,20 @@ impl Site {
         if let Some(w) = &self.wait {
             css(w).context("wait")?;
         }
+        if let Some(index) = &self.index {
+            if self.kind != Kind::Cashback {
+                bail!("`index` is for a `cashback` site");
+            }
+            let url =
+                Url::parse(&index.url).with_context(|| format!("`index.url` {:?}", index.url))?;
+            if !matches!(url.scheme(), "http" | "https") {
+                bail!("`index.url` must be http or https");
+            }
+            if let Some(w) = &index.wait {
+                css(w).context("index.wait")?;
+            }
+            css(&index.items).context("index.items")?;
+        }
         if let Items::Css(s) = &self.items {
             css(s).context("items")?;
         }
@@ -1613,6 +1672,87 @@ fn words(text: &str, ascii: bool) -> Vec<String> {
     spaced.split_whitespace().map(str::to_owned).collect()
 }
 
+/// `name` as a cashback site's list of stores spells it: lowercase letters and digits only, so
+/// "Hoteis.com" and "Pão de Açúcar" are `hoteiscom` and `paodeacucar`.
+pub fn fold(name: &str) -> String {
+    words(name, true).concat()
+}
+
+/// `name` without a domain at its end: "Booking.com" is "booking", "Expedia.com.br" is
+/// "expedia". Only a suffix the public suffix list knows counts (not "H.Stern"), and one that
+/// leaves a name.
+pub fn without_domain(name: &str) -> Option<String> {
+    let lower = name.trim().to_lowercase();
+    let suffix = psl::suffix(lower.as_bytes()).filter(|s| s.typ() == Some(psl::Type::Icann))?;
+    let rest = lower
+        .strip_suffix(std::str::from_utf8(suffix.as_bytes()).ok()?)?
+        .strip_suffix('.')?;
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// The store `name` is in a site's `list`: one with the same letters and digits, or else, for a
+/// name that ends in a domain, the same without it. A site writes "Hoteis.com" so, and "Booking"
+/// for Booking.com.
+pub fn named<'a>(list: &'a [Hit], name: &str) -> Option<&'a Hit> {
+    let keys = [Some(name.to_owned()), without_domain(name)];
+    keys.into_iter()
+        .flatten()
+        .map(|n| fold(&n))
+        .filter(|k| !k.is_empty())
+        .find_map(|k| list.iter().find(|s| fold(&s.title) == k))
+}
+
+/// The shortest name, in letters, that counts as close to another because it holds it or is
+/// held by it: a short one such as "cea" is inside many longer names.
+const HOLDS_MIN: usize = 4;
+
+/// The names in `list` closest to `name`, closest first, at most `most`: those a typo away, then
+/// those that hold it or are held by it (the nearest in length first), then those a few letters
+/// off.
+pub fn closest<'a>(list: &'a [Hit], name: &str, most: usize) -> Vec<&'a str> {
+    let wanted = fold(&without_domain(name).unwrap_or_else(|| name.to_owned()));
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let far = wanted.chars().count() / 3 + 1;
+    let mut found: Vec<(u8, usize, &str)> = (list.iter())
+        .filter_map(|s| {
+            let key = fold(&s.title);
+            let off = edits(&key, &wanted);
+            let holds = key.len().min(wanted.len()) >= HOLDS_MIN
+                && (key.contains(&wanted) || wanted.contains(&key));
+            Some(if off <= far.min(2) {
+                (0, off, s.title.as_str())
+            } else if holds {
+                (1, key.len().abs_diff(wanted.len()), s.title.as_str())
+            } else if off <= far {
+                (2, off, s.title.as_str())
+            } else {
+                return None;
+            })
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found.into_iter().take(most).map(|(.., n)| n).collect()
+}
+
+/// How many letters `a` and `b` differ by: the Levenshtein distance.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = (diag + usize::from(x != *y)).min(up + 1).min(row[j] + 1);
+            diag = up;
+        }
+    }
+    row[b.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1620,6 +1760,70 @@ mod tests {
     fn site(json: &str) -> Site {
         let mut s = Sites::parse(&format!("{{\"sites\": [{json}]}}")).unwrap();
         s.0.remove(0)
+    }
+
+    #[test]
+    fn a_domain_at_the_end_of_a_name_is_dropped() {
+        let bare = |n: &str| without_domain(n);
+        assert_eq!(bare("Booking.com").as_deref(), Some("booking"));
+        assert_eq!(bare("Expedia.com.br").as_deref(), Some("expedia"));
+        assert_eq!(bare(" Hoteis.COM ").as_deref(), Some("hoteis"));
+        assert_eq!(bare("Casas Bahia.com.br").as_deref(), Some("casas bahia"));
+        // Not a domain: no dot, an unknown suffix, or nothing left of the name.
+        for name in [
+            "Booking",
+            "Mercado Livre",
+            "H.Stern",
+            ".com",
+            "com",
+            "Tok&Stok",
+        ] {
+            assert_eq!(bare(name), None, "{name}");
+        }
+        assert_eq!(fold("Hoteis.com"), "hoteiscom");
+        assert_eq!(fold("Pão de Açúcar"), "paodeacucar");
+    }
+
+    #[test]
+    fn a_store_is_named_as_a_list_writes_it() {
+        let list: Vec<Hit> = ["Booking", "Hoteis.com", "Magazine Luiza", "Pão de Açúcar"]
+            .map(|title| Hit {
+                title: title.into(),
+                url: format!("https://x.test/cashback-{}", slug(title, true)),
+                snippet: None,
+                more: Default::default(),
+            })
+            .into();
+        let at = |name: &str| named(&list, name).map(|h| h.title.as_str());
+        assert_eq!(at("booking"), Some("Booking"));
+        assert_eq!(at("Booking.com"), Some("Booking"));
+        assert_eq!(at("Hoteis.com"), Some("Hoteis.com"));
+        assert_eq!(at("pao de acucar"), Some("Pão de Açúcar"));
+        assert_eq!(at("Hoteis"), None);
+        assert_eq!(at(""), None);
+        let close = |name: &str| closest(&list, name, 3);
+        assert_eq!(close("Hoteis"), ["Hoteis.com"]);
+        assert_eq!(close("Magazine Luisa"), ["Magazine Luiza"]);
+        assert_eq!(close("Expedia.com.br"), Vec::<&str>::new());
+        assert!(close("???").is_empty());
+    }
+
+    #[test]
+    fn the_closest_names_are_not_crowded_by_short_ones() {
+        let list: Vec<Hit> = ["CEA", "Casas Bahia", "Extra", "Magazine", "Magazine Luiza"]
+            .map(|title| Hit {
+                title: title.into(),
+                url: String::new(),
+                snippet: None,
+                more: Default::default(),
+            })
+            .into();
+        let close = |name: &str| closest(&list, name, 3);
+        // "cea" and "extra" are inside many names: a name that holds them is no reason.
+        assert_eq!(close("Casas Bahia Ceará"), ["Casas Bahia"]);
+        assert_eq!(close("Casas Bahia Extra Ceará"), ["Casas Bahia", "Extra"]);
+        // A typo away comes before a name that is held.
+        assert_eq!(close("Magazine Luisa"), ["Magazine Luiza", "Magazine"]);
     }
 
     #[test]
@@ -2201,8 +2405,10 @@ mod tests {
                 "kabum",
                 "magalu",
                 "casasbahia",
+                "shopee",
                 "google_shopping",
                 "comparemania",
+                "booking",
                 "google_hotels"
             ]
         );
