@@ -353,7 +353,7 @@ fn programs<'a>(program: &str, path: &'a OsStr) -> Box<dyn Iterator<Item = PathB
 }
 
 /// The first `program` on `path`.
-fn find_program(program: &str, path: &OsStr) -> Option<PathBuf> {
+pub(crate) fn find_program(program: &str, path: &OsStr) -> Option<PathBuf> {
     programs(program, path).next()
 }
 

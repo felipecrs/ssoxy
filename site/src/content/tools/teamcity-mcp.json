@@ -1,0 +1,36 @@
+{
+  "name": "teamcity-mcp (Daghis)",
+  "kind": "mcp-server",
+  "app": "TeamCity",
+  "status": "tested",
+  "summary": "Reads TeamCity builds and queues new ones through its REST API, for a TeamCity whose built-in MCP server an admin turned off.",
+  "project": "https://github.com/Daghis/teamcity-mcp",
+  "install": "mise use -g node npm:@daghis/teamcity-mcp",
+  "ssoxy": [
+    "run",
+    "https://teamcity.example.org",
+    "--mcp",
+    "--env",
+    "TEAMCITY_TOKEN={token}",
+    "--env",
+    "TEAMCITY_URL={url}",
+    "--env",
+    "MCP_MODE=dev",
+    "--",
+    "teamcity-mcp"
+  ],
+  "tested": {
+    "version": "2.16.1",
+    "date": "2026-12-02",
+    "ssoxy": "a development build after 0.4.1",
+    "setup": "Linux (Chromium), TeamCity 2026.2.3 with the built-in server turned off and a user without admin rights: list_projects, trigger_build and list_queued_builds, then a logout and a login in the browser while the server kept running. With ssoxy 0.4.1, trigger_build failed with TeamCity's 403."
+  },
+  "notes": [
+    "teamcity-mcp sends TEAMCITY_TOKEN as Authorization: Bearer. That is ssoxy's token, which ssoxy removes, so TeamCity sees your session and every tool acts as you."
+  ],
+  "limits": [
+    "The project is no longer maintained (November 2026). Its README points to JetBrains' CLI and the built-in server.",
+    "MCP_MODE=dev keeps the 35 tools for builds, logs and tests. The full mode's 97 tools can delete projects and change settings: deny set_mcp_mode in your MCP host."
+  ],
+  "page": "/recipes/mcp-servers/teamcity/#when-an-admin-turned-the-built-in-server-off"
+}

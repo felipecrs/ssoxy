@@ -4,15 +4,18 @@ description: "A shim for the vault CLI, with your browser session."
 ---
 
 HashiCorp's `vault` CLI works through a shim with a Vault behind an identity-aware proxy such as Google
-IAP, where the browser's session gets you past the proxy and Vault's own token does the rest:
+IAP, where the browser's session gets you past the proxy and Vault's own token does the rest.
+
+Install the CLI once, globally, with `mise use -g vault` (add `@2.2.2` to pin the version tested), or as
+[HashiCorp describes](https://developer.hashicorp.com/vault/install). [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH`
+your shell and MCP host need. Then add the shim:
 
 ```sh
 ssoxy shim add vault https://vault.example.org --env 'VAULT_ADDR={url}' \
-  --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- mise x vault -- vault
+  --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}'
 ```
 
-The part from `--` on has mise fetch the CLI on first use; leave it out when `vault` is already
-installed. On Windows, run it in `pwsh`: Windows PowerShell
+On Windows, run it in `pwsh`: Windows PowerShell
 5.1 drops the double quotes inside `VAULT_HEADERS`. Then use `vault` with your Vault token as usual,
 in `VAULT_TOKEN` or from `vault login`:
 

@@ -1,0 +1,304 @@
+---
+// The catalog of tools: one entry per file in src/content/tools/, filtered in the browser.
+import { getCollection, render } from 'astro:content';
+import { Code } from '@astrojs/starlight/components';
+
+const entries = (await getCollection('tools')).sort(
+  (a, b) =>
+    Number(a.data.status === 'not-working') - Number(b.data.status === 'not-working') ||
+    a.data.app.localeCompare(b.data.app) ||
+    a.data.name.localeCompare(b.data.name),
+);
+
+// An entry's `page` must be a page of the site, and its #fragment a heading on it. The links
+// validator reads only Markdown and MDX, so it can't see a path in a data file. (`project` is an
+// outside link and is not checked.)
+const pages = new Map((await getCollection('docs')).map((d) => [d.id.replace(/\/index$/, ''), d]));
+for (const { id, data } of entries) {
+  if (!data.page) continue;
+  const [path, fragment] = data.page.split('#');
+  const page = pages.get(path.replace(/^\/|\/$/g, ''));
+  if (!page) throw new Error(`tools/${id}.json: page ${data.page} is not a page of the site`);
+  if (fragment && !(await render(page)).headings.some((h) => h.slug === fragment)) {
+    throw new Error(`tools/${id}.json: page ${data.page} has no heading #${fragment}`);
+  }
+}
+const apps = [...new Set(entries.map((e) => e.data.app))].sort((a, b) => a.localeCompare(b));
+const kinds = { 'mcp-server': 'MCP server', cli: 'CLI' } as const;
+const statuses = { tested: 'Tested', 'not-working': 'Does not work' } as const;
+
+// A word that needs no quotes stays bare, and any other is single-quoted, which sh, bash, zsh, fish
+// and PowerShell all read literally. None can hold a single quote: each shell escapes it its own way.
+const quote = (arg: string) => {
+  if (arg.includes("'")) throw new Error(`a single quote in a shell line is not supported: ${arg}`);
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg}'`;
+};
+
+// The arguments an MCP host takes, grouped as the recipes write them: what comes before the first
+// --env, one --env with its value per line, and `--` with the tool's own command.
+function hostConfig(id: string, app: string, args: string[], env?: Record<string, string>) {
+  const groups: string[][] = [];
+  let i = 0;
+  while (i < args.length && args[i] !== '--env' && args[i] !== '--') i++;
+  if (i > 0) groups.push(args.slice(0, i));
+  while (i < args.length) {
+    const end = args[i] === '--' ? args.length : i + 2;
+    groups.push(args.slice(i, end));
+    i = end;
+  }
+  const row = (g: string[]) => '        ' + g.map((a) => JSON.stringify(a)).join(', ');
+  const key = app.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const envLine = env ? `,\n      "env": ${JSON.stringify(env)}` : '';
+  return `{
+  "mcpServers": {
+    ${JSON.stringify(key)}: {
+      "command": "ssoxy",
+      "args": [
+${groups.map(row).join(',\n')}
+      ]${envLine}
+    }
+  }
+}`;
+}
+
+const text = (e: (typeof entries)[number]) =>
+  [e.data.name, e.data.app, e.data.summary, e.data.install, ...e.data.notes, ...e.data.limits, e.data.reason]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+---
+
+<form id="tool-filters" class="filters not-content" role="search">
+  <label>Search<input type="search" name="q" placeholder="Grafana, vault, mcp-jenkins" autocomplete="off" /></label>
+  <label>Kind
+    <select name="kind">
+      <option value="">All</option>
+      {Object.entries(kinds).map(([value, label]) => <option value={value}>{label}s</option>)}
+    </select>
+  </label>
+  <label>Status
+    <select name="status">
+      <option value="">All</option>
+      {Object.entries(statuses).map(([value, label]) => <option value={value}>{label}</option>)}
+    </select>
+  </label>
+  <label>App
+    <select name="app">
+      <option value="">All</option>
+      {apps.map((app) => <option value={app}>{app}</option>)}
+    </select>
+  </label>
+</form>
+<p id="tool-count" class="count not-content" aria-live="polite">{entries.length} tools</p>
+
+<div class="tools not-content">
+  {
+    entries.map((entry) => {
+      const t = entry.data;
+      return (
+        <article
+          class="tool"
+          id={entry.id}
+          data-kind={t.kind}
+          data-status={t.status}
+          data-app={t.app}
+          data-text={text(entry)}
+        >
+          <header>
+            <h3>
+              <a href={`#${entry.id}`}>{t.name}</a>
+            </h3>
+            <span class="badge">{kinds[t.kind]}</span>
+            <span class={`badge ${t.status}`}>{statuses[t.status]}</span>
+            <span class="badge">{t.app}</span>
+          </header>
+          <p>{t.summary}</p>
+          <p class="meta">
+            <a href={t.project}>Project</a>
+            {t.page && <> · <a href={t.page}>Long notes</a></>}
+            {t.tested && <> · Tested with {t.tested.version} on {t.tested.date}</>}
+          </p>
+          {t.tested && (t.tested.ssoxy || t.tested.setup) && (
+            <p class="meta">
+              {t.tested.ssoxy && <>ssoxy {t.tested.ssoxy}. </>}
+              {t.tested.setup}
+            </p>
+          )}
+          {t.reason && <p class="reason">{t.reason}</p>}
+          {t.install && (
+            <>
+              <p class="label">Install once, globally</p>
+              <Code code={t.install} lang="sh" wrap />
+            </>
+          )}
+          {t.ssoxy && (
+            <details>
+              <summary>{t.kind === 'cli' ? 'The ssoxy command' : 'The MCP host configuration'}</summary>
+              {t.kind === 'cli' ? (
+                <Code code={`ssoxy ${t.ssoxy.map(quote).join(' ')}`} lang="sh" wrap />
+              ) : (
+                <Code code={hostConfig(entry.id, t.app, t.ssoxy, t.env)} lang="json" wrap />
+              )}
+            </details>
+          )}
+          {t.notes.length > 0 && (
+            <ul>
+              {t.notes.map((note) => <li>{note}</li>)}
+            </ul>
+          )}
+          {t.limits.length > 0 && (
+            <>
+              <p class="label">Limits</p>
+              <ul>
+                {t.limits.map((limit) => <li>{limit}</li>)}
+              </ul>
+            </>
+          )}
+        </article>
+      );
+    })
+  }
+</div>
+<p id="tool-none" class="not-content" hidden>
+  No tool matches. Clear a filter, or <a href="#add-a-tool">add the tool you tried</a>.
+</p>
+
+<script>
+  // Without JavaScript every entry stays visible. The filters also read the page's query string, so
+  // a link such as /tools/?kind=cli opens filtered.
+  const form = document.getElementById('tool-filters') as HTMLFormElement;
+  const items = [...document.querySelectorAll<HTMLElement>('.tool')];
+  const count = document.getElementById('tool-count')!;
+  const none = document.getElementById('tool-none')!;
+  const fields = ['q', 'kind', 'status', 'app'];
+  const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+
+  function apply() {
+    const q = field('q').value.toLowerCase().trim();
+    let shown = 0;
+    for (const item of items) {
+      const d = item.dataset;
+      const keep =
+        (!q || q.split(/\s+/).every((word) => d.text!.includes(word))) &&
+        (!field('kind').value || d.kind === field('kind').value) &&
+        (!field('status').value || d.status === field('status').value) &&
+        (!field('app').value || d.app === field('app').value);
+      item.hidden = !keep;
+      if (keep) shown++;
+    }
+    count.textContent = shown === items.length ? `${shown} tools` : `${shown} of ${items.length} tools`;
+    none.hidden = shown > 0;
+    const query = new URLSearchParams(fields.filter((f) => field(f).value).map((f) => [f, field(f).value]));
+    history.replaceState(null, '', (query.size ? `?${query}` : location.pathname) + location.hash);
+  }
+
+  const fromUrl = new URLSearchParams(location.search);
+  for (const f of fields) field(f).value = fromUrl.get(f) ?? '';
+  form.addEventListener('input', apply);
+  form.addEventListener('submit', (e) => e.preventDefault());
+  apply();
+</script>
+
+<style>
+  [hidden] {
+    display: none !important;
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin-block: 1rem 0.5rem;
+  }
+  .filters label {
+    display: grid;
+    gap: 0.25rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-2);
+  }
+  .filters input,
+  .filters select {
+    font: inherit;
+    color: var(--sl-color-white);
+    background: var(--sl-color-black);
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.25rem;
+    padding: 0.4rem 0.6rem;
+    min-width: 11rem;
+  }
+  .count {
+    margin: 0 0 1rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+  .tools {
+    display: grid;
+    gap: 1rem;
+  }
+  .tool {
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.5rem;
+    padding: 1rem 1.25rem;
+    background: var(--sl-color-bg-nav);
+  }
+  .tool header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .tool h3 {
+    margin: 0 0.5rem 0 0;
+    font-size: var(--sl-text-h4);
+  }
+  .tool h3 a {
+    color: var(--sl-color-white);
+    text-decoration: none;
+  }
+  .tool p {
+    margin: 0.5rem 0 0;
+  }
+  .tool ul {
+    margin: 0.5rem 0 0;
+    padding-inline-start: 1.25rem;
+  }
+  .tool li {
+    margin-top: 0.25rem;
+  }
+  .badge {
+    font-size: var(--sl-text-xs);
+    padding: 0.1rem 0.5rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 1rem;
+    color: var(--sl-color-gray-2);
+  }
+  .badge.tested {
+    border-color: var(--sl-color-green);
+    color: var(--sl-color-green-high);
+  }
+  .badge.not-working {
+    border-color: var(--sl-color-red);
+    color: var(--sl-color-red-high);
+  }
+  .meta {
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-2);
+  }
+  .reason {
+    color: var(--sl-color-red-high);
+  }
+  .label {
+    margin-top: 0.75rem;
+    font-size: var(--sl-text-sm);
+    font-weight: 600;
+    color: var(--sl-color-gray-2);
+  }
+  details {
+    margin-top: 0.75rem;
+  }
+  summary {
+    cursor: pointer;
+    font-size: var(--sl-text-sm);
+    font-weight: 600;
+    color: var(--sl-color-gray-2);
+  }
+</style>

@@ -1,0 +1,37 @@
+{
+  "name": "mcp-jenkins",
+  "kind": "mcp-server",
+  "app": "Jenkins",
+  "status": "tested",
+  "summary": "Lists Jenkins jobs and starts builds with your Jenkins login, for writes as well as reads.",
+  "project": "https://github.com/lanbaoshen/mcp-jenkins",
+  "install": "mise use -g uv pypi:mcp-jenkins",
+  "ssoxy": [
+    "run",
+    "https://jenkins.example.org",
+    "--mcp",
+    "--env",
+    "JENKINS_PASSWORD={token}",
+    "--env",
+    "JENKINS_URL={url}",
+    "--env",
+    "JENKINS_USERNAME=ssoxy",
+    "--",
+    "mcp-jenkins"
+  ],
+  "tested": {
+    "version": "3.6.0",
+    "date": "2026-12-02",
+    "ssoxy": "0.3.0, then a development build after 0.4.1",
+    "setup": "Linux (Chromium), Jenkins 2.580.3 with its own user database: get_all_items, build_item (also after restarting Jenkins under a running server) and get_all_queue_items."
+  },
+  "notes": [
+    "ssoxy's token goes as the Basic password, so the user name can be anything, and every tool acts as you.",
+    "Writes such as build_item work: mcp-jenkins gets a CSRF crumb with your session for each call."
+  ],
+  "limits": [
+    "run_groovy_script runs any Groovy script if your account is an admin. Add --read-only to mcp-jenkins' arguments to keep only the tools that read.",
+    "Jenkins forgets every session when it restarts. Tick \"Keep me signed in\" on its login page: the remember-me cookie survives a restart."
+  ],
+  "page": "/recipes/mcp-servers/jenkins/"
+}
