@@ -49,7 +49,7 @@ build, test and release details for everyone.
 - User docs are pages in `site/src/content/docs/`; link between them with absolute paths
   (`/guides/cli-shims/`). Contributor docs stay in `docs/` and the root Markdown files.
 - Examples call a tool by its own name and assume it is installed: no `mise x`, `npx` or `uvx`
-  (ADR 0034: on Windows ssoxy starts `.exe`, `.cmd` and `.bat` files by name). A recipe says once
+  (ADR 0035: on Windows ssoxy starts `.exe`, `.cmd` and `.bat` files by name). A recipe says once
   how to install the tool globally, with mise suggested (`mise use -g github:grafana/mcp-grafana`,
   `@version` to pin) and a link to the project's own instructions. How a tool gets onto the `PATH`
   that ssoxy and MCP hosts see is explained once, in `guides/install-tools.md`: link it, don't

@@ -1,4 +1,4 @@
-# ADR 0034: `run` starts `.cmd` and `.bat` files by their bare name on Windows
+# ADR 0035: `run` starts `.cmd` and `.bat` files by their bare name on Windows
 
 Status: accepted (2026-12-09). Comes from [#184](https://github.com/felipecrs/ssoxy/issues/184),
 which asks for examples that call a tool by name. Brings `run` in line with what a shim already

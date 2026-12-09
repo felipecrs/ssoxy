@@ -92,7 +92,7 @@ ssoxy looks a bare name up on the `PATH` the command gets, and starts the first 
 mode work by name, with no `mise x` and no `cmd /c`. Rust quotes each argument for `cmd.exe`, and
 refuses one it can't, such as an argument with a newline. Other `PATHEXT` entries, such as `.ps1`,
 need their own interpreter and are not started. See
-[ADR 0034](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0034-start-cmd-scripts-by-name.md).
+[ADR 0035](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0035-start-cmd-scripts-by-name.md).
 
 ## When ssoxy can't find it
 

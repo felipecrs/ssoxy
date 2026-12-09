@@ -459,7 +459,7 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
 
 /// What to start for the command's first word. Windows looks a bare name up as `<name>.exe` only,
 /// so `npx` would not start although `npx.cmd` runs in a shell. Look it up on the command's `PATH`
-/// as a shim does (ADR 0034): with the extensions of `PATHEXT` that a process can start, `.bat` and
+/// as a shim does (ADR 0035): with the extensions of `PATHEXT` that a process can start, `.bat` and
 /// `.cmd` through `cmd.exe`, which Rust's `Command` quotes safely or refuses. A name that is not
 /// there goes on as it is, for the system's own lookup.
 fn program(args: &RunArgs) -> std::ffi::OsString {
