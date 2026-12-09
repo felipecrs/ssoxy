@@ -9,10 +9,16 @@ const $ = (id) => document.getElementById(id);
 // and offers "Check again", instead of starting it for as long as the page stays open.
 const EVERY_MS = 3000;
 const GIVE_UP_MS = 2 * 60 * 1000;
+let shown = "";
 async function connect(since = Date.now()) {
   const late = Date.now() - since >= GIVE_UP_MS;
   const c = connection(await chrome.runtime.sendMessage("status"), late ? "Then check again." : "This page checks again by itself.");
-  $("status").replaceChildren(statusLine(c), ...(late && c.state !== "ok" ? [h("p", {}, h("button", { onclick: () => connect() }, "Check again"))] : []));
+  const line = statusLine(c);
+  // Only when it changed: #status is a live region, so each rewrite is read out again.
+  if (line.textContent + late !== shown) {
+    shown = line.textContent + late;
+    $("status").replaceChildren(line, ...(late && c.state !== "ok" ? [h("p", {}, h("button", { onclick: () => connect() }, "Check again"))] : []));
+  }
   if (c.state !== "ok" && !late) setTimeout(() => connect(since), EVERY_MS);
 }
 connect();

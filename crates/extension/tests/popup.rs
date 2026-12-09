@@ -512,6 +512,29 @@ async fn the_welcome_page_stops_asking_after_a_while() {
 
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_welcome_page_leaves_a_status_that_did_not_change_alone() {
+    // #status is a live region: a screen reader reads out each rewrite of it again, and the
+    // browser repaints it, every few seconds for as long as the page waits for ssoxy.
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let down = json!({ "status": "Specified native messaging host not found.", "name": "chrome" });
+    let s = state(down, GRAFANA, &[], &[]);
+    let tab = chrome.open("welcome.html", &s, false, PAGE).await;
+    tab.wait("document.querySelector('#status code')").await;
+    tab.eval("(window.__line = document.querySelector('#status .status'), true)")
+        .await;
+    tab.wait("window.__asked >= 3").await;
+    assert_eq!(
+        tab.eval("document.querySelector('#status .status') === window.__line")
+            .await,
+        true,
+        "the same status was written again"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn the_pages_follow_the_system_theme() {
     let Some(chrome) = Chrome::launch() else {
         return;
