@@ -10,9 +10,14 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
 
 - `extension` (the default): **your running browser**, through the
   [ssoxy browser extension](/getting-started/extension/), in background tabs that close once read. Sites work
-  here as they do for you. When the extension doesn't answer, the error says why (the browser is
-  closed, say), and nothing else loads the page. When it runs in more than one browser,
-  `--browser` or the config file's `browser` picks one.
+  here as they do for you. Every page loads there, the sites outside the catalog too, and nothing
+  else ever loads one: no plain HTTP request, no other browser, no other method
+  ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)).
+  A site you haven't allowed in the extension fails with `site_not_allowed`, which names the host
+  and the click ("Allow"), and when the extension doesn't answer the error is
+  `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
+  extension versions. When the extension runs in more than one browser, `--browser` or the config
+  file's `browser` picks one.
 - `cookies` or `capture`: **ssoxy's own browser**,
   started without a window on the first request, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
@@ -22,18 +27,22 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)). Until a live check shows it passes
   their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
   Magazine Luiza, Casas Bahia) never load in it: searches leave them out and list each under
-  `skipped`, and an agent that names one gets a `browser_unreachable` error that says how to
+  `skipped`, and an agent that names one gets an `extension_required` error that says how to
   switch to `extension`.
 
-Only the sites in the catalog load with your session: each site's own host, or the hosts its
-`session` key lists, and on those only the paths its `session_paths` key lists when it has one
-(Google's, Bing's and Google Shopping's `/search`). Any other page loads without your session,
-so a page an agent picks can't read what you see signed in: with `extension`, as a plain HTTP
-request that never touches your browser; with ssoxy's own browser, in a private context with no
-cookies, like a private window. The answer says which. Google Hotels is in the catalog, but
-www.google.com shares your session only with `/search`, so `search_stays` loads it without
-your session either way; Google answers a plain request with its results, and in ssoxy's own
-browser a captcha, which comes at times, is reported as it is.
+With ssoxy's own browser, only the sites in the catalog load with your session: each site's own host,
+or the hosts its `session` key lists, and on those only the paths its `session_paths` key lists when
+it has one (Google's, Bing's and Google Shopping's `/search`). Any other page loads in a private
+context with no cookies, like a private window, so a page an agent picks can't read what you see
+signed in. Google Hotels is in the catalog, but www.google.com shares your session only with
+`/search`, so `search_stays` loads it in a private context; a captcha, which comes at times, is
+reported as it is.
+
+With `extension`, the extension's own permission is the gate. Your browser is yours, so a page loads
+with the session it holds, and only on a site you allowed in the extension: for a site outside the
+catalog, the tab may roam that site's own domain and its subdomains and nothing else, and a redirect
+to another site loads as a page of its own, which needs its own permission. `webtools.allow` changes
+nothing there but where a tab may go.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site
@@ -41,14 +50,15 @@ of your own on Google's host, such as Maps at `https://www.google.com/maps/searc
 without your session until its file says `"session_paths": ["/maps"]`.
 
 A site's own redirect links, such as Google's `/goto` results and Bing's `/ck/a`, could forward
-to any site, so they never load with your session: ssoxy goes straight to the target when the
-link carries it, and otherwise loads the link without your session and lets the redirect follow
-there. Any other redirect, script navigation or meta refresh that leaves the site's hosts is
-stopped before the request goes out: a rule on the extension's reading tab blocks it, and the
-target loads without your session. A hop to one of the site's hosts that you haven't allowed in
+to any site, so they never load with your session in ssoxy's own browser: ssoxy goes straight to the
+target when the link carries it, and otherwise loads the link in a private context and lets the
+redirect follow there. Any other redirect, script navigation or meta refresh that leaves the site's
+hosts is stopped before the request goes out: under the extension a rule on the reading tab blocks it,
+and the target loads as a page of its own, if you allowed it in the extension (else
+`site_not_allowed`). A hop to one of the site's hosts that you haven't allowed in
 the extension does get the request (it is the site's), and the extension closes the tab as soon
-as it starts; ssoxy then loads the page without your session. Requests other than the tab's
-top-level loads (the page's images, scripts and frames) go out as on any visit.
+as it starts. Requests other than the tab's top-level loads (the page's images, scripts and frames)
+go out as on any visit.
 
 To let more hosts use your session, list them in ssoxy's config file:
 
@@ -65,8 +75,9 @@ To let more hosts use your session, list them in ssoxy's config file:
 ```
 
 `"*"` lets every host load with your session: any page an agent opens could then read what you
-see signed in. An agent can't change the list. When a host outside it sends ssoxy to a sign-in or
-consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
+see signed in. An agent can't change the list. The list is for ssoxy's own browser; under `extension`
+your permission in the extension decides. When a host outside it sends ssoxy's own browser to a
+sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
 adds it to `allow` in your config file, keeping its comments and layout, and uses it at once) or
 **No** (not asked again until `ssoxy web` restarts). Only your answer in the host counts, never

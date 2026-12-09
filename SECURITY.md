@@ -680,8 +680,11 @@ fails). ssoxy's own browser opens no window. Under `capture`,
 each copy is a capture: it asks for the user's screen and shows their browser with DevTools for a
 few seconds, as the capture method does.
 
-A page on any other host loads without the user's session: as a plain HTTP request under the
-extension, or in a private browser context with no cookies in ssoxy's own browser. When the user
+A page on any other host loads without ssoxy copying the user's session into it: in a private
+browser context with no cookies in ssoxy's own browser, or, under the extension, in a background
+tab of the user's browser, which holds whatever session the browser has for that host. The
+extension reads only a site the user allowed in it, and a tab there stays on its own site: a
+redirect to another one ends the load (ADR 0030). When the user
 answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
 `webtools.allow`. Only the MCP host's form answers it: no tool argument can add a host.
 

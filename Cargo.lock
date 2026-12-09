@@ -3763,7 +3763,6 @@ dependencies = [
  "psl",
  "regex",
  "regex-automata",
- "reqwest",
  "rmcp",
  "schemars",
  "serde",

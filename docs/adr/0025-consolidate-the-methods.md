@@ -5,7 +5,9 @@ ADR 0006 (`ssoxy-ui`) and ADR 0021 (ssoxy-webtools' sign-in window). Amended the
 three methods and the web tools in one `ssoxy` binary, which supersedes ADR 0005 (see
 [One binary](#one-binary)). The sections before it name the binaries as they were then. Its
 per-OS default method is superseded by [ADR 0027](0027-extension-by-default.md) (2026-12-05):
-`extension` on every OS.
+`extension` on every OS. Its plain request for a page outside the catalog under the extension is
+superseded by [ADR 0030](0030-extension-loads-every-page.md) (2026-12-09): the user's browser loads
+every page.
 
 ## Context
 

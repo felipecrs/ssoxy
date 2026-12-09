@@ -13,16 +13,14 @@ name = "ssoxy_webtools"
 path = "src/lib.rs"
 
 [dependencies]
-ssoxy-core = { path = "../core" }
+# `schema`: the failure codes in `ssoxy_core::code` describe themselves in each tool's schema.
+ssoxy-core = { path = "../core", features = ["schema"] }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 # The user's browser, through the ssoxy extension: `method: extension`.
 ssoxy-extension = { path = "../extension" }
 # The user's cookies, copied into ssoxy's own browser: `method: cookies` and `method: capture`.
 ssoxy-cookies = { path = "../cookies" }
 ssoxy-capture = { path = "../capture" }
-# A page whose host may not see the user's session, under the extension: already in the tree
-# through ssoxy-core, with its features.
-reqwest = { version = "0.13.5", default-features = false }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "net", "signal"] }

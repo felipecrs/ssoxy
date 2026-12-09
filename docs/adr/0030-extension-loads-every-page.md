@@ -1,0 +1,103 @@
+# ADR 0030: Under the extension, every page loads in the user's browser
+
+Status: accepted (2026-12-09). Supersedes the plain request of ADR 0025's "Webtools backends" for
+pages outside the catalog. Limits ADR 0026 to the methods that use ssoxy's own browser.
+
+## Context
+
+ADR 0025 let `ssoxy web` load a page outside the catalog and `webtools.allow` with a plain HTTP
+request when the method is `extension`, because the extension had no private tab to give such a
+page. The request sent a fixed Chrome user agent (`PLAIN_AGENT`). Three things came out of that:
+
+- **An unrecognized bot check read as success.** `fetch` on a KDE Bugzilla page (#165) came back
+  with nothing. bugs.kde.org is in neither list, so ssoxy sent a plain request, and the site
+  answered it with an Anubis check that `challenges.jsonc` didn't know. The page counted as read,
+  so ssoxy never offered to load it in the user's browser, which opens it without trouble.
+- **The answer never said how the page loaded.** The user asked why ssoxy "uses its own browser"
+  (#155), and nothing in a result said whether the extension, ssoxy's own browser or a plain
+  request had served it.
+- **Which request ran depended on a list the user didn't see.** The same agent call used the
+  user's browser for one host and an HTTP client for the next.
+
+On 2026-12-08 the owner decided (#191): with the extension, the user's own browser loads every
+page, and ssoxy never falls back to a plain or stealth request, because predictable behavior is the
+point. Without the extension (`cookies` and `capture`), the stealth path of ADR 0026 stays, and may
+get better.
+
+## Decision
+
+**Under `extension`, every page loads in a background tab of the user's browser.** No plain
+request, no other browser, no other method. A page that can't load there fails, and the failure
+says why. This replaces the plain request of ADR 0025.
+
+**The extension's per-site permission decides which sites ssoxy may read.** A host outside the
+catalog and `webtools.allow` loads like any other, if the user clicked "Allow" for it in the
+extension. If not, the call fails with `site_not_allowed`, which names the host and the click. The
+asking flow that turns this failure into one question is #164 and #173, and this ADR doesn't build
+it.
+
+**A tab for such a host stays on its own site.** The extension already blocks a tab's top-level
+loads to hosts outside a scope, and closes the tab at the first address outside it or on a site the
+user didn't allow. For a host outside the catalog the scope is its own registrable domain and
+subdomains (`*.kde.org` for bugs.kde.org). A redirect to another site stops there, and its target
+loads as a page of its own, which needs its own permission. When the browser hides where the tab
+went (the user didn't allow it there), the call fails with `site_not_allowed` and says to open the
+page and allow the site it ends on.
+
+**ADR 0026 applies to `cookies` and `capture` only.** Under `extension` ssoxy's own browser never
+starts, so the disguise doesn't come into play there. Its status line said "proposed", although
+the disguise shipped in v0.10.0 (#127); it now says accepted, and that the owner kept it on
+2026-12-08 (#191).
+
+### Failures have codes
+
+The `browser_unreachable` code covered two causes the user fixes in different ways (#155), and
+`not_allowed` meant something else than the extension's "not allowed". The failure codes are now one
+documented list, `ssoxy_core::code::Code`, so the CLI's other commands can use it (#172):
+
+| Code | New | Cause |
+|---|---|---|
+| `site_not_allowed` | splits `browser_unreachable` | The user hasn't allowed the site in the extension. |
+| `extension_not_connected` | splits `browser_unreachable` | ssoxy can't reach the extension. The user hint lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered. |
+| `extension_required` | splits `browser_unreachable` | The site loads only in the user's browser, and the config has ssoxy's own browser load pages. |
+| `empty_page` | new | The page loaded and showed no text (#153). |
+| `invalid_input` | replaces `not_allowed` | A URL that isn't http or https. |
+
+To tell which cause applies, the extension now says its version when it connects, and the host
+answers a `hello` request with the browser and version it serves.
+
+Every answer carries `via`: the method (`extension`, `cookies` or `capture`), the browser, and
+whether ssoxy's own browser loaded it.
+
+### A check that passes by itself
+
+A page the marks call a bot check goes to the user, as before. Before that, ssoxy looks at the tab
+for 8 seconds, without bringing it to the front or asking anything: a proof of work or a script that
+sets a cookie and reloads is past in seconds, as in any browser, and the user never had to see it.
+ssoxy only looks. It never answers a check, and never looks for another way around one.
+
+## Consequences
+
+- A page outside the catalog now loads with whatever session the user's browser holds for that host.
+  Before, it never did. The user's click in the extension is the gate: nothing is read from a host
+  they didn't allow. `webtools.allow` stays for ssoxy's own browser, where it decides which hosts get
+  the user's cookies copied in, and under the extension it changes only where a tab may roam
+  (#173 proposes one list).
+- `fetch` on a host the user never allowed fails where it used to return a page. That is the point
+  of the policy, and the error says what to click.
+- Some pages need a captcha or a sign-in that the plain request never met. The user answers those in
+  their browser, as for catalog sites.
+- The extension and ssoxy now carry the extension's version, so an extension at 0.4.x or before
+  shows as "version unknown" in the list.
+
+## Alternatives
+
+- **Keep the plain request and say who is asking** (#162's open question). It makes one more engine
+  to explain, answers differently from the user's browser, and an honest user agent doesn't help on
+  sites that check for a script runtime.
+- **Load a page outside the catalog without the user's cookies.** An extension can strip the
+  `Cookie` header from a tab with a declarative rule, but ssoxy can't verify one live here, and
+  Chrome sets cookies the response sends even then. If it proves worth it, it belongs in the
+  extension as its own change.
+- **Ask first, in the MCP host, before the load** (#164, #173). Built on this: the failure code is
+  what the question starts from.

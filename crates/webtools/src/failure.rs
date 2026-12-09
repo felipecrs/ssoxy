@@ -27,30 +27,8 @@ pub struct Failure {
     pub user: Option<String>,
 }
 
-/// What kind of failure, to branch on: `captcha`, `sign_in` or `consent` (a page that needs the
-/// user), `rate_limited`, `http_status` (in `status`), `unfinished` (the page didn't finish
-/// loading), `not_allowed` (ssoxy won't load it), `browser_unreachable` (the user's browser),
-/// `wrong_tool` (`agent` names the call), `invalid_input` (`message` says which), `not_found`,
-/// `unsupported` (ssoxy can't read it) or `other`.
-// The variants carry no doc comments: schemars would list them as `oneOf` choices, whose
-// descriptions `mcp::lean` drops, and this doc says it all in one place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Code {
-    Captcha,
-    SignIn,
-    Consent,
-    RateLimited,
-    HttpStatus,
-    Unfinished,
-    NotAllowed,
-    BrowserUnreachable,
-    WrongTool,
-    InvalidInput,
-    NotFound,
-    Unsupported,
-    Other,
-}
+/// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web-tools/errors/>.
+pub use ssoxy_core::code::Code;
 
 impl Failure {
     /// A failure of `code` with only its `message`.
@@ -79,6 +57,32 @@ impl Failure {
     pub fn user(mut self, text: impl Into<String>) -> Failure {
         self.user = Some(text.into());
         self
+    }
+
+    /// A page at `url` that loaded and showed no text, under `title` when it had one: no check ssoxy
+    /// knows, and nothing a reader could read. Its scripts may not have finished.
+    pub fn empty(url: &str, title: &str) -> Failure {
+        let short = crate::page::short(url);
+        let named = match title.trim().is_empty() {
+            true => String::new(),
+            false => format!(" under the title {:?}", crate::page::line(title, 80)),
+        };
+        Failure {
+            retry_after_s: Some(UNFINISHED_WAIT_S),
+            ..Failure::new(
+                Code::EmptyPage,
+                format!(
+                    "{short} loaded{named} but showed no text. It may not have finished loading \
+                     (a page that builds itself with script), be a bot check ssoxy doesn't \
+                     recognize, or hold only images or a file."
+                ),
+            )
+            .agent("Try again in a moment, or use another source.")
+            .user(format!(
+                "open {short} in your own browser and see whether it shows the page, or a check \
+                 to answer there."
+            ))
+        }
     }
 
     /// `error` as a failure: the [`Failure`] or [`Refusal`] in its chain, with the context

@@ -1,6 +1,6 @@
 //! `search_stays`: places to stay for a trip, from the `stay` sites side by side, as
 //! `search_products` searches the stores.
-use super::{Sort, Web, at_least_one, given, merge, net, noted};
+use super::{Loaded, Sort, Web, at_least_one, given, merge, net, noted};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
 use crate::items::{self, Stay};
@@ -19,6 +19,8 @@ pub struct Stayed {
     /// Default lodging sites left out, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// How the pages were loaded.
+    pub via: Loaded,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
@@ -144,7 +146,7 @@ impl<B: Browse + 'static> Web<B> {
             if chosen.is_empty() {
                 let code = match skipped.is_empty() {
                     true => Code::Other,
-                    false => Code::BrowserUnreachable,
+                    false => self.no_user_browser_code(),
                 };
                 let why = match skipped.is_empty() {
                     true => "no lodging site is defined".to_owned(),
@@ -217,6 +219,7 @@ impl<B: Browse + 'static> Web<B> {
                 stays: merge(lists, sort, |s| s.price),
                 sites: answered,
                 skipped,
+                via: self.loaded().await,
                 notice: self.notice(),
             })
         })
@@ -311,6 +314,7 @@ mod tests {
     #[test]
     fn stay_lines_say_a_night_the_total_and_who_sells_it() {
         let got = Stayed {
+            via: Default::default(),
             stays: vec![stay("Mercure")],
             sites: vec![SiteAnswer {
                 site: "google_hotels".into(),
@@ -335,6 +339,7 @@ mod tests {
     fn every_stay_is_cut_and_still_the_result() {
         let long = "q".repeat(2 * NET);
         let got = Stayed {
+            via: Default::default(),
             stays: vec![stay(&long)],
             sites: vec![SiteAnswer {
                 site: "google_hotels".into(),
