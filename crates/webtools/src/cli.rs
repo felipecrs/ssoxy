@@ -762,6 +762,9 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
     let browser = Browser::new(kind, settings.lang, via);
+    if via == Via::User {
+        browser.act_through(Arc::new(crate::act::extension::NativeHost));
+    }
     let web = Web::new(
         browser.clone(),
         Sites::load(&catalog(&paths))?,

@@ -334,6 +334,9 @@ pub struct Browser {
     next_held: AtomicU64,
     /// The last look at the extension, and when.
     reach: Mutex<Option<(Instant, Reach)>>,
+    /// The extension's act host, which runs actions in the user's browser: set with the
+    /// extension method.
+    pub(crate) act_host: std::sync::OnceLock<Arc<dyn crate::act::extension::ActHost>>,
 }
 
 /// What a look at the extension found.
@@ -440,6 +443,7 @@ impl Browser {
             last_use: Mutex::new(Instant::now()),
             held: Default::default(),
             next_held: AtomicU64::new(0),
+            act_host: Default::default(),
             reach: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));

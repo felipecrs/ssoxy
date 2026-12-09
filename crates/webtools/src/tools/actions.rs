@@ -222,7 +222,8 @@ impl<B: Acts> Web<B> {
                  Nothing was done.",
                 s.name,
             );
-            return Err(Failure::new(Code::ExtensionRequired, why).into());
+            let f = Failure::new(Code::ExtensionRequired, why);
+            return Err(self.loaded_failure(f).await.into());
         }
         Ok(Plan {
             site: s.id.clone(),
@@ -288,9 +289,13 @@ impl<B: Acts> Web<B> {
             host,
             built_in: s.source.is_none(),
         };
-        let mut tab = (self.browser)
+        let mut tab = match (self.browser)
             .tab(via, scope(recipe), recipe.challenge.clone())
-            .await?;
+            .await
+        {
+            Ok(tab) => tab,
+            Err(e) => return Err(self.loaded_failure(Failure::of(&e)).await.into()),
+        };
         let log = &acting.log;
         let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop, false).await;
         // ssoxy's own browser has the user's session only where a page asked for it: at a
@@ -509,9 +514,29 @@ impl<B: Acts> Web<B> {
                     site.name
                 ),
             );
-            return Err(f.into());
+            return Err(self.loaded_failure(f).await.into());
         }
-        self.browser.ready(via).await?;
+        if let Err(e) = self.browser.ready(via).await {
+            let f = match via {
+                Via::User => {
+                    let why = self.browser.unreachable().await;
+                    Failure::new(
+                        Code::ExtensionNotConnected,
+                        format!(
+                            "ssoxy can't reach the user's browser to run {}'s actions.",
+                            site.name
+                        ),
+                    )
+                    .agent("Ask the user (see `user`), then call again.")
+                    .user(format!(
+                        "ssoxy can't reach your browser: {}",
+                        why.unwrap_or_else(|| format!("{e:#}"))
+                    ))
+                }
+                Via::Own => Failure::of(&e),
+            };
+            return Err(self.loaded_failure(f).await.into());
+        }
         Ok(via)
     }
 
@@ -1216,6 +1241,76 @@ pub(crate) mod tests {
             format!("{e:#}").contains("turns automated browsers away"),
             "{e:#}"
         );
+    }
+
+    /// A user's browser the extension can't reach; each `ready` noted.
+    #[derive(Default)]
+    struct Unready {
+        asked: std::sync::Mutex<Vec<Via>>,
+    }
+
+    impl Browse for Unready {
+        fn via(&self) -> Via {
+            Via::User
+        }
+        async fn open(&self, _: &Url, _: Load) -> Result<Page> {
+            unreachable!()
+        }
+        async fn browser(&self) -> Option<String> {
+            None
+        }
+        async fn unreachable(&self) -> Option<String> {
+            None
+        }
+        async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
+            Ok(())
+        }
+        async fn forget(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn front(&self, _: u64) -> Result<()> {
+            Ok(())
+        }
+        async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
+            unreachable!()
+        }
+        fn release(&self, _: u64) {}
+    }
+
+    impl Acts for Unready {
+        type Tab = NoTab;
+        async fn tab(&self, _: Via, _: Scope, _: Vec<String>) -> Result<NoTab> {
+            Ok(NoTab)
+        }
+        async fn close_tab(&self, _: NoTab, _: bool) {}
+        async fn hold(&self, _: &NoTab) -> Option<u64> {
+            None
+        }
+        fn unhold(&self, _: u64) {}
+        fn forget_hold(&self, _: u64) {}
+        async fn ready(&self, via: Via) -> Result<()> {
+            self.asked.lock().unwrap().push(via);
+            bail!("the ssoxy native messaging host is not installed")
+        }
+    }
+
+    #[tokio::test]
+    async fn through_the_extension_an_unreachable_browser_fails_the_action() {
+        let sites = Sites::built_in().unwrap();
+        let w = Web::new(Arc::new(Unready::default()), sites, &[]);
+        let e = w.ready_via(w.action_site("gog").unwrap()).await;
+        let f = Failure::of(&e.unwrap_err());
+        assert_eq!(f.code, Code::ExtensionNotConnected, "{f}");
+        let user = f.user.as_deref().unwrap_or_default();
+        assert!(
+            user.contains("native messaging host is not installed"),
+            "{user}"
+        );
+        assert!(
+            f.via.is_some_and(|v| !v.own),
+            "the failure says it was the user's browser"
+        );
+        assert_eq!(*w.browser.asked.lock().unwrap(), [Via::User]);
     }
 
     /// The user's browser, where the user signs in once ssoxy asks; its tab's page shows a
