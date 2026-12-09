@@ -37,12 +37,12 @@ cookie_store = "0.22.1"
 percent-encoding = "2.3.2"
 # Finds ssoxy's local URLs in what the command prints (src/rewrite.rs); already in the tree via
 # serde_json.
-memchr = "2.8.3"
+memchr = "2.8.4"
 # The `mcp` bridge reads JSON-RPC messages (src/bridge.rs); the proxy answers API clients in JSON,
 # and the `testkit` fake upstream uses it too. Both are already in every binary's tree, through
 # cookie_store.
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.156"
 # The config file (src/settings.rs): JSONC read into typed settings with line and column in errors,
 # and edited in place through its CST so comments and layout stay. +122 KB on a size-optimized
 # binary that already has serde_json, against +162 KB for toml_edit (docs/adr/0015-config-file.md).

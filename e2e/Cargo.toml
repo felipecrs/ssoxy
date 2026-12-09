@@ -34,6 +34,6 @@ windows = { version = "0.101.0", features = [
 # the DevTools protocol, as a user would with keys.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-serde_json = "1.0.154"
+serde_json = "1.0.156"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
