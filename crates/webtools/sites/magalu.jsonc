@@ -5,6 +5,7 @@
       "id": "magalu",
       "name": "Magazine Luiza",
       "kind": "shop",
+      "test": { "query": "air fryer", "min": 3, "fields": ["title", "url", "price"] },
       "currency": "BRL",
       // ssoxy's own profile gets HTTP 403 ("Não é possível acessar a página"); the user's browser
       // gets the results (measured 2026-12-05: 40 and 52 items for two searches).

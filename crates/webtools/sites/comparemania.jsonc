@@ -5,6 +5,7 @@
       "id": "comparemania",
       "name": "CompareMania",
       "kind": "cashback",
+      "test": { "query": "amazon", "min": 2, "fields": ["program", "rate"], "page": ["store"] },
       // Its store pages have no accents: "Pão de Açúcar" is cashback-pao-de-acucar.
       "url": "https://www.comparemania.com.br/cashback-{query:ascii-slug}",
       "wait": "table",
@@ -35,6 +36,8 @@
       "id": "comparemania_promos",
       "name": "CompareMania",
       "kind": "promo",
+      "sign_in": true,
+      "test": { "min": 3, "fields": ["title", "url", "from", "to", "bonus"] },
       // Signed-in visitors only: the page sends anyone else to /account/login, which the shared
       // sign-in marks catch (2026-12-09).
       "url": "https://www.comparemania.com.br/promocoes-bonificadas",

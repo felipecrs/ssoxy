@@ -88,3 +88,6 @@ ssoxy web cashback "Magazine Luiza"
 ssoxy web promos Smiles
 ```
 
+When a search comes back empty, `ssoxy web check` runs each site's test case and says which sites
+still work: see [Check that sites work](/web-tools/check/), and the [site catalog](/web-tools/catalog/).
+

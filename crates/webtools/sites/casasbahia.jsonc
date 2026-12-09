@@ -5,6 +5,7 @@
       "id": "casasbahia",
       "name": "Casas Bahia",
       "kind": "shop",
+      "test": { "query": "air fryer", "min": 3, "fields": ["title", "url", "price"] },
       "currency": "BRL",
       // ssoxy's own profile gets HTTP 403 with an empty page; the user's browser gets the
       // results (measured 2026-12-05: 20 and 12 products for two searches).

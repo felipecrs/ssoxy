@@ -40,12 +40,23 @@ reads your real session: `mise run test` sets `SSOXY_NO_OPEN`, `SSOXY_HOME`, `SS
 other variables in `mise.toml` so that nothing opens in your browser and nothing reaches your
 extension or your folders.
 
-Two files are generated from the code, and a test fails when either is stale:
+Three files are generated from the code or the site files, and a test fails when one is stale:
 
 | File | Regenerate with |
 |------|-----------------|
 | `schema/config.schema.json` | `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema` |
 | `site/src/content/docs/reference/cli.mdx` | `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference` |
+| `site/src/content/docs/web-tools/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
+
+## Sites
+
+Every built-in site has a `test` in its file (a sample query, and the fields a good answer has) and
+a page saved from the site in `crates/webtools/tests/fixtures`, listed in
+`crates/webtools/tests/site_cases.rs`. A test checks that the saved page meets the case. With
+the site in your own browser, `ssoxy web check <site>` runs the case for real; add
+`--write-status crates/webtools/sites/status.json` to record how it went, and regenerate the
+catalog page (above). CI never runs `check`: it needs a real browser and stores turn away its
+runners ([ADR 0034](docs/adr/0034-site-checks.md)).
 
 ## End-to-end suites
 
