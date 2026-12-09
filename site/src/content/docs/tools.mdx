@@ -23,7 +23,8 @@ You tried a tool, working or not? Add it as one file.
 2. Fill in the fields. A tool that works needs `ssoxy` (the arguments after `ssoxy`, with the tool
    called by name) and `tested` (its version, the date, and how you ran it). A tool that doesn't
    work needs `reason`. Claim only what you ran.
-3. From `site/`, run `pnpm build`. It fails on a missing field or a broken link.
+3. From `site/`, run `pnpm build`. It fails on a missing field, and on a `page` that names no page
+   or heading of this site. It doesn't check the `project` link, so open it yourself.
 
 Rather not open a pull request? Fill in the
 [I tested a tool](https://github.com/felipecrs/ssoxy/issues/new?template=tested-a-tool.yml) form.

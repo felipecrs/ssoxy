@@ -778,24 +778,66 @@ fn on_path_script(body: &str) -> (tempfile::TempDir, std::ffi::OsString) {
     (dir, path.unwrap())
 }
 
+/// Arguments a shell treats as syntax or as variables.
+#[cfg(windows)]
+const HOSTILE: [&str; 9] = [
+    "a b",
+    "c&d",
+    "say \"hi\"",
+    "100%",
+    "x%PATH%y",
+    "e^f",
+    "x|y",
+    "<a>",
+    "trailing\\",
+];
+
+/// A `.cmd` script starts this test program, as npm's scripts start node, and passes it `%*`: what
+/// it prints is what a real program gets from cmd.exe after Rust's quoting. The test program ignores
+/// everything but its own name and `--nocapture`, so the hostile arguments after them are free
+/// arguments to its runner.
+#[cfg(windows)]
+#[test]
+#[ignore = "runs as the program of starts_a_cmd_script_by_its_bare_name"]
+fn prints_its_arguments() {
+    for arg in std::env::args().skip_while(|a| a != "--nocapture").skip(1) {
+        println!("arg:{arg}");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn starts_a_cmd_script_by_its_bare_name() {
     let up = common::start();
-    let (_dir, path) = on_path_script("@echo off\r\necho got %*\r\nexit /b 7\r\n");
+    let me = std::env::current_exe().unwrap();
+    let script = format!(
+        "@echo off\r\n\"{}\" --exact prints_its_arguments --ignored --nocapture %*\r\nexit /b 7\r\n",
+        me.display()
+    );
+    let (_dir, path) = on_path_script(&script);
     for name in ["ssoxy-test-tool", "ssoxy-test-tool.cmd"] {
-        let out = run_command(&up, &[name, "a b", "c&d", "url={url}/x"])
+        let mut command = vec![name];
+        command.extend(HOSTILE);
+        command.push("url={url}/x");
+        let out = run_command(&up, &command)
             .env("PATH", &path)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(7), "{name}: {out:?}");
-        // Rust quotes each argument for cmd.exe, so the `&` is not a command separator.
+        // Each argument arrives as typed, with no command run and no variable expanded.
+        let got: Vec<_> = stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix("arg:"))
+            .collect();
+        assert_eq!(got[..HOSTILE.len()], HOSTILE, "{name}: {stdout}");
+        // {url} is ssoxy's placeholder, filled in before cmd.exe sees it.
         assert!(
-            stdout.contains("got \"a b\" \"c&d\" \"url=http://127.0.0.1:")
-                && stdout.contains("/x\""),
+            got[HOSTILE.len()].starts_with("url=http://127.0.0.1:")
+                && got[HOSTILE.len()].ends_with("/x"),
             "{name}: {stdout}"
         );
+        assert_eq!(got.len(), HOSTILE.len() + 1, "{name}: {stdout}");
     }
 }
 
@@ -806,17 +848,22 @@ fn starts_a_cmd_script_by_its_bare_name() {
 fn refuses_arguments_a_cmd_script_cannot_take_safely() {
     let up = common::start();
     let (_dir, path) = on_path_script("@echo off\r\necho ran\r\n");
-    let out = run_command(&up, &["ssoxy-test-tool", "a\nb"])
-        .env("PATH", &path)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("ran"));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("batch file arguments are invalid"),
-        "{stderr}"
-    );
+    for arg in ["a\nb", "a\r\nb"] {
+        let out = run_command(&up, &["ssoxy-test-tool", arg])
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{arg:?}");
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("ran"),
+            "{arg:?}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("batch file arguments are invalid"),
+            "{arg:?}: {stderr}"
+        );
+    }
 }
 
 #[cfg(windows)]

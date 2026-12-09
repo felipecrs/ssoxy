@@ -78,7 +78,8 @@ Windows) and on an Ubuntu runner.
   `guides/install-tools.md` says how the tool gets onto the `PATH` that ssoxy and MCP hosts see.
 - The [tested tools catalog](https://ssoxy.felipecrs.com/tools/) is built from one JSON file per
   tool in [`site/src/content/tools/`](site/src/content/tools). To add a tool, copy a file there and
-  fill it in; `pnpm build` fails on a missing field. Say only what you ran: its version, the date,
+  fill it in; `pnpm build` fails on a missing field, or on a `page` that names no page or heading of
+  the site, but it doesn't check the `project` link. Say only what you ran: its version, the date,
   and the method.
 - Design decisions are ADRs in [`docs/adr/`](docs/adr). Add one for a decision a later contributor
   would otherwise question, with the measurements behind it.

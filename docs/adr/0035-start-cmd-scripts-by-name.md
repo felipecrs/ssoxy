@@ -35,7 +35,9 @@ folder ssoxy runs from).
 
 ssoxy does not write `cmd /c` itself. Rust's `Command` runs a `.bat` or `.cmd` through `cmd.exe`
 and quotes each argument for it, or refuses what it cannot quote. Checked with a `.cmd` that echoes
-`%*`:
+`%*`. A test also has one start a program with `%*`, and that program got `a b`, `c&d`,
+`say "hi"`, `100%`, `x%PATH%y`, `e^f`, `x|y`, `<a>` and a trailing backslash byte for byte. What
+the echoing script saw:
 
 | Argument | What the script got |
 |---|---|

@@ -5,7 +5,6 @@
   "status": "tested",
   "summary": "SonarSource's server: searches projects and issues and changes an issue's status, with your SonarQube login.",
   "project": "https://github.com/SonarSource/sonarqube-mcp-server",
-  "install": "docker pull sonarsource/sonarqube-mcp",
   "ssoxy": [
     "run",
     "https://sonarqube.example.org",
@@ -37,6 +36,7 @@
     "setup": "Linux (Chromium), SonarQube Community Build 26.11 with its own login: search_my_sonarqube_projects, search_sonar_issues_in_projects and change_sonar_issue_status."
   },
   "notes": [
+    "Nothing to install but Docker: --pull=always fetches the image at each start.",
     "The server checks SonarQube's version without the token when it starts, so it needs --allow-anonymous. Without the flag it stops with \"SonarQube answered with ssoxy: missing or wrong token\".",
     "Add \"-e\", \"SONARQUBE_READ_ONLY=true\" before the image name to keep only the tools that read.",
     "SonarSource also publishes the server as a JAR, which runs without Docker."

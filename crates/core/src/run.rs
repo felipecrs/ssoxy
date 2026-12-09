@@ -446,14 +446,24 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
         return anyhow::Error::new(e).context(format!("could not start {program}"));
     }
     // On Unix NotFound also means a script's `#!` interpreter is missing.
-    let hint = if cfg!(windows) {
-        " (.exe, .cmd or .bat) on PATH"
+    let interpreter = if cfg!(windows) {
+        ""
     } else {
-        " on PATH, or the interpreter its #! line names"
+        ", or the interpreter its #! line names"
+    };
+    // A name with a folder in it was not looked up on PATH.
+    if std::path::Path::new(program).components().count() > 1 {
+        return anyhow::anyhow!("could not find {program}{interpreter}: check the path");
+    }
+    let kinds = if cfg!(windows) {
+        " (.exe, .cmd or .bat)"
+    } else {
+        ""
     };
     anyhow::anyhow!(
-        "could not find {program}{hint}: install it or give its full path; MCP hosts start it \
-         without your terminal's PATH, see https://ssoxy.felipecrs.com/guides/install-tools/"
+        "could not find {program}{kinds} on PATH{interpreter}: install it or give its full path; \
+         MCP hosts start it without your terminal's PATH, see \
+         https://ssoxy.felipecrs.com/guides/install-tools/"
     )
 }
 
@@ -817,6 +827,30 @@ mod tests {
         assert_eq!(find("both"), first.path().join("both.exe"));
         assert_eq!(find("second"), second.path().join("second.bat"));
         assert_eq!(find("nowhere"), "nowhere");
+    }
+
+    /// A command given with a folder was not looked up on `PATH`, so the error doesn't say so.
+    #[test]
+    fn a_missing_full_path_is_not_blamed_on_path() {
+        let missing = |program| {
+            let e = std::io::Error::from(std::io::ErrorKind::NotFound);
+            super::spawn_error(program, e).to_string()
+        };
+        let by_name = missing("no-such-tool");
+        assert!(by_name.contains("could not find no-such-tool"), "{by_name}");
+        assert!(
+            by_name.contains("on PATH") && by_name.contains("install-tools"),
+            "{by_name}"
+        );
+        let by_path = missing(if cfg!(windows) {
+            r"C:\no\such\tool.exe"
+        } else {
+            "/no/such/tool"
+        });
+        assert!(
+            by_path.contains("check the path") && !by_path.contains("on PATH"),
+            "{by_path}"
+        );
     }
 
     /// `t <argv>` parsed as `run`'s arguments.

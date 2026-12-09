@@ -1,6 +1,6 @@
 ---
 // The catalog of tools: one entry per file in src/content/tools/, filtered in the browser.
-import { getCollection } from 'astro:content';
+import { getCollection, render } from 'astro:content';
 import { Code } from '@astrojs/starlight/components';
 
 const entries = (await getCollection('tools')).sort(
@@ -9,13 +9,30 @@ const entries = (await getCollection('tools')).sort(
     a.data.app.localeCompare(b.data.app) ||
     a.data.name.localeCompare(b.data.name),
 );
+
+// An entry's `page` must be a page of the site, and its #fragment a heading on it. The links
+// validator reads only Markdown and MDX, so it can't see a path in a data file. (`project` is an
+// outside link and is not checked.)
+const pages = new Map((await getCollection('docs')).map((d) => [d.id.replace(/\/index$/, ''), d]));
+for (const { id, data } of entries) {
+  if (!data.page) continue;
+  const [path, fragment] = data.page.split('#');
+  const page = pages.get(path.replace(/^\/|\/$/g, ''));
+  if (!page) throw new Error(`tools/${id}.json: page ${data.page} is not a page of the site`);
+  if (fragment && !(await render(page)).headings.some((h) => h.slug === fragment)) {
+    throw new Error(`tools/${id}.json: page ${data.page} has no heading #${fragment}`);
+  }
+}
 const apps = [...new Set(entries.map((e) => e.data.app))].sort((a, b) => a.localeCompare(b));
 const kinds = { 'mcp-server': 'MCP server', cli: 'CLI' } as const;
 const statuses = { tested: 'Tested', 'not-working': 'Does not work' } as const;
 
-// A word that needs no quotes in sh, bash, zsh, fish and PowerShell stays bare.
-const quote = (arg: string) =>
-  /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
+// A word that needs no quotes stays bare, and any other is single-quoted, which sh, bash, zsh, fish
+// and PowerShell all read literally. None can hold a single quote: each shell escapes it its own way.
+const quote = (arg: string) => {
+  if (arg.includes("'")) throw new Error(`a single quote in a shell line is not supported: ${arg}`);
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg}'`;
+};
 
 // The arguments an MCP host takes, grouped as the recipes write them: what comes before the first
 // --env, one --env with its value per line, and `--` with the tool's own command.
@@ -172,7 +189,7 @@ const text = (e: (typeof entries)[number]) =>
     count.textContent = shown === items.length ? `${shown} tools` : `${shown} of ${items.length} tools`;
     none.hidden = shown > 0;
     const query = new URLSearchParams(fields.filter((f) => field(f).value).map((f) => [f, field(f).value]));
-    history.replaceState(null, '', query.size ? `?${query}` : location.pathname);
+    history.replaceState(null, '', (query.size ? `?${query}` : location.pathname) + location.hash);
   }
 
   const fromUrl = new URLSearchParams(location.search);
