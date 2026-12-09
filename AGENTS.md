@@ -49,7 +49,7 @@ build, test and release details for everyone.
 - User docs are pages in `site/src/content/docs/`; link between them with absolute paths
   (`/guides/cli-shims/`). Contributor docs stay in `docs/` and the root Markdown files.
 - The install page lists only the ways to install that work today. `packaging/README.md` says what
-  to add there when Homebrew or winget goes live.
+  to add there when winget goes live.
 - Examples call a tool by its own name and assume it is installed: no `mise x`, `npx` or `uvx`
   (ADR 0035: on Windows ssoxy starts `.exe`, `.cmd` and `.bat` files by name). A recipe says once
   how to install the tool globally, with mise suggested (`mise use -g github:grafana/mcp-grafana`,

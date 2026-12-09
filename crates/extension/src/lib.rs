@@ -200,6 +200,89 @@ pub fn reachable() -> Result<()> {
     open().map(drop)
 }
 
+/// An extension connected now, as its host says: the browser it runs in, and its own version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connected {
+    /// `None` for one that doesn't say which browser (0.4.0 and before, or one ssoxy doesn't know).
+    pub browser: Option<HostBrowser>,
+    /// `None` for one that doesn't say (before it did).
+    pub version: Option<String>,
+}
+
+/// Each ssoxy extension connected now: the host of each browser answers who it serves, asking
+/// the extension nothing. Blocking; call from `spawn_blocking`.
+pub fn connected() -> Vec<Connected> {
+    let hello = encode(br#"{"hello":true}"#);
+    serving()
+        .filter_map(|browser| {
+            let mut conn = connect(browser).ok()?;
+            conn.write_all(&hello).ok()?;
+            let said: serde_json::Value = serde_json::from_slice(&read_answer(conn).ok()?).ok()?;
+            // A host that answers at all is connected, even one too old to say its version.
+            let version = said.get("version").and_then(|v| v.as_str());
+            Some(Connected {
+                browser,
+                version: version.map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// What ssoxy can see of the extension, as a sentence to tell the user when it can't reach it: the
+/// browsers `up` ([`connected`]) has it in, with their extension versions, and where its native
+/// messaging host is registered. With it they can tell which cause applies (the browser is
+/// closed, the extension is old, another browser answers instead). Blocking: it reads the
+/// registrations; call from `spawn_blocking`.
+pub fn sees(up: &[Connected]) -> String {
+    let up: Vec<_> = up
+        .iter()
+        .map(|c| {
+            let name = c
+                .browser
+                .map_or("a browser that doesn't say which it is", |b| {
+                    b.kind().name()
+                });
+            match c.version.as_deref() {
+                Some(v) => format!("{name} (extension {v})"),
+                None => format!("{name} (extension version unknown: 0.4.x or before)"),
+            }
+        })
+        .collect();
+    let connected = match up.is_empty() {
+        true => "the ssoxy extension is connected in no browser".to_owned(),
+        false => format!("the ssoxy extension is connected in {}", join(&up)),
+    };
+    let mut browsers: Vec<_> = install::registered().iter().map(|r| r.browser).collect();
+    browsers.dedup();
+    let registered = match browsers.is_empty() {
+        true => "its native messaging host is registered for no browser".to_owned(),
+        false => {
+            let names: Vec<_> = browsers
+                .iter()
+                .map(|b| b.kind().name().to_owned())
+                .collect();
+            format!(
+                "its native messaging host is registered for {}",
+                join(&names)
+            )
+        }
+    };
+    format!("What ssoxy sees: {connected}; {registered}.")
+}
+
+/// "a", "a and b", "a, b and c".
+fn join(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// The browser whose extension ssoxy asks, when [`use_browser`] named one.
+pub fn chosen() -> Option<HostBrowser> {
+    *BROWSER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Asks the extension to load `target` in a background tab of the user's browser, wait and read
 /// it as `read` says (`{ready, scroll, state, linked, stop}`, see `ssoxy web`), and close the
 /// tab, or keep it with `keep` (the page then has its `tab`). With `tab` and `op` (`front`, `read`
@@ -834,6 +917,30 @@ fn map(host: &str, c: ExtCookie) -> Option<Cookie> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_ssoxy_sees_names_each_browser_and_its_extension() {
+        let up = |browser, version: Option<&str>| Connected {
+            browser,
+            version: version.map(str::to_owned),
+        };
+        let brave = HostBrowser::Brave.kind().name();
+        let none = sees(&[]);
+        assert!(
+            none.starts_with("What ssoxy sees: the ssoxy extension is connected in no browser; "),
+            "{none}"
+        );
+        let two = sees(&[up(Some(HostBrowser::Brave), Some("0.5.1")), up(None, None)]);
+        let want = format!(
+            "What ssoxy sees: the ssoxy extension is connected in {brave} (extension 0.5.1) and \
+             a browser that doesn't say which it is (extension version unknown: 0.4.x or before); "
+        );
+        assert!(two.starts_with(&want), "{two}");
+        assert!(two.ends_with('.'), "{two}");
+        assert_eq!(join(&["a".into()]), "a");
+        assert_eq!(join(&["a".into(), "b".into()]), "a and b");
+        assert_eq!(join(&["a".into(), "b".into(), "c".into()]), "a, b and c");
+    }
 
     #[test]
     fn frames_round_trip_with_a_native_endian_length() {

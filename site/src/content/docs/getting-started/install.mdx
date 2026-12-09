@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install ssoxy with mise or a few plain commands, or build it with Cargo, on Linux, macOS or Windows.
+description: Install ssoxy with mise, Homebrew or a few plain commands, or build it with Cargo, on Linux, macOS or Windows.
 sidebar:
   order: 1
 ---
@@ -12,6 +12,7 @@ ssoxy is one program, `ssoxy`. Pick the way that fits you.
 | Way | Good for |
 |-----|----------|
 | [mise](#with-mise) | Checks the release's signature before it installs. Updates with `mise upgrade`. |
+| [Homebrew](#with-homebrew) | macOS and Linux. Updates with `brew upgrade`. |
 | [Plain commands](#with-plain-commands) | No tool to adopt first. You see exactly what runs. |
 | [Cargo](#from-source) | Building from source. |
 
@@ -36,6 +37,18 @@ sooner, name its version:
 ```sh
 mise use -g packslip:github.com/felipecrs/ssoxy@X.Y.Z
 ```
+
+## With Homebrew
+
+```sh
+brew tap felipecrs/tap https://github.com/felipecrs/tap
+brew install felipecrs/tap/ssoxy
+```
+
+Homebrew installs on macOS and Linux. Installing by the full name `felipecrs/tap/ssoxy` also trusts
+that one formula, which Homebrew asks for with any tap that isn't its own
+([Tap Trust](https://docs.brew.sh/Tap-Trust)). `brew upgrade ssoxy` updates it. Homebrew checks the
+download's SHA-256 against the formula, which the release workflow writes for each release.
 
 ## With plain commands
 

@@ -84,11 +84,15 @@ A site file looks like this:
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price`, `currency`,
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
-`sponsored` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
+`sponsored`, `unavailable`, `unpriced` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
 nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
 `reviews`, `sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from
 `page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
-one. `id` is the store's own id for a listing, which the results leave out: products with the same
+one. A product without a price says why in `no_price`: `out_of_stock` when schema.org's
+`availability` says it can't be bought (`OutOfStock`, `SoldOut`, `Discontinued`) or the definition
+gives an `unavailable` field with any text, such as the card's "currently unavailable";
+`price_in_cart` when it gives an `unpriced` field, the text a card shows in place of a price ("see
+buying options"); else `not_read`: ssoxy found no price, and `fetch` on its `url` shows the page. `id` is the store's own id for a listing, which the results leave out: products with the same
 `id` (or else URL) are one, and an ad for a listing the results also show on their own gives way to
 that listing, unsponsored, where the listing is: an ad's place on the page is paid for.
 

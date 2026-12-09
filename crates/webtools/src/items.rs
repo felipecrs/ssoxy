@@ -65,6 +65,9 @@ pub struct Product {
     /// store shows one. Absent when the store shows none, never 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
+    /// Why there is no `price`, when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_price: Option<NoPrice>,
     /// The price without that discount, by card or in installments, when the store shows one
     /// above `price`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +111,43 @@ pub struct Product {
     /// Not a match: the store found nothing for the query and shows other products.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub related: bool,
+}
+
+/// Why a product comes without a price: `out_of_stock` (the store says it can't be bought now),
+/// `price_in_cart` (the store's results show no price and keep it for the product page or the
+/// cart) or `not_read` (ssoxy found none in the listing and the store gave no reason: `fetch` its
+/// `url` to see).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoPrice {
+    OutOfStock,
+    PriceInCart,
+    NotRead,
+}
+
+impl std::fmt::Display for NoPrice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NoPrice::OutOfStock => "out of stock",
+            NoPrice::PriceInCart => "price shown only on its page or in the cart",
+            NoPrice::NotRead => "price not read",
+        })
+    }
+}
+
+/// Why the listing `i`, which says it is `availability`, shows no price. The store's own reason
+/// comes from its site definition: a field `unavailable` (the listing says it can't be bought) or
+/// `unpriced` (it sends the buyer elsewhere for the price) that holds any text; schema.org says it
+/// in `availability`.
+fn no_price(i: &Item, availability: Option<&str>) -> NoPrice {
+    const GONE: [&str; 3] = ["OutOfStock", "SoldOut", "Discontinued"];
+    if i.contains_key("unavailable") || availability.is_some_and(|a| GONE.contains(&a)) {
+        NoPrice::OutOfStock
+    } else if i.contains_key("unpriced") {
+        NoPrice::PriceInCart
+    } else {
+        NoPrice::NotRead
+    }
 }
 
 /// One place to stay, as a lodging site lists it for the trip asked.
@@ -334,20 +374,25 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
     let above = list_price.or(price.as_ref().map(|p| p.0));
     let original_price =
         (money("original_price").map(|p| p.0)).filter(|o| above.is_none_or(|a| *o > a));
+    // schema.org's own URL for it, as its short name.
+    let availability = i.remove("availability").map(|a| {
+        (a.trim_start_matches("https://schema.org/"))
+            .trim_start_matches("http://schema.org/")
+            .to_owned()
+    });
+    let no_price = price
+        .is_none()
+        .then(|| no_price(&i, availability.as_deref()));
     Some(Product {
         title,
         price: price.as_ref().map(|p| p.0),
+        no_price,
         list_price,
         currency: i
             .remove("currency")
             .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
         original_price,
-        // schema.org's own URL for it, as its short name.
-        availability: i.remove("availability").map(|a| {
-            (a.trim_start_matches("https://schema.org/"))
-                .trim_start_matches("http://schema.org/")
-                .to_owned()
-        }),
+        availability,
         store: store.to_owned(),
         seller: i.remove("seller"),
         brand: i.remove("brand"),
@@ -1301,6 +1346,46 @@ mod tests {
         let p = &products(items, "s", Default::default()).0[0];
         assert_eq!(p.price, None);
         assert_eq!(p.availability.as_deref(), Some("OutOfStock"));
+        // schema.org says why.
+        assert_eq!(p.no_price, Some(NoPrice::OutOfStock));
+    }
+
+    #[test]
+    fn a_listing_without_a_price_says_why() {
+        let why = |extra: &[(&str, &str)]| {
+            let item = Item::from_iter(
+                [("title", "T"), ("url", "https://s.example/p")]
+                    .iter()
+                    .chain(extra)
+                    .map(|(k, v)| ((*k).into(), (*v).into())),
+            );
+            let p = &products(vec![item], "s", Default::default()).0[0];
+            (p.price, p.no_price)
+        };
+        // The store's site definition names its reason with a field that holds any text.
+        let gone = [("unavailable", "Atualmente indisponível.")];
+        assert_eq!(why(&gone), (None, Some(NoPrice::OutOfStock)));
+        let elsewhere = [("unpriced", "Ver opções de compra")];
+        assert_eq!(why(&elsewhere), (None, Some(NoPrice::PriceInCart)));
+        // Nothing said: ssoxy read no price, which is not the same as the store showing none.
+        assert_eq!(why(&[]), (None, Some(NoPrice::NotRead)));
+        // A price of 0 is no price, whatever the listing says.
+        assert_eq!(why(&[("price", "R$ 0,00")]).1, Some(NoPrice::NotRead));
+        // With a price there is nothing to explain.
+        assert_eq!(why(&[("price", "R$ 9,90"), ("unavailable", "x")]).1, None);
+        let json = serde_json::to_value(
+            &products(
+                vec![Item::from_iter([
+                    ("title".into(), "T".into()),
+                    ("url".into(), "https://s.example/p".into()),
+                ])],
+                "s",
+                Default::default(),
+            )
+            .0[0],
+        )
+        .unwrap();
+        assert_eq!(json["no_price"], "not_read");
     }
 
     #[test]

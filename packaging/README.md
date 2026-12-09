@@ -5,36 +5,27 @@ work today, so each section below ends with what to add there once its channel i
 
 ## Homebrew
 
-`homebrew/ssoxy.rb.in` is the formula for `felipecrs/homebrew-tap`. The `homebrew-tap` job of
-`.github/workflows/ci.yaml` fills in each release's version and SHA-256s and commits the result to
-`Formula/ssoxy.rb` in the tap. The job runs only while the repository variable `HOMEBREW_TAP` is
-`true`, so nothing happens until the steps below are done.
+`homebrew/ssoxy.rb.in` is the formula for the tap `felipecrs/tap` (the repository
+[felipecrs/tap](https://github.com/felipecrs/tap)). The `homebrew-tap` job of
+`.github/workflows/ci.yaml` fills in each release's version and SHA-256s and pushes the result to
+`Formula/ssoxy.rb` in the tap, with a deploy key that can write to that one repository. The job runs
+only while the repository variable `HOMEBREW_TAP` is `true`.
 
-One time, by the repository owner:
+Setup, already done for `felipecrs/tap`:
 
-1. Create the public repository `felipecrs/homebrew-tap`, with a `main` or `master` branch that
-   has a commit (a README is enough).
-2. Create a fine-grained token that can read and write the contents of that repository only.
-3. Create the environment `homebrew-tap` in this repository, limit it to release tags, and add the
-   token as its secret `HOMEBREW_TAP_TOKEN`.
-4. Set the repository variable `HOMEBREW_TAP` to `true`.
-5. Put the current release in the tap by hand, since the job runs on the next tag: copy the template
-   to `Formula/ssoxy.rb`, with the version and the SHA-256s from the release's `SHA256SUMS`.
+1. The public repository `felipecrs/tap`, with the formula of the current release.
+2. A deploy key with write access on that repository. Its private half is the secret
+   `HOMEBREW_TAP_DEPLOY_KEY` of the environment `homebrew-tap` in this repository, which accepts only
+   release tags. To rotate it, generate a new key pair (`ssh-keygen -t ed25519`), replace the deploy
+   key and the secret, and delete the old key.
+3. The repository variable `HOMEBREW_TAP` set to `true`.
 
-Then add this to the install page, as a row in the table and a section:
-
-````md
-## With Homebrew
-
-```sh
-brew install felipecrs/tap/ssoxy
-```
-
-Homebrew installs on macOS and Linux. `brew upgrade ssoxy` updates it.
-````
+The tap is not named `homebrew-tap`, so Homebrew can't find it on its own: users give the URL once.
+The install page has the commands.
 
 The template was tested with `brew style`, `brew audit`, `brew install` and `brew test` against the
-v0.10.0 Linux x86_64 archive. The macOS and ARM branches follow the same shape but were not run.
+v0.10.0 Linux x86_64 archive, and the live tap with `brew tap`, `brew install` and `brew test`. The
+macOS and ARM branches follow the same shape but were not run.
 
 ## winget
 

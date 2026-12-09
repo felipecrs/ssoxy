@@ -501,7 +501,8 @@ impl<B: Acts + 'static> Server<B> {
         description = "Read a web page as Markdown, loaded and rendered by a real browser. Long \
                        pages come in parts: call again with `start_index` set to the last \
                        answer's `next_start_index`. On a store's product page, `products` gives \
-                       its price and availability, when the page describes them.",
+                       its price and availability, when the page describes them. A page that \
+                       shows no text fails as `empty_page`.",
         annotations(
             title = "Fetch a page",
             read_only_hint = true,
@@ -631,8 +632,8 @@ impl<B: Acts + 'static> Server<B> {
 
 /// What every agent hears first. mcpproxy, for one, doesn't pass it on in its `retrieve_tools`
 /// mode: each tool's description says which tool to use too.
-const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's own profile of \
-    the user's browser, or the user's running browser. Pages load at a person's pace, a few \
+const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the user's running browser, or ssoxy's own, which each answer's `via` names. \
+    Pages load at a person's pace, a few \
     seconds each. Find pages with `search` and read one with `fetch`, which also gives a store \
     product page's `products`. Compare a product's prices across stores with `search_products`, \
     not `search`, and hotels for a trip's dates with `search_stays`. Search inside one website \
@@ -642,7 +643,8 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's
     and run it with `run_action`: it changes the user's accounts and always asks them first. \
     When a site shows a captcha or a sign-in page in the user's browser, a tool may \
     ask the user to answer it there and wait for them; ssoxy never solves captchas. A failed call \
-    answers `isError` with an `error` object: branch on its `code`, do what its `agent` says, \
+    answers `isError` with an `error` object: branch on its `code` (`site_not_allowed` and \
+    `extension_not_connected` need the user to act in their browser), do what its `agent` says, \
     ask the user what its `user` says, and leave its `site` alone for `retry_after_s` seconds.";
 
 #[tool_handler(router = self.tool_router)]
