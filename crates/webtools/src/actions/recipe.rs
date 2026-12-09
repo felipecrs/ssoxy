@@ -33,6 +33,7 @@ pub struct Action {
     /// What it changes in the user's account, in a sentence the user reads before saying yes.
     pub effect: String,
     /// The only origins its pages, frames and clicks may be on, such as `https://www.gog.com`.
+    #[schemars(with = "Vec<String>")]
     pub origins: Vec<Url>,
     /// Values the agent supplies, by name. The user sees each one, verbatim, before saying yes.
     #[serde(default)]
@@ -331,6 +332,118 @@ pub struct StopIf {
 pub enum Stop {
     Done,
     NeedsYou,
+}
+
+/// The members of a target written as an object.
+fn target_members() -> serde_json::Value {
+    serde_json::json!({
+        "css": { "type": "string" },
+        "text": { "type": "string", "description": "Only elements whose text contains this, case ignored." },
+        "in_item": { "type": "boolean", "description": "Only inside the item's own row of the list page. Steps only." }
+    })
+}
+
+impl JsonSchema for Target {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Target".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Elements that match `css` and, when given, whose text contains `text` (case ignored). A bare string is a selector.",
+            "anyOf": [
+                { "type": "string" },
+                { "type": "object", "properties": target_members(), "required": ["css"] }
+            ]
+        })
+    }
+}
+
+impl JsonSchema for AnyOf {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AnyOf".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let one = generator.subschema_for::<Target>();
+        json_schema!({
+            "description": "A target, or a list of them, as a `wait` takes it.",
+            "anyOf": [one, { "type": "array", "items": one }]
+        })
+    }
+}
+
+impl JsonSchema for Field {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Field".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A value read from an item's element: an attribute, or its text when `attr` is left out. A bare string is a selector whose text is read.",
+            "anyOf": [
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": {
+                        "css": { "type": "string" },
+                        "attr": { "type": "string" },
+                        "strip": { "type": "string" },
+                        "join": { "type": "string" }
+                    }
+                }
+            ]
+        })
+    }
+}
+
+/// A target's members next to `members`, for the two types that flatten one.
+fn with_target(description: &str, members: serde_json::Value, required: &[&str]) -> Schema {
+    let mut properties = target_members();
+    properties
+        .as_object_mut()
+        .expect("an object")
+        .extend(members.as_object().expect("an object").clone());
+    let mut required = required.to_vec();
+    required.push("css");
+    json_schema!({
+        "description": description,
+        "type": "object",
+        "properties": properties,
+        "required": required
+    })
+}
+
+impl JsonSchema for Wall {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Wall".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        with_target(
+            "Something on the page that hands the action over to the user.",
+            serde_json::json!({ "why": { "type": "string", "description": "What the user has to do, said to them." } }),
+            &["why"],
+        )
+    }
+}
+
+impl JsonSchema for StopIf {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "StopIf".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let outcome = generator.subschema_for::<Stop>();
+        with_target(
+            "Stops the action when the target is on the page.",
+            serde_json::json!({
+                "outcome": outcome,
+                "why": { "type": "string", "description": "Said to the user." }
+            }),
+            &["outcome", "why"],
+        )
+    }
 }
 
 impl Action {

@@ -21,6 +21,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use url::Url;
 
+/// The schema editors check a catalog file against (ADR 0039), published with the docs from
+/// `schema/catalog-entry.schema.json`.
+pub const SCHEMA_URL: &str = "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json";
+
 /// The sites `ssoxy web` ships with, by file name, in the order searches try them.
 pub const BUILT_IN: &[(&str, &str)] = &[
     ("challenges", include_str!("../catalog/challenges.jsonc")),
@@ -91,6 +95,7 @@ pub enum Backend {
 
 /// One entry of the catalog.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Site {
     /// What the tools' `engine`, `stores` and `site` arguments call it. The id rule is the config
     /// file's for a site's name ([`ssoxy_core::settings::check_id`]).
@@ -205,6 +210,7 @@ pub struct Site {
 
 /// A page that lists a site's stores, each a link.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Index {
     /// The page.
     pub url: String,
@@ -242,6 +248,7 @@ impl Index {
 
 /// A site's product pages: where they are, and how to read their product.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct ProductPage {
     /// Path segments that mark a product page, anywhere in its path: `/dp` is in
     /// `/Disjuntor-Elgin/dp/B0B2K9M1G4`.
@@ -256,6 +263,7 @@ pub struct ProductPage {
 /// A `stay` site's page of one place, which a result's `url` opens: the offers of the booking
 /// sites for the trip, and what the page says of the place.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct PlacePage {
     /// A CSS selector that matches once the offers are in.
     #[serde(default)]
@@ -276,6 +284,7 @@ fn yes() -> bool {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Paging {
     pub param: String,
     /// Its value on the first page.
@@ -528,6 +537,7 @@ impl<'de> Deserialize<'de> for Rules {
 /// How to read one value. A plain string is `css` on elements, `pointer` on JSON items: a pointer
 /// starts with `/`, which no selector does.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Rule {
     /// A CSS selector under the result; `.` or none is the result itself. Every match is tried,
     /// in order, until one gives a value.
@@ -764,6 +774,7 @@ pub struct Sites(Vec<Site>, Marks, Vec<String>);
 
 /// A catalog file: its entries, and the marks of pages that need the user.
 #[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, title = "ssoxy catalog file", extend("$id" = SCHEMA_URL))]
 struct File {
     /// The schema editors check the file against: not read.
     #[serde(rename = "$schema", default)]
@@ -2974,6 +2985,55 @@ mod tests {
         );
         assert_eq!(read_date("31/02/2026", "dd/mm/yyyy"), None);
         assert_eq!(read_date("06/12", "dd/mm/yyyy"), None);
+    }
+
+    /// The schema editors use for catalog files is the one these types make.
+    /// `SSOXY_WRITE_SCHEMA=1` writes it.
+    #[test]
+    fn the_catalog_schema_file_is_up_to_date() {
+        use schemars::transform::{RecursiveTransform, Transform};
+        // As the config's: a description as one paragraph, and no `writeOnly`.
+        fn tidy(schema: &mut schemars::Schema) {
+            if let Some(obj) = schema.as_object_mut() {
+                obj.remove("writeOnly");
+                if let Some(Value::String(text)) = obj.get_mut("description") {
+                    *text = text
+                        .replace("\n\n", "\u{0}")
+                        .replace('\n', " ")
+                        .replace('\u{0}', "\n\n");
+                }
+            }
+        }
+        let mut schema = schemars::generate::SchemaSettings::draft07()
+            .into_generator()
+            .into_root_schema_for::<File>();
+        RecursiveTransform(tidy).transform(&mut schema);
+        let mut schema = serde_json::to_value(&schema).unwrap();
+        schema.sort_all_objects();
+        let json = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/catalog-entry.schema.json");
+        if std::env::var_os("SSOXY_WRITE_SCHEMA").is_some() {
+            std::fs::write(&file, &json).unwrap();
+        }
+        let committed = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(
+            committed.replace("\r\n", "\n") == json,
+            "schema/catalog-entry.schema.json is out of date: run `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema`"
+        );
+    }
+
+    /// Every built-in file names the schema, and none holds a key its own loader would skip.
+    #[test]
+    fn the_built_in_files_name_the_schema_and_warn_of_nothing() {
+        for (name, text) in BUILT_IN {
+            let v: Option<Value> =
+                jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
+            let v = v.unwrap();
+            assert_eq!(v["$schema"], SCHEMA_URL, "{name} starts with `$schema`");
+            let warnings = Sites::parse(text).unwrap().warnings().to_vec();
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        }
     }
 
     #[test]
