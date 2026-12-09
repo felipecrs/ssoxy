@@ -114,7 +114,7 @@ impl<B: Acts + 'static> Server<B> {
                        hands the page to the user at a captcha, a sign-in or a payment it \
                        recognizes; where the user can answer that page in their browser, ssoxy \
                        may wait for them there. Returns each item's outcome: \
-                       `done`, `needs_you` (with the page) or `failed`.",
+                       `done`, `needs_user` (with the page) or `failed`.",
         output_schema = schema_for_output::<Ran>(),
         annotations(
             title = "Run an action",
@@ -225,7 +225,7 @@ impl<B: Acts + 'static> Server<B> {
                      was done: an action runs only after the user says yes",
                     host.as_deref().unwrap_or("This MCP host"),
                 );
-                let f = Failure::new(Code::Unsupported, why).user(
+                let f = Failure::new(Code::Declined, why).user(
                     "confirm it yourself: in a form from your MCP host once it allows \
                      elicitation, in ssoxy's own dialog where one can show, or by running the \
                      action from a terminal",
@@ -257,7 +257,7 @@ impl<B: Acts + 'static> Server<B> {
         let items = confirm::chosen(&plan, &content);
         if items.is_empty() {
             let f = Failure::new(
-                Code::Other,
+                Code::Declined,
                 "the user left every item out, so nothing was done",
             )
             .agent("Don't run it again unless the user asks.");
@@ -318,9 +318,12 @@ fn answers(plan: &Plan, a: &RunActionArgs) -> anyhow::Result<()> {
 }
 
 fn declined() -> anyhow::Error {
-    Failure::new(Code::Other, "the user didn't confirm, so nothing was done")
-        .agent("Don't run it again unless the user asks.")
-        .into()
+    Failure::new(
+        Code::Declined,
+        "the user didn't confirm, so nothing was done",
+    )
+    .agent("Don't run it again unless the user asks.")
+    .into()
 }
 
 fn done(ran: &Ran) -> anyhow::Result<CallToolResponse> {
@@ -500,7 +503,7 @@ mod tests {
             let (got, log) = run(version.clone(), Some(false)).await;
             assert_eq!(got.is_error, Some(true));
             assert!(text(&got).contains("didn't confirm"), "{}", text(&got));
-            assert_eq!(got.structured_content.unwrap()["error"]["code"], "other");
+            assert_eq!(got.structured_content.unwrap()["error"]["code"], "declined");
             assert!(log.is_empty());
 
             // Yes with every item left out: nothing runs either.
@@ -517,7 +520,7 @@ mod tests {
                     .unwrap()
                     .contains("left every item out")
             );
-            assert_eq!(failed["code"], "other");
+            assert_eq!(failed["code"], "declined");
             assert!(log.is_empty());
         }
     }
@@ -566,7 +569,7 @@ mod tests {
         // No command for the agent to run in the user's place.
         assert!(!t.contains("ssoxy web"), "{t}");
         let failed = &got.structured_content.unwrap()["error"];
-        assert_eq!(failed["code"], "unsupported");
+        assert_eq!(failed["code"], "declined");
         assert!(
             failed["user"]
                 .as_str()

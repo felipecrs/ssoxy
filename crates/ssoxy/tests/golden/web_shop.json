@@ -1,0 +1,42 @@
+{
+  "ok": true,
+  "data": {
+    "products": [
+      {
+        "title": "Kit 7x Protetor Surto Anti Raio Dps Clamper Front 175v 20ka",
+        "price": 261.81,
+        "currency": "BRL",
+        "store": "mercadolivre",
+        "brand": "CLAMPER",
+        "url": "https://produto.mercadolivre.com.br/MLB-3656361935",
+        "rating": 5.0,
+        "sold": 500,
+        "shipping": "Grátis",
+        "sponsored": true
+      },
+      {
+        "title": "Kit 3 Dps Compact 175v 20ka 0,8kv Azul Embrastec",
+        "price": 92.0,
+        "currency": "BRL",
+        "store": "mercadolivre",
+        "brand": "EMBRASTEC",
+        "url": "https://www.mercadolivre.com.br/kit-3-dps-compact-175v-20ka-08kv-azul-embrastec/up/MLBU5251944165",
+        "shipping": "Grátis"
+      }
+    ],
+    "stores": [
+      {
+        "store": "mercadolivre",
+        "url": "https://lista.mercadolivre.com.br/ssd",
+        "products_total": 4,
+        "more": true,
+        "pages_read": 1
+      }
+    ],
+    "via": {
+      "method": "cookies",
+      "browser": "Chrome"
+    }
+  },
+  "warnings": []
+}

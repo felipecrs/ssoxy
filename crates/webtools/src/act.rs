@@ -114,7 +114,7 @@ impl Acts for Browser {
 
     /// Nothing is held: ssoxy's own browser has no window to show the user, and a run through
     /// the extension can't wait for them, since ADR 0022's protocol has no op to bring its tab to
-    /// the front and read it while they work there. The item stops at `needs_you`.
+    /// the front and read it while they work there. The item stops at `needs_user`.
     // TODO: hold a run's tab through the extension once
     // https://github.com/felipecrs/ssoxy/issues/139 adds that op to the act protocol.
     async fn hold(&self, _: &ActTab) -> Option<u64> {
@@ -1381,7 +1381,7 @@ mod tests {
             match shown {
                 false => assert!(matches!(out, Outcome::Done { .. }), "{out:?}"),
                 true => assert!(
-                    matches!(&out, Outcome::NeedsYou { cause: Some(c), .. } if c.contains("talon_error_container")),
+                    matches!(&out, Outcome::NeedsUser { cause: Some(c), .. } if c.contains("talon_error_container")),
                     "{out:?}"
                 ),
             }

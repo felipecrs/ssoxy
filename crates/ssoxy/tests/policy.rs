@@ -41,11 +41,11 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// `install` in `home`, which must succeed, and what it printed.
+/// `install` in `home`, which must succeed, and what it said (on stderr: stdout is for `--json`).
 fn install(home: &Path) -> String {
     let out = ssoxy(home, &["install", "--browser", "chrome", "--unpacked"]);
     assert!(out.status.success(), "install: {}", text(&out.stderr));
-    text(&out.stdout)
+    text(&out.stderr)
 }
 
 fn launch(profile: &Path) -> cdp::Browser {

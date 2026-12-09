@@ -258,7 +258,7 @@ struct Counts {
     results: usize,
     products: usize,
     tools: usize,
-    cut: usize,
+    dropped: usize,
     /// It listed nothing and showed no text: the site's results end before it.
     empty: bool,
 }
@@ -271,7 +271,7 @@ impl Counts {
             results: r.listed.0.len(),
             products: r.products.0.len(),
             tools: size.div_ceil(RESULTS).max(1),
-            cut: r.listed.1 - r.listed.0.len() + r.products.1 - r.products.0.len(),
+            dropped: r.listed.1 - r.listed.0.len() + r.products.1 - r.products.0.len(),
             empty: r.is_empty(),
         }
     }
@@ -413,9 +413,10 @@ pub struct Web<B> {
     not_allowed: Mutex<HashSet<String>>,
     /// Where the user's own cookies come from, to copy into ssoxy's browser.
     cookies: Option<Arc<dyn CookieSource>>,
-    /// Whether a page in the user's browser that needs them comes to the front for them to
-    /// answer, when no MCP host asks them first.
-    show_challenges: bool,
+    /// Whether somebody is there to answer a page in the user's browser that needs them: at a
+    /// terminal, or at a desktop that shows dialogs. Without one, and when no MCP host can ask,
+    /// a call that meets such a page stops at once as `needs_user`.
+    attended: bool,
     /// Sites the user was told about this run.
     told: Mutex<HashSet<String>>,
     /// Pages read lately.
@@ -440,11 +441,36 @@ pub struct Loaded {
     /// The config's `method`: `extension` loads pages in the user's running browser, `cookies`
     /// and `capture` in ssoxy's own browser, started without a window on a temporary profile.
     pub method: String,
-    /// The browser that loaded them, as its maker names it, when ssoxy knows it.
+    /// The browser that loaded them, by its id (`chrome`, `edge`, `brave`), as `--browser` takes
+    /// it, when ssoxy knows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<String>,
-    /// ssoxy's own browser loaded them, not the user's.
-    pub own: bool,
+}
+
+/// A site left out of a call, and why, as any failure is told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Skipped {
+    /// The site's id.
+    pub site: String,
+    pub error: Failure,
+}
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.site, self.error)
+    }
+}
+
+/// What every answer says about itself: its Markdown for a person, the warnings that go with it,
+/// and whether it failed as a whole. The command line and the MCP server print the same JSON.
+pub trait Answer: Serialize {
+    fn markdown(&self) -> String;
+    /// Something to know about this run, said once.
+    fn warnings(&self) -> &[String];
+    /// Nothing was answered, not even with nothing found: `isError`, and exit code 1.
+    fn failed(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -454,12 +480,12 @@ pub struct Searched {
     /// The results page, to open in a browser.
     pub url: String,
     pub results: Vec<Hit>,
-    /// How many results the page lists, when there are more than `results` shows.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub results_total: Option<usize>,
-    /// Engines left out or tried first that refused, and why.
+    /// How many results the page lists: at least as many as `results` shows.
+    pub results_total: usize,
+    /// Default engines left out for want of the user's browser, and why. An engine that failed
+    /// is no entry here: the call fails, and says so (it never goes on to another).
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
+    pub skipped: Vec<Skipped>,
     /// ssoxy can't turn this engine's results pages (its definition has no `paging`), so a
     /// `page` past the first lists nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -467,8 +493,8 @@ pub struct Searched {
     /// How the pages were loaded.
     pub via: Loaded,
     /// Something to know about this run, said once.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -489,13 +515,15 @@ pub struct Fetched {
     /// its site definition reads them: price, rating, seller. In the first part only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
-    /// How many products the page describes, when there are more than `products` lists.
+    /// How many products the page describes: at least as many as `products` lists. Absent with
+    /// no `products`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub products_total: Option<usize>,
     /// How the pages were loaded.
     pub via: Loaded,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -505,13 +533,13 @@ pub struct SiteSearched {
     /// The site's results page these come from, which `fetch` reads in full.
     pub url: String,
     /// The number of the first result listed, counting from 1 across the site's results pages.
-    pub first: usize,
+    pub results_first: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
     /// How many results the site lists up to the end of the results page `url`, of those
-    /// ssoxy keeps (see `cut`).
+    /// ssoxy keeps (see `dropped`).
     pub results_total: usize,
-    /// The number of the first product listed, as `first` is of the results.
+    /// The number of the first product listed, as `results_first` is of the results.
     pub products_first: usize,
     /// Products, when the site is a store that describes them in schema.org.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -531,15 +559,16 @@ pub struct SiteSearched {
     /// Results and products the site's pages listed past the 100 of each page ssoxy keeps:
     /// no `page` lists them.
     #[serde(skip_serializing_if = "is_zero")]
-    pub cut: usize,
+    pub dropped: usize,
     /// The results page as Markdown, when the site lists its results in no structured form.
     /// Up to 5,000 characters; `fetch` the `url` with `start_index` for the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     /// How the pages were loaded.
     pub via: Loaded,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -550,11 +579,12 @@ pub struct Shopped {
     pub stores: Vec<StoreAnswer>,
     /// Default stores left out, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
+    pub skipped: Vec<Skipped>,
     /// How the pages were loaded.
     pub via: Loaded,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -564,12 +594,12 @@ pub struct StoreAnswer {
     pub url: String,
     /// How many of its products match the query: none when it found nothing and shows
     /// `related` products instead.
-    pub found: usize,
+    pub products_total: usize,
     /// The store's results page listed more than `per_store`: these are its first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
+    pub more: bool,
     /// The store's results pages read: ssoxy reads only its first, so the store may list more
-    /// than `found` even under `per_store`.
+    /// than `products_total` even under `per_store`.
     pub pages_read: u32,
     /// Why the store gave no answer, and what to do about it; its message is "the same as"
     /// another store when that one's is the same. A store that found nothing has none: that is
@@ -588,8 +618,9 @@ pub struct Cashback {
     pub offers: Vec<Offer>,
     /// How the pages were loaded.
     pub via: Loaded,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -642,7 +673,7 @@ impl<B: Browse> Web<B> {
             save_allow: None,
             not_allowed: Mutex::default(),
             cookies: None,
-            show_challenges: false,
+            attended: false,
             told: Mutex::default(),
             // A page past its ten minutes loads again, even one read a moment ago: it may
             // have changed. Counts of the pages before the asked one keep its numbers steady.
@@ -689,7 +720,6 @@ impl<B: Browse> Web<B> {
         Loaded {
             method: self.method.to_owned(),
             browser: self.browser.browser().await,
-            own: self.browser.via() == Via::Own,
         }
     }
 
@@ -707,18 +737,20 @@ impl<B: Browse> Web<B> {
         self
     }
 
-    /// Brings a captcha, sign-in or consent page that the user's own browser showed to the
-    /// front there, for them to answer, when no MCP host asks them first. Off by default:
-    /// nothing appears on their screen unasked.
-    pub fn showing_challenges(mut self, show: bool) -> Self {
-        self.show_challenges = show;
+    /// Says whether somebody is there to answer a captcha, sign-in or consent page that the
+    /// user's own browser showed: ssoxy brings its tab to the front, tells them which site and
+    /// what to do, and waits (ADR 0038). Without one, and when no MCP host asks them first, the
+    /// call stops at once as `needs_user`, naming the site. It never looks for another way.
+    pub fn attended(mut self, attended: bool) -> Self {
+        self.attended = attended;
         self
     }
 
     /// What this answer tells the agent once: the notes made in this tool call. Taken.
-    pub(crate) fn notice(&self) -> Option<String> {
-        let all = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
-        all.ok().filter(|n| !n.is_empty()).map(|n| n.join(" "))
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        NOTICES
+            .try_with(|n| std::mem::take(&mut *n.borrow_mut()))
+            .unwrap_or_default()
     }
 
     /// Runs `call` as a tool call of its own: the notes made while it runs go to its answer
@@ -726,9 +758,9 @@ impl<B: Browse> Web<B> {
     /// a sign-in wall better than the advice to sign in.
     async fn in_call<T>(&self, call: impl Future<Output = Result<T>>) -> Result<T> {
         let call = async {
-            call.await.map_err(|e| match self.notice() {
-                Some(notes) => anyhow::anyhow!("{e:#} Note: {notes}"),
-                None => e,
+            call.await.map_err(|e| match self.warnings() {
+                notes if notes.is_empty() => e,
+                notes => anyhow::anyhow!("{e:#} Note: {}", notes.join(" ")),
             })
         };
         NOTICES.scope(Default::default(), call).await
@@ -739,82 +771,63 @@ impl<B: Browse> Web<B> {
         &self.sites
     }
 
-    /// Searches with `engine`, or with each default engine in turn until one answers.
+    /// Searches with `engine`, or with the first default engine that can load now. An engine that
+    /// fails fails the call: ssoxy never goes on to another on its own (ADR 0038).
     pub async fn search(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
         self.in_call(async {
             given(query)?;
             let named = engine.map(|e| vec![e.to_owned()]);
-            let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
-            // Each engine's outcome, those left out for want of the user's browser first.
-            let mut codes = vec![self.no_user_browser_code(); skipped.len()];
-            for e in engines {
-                if page > 1 && e.paging.is_none() {
-                    if engine.is_some() {
-                        return Ok(Searched {
-                            engine: e.id.clone(),
-                            url: e.url(query, 1)?.into(),
-                            results: Vec::new(),
-                            results_total: None,
-                            skipped,
-                            one_page: true,
-                            via: self.loaded().await,
-                            notice: self.notice(),
-                        });
-                    }
-                    skipped.push(format!("{}: ssoxy can't turn its results pages", e.id));
-                    codes.push(Code::Unsupported);
-                    continue;
+            let (engines, skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
+            let Some(e) = engines.first() else {
+                let none = "no search engine is defined";
+                return Err(self
+                    .none_chosen(&skipped, none, "no engine can be searched now")
+                    .into());
+            };
+            if page > 1 && e.paging.is_none() {
+                return Ok(Searched {
+                    engine: e.id.clone(),
+                    url: e.url(query, 1)?.into(),
+                    results: Vec::new(),
+                    results_total: 0,
+                    skipped,
+                    one_page: true,
+                    via: self.loaded().await,
+                    warnings: self.warnings(),
+                });
+            }
+            let url = e.url(query, page)?;
+            match self.read(e, &url, query).await {
+                Ok((items, ..)) => {
+                    let (hits, total) = items::hits(items);
+                    Ok(Searched {
+                        engine: e.id.clone(),
+                        url: url.into(),
+                        results: hits[..hits.len().min(RESULTS)].to_vec(),
+                        results_total: total,
+                        skipped,
+                        one_page: false,
+                        via: self.loaded().await,
+                        warnings: self.warnings(),
+                    })
                 }
-                let url = e.url(query, page)?;
-                let found = self.read(e, &url, query).await;
-                match found {
-                    Ok((items, ..)) if !items.is_empty() || engine.is_some() => {
-                        let (results, total) = first(&items::hits(items), RESULTS);
-                        return Ok(Searched {
-                            engine: e.id.clone(),
-                            url: url.into(),
-                            results,
-                            results_total: total,
-                            skipped,
-                            one_page: false,
-                            via: self.loaded().await,
-                            notice: self.notice(),
-                        });
+                Err(err) => {
+                    let mut f = Failure::of(&err);
+                    let others: Vec<String> = (self.sites.of(Kind::Search))
+                        .filter(|s| s.id != e.id)
+                        .map(|s| format!("`{}`", s.id))
+                        .collect();
+                    // The agent's to choose, once the user has had their say: ssoxy tries none.
+                    if !others.is_empty() {
+                        let agent = f.agent.take().map(|a| a + " ").unwrap_or_default();
+                        f.agent = Some(format!(
+                            "{agent}Other engines (`engine`): {}.",
+                            others.join(", ")
+                        ));
                     }
-                    Ok(_) => {
-                        skipped.push(format!("{}: no results", e.id));
-                        codes.push(Code::NotFound);
-                    }
-                    Err(err) if engine.is_none() => {
-                        skipped.push(format!("{}: {err:#}", e.id));
-                        codes.push(Failure::of(&err).code);
-                    }
-                    // The engine asked for failed: the others may answer.
-                    Err(err) => {
-                        let mut f = Failure::of(&err);
-                        let others: Vec<String> = (self.sites.of(Kind::Search))
-                            .filter(|s| s.id != e.id)
-                            .map(|s| format!("`{}`", s.id))
-                            .collect();
-                        if !others.is_empty() {
-                            let agent = f.agent.take().map(|a| a + " ").unwrap_or_default();
-                            f.agent = Some(format!(
-                                "{agent}Other engines (`engine`): {}, or leave `engine` out.",
-                                others.join(", ")
-                            ));
-                        }
-                        return Err(f.into());
-                    }
+                    Err(f.into())
                 }
             }
-            // Each engine's outcome is in the message, with its own advice: one code only when
-            // they all agree.
-            let code = match codes.split_first() {
-                Some((first, rest)) if rest.iter().all(|c| c == first) => *first,
-                _ => Code::Other,
-            };
-            let why = format!("no engine answered:\n{}", skipped.join("\n"));
-            Err(Failure::new(code, why).into())
         })
         .await
     }
@@ -825,7 +838,7 @@ impl<B: Browse> Web<B> {
         &self,
         kind: Kind,
         named: Option<&[String]>,
-    ) -> Result<(Vec<&Site>, Vec<String>)> {
+    ) -> Result<(Vec<&Site>, Vec<Skipped>)> {
         if let Some(ids) = named.filter(|ids| !ids.is_empty()) {
             let sites: Result<Vec<_>> = ids.iter().map(|id| self.sites.get(kind, id)).collect();
             let sites = sites.map_err(|e| Failure::new(Code::InvalidInput, format!("{e:#}")))?;
@@ -835,11 +848,38 @@ impl<B: Browse> Web<B> {
         let why_not = self.no_user_browser().await;
         for s in self.sites.of(kind).filter(|s| s.default) {
             match why_not.as_ref().filter(|_| s.browser == Backend::User) {
-                Some(why) => skipped.push(format!("{}: it needs the user's browser. {why}", s.id)),
+                Some(why) => skipped.push(Skipped {
+                    site: s.id.clone(),
+                    error: Failure::new(
+                        self.no_user_browser_code(),
+                        format!("{} loads only in the user's browser. {why}", s.id),
+                    )
+                    .agent("Ask the user (see `user`), or name another site.")
+                    .user(why.clone()),
+                }),
                 None => sites.push(s),
             }
         }
         Ok((sites, skipped))
+    }
+
+    /// The failure of a call that has no site to read: why each was left out, with the code they
+    /// share, or `none` when no site is defined. `now` heads the list.
+    fn none_chosen(&self, skipped: &[Skipped], none: &str, now: &str) -> Failure {
+        let Some(first) = skipped.first() else {
+            return Failure::new(Code::Other, none);
+        };
+        let code = match skipped.iter().all(|s| s.error.code == first.error.code) {
+            true => first.error.code,
+            false => Code::Other,
+        };
+        let lines: Vec<String> = (skipped.iter())
+            .map(|s| format!("{}: {}", s.site, s.error.message))
+            .collect();
+        let mut f = Failure::new(code, format!("{now}:\n{}", lines.join("\n")));
+        f.agent = first.error.agent.clone();
+        f.user = first.error.user.clone();
+        f
     }
 
     /// Why pages can't load in the user's browser now, if they can't.
@@ -1040,7 +1080,7 @@ impl<B: Browse> Web<B> {
         let by = by(via, isolated);
         let unreachable = |code: Code, message: String, user: String| {
             let f = Failure::new(code, message)
-                .site(host)
+                .host(host)
                 .agent("Ask the user (see `user`), or use another source.")
                 .user(user);
             trace(host, by, &f);
@@ -1081,7 +1121,7 @@ impl<B: Browse> Web<B> {
                 Err(e) => {
                     let mut f = Failure::of(&e);
                     trace(host, by, &f);
-                    f.site = Some(host.to_owned());
+                    f.host = Some(host.to_owned());
                     return Err(f.into());
                 }
             };
@@ -1172,7 +1212,7 @@ impl<B: Browse> Web<B> {
         if let Some(why) = waited {
             f.message = format!("{} {why}", f.message);
         }
-        f.site = Some(host.to_owned());
+        f.host = Some(host.to_owned());
         if walled == Walled::Seeded(true) {
             f.message += " The same happened also with the user's session from their browser.";
         }
@@ -1327,7 +1367,7 @@ impl<B: Browse> Web<B> {
 
     /// The page in the held tab `tab` once the user has answered it (`e`: a captcha, a sign-in,
     /// a consent page) in their own browser. ssoxy brings the tab to the front and asks them,
-    /// through the MCP host when it can ask, else only with `--show-challenges`; then it looks at
+    /// through the MCP host when it can ask, else by a notification when somebody is there; then it looks at
     /// the same tab every [`POLL`], without reloading it. Once the page no longer needs them, it
     /// reads `url` there, going back to it in that tab if their answer led elsewhere. All within
     /// [`ANSWER_WITHIN`], the question included. The tab closes in the end. Why not, when it
@@ -1374,9 +1414,9 @@ impl<B: Browse> Web<B> {
 
     /// Asks the user to answer `what` in the held tab `tab` of their own browser, then waits for
     /// `watch` to say they did, until `deadline`. ssoxy brings the tab to the front and asks them,
-    /// through the MCP host when it can ask, else only with `--show-challenges`, and tells the
-    /// host `waiting` every [`TICK`] when it asked to hear. Why not, when they didn't: `None`
-    /// when the user wasn't asked.
+    /// through the MCP host when it can ask, else by a notification and a line on stderr, when
+    /// somebody is there ([`Web::attended`]); and tells the host `waiting` every [`TICK`] when it
+    /// asked to hear. Why not, when they didn't: `None` when nobody could be asked.
     pub(crate) async fn wait_for_user<T>(
         &self,
         tab: u64,
@@ -1386,7 +1426,8 @@ impl<B: Browse> Web<B> {
         watch: impl Future<Output = Result<T, Option<String>>>,
     ) -> Result<T, Option<String>> {
         let ask = ASK.try_with(Arc::clone).ok();
-        if ask.is_none() && !self.show_challenges {
+        // Nobody to ask: the call stops here, as `needs_user`, and the tab closes (ADR 0038).
+        if ask.is_none() && !self.attended {
             return Err(None);
         }
         match self.browser.front(tab).await {
@@ -1545,7 +1586,7 @@ impl<B: Browse> Web<B> {
             // No text at all is no answer: the agent can't tell it from a page that is blank.
             if r.is_blank() {
                 let f = Failure::empty(r.url.as_str(), &r.doc.title, &r.content_type);
-                let f = f.site(r.url.host_str().unwrap_or_default());
+                let f = f.host(r.url.host_str().unwrap_or_default());
                 return Err(self.loaded_failure(f).await.into());
             }
             // A page that led elsewhere: a canonical address, a product behind an ad's click
@@ -1561,7 +1602,10 @@ impl<B: Browse> Web<B> {
             let total = r.doc.markdown.chars().count();
             let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length);
             let (products, products_total) = match start_index {
-                0 => first(&r.products, PRODUCTS),
+                0 => {
+                    let (shown, total) = first(&r.products, PRODUCTS);
+                    (shown, (!r.products.0.is_empty()).then_some(total))
+                }
                 _ => (Vec::new(), None),
             };
             // A page sets both, as long as it likes.
@@ -1575,7 +1619,7 @@ impl<B: Browse> Web<B> {
                 products,
                 products_total,
                 via: self.loaded().await,
-                notice: self.notice(),
+                warnings: self.warnings(),
             })
         })
         .await
@@ -1659,7 +1703,7 @@ impl<B: Browse> Web<B> {
                 format!("{short} is a PDF, which ssoxy web cannot read yet"),
             )
             .agent("Read it with a tool that reads PDFs, or use another source.");
-            return Err(f.site(host).into());
+            return Err(f.host(host).into());
         };
         if matches!(page.status, 404 | 410) {
             let f = Failure {
@@ -1668,7 +1712,7 @@ impl<B: Browse> Web<B> {
                     Code::HttpStatus,
                     format!("{short} does not exist (HTTP {})", page.status),
                 )
-                .site(host.clone())
+                .host(host.clone())
                 .agent("Check the URL, or `search` for the page.")
             };
             return Err(f.into());
@@ -1765,7 +1809,7 @@ impl<B: Browse> Web<B> {
             let want = page.max(1) as usize - 1;
             // Tool pages, results and products on the site's pages before `n`, the results past
             // the ones kept of each, and the pages whose counts weren't known.
-            let (mut tool, mut results, mut products, mut cut, mut fresh) = (0, 0, 0, 0, 0);
+            let (mut tool, mut results, mut products, mut dropped, mut fresh) = (0, 0, 0, 0, 0);
             let mut last = None;
             for n in 1.. {
                 let Some(url) = url_of(n)? else { break };
@@ -1800,7 +1844,7 @@ impl<B: Browse> Web<B> {
                     last = Some(counts);
                     break;
                 }
-                cut += counts.cut;
+                dropped += counts.dropped;
                 if let Some(r) = read
                     && want < tool + counts.tools
                 {
@@ -1816,7 +1860,7 @@ impl<B: Browse> Web<B> {
                     return Ok(SiteSearched {
                         site: name,
                         url: crate::page::address(&r.url, URL_MAX),
-                        first: results + skip + 1,
+                        results_first: results + skip + 1,
                         results: (r.listed.0.iter().skip(skip).take(RESULTS).cloned()).collect(),
                         results_total: results + r.listed.0.len(),
                         products_first: products + skip + 1,
@@ -1825,10 +1869,10 @@ impl<B: Browse> Web<B> {
                         more: !one_page,
                         one_page,
                         past_end: false,
-                        cut,
+                        dropped,
                         content,
                         via: self.loaded().await,
-                        notice: self.notice(),
+                        warnings: self.warnings(),
                     });
                 }
                 (tool, results, products) = (
@@ -1843,7 +1887,7 @@ impl<B: Browse> Web<B> {
             Ok(SiteSearched {
                 site: name,
                 url: last.url,
-                first: results + 1,
+                results_first: results + 1,
                 results: Vec::new(),
                 results_total: results,
                 products_first: products + 1,
@@ -1852,10 +1896,10 @@ impl<B: Browse> Web<B> {
                 more: false,
                 one_page,
                 past_end: tool > 0,
-                cut,
+                dropped,
                 content: None,
                 via: self.loaded().await,
-                notice: self.notice(),
+                warnings: self.warnings(),
             })
         })
         .await
@@ -1879,7 +1923,7 @@ impl<B: Browse> Web<B> {
             Code::WrongTool,
             format!("{host} is searched with `{tool}`, which reads its results as they are"),
         )
-        .site(host)
+        .host(host)
         .agent(format!("Call `{tool}` with `query: {query}` and {arg}."));
         Some(f)
     }
@@ -1905,7 +1949,7 @@ impl<B: Browse> Web<B> {
                     crate::page::short(page.url.as_str())
                 ),
             )
-            .site(&host)
+            .host(&host)
             .agent(format!("Call `search` with `site:{host}` in the query."))
             .user(format!(
                 "to search {host} with its own search box, describe it as a `site` in ssoxy's \
@@ -1939,12 +1983,10 @@ impl<B: Browse> Web<B> {
             let (chosen, skipped) = self.chosen(Kind::Shop, Some(stores)).await?;
             if chosen.is_empty() {
                 // Left out, each, because it needs the user's browser.
-                let code = match skipped.is_empty() {
-                    true => Code::Other,
-                    false => self.no_user_browser_code(),
-                };
-                let why = format!("no store can be searched now:\n{}", skipped.join("\n"));
-                return Err(Failure::new(code, why).into());
+                let none = "no store is defined";
+                return Err(self
+                    .none_chosen(&skipped, none, "no store can be searched now")
+                    .into());
             }
             let answers = join_all(chosen.iter().map(|s| async move {
                 let url = s.url(query, 1)?;
@@ -1960,23 +2002,24 @@ impl<B: Browse> Web<B> {
             let mut stores = Vec::new();
             for answer in answers {
                 let (s, url, got) = answer?;
-                let (found, truncated, error) = match got {
+                let (found, matching, more, error) = match got {
                     // `total` counts past the ITEMS_MAX kept, so a cap at it shows too.
                     Ok((mut found, total)) => {
-                        let truncated = total > per_store;
+                        let more = total > per_store;
+                        let matching = found.iter().filter(|p| !p.related).count();
                         // A store's matches before the other products it shows, kept in order.
                         found.sort_by_key(|p| p.related);
                         found.truncate(per_store);
-                        (found, truncated, None)
+                        (found, matching, more, None)
                     }
                     // The answer's `via` says how every store loaded.
-                    Err(e) => (Vec::new(), false, Some(Failure::of(&e).without_via())),
+                    Err(e) => (Vec::new(), 0, false, Some(Failure::of(&e).without_via())),
                 };
                 stores.push(StoreAnswer {
                     store: s.id.clone(),
                     url: url.into(),
-                    found: found.iter().filter(|p| !p.related).count(),
-                    truncated,
+                    products_total: matching,
+                    more,
                     pages_read: u32::from(error.is_none()),
                     error,
                 });
@@ -1988,7 +2031,7 @@ impl<B: Browse> Web<B> {
                 stores,
                 skipped,
                 via: self.loaded().await,
-                notice: self.notice(),
+                warnings: self.warnings(),
             })
         })
         .await
@@ -2034,10 +2077,12 @@ impl<B: Browse> Web<B> {
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
         self.in_call(async {
             let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
-            let source = *sites.first().with_context(|| match skipped.first() {
-                Some(why) => format!("no cashback site can be read now: {why}"),
-                None => "no cashback site is defined".into(),
-            })?;
+            let Some(source) = sites.first().copied() else {
+                let none = "no cashback site is defined";
+                return Err(self
+                    .none_chosen(&skipped, none, "no cashback site can be read now")
+                    .into());
+            };
             // A store's id in the catalog, as the cashback site names it, or else as the
             // catalog does; any other text is the name.
             let id = store.trim().to_lowercase();
@@ -2125,7 +2170,7 @@ impl<B: Browse> Web<B> {
                             source.name,
                         ),
                     )
-                    .site(at.host_str().unwrap_or_default())
+                    .host(at.host_str().unwrap_or_default())
                     .agent(format!(
                         "Call again with `store` as {} writes it{such}.{more}",
                         source.name
@@ -2141,10 +2186,64 @@ impl<B: Browse> Web<B> {
                 url: url.into(),
                 offers,
                 via: self.loaded().await,
-                notice: self.notice(),
+                warnings: self.warnings(),
             })
         })
         .await
+    }
+}
+
+impl Answer for Searched {
+    fn markdown(&self) -> String {
+        Searched::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
+impl Answer for Fetched {
+    fn markdown(&self) -> String {
+        Fetched::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
+impl Answer for SiteSearched {
+    fn markdown(&self) -> String {
+        SiteSearched::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
+impl Answer for Shopped {
+    fn markdown(&self) -> String {
+        Shopped::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn failed(&self) -> bool {
+        Shopped::failed(self)
+    }
+}
+
+impl Answer for Cashback {
+    fn markdown(&self) -> String {
+        Cashback::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 }
 
@@ -2156,7 +2255,7 @@ impl Searched {
             let out = format!(
                 "No more results from {engine} ({url}): ssoxy can't turn its results pages."
             );
-            return noted(out, &self.notice);
+            return out;
         }
         let mut out = format!(
             "Results from {} ({}){}:\n",
@@ -2169,9 +2268,9 @@ impl Searched {
             out += "\nNo results.";
         }
         for s in &self.skipped {
-            out += &format!("\n\nSkipped {}", net(s));
+            out += &format!("\n\nSkipped {}", net(&s.to_string()));
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -2199,7 +2298,7 @@ fn server_error(page: &Page, url: &Url) -> Option<Failure> {
                 page.status
             ),
         )
-        .site(page.host())
+        .host(page.host())
         .agent(format!(
             "Try again in {wait} seconds, or use another source."
         ))
@@ -2231,7 +2330,7 @@ fn too_many_sites(given: &Url, last: &Url, looped: bool) -> Failure {
             "Read the address it ends on, if you know it, or use another source.",
         ),
     };
-    Failure::new(Code::Unsupported, why).site(site).agent(agent)
+    Failure::new(Code::Unsupported, why).host(site).agent(agent)
 }
 
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
@@ -2332,14 +2431,6 @@ fn moved(asked: &Url, got: &Url) -> bool {
     host(asked) != host(got) || path(asked) != path(got)
 }
 
-/// `out`, then the run's notice, if any.
-fn noted(mut out: String, notice: &Option<String>) -> String {
-    if let Some(n) = notice {
-        out += &format!("\n\nNote: {}", net(n));
-    }
-    out
-}
-
 /// Results as a numbered list, each with its summary.
 fn hits_markdown(hits: &[Hit], from: usize) -> String {
     let mut out = String::new();
@@ -2371,23 +2462,25 @@ impl Fetched {
         }
         if !self.products.is_empty() {
             out += "\n\n---\nProducts on this page";
-            out += &first_of(self.products.len(), self.products_total);
+            out += &first_of(self.products.len(), self.products_total.unwrap_or(0));
             out += ":\n\n";
             out += &products_markdown(&self.products, 1);
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
-/// The first `n` of `list`, and its total when there are more.
-fn first<T: Clone>((list, total): &(Vec<T>, usize), n: usize) -> (Vec<T>, Option<usize>) {
-    let shown = list[..list.len().min(n)].to_vec();
-    (shown, (*total > n).then_some(*total))
+/// The first `n` of `list`, and its total.
+fn first<T: Clone>((list, total): &(Vec<T>, usize), n: usize) -> (Vec<T>, usize) {
+    (list[..list.len().min(n)].to_vec(), *total)
 }
 
-/// " (the first `shown` of `total`)", when there is a total: a list cut short.
-fn first_of(shown: usize, total: Option<usize>) -> String {
-    total.map_or(String::new(), |n| format!(" (the first {shown} of {n})"))
+/// " (the first `shown` of `total`)", when the list is cut short.
+fn first_of(shown: usize, total: usize) -> String {
+    match total > shown {
+        true => format!(" (the first {shown} of {total})"),
+        false => String::new(),
+    }
 }
 
 impl SiteSearched {
@@ -2427,10 +2520,10 @@ impl SiteSearched {
                 0 => format!("Results from {site} ({url}):\n"),
                 n => format!(
                     "Results {} from {site} ({url}):\n",
-                    of(self.first, n, self.results_total)
+                    of(self.results_first, n, self.results_total)
                 ),
             };
-            out += &hits_markdown(&self.results, self.first);
+            out += &hits_markdown(&self.results, self.results_first);
             if !self.products.is_empty() {
                 let (n, total) = (self.products.len(), self.products_total);
                 out += &format!("\nProducts {}:\n", of(self.products_first, n, total));
@@ -2445,14 +2538,14 @@ impl SiteSearched {
         if let Some(c) = &self.content {
             out += &format!("\n{c}");
         }
-        if self.cut > 0 {
+        if self.dropped > 0 {
             out += &format!(
                 "\n\nThe site's pages listed {} more, past the {} of each ssoxy keeps.",
-                self.cut,
+                self.dropped,
                 items::ITEMS_MAX
             );
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -2462,15 +2555,15 @@ fn said_once(stores: &mut [StoreAnswer]) {
     for i in 1..stores.len() {
         let (before, rest) = stores.split_at_mut(i);
         // The site aside: ssoxy's browser that won't start fails every store's site alike.
-        let unsited = |e: &Option<Failure>| e.clone().map(|e| Failure { site: None, ..e });
+        let unsited = |e: &Option<Failure>| e.clone().map(|e| Failure { host: None, ..e });
         let mine = unsited(&rest[0].error);
         let same = before
             .iter()
             .find(|t| mine.is_some() && unsited(&t.error) == mine);
         if let (Some(first), Some(e)) = (same, &mut rest[0].error) {
-            let site = e.site.take();
+            let host = e.host.take();
             *e = Failure {
-                site,
+                host,
                 ..Failure::new(e.code, format!("the same as {}", first.store))
             };
         }
@@ -2501,7 +2594,7 @@ impl Shopped {
                 Some(e) => out += &format!("\n- {}: {}", net(&s.store), net(&e.to_string())),
                 None => {
                     let (store, url) = (net(&s.store), net(&s.url));
-                    match (s.found, s.truncated) {
+                    match (s.products_total, s.more) {
                         (0, _) => out += &format!("\n- {store}: found nothing ({url})"),
                         (n, false) => out += &format!("\n- {store}: {n} products ({url})"),
                         (n, true) => out += &format!("\n- {store}: its first {n} products ({url})"),
@@ -2510,9 +2603,9 @@ impl Shopped {
             }
         }
         for s in &self.skipped {
-            out += &format!("\n- skipped {}", net(s));
+            out += &format!("\n- skipped {}", net(&s.to_string()));
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -2572,7 +2665,7 @@ impl Cashback {
             let (program, rate, kind) = (net(&o.program), net(&o.rate), net(&o.kind));
             out += &format!("\n- {program}: {rate} ({kind})");
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -2803,7 +2896,7 @@ pub(crate) mod tests {
             (searched.results_total, searched.products_total),
             (100, 100)
         );
-        assert_eq!(searched.cut, 9_800);
+        assert_eq!(searched.dropped, 9_800);
         for out in [netted(&searched).unwrap().to_string(), searched.markdown()] {
             assert!(out.len() < 10_000, "{} bytes", out.len());
         }
@@ -2838,7 +2931,7 @@ pub(crate) mod tests {
                 snippet: None,
                 more: [("date".to_owned(), long.clone())].into(),
             }],
-            first: 1,
+            results_first: 1,
             results_total: 1,
             products_first: 1,
             products: vec![Product {
@@ -2852,9 +2945,9 @@ pub(crate) mod tests {
             more: false,
             one_page: false,
             past_end: false,
-            cut: 0,
+            dropped: 0,
             content: Some(long.clone()),
-            notice: None,
+            warnings: Vec::new(),
         };
         let json = netted(&got).unwrap();
         let cut = crate::page::cut(&long, NET);
@@ -2894,22 +2987,22 @@ pub(crate) mod tests {
                 engine: "e".into(),
                 url: long(),
                 results: Vec::new(),
-                results_total: None,
+                results_total: 0,
                 skipped: Vec::new(),
                 one_page: false,
-                notice: None,
+                warnings: Vec::new(),
             },
             Fetched {
                 via: Default::default(),
                 url: "https://s.test/".into(),
-                title: "T".into(),
+                title: long(),
                 content: "text".into(),
                 start_index: 0,
                 next_start_index: None,
                 total_length: 4,
                 products: Vec::new(),
                 products_total: None,
-                notice: Some(long()),
+                warnings: vec![long()],
             },
             Shopped {
                 via: Default::default(),
@@ -2917,19 +3010,19 @@ pub(crate) mod tests {
                 stores: vec![StoreAnswer {
                     store: "s".into(),
                     url: long(),
-                    found: 0,
-                    truncated: false,
+                    products_total: 0,
+                    more: false,
                     pages_read: 0,
                     error: Some(Failure::new(Code::Other, long())),
                 }],
                 skipped: Vec::new(),
-                notice: None,
+                warnings: Vec::new(),
             },
             SiteSearched {
                 via: Default::default(),
                 site: "s".into(),
                 url: long(),
-                first: 1,
+                results_first: 1,
                 results: Vec::new(),
                 results_total: 0,
                 products_first: 1,
@@ -2938,16 +3031,16 @@ pub(crate) mod tests {
                 more: false,
                 one_page: false,
                 past_end: false,
-                cut: 0,
+                dropped: 0,
                 content: None,
-                notice: None,
+                warnings: Vec::new(),
             },
             Cashback {
                 via: Default::default(),
                 store: "s".into(),
                 url: long(),
                 offers: Vec::new(),
-                notice: None,
+                warnings: Vec::new(),
             },
         )
     }
@@ -2979,8 +3072,8 @@ pub(crate) mod tests {
             stores: vec![StoreAnswer {
                 store: "s".into(),
                 url: "https://s.test/".into(),
-                found: 0,
-                truncated: false,
+                products_total: 0,
+                more: false,
                 pages_read: 0,
                 error: Some(Failure::new(Code::Other, lines.repeat(10 * NET))),
             }],
@@ -3026,6 +3119,7 @@ pub(crate) mod tests {
         assert!(!shown.chars().any(char::is_control), "{shown}");
         assert!(shown.contains(r"\u{1b}]52;c;aGk=\u{7}\u{9b}2J"), "{shown}");
     }
+    use crate::failure::Reason;
     use crate::page::Page;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -3276,12 +3370,95 @@ pub(crate) mod tests {
         web_with(Via::Own, fake)
     }
 
+    /// What `got` prints with `--json` (ADR 0038), against the golden file of the command `name`.
+    pub(crate) fn golden<T: Serialize>(name: &str, ok: bool, got: &T, warnings: &[String]) {
+        let json = ssoxy_core::output::Json { json: true };
+        let data = netted(got).unwrap();
+        let out = ssoxy_core::output::render(json, ok, &data, warnings, "");
+        ssoxy_core::testkit::golden(name, &out);
+    }
+
+    /// [`golden`] for an [`Answer`].
+    pub(crate) fn golden_answer(name: &str, got: &impl Answer) {
+        golden(name, !got.failed(), got, got.warnings());
+    }
+
+    /// What a call left out: each site, the code of its failure, and what the user can change.
+    fn left_out(skipped: &[Skipped]) -> Vec<(&str, Code, &str)> {
+        (skipped.iter())
+            .map(|s| {
+                let user = s.error.user.as_deref().unwrap_or_default();
+                (s.site.as_str(), s.error.code, user)
+            })
+            .collect()
+    }
+
     fn loads(w: &Web<Fake>) -> Vec<(String, Via)> {
         lock(&w.browser.loads).clone()
     }
 
+    /// What each command prints with `--json` is the envelope the golden files say (ADR 0038).
     #[tokio::test]
-    async fn search_falls_back_when_an_engine_refuses() {
+    async fn the_json_of_each_web_command_is_the_contract() {
+        let w = web(vec![("www.bing.com", fixture("bing.html", "about:blank"))]);
+        let got = w.search("rust html to markdown", Some("bing"), 1).await;
+        golden_answer("web_search", &got.unwrap());
+
+        let page = Page::from_html(
+            "https://store.test/p/kettle",
+            r#"<html><head><title>Kettle</title><script type="application/ld+json">
+            {"@type": "Product", "name": "Kettle",
+             "offers": {"price": 99.9, "priceCurrency": "BRL"}}</script></head>
+            <body><article><h1>Kettle</h1><p>Boils water.</p></article></body></html>"#,
+        );
+        let w = web(vec![("store.test", page)]);
+        let got = w.fetch("https://store.test/p/kettle", Extract::Auto, 0, 1000);
+        golden_answer("web_fetch", &got.await.unwrap());
+
+        let w = web(vec![(
+            "lista.mercadolivre.com.br",
+            fixture("mercadolivre.html", "about:blank"),
+        )]);
+        let ml = ["mercadolivre".to_owned()];
+        let got = w.shop("ssd", &ml, Sort::Relevance, 2).await.unwrap();
+        golden_answer("web_shop", &got);
+
+        let mut w = web(vec![(
+            "docs.test",
+            Page::from_html(
+                "about:blank",
+                r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
+            ),
+        )]);
+        let docs = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "items": "li",
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#;
+        w.sites = Sites::parse(docs).unwrap();
+        let got = w.search_site("docs", "alpha", 1).await.unwrap();
+        golden_answer("web_site", &got);
+
+        let url = "https://www.comparemania.com.br/cashback-mercado-livre";
+        let w = web(vec![(url, fixture("comparemania.html", url))]);
+        let got = w.cashback("mercadolivre").await.unwrap();
+        golden_answer("web_cashback", &got);
+
+        // A failure: `error` instead of `data`, with the user to ask and why.
+        let w = web_with(
+            Via::User,
+            Fake {
+                pages: [("www.google.com", sorry())].into(),
+                ..Fake::default()
+            },
+        );
+        let e = w.search("x", Some("google"), 1).await.err().unwrap();
+        let error = serde_json::to_value(Failure::of(&e)).unwrap();
+        let json = ssoxy_core::output::Json { json: true };
+        let out = ssoxy_core::output::render_error(json, &error, &[]);
+        ssoxy_core::testkit::golden("error_needs_user", &out);
+    }
+
+    #[tokio::test]
+    async fn a_refused_engine_is_the_answer_and_no_other_is_tried() {
         let fake = Fake {
             pages: [
                 ("www.google.com", sorry()),
@@ -3293,23 +3470,38 @@ pub(crate) mod tests {
             ..Fake::default()
         };
         let w = web_with(Via::User, fake);
-        let s = w.search("rust html to markdown", None, 1).await.unwrap();
-        assert_eq!(s.engine, "bing");
-        assert!(s.results[0].url.starts_with("https://docs.rs/"));
-        assert!(
-            s.skipped[0].starts_with(
-                "google: google.com showed a captcha or bot check \
-                 (https://www.google.com/sorry/index, by its path \"/sorry/\")"
-            ),
-            "{:?}",
-            s.skipped
+        let e = w
+            .search("rust html to markdown", None, 1)
+            .await
+            .err()
+            .unwrap();
+        let f = Failure::of(&e);
+        // Nobody can be asked: it stops, says which site and why, and tries no other way.
+        assert_eq!(
+            (f.code, f.reason),
+            (Code::NeedsUser, Some(Reason::Captcha)),
+            "{f}"
         );
-        // Nobody asked the user, so the tab closed.
+        assert_eq!(f.host.as_deref(), Some("www.google.com"));
+        assert!(f.message.contains("showed a captcha or bot check"), "{f}");
+        let agent = f.agent.unwrap();
+        assert!(
+            agent.contains("Other engines (`engine`): `bing`"),
+            "{agent}"
+        );
+        let tried: Vec<_> = loads(&w).into_iter().map(|(url, _)| url).collect();
+        assert_eq!(tried.len(), 1, "{tried:?}");
+        assert!(tried[0].contains("www.google.com"), "{tried:?}");
+        // The tab closed, and nothing came to the front unasked.
         assert_eq!(*lock(&w.browser.released), [1]);
         assert!(lock(&w.browser.fronted).is_empty());
-        // Named, the engine's refusal is the answer.
-        let e = w.search("x", Some("google"), 1).await.err().unwrap();
-        assert!(format!("{e:#}").contains("captcha"), "{e:#}");
+        // The agent's to choose another engine, and it answers.
+        let s = w
+            .search("rust html to markdown", Some("bing"), 1)
+            .await
+            .unwrap();
+        assert_eq!(s.engine, "bing");
+        assert!(s.results[0].url.starts_with("https://docs.rs/"));
     }
 
     #[tokio::test]
@@ -3333,7 +3525,7 @@ pub(crate) mod tests {
         let prices: Vec<f64> = got.products.iter().filter_map(|p| p.price).collect();
         assert!(prices.is_sorted(), "{prices:?}");
         let ml = &got.stores[2];
-        assert_eq!((ml.store.as_str(), ml.found), ("mercadolivre", 0));
+        assert_eq!((ml.store.as_str(), ml.products_total), ("mercadolivre", 0));
         let error = ml.error.as_ref().unwrap().to_string();
         assert!(error.contains("sign-in page"), "{error}");
         assert!(error.contains("then ask again"), "{error}");
@@ -3367,7 +3559,7 @@ pub(crate) mod tests {
         )]);
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ab1234", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(got.stores[0].found, 1);
+        assert_eq!(got.stores[0].products_total, 1);
         assert_eq!(got.products.len(), 5);
         assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
         assert!(!got.products[0].related);
@@ -3388,7 +3580,7 @@ pub(crate) mod tests {
         let traced = TRACED.with(|t| t.take());
         assert_eq!(traced.len(), 1, "{traced:?}");
         // The code and what happened, without what to tell the agent or the user.
-        let refused = format!("ssoxy web: {host} in ssoxy's own browser: sign_in: ");
+        let refused = format!("ssoxy web: {host} in ssoxy's own browser: needs_user: ");
         assert!(traced[0].starts_with(&refused), "{traced:?}");
         assert!(!traced[0].contains("Ask the user"), "{traced:?}");
         // The user's browser fails to open the page: nothing else is tried.
@@ -3428,7 +3620,7 @@ pub(crate) mod tests {
         };
         let w = web_with(Via::User, fake);
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(got.stores[0].error.as_ref().unwrap().code, Code::SignIn);
+        assert_eq!(got.stores[0].error.as_ref().unwrap().code, Code::NeedsUser);
         assert_eq!(loads(&w), [(host.to_owned(), Via::User)]);
     }
 
@@ -3487,7 +3679,7 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, walled()).with_cookies(Arc::new(Session));
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
-        assert_eq!(e.code, Code::SignIn);
+        assert_eq!(e.code, Code::NeedsUser);
         assert_eq!(
             e.user.as_deref(),
             Some(
@@ -3879,11 +4071,11 @@ pub(crate) mod tests {
         let answer = |store: &str, error: Option<&str>| StoreAnswer {
             store: store.into(),
             url: format!("https://{store}.test/"),
-            found: 0,
-            truncated: false,
+            products_total: 0,
+            more: false,
             pages_read: 1,
             // Each store's own site, as `visit` sets it: a shared failure is still one.
-            error: error.map(|e| Failure::new(Code::Other, e).site(format!("{store}.test"))),
+            error: error.map(|e| Failure::new(Code::Other, e).host(format!("{store}.test"))),
         };
         let mut stores = vec![
             answer("a", Some("browser down")),
@@ -3896,7 +4088,7 @@ pub(crate) mod tests {
             .map(|s| s.error.as_ref().map(|e| e.message.as_str()))
             .collect();
         let c = stores[2].error.as_ref().unwrap();
-        assert_eq!(c.site.as_deref(), Some("c.test"));
+        assert_eq!(c.host.as_deref(), Some("c.test"));
         assert_eq!(
             errors,
             [
@@ -3911,7 +4103,7 @@ pub(crate) mod tests {
             products: Vec::new(),
             stores,
             skipped: Vec::new(),
-            notice: None,
+            warnings: Vec::new(),
         };
         // A store that found nothing answered: not a failure.
         let got = shopped(stores);
@@ -3958,7 +4150,7 @@ pub(crate) mod tests {
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!((e.code, e.status), (Code::HttpStatus, Some(403)));
         // The answer says how the stores loaded, once.
-        assert!(e.via.is_none() && got.via.own);
+        assert!(e.via.is_none() && got.via.method != "extension");
         let e = e.to_string();
         assert_eq!(e.matches("refused the request").count(), 1, "{e}");
         assert!(e.contains("also with the user's session"), "{e}");
@@ -3977,7 +4169,7 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_captcha_in_the_users_browser_waits_for_them_in_that_tab() {
-        let w = web_with(Via::User, captcha_then_results()).showing_challenges(true);
+        let w = web_with(Via::User, captcha_then_results()).attended(true);
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
         // The same tab, to the front, read again without a new load, then closed.
@@ -4035,7 +4227,7 @@ pub(crate) mod tests {
             answers: [(host, answers)].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let heard: Arc<Mutex<Vec<String>>> = Arc::default();
         let into = heard.clone();
         let progress: Progress = Arc::new(move |what: &str| lock(&into).push(what.to_owned()));
@@ -4084,7 +4276,7 @@ pub(crate) mod tests {
             answers: [(host, vec![Page::from_html(url, post)])].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let start = tokio::time::Instant::now();
         let got = w.fetch(url, Extract::Auto, 0, 5000).await.unwrap();
         assert!(got.content.contains("baking bread"), "{}", got.content);
@@ -4145,7 +4337,7 @@ pub(crate) mod tests {
         };
         let w = web_with(Via::Own, fake);
         let got = w.fetch(asked, Extract::Auto, 0, 100).await.unwrap();
-        let notice = got.notice.unwrap();
+        let notice = got.warnings.join(" ");
         assert!(
             notice.contains(
                 "https://produto.mercadolivre.com.br/MLB-123-removido led to \
@@ -4161,7 +4353,7 @@ pub(crate) mod tests {
         };
         let w = web_with(Via::Own, fake);
         let got = w.fetch("https://www.shop.test/p", Extract::Auto, 0, 100);
-        assert_eq!(got.await.unwrap().notice, None);
+        assert!(got.await.unwrap().warnings.is_empty());
         // Shopee's traffic block is a bot check, not a page. Shopee loads only in the user's
         // browser.
         let blocked = Page::from_html(
@@ -4197,9 +4389,12 @@ pub(crate) mod tests {
             let e = w.fetch(&url, Extract::Auto, 0, 100).await.err().unwrap();
             let f = Failure::of(&e);
             assert_eq!(f.code, Code::EmptyPage, "{f}");
-            assert_eq!(f.site.as_deref(), Some(host));
+            assert_eq!(f.host.as_deref(), Some(host));
             // The page loaded, and the failure says how, as one of the load does.
-            assert!(f.via.as_ref().is_some_and(|v| !v.own), "{f}");
+            assert!(
+                f.via.as_ref().is_some_and(|v| v.method == "extension"),
+                "{f}"
+            );
             assert_eq!(f.retry_after_s, Some(crate::failure::UNFINISHED_WAIT_S));
             assert!(f.agent.is_some_and(|a| a.contains("another source")));
             assert!(f.user.is_some_and(|u| u.contains("your own browser")));
@@ -4237,13 +4432,12 @@ pub(crate) mod tests {
         let want = Loaded {
             method: "extension".into(),
             browser: Some("Chrome".into()),
-            own: false,
         };
         assert_eq!(via, want);
         let json = serde_json::to_value(&via).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"method": "extension", "browser": "Chrome", "own": false})
+            serde_json::json!({"method": "extension", "browser": "Chrome"})
         );
         // ssoxy's own browser, under the method the config named.
         let own = web_with(
@@ -4256,7 +4450,7 @@ pub(crate) mod tests {
         .with_method("capture");
         let got = own.fetch("https://shop.test/", Extract::Auto, 0, 100);
         let via = got.await.unwrap().via;
-        assert_eq!((via.method.as_str(), via.own), ("capture", true));
+        assert_eq!(via.method, "capture");
     }
 
     #[tokio::test]
@@ -4349,7 +4543,7 @@ pub(crate) mod tests {
         let e = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
         let f = Failure::of(&e.err().unwrap());
         assert_eq!(f.code, Code::Unsupported, "{f}");
-        assert_eq!(f.site.as_deref(), Some("a.example"));
+        assert_eq!(f.host.as_deref(), Some("a.example"));
         assert!(
             f.message.contains("more than 5 other sites"),
             "{}",
@@ -4360,7 +4554,6 @@ pub(crate) mod tests {
         let via = Loaded {
             method: "extension".into(),
             browser: Some("Chrome".into()),
-            own: false,
         };
         assert_eq!(f.via, Some(Box::new(via)));
         // Five other sites on the way, and the page is the sixth.
@@ -4500,7 +4693,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry(), mentions])].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let start = tokio::time::Instant::now();
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
@@ -4528,7 +4721,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry(), partial, full])].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let start = tokio::time::Instant::now();
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
@@ -4550,7 +4743,7 @@ pub(crate) mod tests {
                 answers: [("www.google.com", vec![widget(shown)])].into(),
                 ..Fake::default()
             };
-            let w = web_with(Via::User, fake).showing_challenges(true);
+            let w = web_with(Via::User, fake).attended(true);
             let e = w.search("x", Some("google"), 1).await.err().unwrap();
             assert!(format!("{e:#}").contains("within 5 minutes"), "{e:#}");
             // The same look the whole wait: one read, and none of a page outside the scope.
@@ -4567,17 +4760,17 @@ pub(crate) mod tests {
         let first = w.in_call(async {
             note("mine".into());
             answered.await?;
-            Ok(w.notice())
+            Ok(w.warnings())
         });
         let second = w.in_call(async {
             tokio::task::yield_now().await;
-            let notice = w.notice();
+            let warnings = w.warnings();
             let _ = noted.send(());
-            Ok(notice)
+            Ok(warnings)
         });
         let (first, second) = tokio::join!(first, second);
-        assert_eq!(first.unwrap().as_deref(), Some("mine"));
-        assert_eq!(second.unwrap(), None);
+        assert_eq!(first.unwrap(), ["mine"]);
+        assert!(second.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -4612,8 +4805,8 @@ pub(crate) mod tests {
             "{f}"
         );
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
-        assert_eq!(f.site.as_deref(), Some("example.org"));
-        assert!(f.via.as_ref().is_some_and(|v| v.own), "{f}");
+        assert_eq!(f.host.as_deref(), Some("example.org"));
+        assert!(f.via.as_ref().is_some_and(|v| v.method == "cookies"), "{f}");
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.agent.unwrap().contains("another source"));
     }
@@ -4948,7 +5141,7 @@ pub(crate) mod tests {
             closed: true,
             ..captcha_then_results()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let e = format!(
             "{:#}",
             w.search("x", Some("google"), 1).await.err().unwrap()
@@ -4961,7 +5154,7 @@ pub(crate) mod tests {
     async fn a_look_that_fails_while_the_user_answers_is_tried_again() {
         let fake = captcha_then_results();
         *lock(&fake.peek_errors) = 3;
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
         assert_eq!(*lock(&w.browser.released), [1]);
@@ -4979,7 +5172,7 @@ pub(crate) mod tests {
             pages: [("www.bing.com", fixture("bing.html", "about:blank"))].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         w.search("x", Some("bing"), 1).await.unwrap();
         assert!(lock(&w.browser.released).is_empty());
     }
@@ -4992,7 +5185,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry()])].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let e = w.search("x", Some("google"), 1).await.err().unwrap();
         let e = Failure::of(&e);
         assert!(
@@ -5001,7 +5194,7 @@ pub(crate) mod tests {
             "{e}"
         );
         // What to do instead: the same advice once, and the other engines.
-        assert_eq!(e.code, Code::Captcha);
+        assert_eq!(e.code, Code::NeedsUser);
         assert_eq!(e.retry_after_s, Some(300));
         let agent = e.agent.unwrap();
         assert!(
@@ -5010,7 +5203,7 @@ pub(crate) mod tests {
         );
         assert_eq!(*lock(&w.browser.released), [1]);
         // When the tool call is cancelled: the tab closes too.
-        let w = web_with(Via::User, captcha_then_results()).showing_challenges(true);
+        let w = web_with(Via::User, captcha_then_results()).attended(true);
         let cancelled =
             tokio::time::timeout(Duration::from_secs(3), w.search("x", Some("google"), 1)).await;
         assert!(cancelled.is_err());
@@ -5042,10 +5235,16 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake());
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        let why = "it needs the user's browser. ssoxy's config has its own browser load pages.";
+        let why = "ssoxy's config has its own browser load pages.";
+        let own = Code::ExtensionRequired;
         assert_eq!(
-            got.skipped,
-            ["magalu", "casasbahia", "google_shopping"].map(|s| format!("{s}: {why}"))
+            left_out(&got.skipped),
+            ["magalu", "casasbahia", "google_shopping"].map(|s| (s, own, why))
+        );
+        let first = &got.skipped[0].error;
+        assert_eq!(
+            first.message,
+            format!("magalu loads only in the user's browser. {why}")
         );
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
@@ -5066,9 +5265,11 @@ pub(crate) mod tests {
         // Left out unless named, and said so.
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        let skipped = ["magalu", "casasbahia", "google_shopping"]
-            .map(|s| format!("{s}: it needs the user's browser. {OFF}"));
-        assert_eq!(got.skipped, skipped);
+        let off = Code::ExtensionNotConnected;
+        assert_eq!(
+            left_out(&got.skipped),
+            ["magalu", "casasbahia", "google_shopping"].map(|s| (s, off, OFF))
+        );
         let gs = ["google_shopping".to_owned()];
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         assert!(got.failed());
@@ -5132,7 +5333,7 @@ pub(crate) mod tests {
         assert!(lock(&w.browser.isolated).is_empty());
         // Under the extension, the user's browser loads it too (ADR 0030), in a tab that stays on
         // the host's own site, and nothing asks about `webtools.allow`.
-        let w = web_with(Via::User, fake()).showing_challenges(true);
+        let w = web_with(Via::User, fake()).attended(true);
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let e = format!("{:#}", e.await.err().unwrap());
         assert!(
@@ -5326,10 +5527,11 @@ pub(crate) mod tests {
         let w = web(vec![("www.bing.com", fixture("bing.html", "about:blank"))]);
         let s = w.search("rust html to markdown", None, 1).await.unwrap();
         assert_eq!(s.engine, "bing");
-        let why = "it needs the user's browser. ssoxy's config has its own browser load pages.";
+        let why = "ssoxy's config has its own browser load pages.";
+        let own = Code::ExtensionRequired;
         assert_eq!(
-            s.skipped,
-            [format!("google: {why}"), format!("duckduckgo: {why}")]
+            left_out(&s.skipped),
+            [("google", own, why), ("duckduckgo", own, why)]
         );
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
@@ -5355,7 +5557,7 @@ pub(crate) mod tests {
         let p = &got.products[0];
         assert_eq!((p.title.as_str(), p.price), ("Kettle", Some(99.9)));
         assert_eq!(p.store, "store.test");
-        assert_eq!(got.products_total, None);
+        assert_eq!(got.products_total, Some(1));
         // No URL of its own: the page it is on.
         assert_eq!(p.url, "https://store.test/p/kettle");
     }
@@ -5409,7 +5611,10 @@ pub(crate) mod tests {
         assert_eq!(got.results.len(), 2);
         assert_eq!(got.results[0].url, "https://docs.test/a");
         assert_eq!(got.results[0].snippet.as_deref(), Some("First"));
-        assert_eq!((got.first, got.results_total, got.more), (1, 2, false));
+        assert_eq!(
+            (got.results_first, got.results_total, got.more),
+            (1, 2, false)
+        );
         assert!(got.one_page);
         assert!(
             got.markdown()
@@ -5430,14 +5635,17 @@ pub(crate) mod tests {
         let got = w.search_site("docs", "r", 1).await.unwrap();
         assert_eq!((got.results.len(), got.results_total), (10, 48));
         let got = w.search_site("docs", "r", 2).await.unwrap();
-        assert_eq!((got.first, got.results[0].title.as_str()), (11, "S1-10"));
+        assert_eq!(
+            (got.results_first, got.results[0].title.as_str()),
+            (11, "S1-10")
+        );
         assert!(
             got.markdown()
                 .contains("Results 11–20 of 48 on its first page from docs")
         );
         assert!(got.markdown().contains("\n11. [S1-10]"));
         let got = w.search_site("docs", "r", 5).await.unwrap();
-        assert_eq!((got.first, got.results.len()), (41, 8));
+        assert_eq!((got.results_first, got.results.len()), (41, 8));
         // Without `paging`, no more past its first page, not that page again.
         let got = w.search_site("docs", "r", 6).await.unwrap();
         assert!(got.results.is_empty());
@@ -5479,21 +5687,24 @@ pub(crate) mod tests {
                 .contains("Results 1–10 of 48 or more from docs")
         );
         let (got, titles) = read(6).await;
-        assert_eq!((got.first, got.results_total), (49, 108));
+        assert_eq!((got.results_first, got.results_total), (49, 108));
         assert_eq!(titles[0], "S2-0");
         // The larger page's last ten, which page 1's size would have skipped.
         let (got, titles) = read(11).await;
-        assert_eq!((got.first, titles.first().unwrap().as_str()), (99, "S2-50"));
+        assert_eq!(
+            (got.results_first, titles.first().unwrap().as_str()),
+            (99, "S2-50")
+        );
         assert_eq!(titles.last().unwrap(), "S2-59");
         let (got, titles) = read(12).await;
         assert_eq!(
-            (got.first, got.results_total, titles[0].as_str()),
+            (got.results_first, got.results_total, titles[0].as_str()),
             (109, 138, "S3-0")
         );
         // Shorter pages leave no empty tool page between them.
         let (got, titles) = read(16).await;
         assert_eq!(
-            (got.first, got.results.len(), titles[0].as_str()),
+            (got.results_first, got.results.len(), titles[0].as_str()),
             (149, 10, "S4-10")
         );
         assert!(
@@ -5517,7 +5728,10 @@ pub(crate) mod tests {
         w.sites = Sites::parse(&paged).unwrap();
         let e = format!("{:#}", w.search_site("docs", "r", 7).await.err().unwrap());
         assert!(e.contains("ask for page 7 again"), "{e}");
-        assert_eq!(w.search_site("docs", "r", 7).await.unwrap().first, 61);
+        assert_eq!(
+            w.search_site("docs", "r", 7).await.unwrap().results_first,
+            61
+        );
         assert_eq!(loads(&w).len(), 7);
 
         // A site page with nothing on it says so.
@@ -5573,7 +5787,7 @@ pub(crate) mod tests {
         w.search_site("docs", "r", 1).await.unwrap();
         relist(&mut w, 15);
         let got = w.search_site("docs", "r", 3).await.unwrap();
-        assert_eq!((got.first, titles(&got)[0].as_str()), (16, "S2-0"));
+        assert_eq!((got.results_first, titles(&got)[0].as_str()), (16, "S2-0"));
         assert!(got.markdown().contains("Results 16–25 of 30 or more"));
     }
 
@@ -5584,11 +5798,11 @@ pub(crate) mod tests {
         w.search_site("docs", "r", 1).await.unwrap();
         relist(&mut w, 30);
         let got = w.search_site("docs", "r", 2).await.unwrap();
-        assert_eq!((got.first, got.results_total), (11, 30));
+        assert_eq!((got.results_first, got.results_total), (11, 30));
         let got = w.search_site("docs", "r", 3).await.unwrap();
-        assert_eq!((got.first, titles(&got)[0].as_str()), (21, "S1-20"));
+        assert_eq!((got.results_first, titles(&got)[0].as_str()), (21, "S1-20"));
         let got = w.search_site("docs", "r", 4).await.unwrap();
-        assert_eq!((got.first, titles(&got)[0].as_str()), (31, "S2-0"));
+        assert_eq!((got.results_first, titles(&got)[0].as_str()), (31, "S2-0"));
     }
 
     #[tokio::test]
@@ -5661,7 +5875,7 @@ pub(crate) mod tests {
         let (w, site_loads) = ten_a_page();
         for page in 1..=30 {
             let got = w.search_site("docs", "r", page).await.unwrap();
-            assert_eq!(got.first, (page as usize - 1) * 10 + 1);
+            assert_eq!(got.results_first, (page as usize - 1) * 10 + 1);
             assert_eq!(site_loads(&w), page as usize, "page {page}");
         }
 
@@ -5669,7 +5883,7 @@ pub(crate) mod tests {
         let (w, site_loads) = ten_a_page();
         for page in 1..=10 {
             let got = w.search_site("docs", "r", page).await.unwrap();
-            assert_eq!(got.first, (page as usize - 1) * 10 + 1);
+            assert_eq!(got.results_first, (page as usize - 1) * 10 + 1);
             for i in 0..5 {
                 let url = format!("https://other.test/{page}-{i}");
                 w.fetch(&url, Extract::Auto, 0, 100).await.unwrap();
@@ -5710,7 +5924,7 @@ pub(crate) mod tests {
         let w = web(vec![("mix.test", mix)]);
         let got = w.search_site("mix.test", "q", 2).await.unwrap();
         assert_eq!(
-            (got.first, got.products_first, got.products.len()),
+            (got.results_first, got.products_first, got.products.len()),
             (11, 11, 2)
         );
         assert!(
@@ -5718,7 +5932,7 @@ pub(crate) mod tests {
                 .contains("Products 11–12 of 12 on its first page:")
         );
         let got = w.search_site("mix.test", "q", 3).await.unwrap();
-        assert_eq!((got.first, got.products.len()), (21, 0));
+        assert_eq!((got.results_first, got.products.len()), (21, 0));
         let got = w.search_site("mix.test", "q", 4).await.unwrap();
         assert!(got.markdown().starts_with("No more results from mix.test"));
     }
@@ -5786,7 +6000,7 @@ pub(crate) mod tests {
         fake.pages
             .insert("https://docs.test/search?q=r&p=2", listing_of(2, 10));
         let got = w.search_site("docs", "r", 2).await.unwrap();
-        assert_eq!((got.first, titles(&got)[0].as_str()), (11, "S2-0"));
+        assert_eq!((got.results_first, titles(&got)[0].as_str()), (11, "S2-0"));
 
         // Nor does an empty page end the walk to a later one for long.
         let mut w = two_pages(10, 0);
@@ -5812,7 +6026,11 @@ pub(crate) mod tests {
             w.search_site("docs", "r", 2),
         );
         assert_eq!(
-            (a.unwrap().first, b.unwrap().first, c.unwrap().first),
+            (
+                a.unwrap().results_first,
+                b.unwrap().results_first,
+                c.unwrap().results_first
+            ),
             (1, 11, 11)
         );
         assert_eq!(loads(&w).len(), 2);
@@ -6066,7 +6284,7 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
-        assert_eq!(f.code, Code::SignIn);
+        assert_eq!(f.code, Code::NeedsUser);
         assert!(f.user.unwrap().contains("`webtools.allow`"));
         // A bot check: a browser with the user's session usually passes it.
         let page = Page {
@@ -6085,7 +6303,7 @@ pub(crate) mod tests {
             100,
         );
         let f = Failure::of(&e.await.err().unwrap());
-        assert_eq!(f.code, Code::Captcha);
+        assert_eq!(f.code, Code::NeedsUser);
         assert!(
             f.user
                 .as_deref()
@@ -6105,10 +6323,10 @@ pub(crate) mod tests {
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ssd", &ml, Sort::Relevance, 2).await.unwrap();
         let s = &got.stores[0];
-        assert_eq!((s.found, s.truncated, s.pages_read), (2, true, 1));
+        assert_eq!((s.products_total, s.more, s.pages_read), (4, true, 1));
         let got = w.shop("ssd", &ml, Sort::Relevance, 100).await.unwrap();
         let s = &got.stores[0];
-        assert!(!s.truncated && s.pages_read == 1 && s.found < 100);
+        assert!(!s.more && s.pages_read == 1 && s.products_total < 100);
         // More on the page than ssoxy keeps of it.
         let sites = Sites::parse(
             r#"{"sites": [{"id": "s", "name": "S", "kind": "shop",
@@ -6137,7 +6355,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let s = &got.stores[0];
-        assert_eq!((s.found, s.truncated), (items::ITEMS_MAX, true));
+        assert_eq!((s.products_total, s.more), (items::ITEMS_MAX, true));
     }
 
     #[test]
@@ -6206,24 +6424,21 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn one_engines_wait_never_stands_for_all() {
+    async fn an_engines_wait_is_its_own_and_no_other_is_tried() {
         let slow = |host| {
             let mut p = Page::from_html(&format!("https://{host}/s?q=x"), "");
             p.status = 429;
             p
         };
-        // One asks to slow down, the other fails to load: no one code, no wait, no site.
+        // One asks to slow down: that is the answer, with its site and its wait. The other is
+        // for the agent to choose.
         let w = two_engines(vec![("a.example", slow("a.example"))]);
         let f = Failure::of(&w.search("x", None, 1).await.err().unwrap());
-        assert_eq!(f.code, Code::Other, "{f}");
-        assert_eq!((f.site, f.retry_after_s, f.agent), (None, None, None));
-        // Both do: that code, still without one site's wait.
-        let w = two_engines(vec![
-            ("a.example", slow("a.example")),
-            ("b.example", slow("b.example")),
-        ]);
-        let f = Failure::of(&w.search("x", None, 1).await.err().unwrap());
-        assert_eq!((f.code, f.retry_after_s), (Code::RateLimited, None), "{f}");
+        assert_eq!(f.code, Code::RateLimited, "{f}");
+        assert_eq!(f.host.as_deref(), Some("a.example"));
+        assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
+        assert!(f.agent.unwrap().contains("Other engines (`engine`): `b`"));
+        assert_eq!(loads(&w).len(), 1);
     }
 
     #[tokio::test]
@@ -6247,7 +6462,7 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://www.google.com/preferences", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
-        assert_eq!(f.code, Code::SignIn, "{f}");
+        assert_eq!(f.code, Code::NeedsUser, "{f}");
         assert_eq!(f.user, None, "{f}");
         assert!(!f.agent.unwrap_or_default().contains("`user`"));
     }

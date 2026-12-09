@@ -986,6 +986,26 @@ async fn mcp(
     })
 }
 
+/// Checks what a command prints with `--json` against its golden file,
+/// `crates/ssoxy/tests/golden/<name>.json` (ADR 0038): the contract is what these files say, and a
+/// change to it shows in their diff. `SSOXY_WRITE_GOLDEN=1` writes them.
+pub fn golden(name: &str, stdout: &str) {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ssoxy/tests/golden")
+        .join(format!("{name}.json"));
+    let want = format!("{}\n", stdout.trim_end());
+    if std::env::var_os("SSOXY_WRITE_GOLDEN").is_some() {
+        std::fs::create_dir_all(file.parent().expect("a folder")).unwrap();
+        std::fs::write(&file, &want).unwrap();
+    }
+    let committed = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        committed.replace("\r\n", "\n") == want,
+        "{} is out of date: run the tests with SSOXY_WRITE_GOLDEN=1 and look at the diff\n{want}",
+        file.display()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;

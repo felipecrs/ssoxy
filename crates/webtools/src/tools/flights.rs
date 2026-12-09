@@ -1,6 +1,6 @@
 //! `search_flights`: flights between two airports on a date, from the `flight` sites side by
 //! side, as `search_stays` searches the lodging sites.
-use super::{Loaded, Sort, Web, at_least_one, merge, net, noted};
+use super::{Answer, Loaded, Skipped, Sort, Web, at_least_one, merge, net};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
 use crate::items::{self, Flight};
@@ -18,11 +18,12 @@ pub struct Flown {
     pub sites: Vec<FlightSite>,
     /// Default flight search sites left out, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
+    pub skipped: Vec<Skipped>,
     /// How the pages were loaded.
     pub via: Loaded,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -31,10 +32,10 @@ pub struct FlightSite {
     /// The results page searched.
     pub url: String,
     /// How many flights it listed.
-    pub found: usize,
+    pub flights_total: usize,
     /// It listed more than `per_site`: these are its first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
+    pub more: bool,
     /// How today's prices compare with the usual for this search, as the site words it
     /// ("Os preços estão baixos no momento…").
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,6 +46,20 @@ pub struct FlightSite {
     /// Why the site gave no answer, and what to do about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Failure>,
+}
+
+impl Answer for Flown {
+    fn markdown(&self) -> String {
+        Flown::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn failed(&self) -> bool {
+        Flown::failed(self)
+    }
 }
 
 impl Flown {
@@ -98,7 +113,7 @@ impl Flown {
             let (site, url) = (net(&s.site), net(&s.url));
             match &s.error {
                 Some(e) => out += &format!("\n- {site}: {}", net(&e.to_string())),
-                None => out += &format!("\n- {site}: {} flights ({url})", s.found),
+                None => out += &format!("\n- {site}: {} flights ({url})", s.flights_total),
             }
             if let Some(l) = &s.price_level {
                 out += &format!("\n  - {}", net(l));
@@ -108,9 +123,9 @@ impl Flown {
             }
         }
         for s in &self.skipped {
-            out += &format!("\n- skipped {}", net(s));
+            out += &format!("\n- skipped {}", net(&s.to_string()));
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -196,18 +211,9 @@ impl<B: Browse + 'static> Web<B> {
             at_least_one("per_site", per_site)?;
             let (chosen, skipped) = self.chosen(Kind::Flight, Some(sites)).await?;
             if chosen.is_empty() {
-                let code = match skipped.is_empty() {
-                    true => Code::Other,
-                    false => self.no_user_browser_code(),
-                };
-                let why = match skipped.is_empty() {
-                    true => "no flight search site is defined".to_owned(),
-                    false => format!(
-                        "no flight search site can be searched now:\n{}",
-                        skipped.join("\n")
-                    ),
-                };
-                return Err(Failure::new(code, why).into());
+                let none = "no flight search site is defined";
+                let now = "no flight search site can be searched now";
+                return Err(self.none_chosen(&skipped, none, now).into());
             }
             let route = format!("{} {}", journey.from, journey.to);
             let answers = join_all(chosen.iter().map(|s| {
@@ -247,22 +253,22 @@ impl<B: Browse + 'static> Web<B> {
                             .into(),
                     });
                 }
-                let (found, truncated, price_level, error) = match got {
+                let (found, total, price_level, error) = match got {
                     Ok(((mut found, total), mut about)) => {
                         found.truncate(per_site);
                         {
                             let level = about.remove("price_level");
                             let level = level.map(|l| crate::page::line(&l, super::TITLE_MAX));
-                            (found, total > per_site, level, None)
+                            (found, total, level, None)
                         }
                     }
-                    Err(e) => (Vec::new(), false, None, Some(Failure::of(&e).without_via())),
+                    Err(e) => (Vec::new(), 0, None, Some(Failure::of(&e).without_via())),
                 };
                 answered.push(FlightSite {
                     site: s.id.clone(),
                     url: url.map(String::from).unwrap_or_default(),
-                    found: found.len(),
-                    truncated,
+                    flights_total: total,
+                    more: total > found.len(),
                     price_level,
                     caveats,
                     error,
@@ -274,7 +280,7 @@ impl<B: Browse + 'static> Web<B> {
                 sites: answered,
                 skipped,
                 via: self.loaded().await,
-                notice: self.notice(),
+                warnings: self.warnings(),
             })
         })
         .await
@@ -286,7 +292,7 @@ mod tests {
     use super::*;
     use crate::page::Page;
     use crate::tools::NET;
-    use crate::tools::tests::{netted_both, web};
+    use crate::tools::tests::{golden_answer, netted_both, web};
 
     fn google_flights() -> Page {
         let html = std::fs::read_to_string(concat!(
@@ -304,8 +310,12 @@ mod tests {
         let got = (w.flights(&trip, false, &[], Sort::Price, 10))
             .await
             .unwrap();
+        golden_answer("web_flight", &got);
         let site = &got.sites[0];
-        assert_eq!((site.site.as_str(), site.found), ("google_flights", 3));
+        assert_eq!(
+            (site.site.as_str(), site.flights_total),
+            ("google_flights", 3)
+        );
         assert!(
             site.url.contains("LIS%20from%20CNF%20on%202099-02-10"),
             "{}",
@@ -343,7 +353,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(got.flights.len(), 1);
-        assert!(got.sites[0].truncated);
+        assert!(got.sites[0].more);
         assert_eq!(
             got.sites[0].caveats,
             ["its address can't say how many adults: its prices are for 1"]
@@ -429,15 +439,18 @@ mod tests {
             sites: vec![FlightSite {
                 site: "google_flights".into(),
                 url: format!("https://s.test/?q={long}"),
-                found: 1,
-                truncated: false,
+                flights_total: 1,
+                more: false,
                 price_level: Some(long.clone()),
                 caveats: vec![long.clone()],
                 error: None,
             }],
-            skipped: vec![long.clone()],
+            skipped: vec![Skipped {
+                site: "s".into(),
+                error: Failure::new(Code::Other, long.clone()),
+            }],
             via: Default::default(),
-            notice: None,
+            warnings: Vec::new(),
         };
         netted_both(&got, got.markdown());
     }
@@ -464,15 +477,15 @@ mod tests {
             sites: vec![FlightSite {
                 site: "s".into(),
                 url: "https://s.test/".into(),
-                found: 1,
-                truncated: false,
+                flights_total: 1,
+                more: false,
                 price_level: Some("Os preços estão normais".into()),
                 caveats: Vec::new(),
                 error: None,
             }],
             skipped: Vec::new(),
             via: Default::default(),
-            notice: None,
+            warnings: Vec::new(),
         };
         assert_eq!(
             got.markdown(),

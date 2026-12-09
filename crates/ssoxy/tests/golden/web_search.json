@@ -1,0 +1,65 @@
+{
+  "ok": true,
+  "data": {
+    "engine": "bing",
+    "url": "https://www.bing.com/search?q=rust+html+to+markdown",
+    "results": [
+      {
+        "title": "markdown - Rust - Docs.rs",
+        "url": "https://docs.rs/markdown/latest/markdown/",
+        "snippet": "to_html_with_options () — like to_html but lets you configure how markdown is turned into HTML, such as allowing dangerous HTML …"
+      },
+      {
+        "title": "html_to_markdown_rs - Rust",
+        "url": "https://docs.rs/html-to-markdown-rs",
+        "snippet": "Convert HTML to Markdown, Djot, or plain text. Convert HTML with an explicit accessible-name policy for this call. High-performance …"
+      },
+      {
+        "title": "GitHub - wooorm/markdown-rs: CommonMark compliant markdown …",
+        "url": "https://github.com/wooorm/markdown-rs",
+        "snippet": "27 de ago. de 2026 · Other than CommonMark and GFM, this project also supports common extensions to markdown such as MDX, …"
+      },
+      {
+        "title": "html-to-markdown-rs — Rust text processing library // Lib.rs",
+        "url": "https://lib.rs/crates/html-to-markdown-rs",
+        "snippet": "8 de nov. de 2026 · This crate is the core engine compiled into the Python wheels, Ruby gem, Node.js NAPI bindings, WebAssembly …"
+      },
+      {
+        "title": "html2md-rs — Rust parser // Lib.rs",
+        "url": "https://lib.rs/crates/html2md-rs",
+        "snippet": "9 de ago. de 2026 · Parses HTML and converts it to Markdown. let markdown = safe_from_html_to_md(html)?; Output targets the …"
+      },
+      {
+        "title": "mdka: Rust crate to convert HTML to Markdown - DEV Community",
+        "url": "https://dev.to/nabbisen/mdka-rust-crate-to-convert-html-to-markdown-3bf1",
+        "snippet": "6 de jan. de 2024 · This is my first open source crate published 🥲 Happy. I released Rust library to convert HTML to Markdown 💫📝 A kind …"
+      },
+      {
+        "title": "GitHub - letmutex/htmd: A turndown.js inspired HTML to Markdown ...",
+        "url": "https://github.com/letmutex/htmd",
+        "snippet": "4 de set. de 2025 · An HTML to Markdown converter for Rust, inspired by turndown.js. Faithful mode, which can preserve HTML …"
+      },
+      {
+        "title": "rustdoc::html::markdown - Rust",
+        "url": "https://doc.rust-lang.org/stable/nightly-rustc/rustdoc/html/markdown/",
+        "snippet": "25 de nov. de 2026 · Markdown formatting for rustdoc. This module implements markdown formatting through the pulldown-cmark …"
+      },
+      {
+        "title": "Comparing 13 Rust Crates for Extracting Text from HTML",
+        "url": "https://emschwartz.me/comparing-13-rust-crates-for-extracting-text-from-html/",
+        "snippet": "21 de jan. de 2025 · HTML-to-markdown - these crates convert the HTML document to markdown and …"
+      },
+      {
+        "title": "Htmd: a turndown.js inspired HTML-to-Markdown converter for Rust",
+        "url": "https://web2md.org/blog/htmd-a-turndown-js-inspired-html-to-markdown-converter-for-r",
+        "snippet": "20 de jul. de 2026 · If you are building a Rust app that needs to turn HTML into Markdown, Htmd is one of the first crates worth …"
+      }
+    ],
+    "results_total": 10,
+    "via": {
+      "method": "cookies",
+      "browser": "Chrome"
+    }
+  },
+  "warnings": []
+}

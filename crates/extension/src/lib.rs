@@ -21,7 +21,7 @@ pub mod store;
 #[cfg(windows)]
 mod win;
 
-pub use install::{HostArgs, HostBrowser, InstallArgs, install, uninstall};
+pub use install::{HostArgs, HostBrowser, InstallArgs, Installed, Uninstalled, install, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;

@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "data": {
+    "site": "docs",
+    "url": "https://docs.test/search?q=alpha",
+    "results_first": 1,
+    "results": [
+      {
+        "title": "Alpha",
+        "url": "https://docs.test/a",
+        "snippet": "First"
+      },
+      {
+        "title": "Beta",
+        "url": "https://docs.test/b"
+      }
+    ],
+    "results_total": 2,
+    "products_first": 1,
+    "products_total": 0,
+    "more": false,
+    "one_page": true,
+    "via": {
+      "method": "cookies",
+      "browser": "Chrome"
+    }
+  },
+  "warnings": []
+}

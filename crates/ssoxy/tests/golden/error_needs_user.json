@@ -1,0 +1,17 @@
+{
+  "ok": false,
+  "error": {
+    "code": "needs_user",
+    "reason": "captcha",
+    "host": "www.google.com",
+    "message": "google.com showed a captcha or bot check (https://www.google.com/sorry/index, by its path \"/sorry/\"). ssoxy does not solve them, and looks for no other way around one.",
+    "retry_after_s": 300,
+    "agent": "Ask the user (see `user`), then call again. Until they have answered it, leave google.com alone for 5 minutes. Other engines (`engine`): `bing`, `duckduckgo`.",
+    "user": "answer google.com's captcha or bot check in its tab of your own browser.",
+    "via": {
+      "method": "extension",
+      "browser": "Chrome"
+    }
+  },
+  "warnings": []
+}

@@ -21,6 +21,11 @@ ssoxy-webtools = { path = "../webtools" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"
+# `ssoxy schema` prints what each command answers as JSON Schema; both are in the binary already,
+# through ssoxy-webtools.
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["testkit", "schema"] }
@@ -28,7 +33,6 @@ ssoxy-extension = { path = "../extension" }
 # Loads the extension into a real browser in tests/chrome.rs and tests/policy.rs.
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 tempfile = "3.27.0"
-serde_json = "1.0.154"
 # Drives Firefox over WebDriver BiDi in tests/firefox.rs, as ssoxy-cdp drives Chromium.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # Reads what tests/firefox.rs wrote, as ssoxy-cookies does.

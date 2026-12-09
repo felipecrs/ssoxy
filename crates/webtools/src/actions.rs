@@ -118,7 +118,7 @@ pub async fn act<T: Tab>(
                 if stop.is_cancelled() {
                     halt = Some("not run: the run was cancelled".into());
                 }
-                if matches!(o, Outcome::NeedsYou { .. }) {
+                if matches!(o, Outcome::NeedsUser { .. }) {
                     halt = Some("not run: an earlier item needs you first".into());
                 }
                 // Done, and off the action's sites right after: the hand-off, not a `stop_if`
@@ -156,7 +156,7 @@ pub async fn act<T: Tab>(
 fn entry(job: &Job<'_>, item: &Item, o: &Outcome) -> Entry {
     let (kind, detail, cause) = match o {
         Outcome::Done { detail } => ("done", detail.clone(), None),
-        Outcome::NeedsYou { why, cause, .. } => ("needs_you", why.clone(), cause.clone()),
+        Outcome::NeedsUser { why, cause, .. } => ("needs_user", why.clone(), cause.clone()),
         Outcome::Failed { why } => ("failed", why.clone(), None),
     };
     Entry {

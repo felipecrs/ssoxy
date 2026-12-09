@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "data": {
+    "browser": "chrome",
+    "system": false,
+    "messages": [
+      "Remove the extension in chrome://extensions."
+    ]
+  },
+  "warnings": []
+}

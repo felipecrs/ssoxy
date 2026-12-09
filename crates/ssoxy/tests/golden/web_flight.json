@@ -1,0 +1,53 @@
+{
+  "ok": true,
+  "data": {
+    "flights": [
+      {
+        "airline": "Gol",
+        "price": 2859.0,
+        "currency": "BRL",
+        "depart": "06:05",
+        "arrive": "21:45",
+        "duration": "12 h 40 min",
+        "stops": 1,
+        "site": "google_flights",
+        "url": "https://www.google.com/travel/flights?q=Flights%20to%20LIS%20from%20CNF%20on%202099-02-10%20one%20way&hl=pt-BR&gl=br&curr=BRL"
+      },
+      {
+        "airline": "Tap Air Portugal",
+        "price": 3486.0,
+        "currency": "BRL",
+        "depart": "18:15",
+        "arrive": "06:30+1",
+        "duration": "9 h 15 min",
+        "stops": 0,
+        "site": "google_flights",
+        "url": "https://www.google.com/travel/flights?q=Flights%20to%20LIS%20from%20CNF%20on%202099-02-10%20one%20way&hl=pt-BR&gl=br&curr=BRL"
+      },
+      {
+        "airline": "Azul",
+        "price": 3616.0,
+        "currency": "BRL",
+        "depart": "14:35",
+        "arrive": "07:20+1",
+        "duration": "13 h 45 min",
+        "stops": 1,
+        "site": "google_flights",
+        "url": "https://www.google.com/travel/flights?q=Flights%20to%20LIS%20from%20CNF%20on%202099-02-10%20one%20way&hl=pt-BR&gl=br&curr=BRL"
+      }
+    ],
+    "sites": [
+      {
+        "site": "google_flights",
+        "url": "https://www.google.com/travel/flights?q=Flights%20to%20LIS%20from%20CNF%20on%202099-02-10%20one%20way&hl=pt-BR&gl=br&curr=BRL",
+        "flights_total": 3,
+        "price_level": "Os preços estão baixos no momento (R$ 367 mais barato que o normal para a pesquisa)"
+      }
+    ],
+    "via": {
+      "method": "cookies",
+      "browser": "Chrome"
+    }
+  },
+  "warnings": []
+}

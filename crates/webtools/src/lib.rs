@@ -20,12 +20,7 @@ pub mod tools;
 /// text must not drive it. Format characters stay, as emoji and Persian or Indic text need ZWJ
 /// and ZWNJ, and they don't drive a terminal.
 pub fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| match c.is_control() && c != '\n' && c != '\t' {
-            true => c.escape_unicode().to_string(),
-            false => c.to_string(),
-        })
-        .collect()
+    ssoxy_core::output::printable(text)
 }
 
 #[cfg(test)]

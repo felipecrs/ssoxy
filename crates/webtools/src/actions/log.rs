@@ -1,12 +1,12 @@
-//! The audit log, in a file the caller names (`webtools/actions.jsonl` in ssoxy's data folder):
-//! an `acting` line before each page load and click, and one line per item an action ran on,
-//! whatever came of it (a cancelled one too: it counts toward the daily limit). It holds no
-//! cookies and none of the keys or codes a store hands out: those go only to the user, in the
-//! result.
+//! The audit log of actions, the `action` events of ssoxy's local log (`log.jsonl` in its data
+//! folder, ADR 0042) or of the file the caller names: an `acting` line before each page load and
+//! click, and one line per item an action ran on, whatever came of it (a cancelled one too: it
+//! counts toward the daily limit). It holds no cookies and none of the keys or codes a store
+//! hands out: those go only to the user, in the result.
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 /// How the user said yes.
@@ -36,7 +36,7 @@ pub struct Entry {
     /// The MCP host's name, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// `done`, `needs_you` or `failed`; [`ACTING`] before a page load or click.
+    /// `done`, `needs_user` or `failed`; [`ACTING`] before a page load or click.
     pub outcome: String,
     pub detail: String,
     /// What a guard matched when it stopped the item for the user: an element (a captcha's
@@ -51,6 +51,9 @@ pub struct Entry {
 
 /// The outcome of a line written before a page load or click, saying which.
 pub const ACTING: &str = "acting";
+
+/// The `event` of an action's line in the local log.
+pub const EVENT: &str = "action";
 
 pub struct Log {
     path: PathBuf,
@@ -67,17 +70,7 @@ impl Log {
 
     /// Appends one line. A line is written whole, before the next item runs.
     pub fn append(&self, e: &Entry) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let mut line = serde_json::to_string(e)?;
-        line.push('\n');
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .and_then(|mut f| f.write_all(line.as_bytes()))
-            .with_context(|| format!("writing {}", self.path.display()))
+        ssoxy_core::log::append(&self.path, EVENT, e)
     }
 
     /// Holds `site`'s lock until the file is dropped, so that one process at a time counts the
@@ -109,8 +102,15 @@ impl Log {
             .lines()
             .map_while(Result::ok)
             .filter(|l| match serde_json::from_str::<Entry>(l) {
-                Ok(e) => e.site == site && day(e.at) == day(now) && e.outcome != ACTING && !e.again,
-                Err(_) => !l.trim().is_empty(),
+                Ok(e) => {
+                    ssoxy_core::log::event(l).as_deref() == Some(EVENT)
+                        && e.site == site
+                        && day(e.at) == day(now)
+                        && e.outcome != ACTING
+                        && !e.again
+                }
+                // Another event's line, which `Entry` can't read, is no action of this site's.
+                Err(_) => ssoxy_core::log::event(l).is_none() && !l.trim().is_empty(),
             })
             .count()
     }
@@ -125,6 +125,7 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn entry(site: &str, at: &str) -> Entry {
         Entry {
@@ -177,6 +178,14 @@ mod tests {
             .write_all(b"{broken\n")
             .unwrap();
         assert_eq!(log.today("gog", now), 3, "an unreadable line counts");
+        // A line another event wrote is no action of this site's.
+        let other = serde_json::json!({"at": "2026-12-04T12:00:00Z", "site": "gog"});
+        ssoxy_core::log::append(log.path(), "other", &other).unwrap();
+        assert_eq!(
+            log.today("gog", now),
+            3,
+            "another event's line is no action"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

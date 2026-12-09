@@ -2,10 +2,13 @@
 //! `ssoxy` parses its CLI, builds the method's [`CookieSource`] and hands off here.
 use crate::{
     ask,
+    code::Code,
     config::RunArgs,
     cookie::{Cookie, CookieSource, Found, NoCookies, NotReady},
     expiry::login,
-    notify, proxy, rewrite,
+    notify,
+    output::{self, Json, Report},
+    proxy, rewrite,
     upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
 use anyhow::{Context, Result, bail};
@@ -41,12 +44,29 @@ static INTERRUPTED: OnceLock<bool> = OnceLock::new();
 /// the notifications still pending reach the desktop (see [`notify::flush`]). When the command died
 /// of a terminal's Ctrl-C ([`INTERRUPTED`]), ssoxy then dies of SIGINT itself, with its job.
 pub fn exit(result: Result<u8>) -> ExitCode {
+    exit_as(result, Json::default(), |e| Report {
+        error: serde_json::json!({"code": Code::Other, "message": format!("{e:#}")}),
+        text: format!("{e:#}"),
+        code: Code::Other.exit_code(),
+    })
+}
+
+/// [`exit`] for a command that prints data: `report` tells an error's `error` object, its text and
+/// its exit code (ADR 0038). With `--json` the object goes to stdout as the contract's envelope;
+/// the text goes to stderr either way.
+pub fn exit_as(
+    result: Result<u8>,
+    json: Json,
+    report: impl FnOnce(&anyhow::Error) -> Report,
+) -> ExitCode {
     let code = match result {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("ssoxy: {e:#}");
+            let r = report(&e);
+            output::emit_error(json, &r.error, &[]);
+            eprintln!("ssoxy: {}", r.text);
             notify::desktop("stopped", &notify::first_line(&e));
-            70
+            r.code
         }
     };
     notify::flush();

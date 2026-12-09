@@ -1,19 +1,23 @@
 //! `ssoxy`: run a command, or serve a remote MCP server, with the session you are signed in to in
 //! your browser; and `ssoxy web`, web tools for agents. `--method` picks how the session is read;
 //! each method is a library crate with its cookie source, and core does the rest.
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use ssoxy_capture::{CaptureOptions, CaptureSource, capture::check_capture_url};
 use ssoxy_cookies::{RookieSource, SourceArgs};
+use ssoxy_core::bail_usage;
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{Browser, BrowserKind, ProbeArgs, RunArgs};
 use ssoxy_core::cookie::CookieSource;
+use ssoxy_core::output::{self, Json, usage};
 use ssoxy_core::run::runtime;
 use ssoxy_core::settings::Method;
 use ssoxy_extension::{ExtensionSource, HostArgs, HostBrowser, InstallArgs, install, uninstall};
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
+
+mod schema;
 
 #[derive(Parser, Debug)]
 #[command(name = "ssoxy", version, about)]
@@ -49,9 +53,40 @@ enum Command {
     /// under it. See `shim add --help`.
     #[command(subcommand)]
     Shim(ssoxy_core::shim::Cmd),
+    /// Print what each command takes, changes and answers: its flags, what it does to your
+    /// machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated
+    /// from the commands themselves, so it is never out of date. Name a command to see one.
+    Schema(SchemaCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
+}
+
+#[derive(Args, Debug)]
+struct SchemaCmd {
+    /// A command's words, such as `web search`, or a group's, such as `web`. Without them, every
+    /// command.
+    #[arg(value_name = "COMMAND")]
+    words: Vec<String>,
+    #[command(flatten)]
+    json: Json,
+}
+
+impl Cli {
+    /// Whether the command prints `--json`'s envelope, so that a failure does too.
+    fn json(&self) -> Json {
+        match &self.command {
+            Command::Cookies(c) => c.json,
+            Command::Web(w) => w.json(),
+            Command::Install(a) => a.host.json,
+            Command::Uninstall(a) => a.json,
+            Command::Shim(
+                ssoxy_core::shim::Cmd::List { json } | ssoxy_core::shim::Cmd::Sync { json },
+            ) => *json,
+            Command::Schema(s) => s.json,
+            _ => Json::default(),
+        }
+    }
 }
 
 /// How ssoxy reads your session, for every subcommand that reads it.
@@ -147,6 +182,8 @@ struct CookiesCmd {
     target: Url,
     #[command(flatten)]
     source: Source,
+    #[command(flatten)]
+    json: Json,
 }
 
 fn main() -> std::process::ExitCode {
@@ -159,7 +196,13 @@ fn main() -> std::process::ExitCode {
     }
     ssoxy_core::bridge::serve_if_child();
     let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
-    ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
+    let cli = Cli::parse_from(args);
+    let json = cli.json();
+    ssoxy_core::run::exit_as(
+        dispatch(cli),
+        json,
+        ssoxy_webtools::failure::Failure::report,
+    )
 }
 
 /// Returns the process exit code.
@@ -191,13 +234,13 @@ fn dispatch(cli: Cli) -> Result<u8> {
             match cmd.source.method() {
                 Method::Cookies => {
                     let src = source_args(&cmd.source, &cmd.target)?;
-                    ssoxy_cookies::load_for(&cmd.target, &src)?.print_names();
+                    ssoxy_cookies::load_for(&cmd.target, &src)?.print_names(&cmd.target, cmd.json);
                 }
                 Method::Extension => {
                     ssoxy_extension::use_browser(extension_browser(cmd.source.browser)?);
-                    ssoxy_extension::load_for(&cmd.target)?.print_names();
+                    ssoxy_extension::load_for(&cmd.target)?.print_names(&cmd.target, cmd.json);
                 }
-                Method::Capture => bail!(only_run_and_mcp("cookies")),
+                Method::Capture => bail_usage!("{}", only_run_and_mcp("cookies")),
             }
             Ok(0)
         }
@@ -205,6 +248,19 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Install(args) => install(args),
         Command::Uninstall(args) => uninstall(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
+        Command::Schema(cmd) => {
+            let mut cli = Cli::command();
+            cli.build();
+            let Some(schema) = schema::build(&cli, &cmd.words) else {
+                bail_usage!(
+                    "no command `{}`: `ssoxy schema` lists them all",
+                    cmd.words.join(" ")
+                );
+            };
+            let data = serde_json::to_value(&schema)?;
+            output::emit(cmd.json, true, &data, &[], &schema::text(&schema));
+            Ok(0)
+        }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }
@@ -228,19 +284,19 @@ fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> 
     ssoxy_core::notify::init(run.notify);
     let browser = match m.source.browser {
         Some(Browser::Chromium(kind)) => kind,
-        Some(Browser::Firefox) => bail!(
+        Some(Browser::Firefox) => bail_usage!(
             "the capture method drives a Chromium-based browser's DevTools: pass --browser with \
              one of {}",
             kinds()
         ),
-        None => bail!(
+        None => bail_usage!(
             "the capture method copies the session from one browser: pass --browser with one of \
              {}, or set \"browser\" in the config file",
             kinds()
         ),
     };
     if !m.capture.attach && !m.capture.launch {
-        bail!(
+        bail_usage!(
             "the capture method needs --attach, to use your running browser, or --launch, to start \
              it"
         );
@@ -268,7 +324,7 @@ fn source(s: &Source, target: &Url, sub: &str) -> Result<Arc<dyn CookieSource>> 
             ssoxy_extension::use_browser(extension_browser(s.browser)?);
             Arc::new(ExtensionSource)
         }
-        Method::Capture => bail!(only_run_and_mcp(sub)),
+        Method::Capture => bail_usage!("{}", only_run_and_mcp(sub)),
     })
 }
 
@@ -307,7 +363,7 @@ fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
                 }
                 _ => "",
             };
-            bail!(
+            bail_usage!(
                 "--{flag} is for --method {}, not {}{hint}",
                 takes.join(" or "),
                 m.id()
@@ -319,10 +375,12 @@ fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
 
 /// The `cookies` method's settings: it reads one browser, which `--browser` names.
 fn source_args(s: &Source, target: &Url) -> Result<SourceArgs> {
-    let browser = s.browser.context(
-        "the cookies method reads one browser's cookie store: pass --browser, or set \"browser\" in \
-         the config file",
-    )?;
+    let browser = s.browser.ok_or_else(|| {
+        usage(
+            "the cookies method reads one browser's cookie store: pass --browser, or set \
+             \"browser\" in the config file",
+        )
+    })?;
     Ok(SourceArgs {
         target: target.clone(),
         browser,
@@ -337,19 +395,19 @@ fn extension_browser(browser: Option<Browser>) -> Result<Option<HostBrowser>> {
         Browser::Chromium(kind) => HostBrowser::of(kind).map(Some),
         Browser::Firefox => None,
     }
-    .with_context(|| {
+    .ok_or_else(|| {
         use clap::ValueEnum;
         let names: Vec<_> = HostBrowser::value_variants()
             .iter()
             .filter_map(|b| Some(b.to_possible_value()?.get_name().to_owned()))
             .collect();
-        format!(
+        usage(format!(
             "the ssoxy extension doesn't run in {0}: pass --browser with one of {1}, or \
              `--method cookies --browser {2}` to read {0}'s cookie store",
             b.name(),
             names.join(", "),
             b.id()
-        )
+        ))
     })
 }
 

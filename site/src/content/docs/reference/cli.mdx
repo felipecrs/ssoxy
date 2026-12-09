@@ -24,6 +24,7 @@ Commands:
   install    Register the native messaging host a browser starts for the extension method, and add the ssoxy extension to that browser: from its store once the extension is listed there, else written for you to load unpacked. Run once per browser, and again after an upgrade
   uninstall  Remove a browser's native messaging host registration and the entry that adds the extension from its store, and the extension's unpacked files once no browser is registered
   shim       Answer to another name, such as `teamcity`, and run that command through ssoxy when started under it. See `shim add --help`
+  schema     Print what each command takes, changes and answers: its flags, what it does to your machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated from the commands themselves, so it is never out of date. Name a command to see one
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -274,6 +275,9 @@ Options:
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the target, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -317,11 +321,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -334,7 +333,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -373,11 +372,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -390,7 +384,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -401,7 +395,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -440,11 +434,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -457,7 +446,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -468,7 +457,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -505,11 +494,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -522,7 +506,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -533,7 +517,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -581,11 +565,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -598,7 +577,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -609,7 +588,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -655,11 +634,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -672,7 +646,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -683,7 +657,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -709,11 +683,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -726,7 +695,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -737,7 +706,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -768,11 +737,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -785,7 +749,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -796,7 +760,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -820,6 +784,9 @@ Options:
       --yes
           Add it without asking: its sites get your signed-in session on the hosts it lists
 
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
   -h, --help
           Print help
 ```
@@ -841,11 +808,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -858,7 +820,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -869,7 +831,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -916,11 +878,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -933,7 +890,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -944,7 +901,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -963,11 +920,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -980,7 +932,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -991,7 +943,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1023,11 +975,6 @@ Options:
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
       --notify <NOTIFY>
           Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
 
@@ -1040,7 +987,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -1051,7 +998,7 @@ Options:
           [default: auto]
 
       --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1072,6 +1019,9 @@ Options:
 
       --system
           Register the host for every user of this machine, where the browser looks for hosts an administrator installed, instead of for you. Needs administrator rights (root on macOS and Linux). For a browser whose NativeMessagingUserLevelHosts policy is off. Run it on an ssoxy that only administrators can change, such as one in Program Files
+
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
       --unpacked
           Write the extension for you to load unpacked in Developer mode, instead of having the browser add it from its store. For a browser that can't reach the store, or to try a change to the extension
@@ -1095,6 +1045,9 @@ Options:
 
       --system
           Register the host for every user of this machine, where the browser looks for hosts an administrator installed, instead of for you. Needs administrator rights (root on macOS and Linux). For a browser whose NativeMessagingUserLevelHosts policy is off. Run it on an ssoxy that only administrators can change, such as one in Program Files
+
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 
   -h, --help
           Print help
@@ -1143,9 +1096,12 @@ Options:
 ```text
 List the shims the config file asks for, with what stops any of them from working
 
-Usage: ssoxy shim list
+Usage: ssoxy shim list [OPTIONS]
 
 Options:
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
   -h, --help
           Print help
 ```
@@ -1155,9 +1111,12 @@ Options:
 ```text
 Make the shims the config file asks for, point them at this ssoxy, and remove those it no longer asks for: on a new machine, after editing the file, or after moving ssoxy
 
-Usage: ssoxy shim sync
+Usage: ssoxy shim sync [OPTIONS]
 
 Options:
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
   -h, --help
           Print help
 ```
@@ -1174,6 +1133,25 @@ Arguments:
           The shim's name
 
 Options:
+  -h, --help
+          Print help
+```
+
+## `ssoxy schema`
+
+```text
+Print what each command takes, changes and answers: its flags, what it does to your machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated from the commands themselves, so it is never out of date. Name a command to see one
+
+Usage: ssoxy schema [OPTIONS] [COMMAND]...
+
+Arguments:
+  [COMMAND]...
+          A command's words, such as `web search`, or a group's, such as `web`. Without them, every command
+
+Options:
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
   -h, --help
           Print help
 ```

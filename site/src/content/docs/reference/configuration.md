@@ -93,13 +93,12 @@ See [ADR 0015](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0015-conf
 | Variable | What it does |
 |----------|--------------|
 | `SSOXY_CONFIG` | The config file to read, as a full path. |
-| `SSOXY_HOME` | A full path to a folder for all of ssoxy's own files: `config.jsonc` (unless `SSOXY_CONFIG` names one), the shims and their lock. By default those files are in `ssoxy` in the OS's local data folder (`~/.local/share` on macOS). |
+| `SSOXY_HOME` | A full path to a folder for all of ssoxy's own files: `config.jsonc` (unless `SSOXY_CONFIG` names one), the shims and their lock, and [the log](/reference/log/). By default those files are in `ssoxy` in the OS's local data folder (`~/.local/share` on macOS). |
 | `XDG_CONFIG_HOME` | Moves the config file to `$XDG_CONFIG_HOME/ssoxy/config.jsonc`. |
 | `SSOXY_ASK` | `--ask`: `never` (or `off`, `false`, `0`) turns [dialogs](/reference/dialogs-and-notifications/#dialogs) off. |
 | `SSOXY_NOTIFY` | `--notify`: `never` (or `off`, `false`, `0`) turns [notifications](/reference/dialogs-and-notifications/#notifications) off. |
 | `SSOXY_QUIET` | `0` makes a shim say when it reads your session and how many cookies it sends. |
 | `SSOXY_BROWSER_PATH` | The browser's executable, for a browser installed where ssoxy doesn't look. |
-| `SSOXY_SHOW_CHALLENGES` | Same as `ssoxy web --show-challenges`: bring a captcha or sign-in page in your own browser to the front, and wait for you to answer it. |
 | `SSOXY_SHIM_BYPASS` | `1` runs a shimmed tool without ssoxy. |
 | `SSOXY_WEBTOOLS_DUMP` | A folder where `ssoxy web` writes each refused page, for debugging ([When a site says no](/web-tools/errors/)). |
 | `CI` | When set, dialogs and notifications are off unless `--ask always` or `--notify always`. |

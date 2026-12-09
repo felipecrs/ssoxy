@@ -2,13 +2,14 @@
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
 use crate::browser::{Browser, Via};
+use crate::failure::{Code, Failure};
 use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::mcp::{self, Server};
 use crate::printable;
 use crate::sites::{MAX_FILE, Sites};
 use crate::tools::actions::{Acting, Actions, Ran, ask_in_dialog};
-use crate::tools::{Sort, Web, netted, netted_error, netted_lines};
+use crate::tools::{Answer, Sort, Web, netted, netted_lines};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
@@ -16,6 +17,7 @@ use ssoxy_core::ask::Ask;
 use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
 use ssoxy_core::cookie::{CookieSource, Found};
 use ssoxy_core::notify::Notify;
+use ssoxy_core::output::Json;
 use ssoxy_core::settings::{Config, Method, Paths};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -166,6 +168,8 @@ pub enum Command {
         /// Add it without asking: its sites get your signed-in session on the hosts it lists.
         #[arg(long)]
         yes: bool,
+        #[command(flatten)]
+        json: Json,
     },
     /// What cashback sites and points programs pay at a store.
     Cashback {
@@ -231,17 +235,16 @@ pub struct BrowserArgs {
     /// runs the extension: this one, or the config file's, when it runs in more than one.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
-    /// When a captcha, sign-in or consent page stops a page in your own browser, bring its tab
-    /// to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never
-    /// answers one. Off: it only tells you, unless an MCP host asks you first.
-    #[arg(long, env = "SSOXY_SHOW_CHALLENGES")]
-    show_challenges: bool,
     /// Desktop notifications, such as the one saying a page needs you. `auto` turns them off when
     /// `CI` is set.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     notify: Notify,
     /// Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns
-    /// them off when `CI` is set.
+    /// them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a
+    /// captcha, a sign-in or a consent page that stops a page in your own browser: the command
+    /// then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site
+    /// and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never
+    /// looks for another way.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
     ask: Ask,
 }
@@ -250,9 +253,8 @@ pub struct BrowserArgs {
 pub struct Out {
     #[command(flatten)]
     browser: BrowserArgs,
-    /// Print the answer as JSON, as the MCP tool's `structuredContent`.
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    json: Json,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -261,10 +263,33 @@ pub enum ExtractArg {
     Page,
 }
 
-/// Runs `command` and returns the exit code. Its error quotes pages and site files, escaped for the
-/// terminal.
+impl Command {
+    /// Whether the command prints `--json`'s envelope.
+    pub fn json(&self) -> Json {
+        match self {
+            Command::Mcp(_) => Json::default(),
+            Command::Add { json, .. } => *json,
+            Command::Search { out, .. }
+            | Command::Fetch { out, .. }
+            | Command::Shop { out, .. }
+            | Command::Stay { out, .. }
+            | Command::Flight { out, .. }
+            | Command::Promos { out, .. }
+            | Command::Site { out, .. }
+            | Command::Cashback { out, .. } => out.json,
+            Command::Actions { command } => match command {
+                ActionsCommand::List { out, .. }
+                | ActionsCommand::Check { out }
+                | ActionsCommand::Run { out, .. } => out.json,
+            },
+        }
+    }
+}
+
+/// Runs `command` and returns the exit code. An error is [`Failure::report`]ed by the caller,
+/// which quotes pages and site files, escaped for the terminal.
 pub fn run(command: Command) -> Result<u8> {
-    dispatch(command).map_err(|e| anyhow::anyhow!("{}", printable(&netted_error(&e))))
+    dispatch(command)
 }
 
 fn dispatch(command: Command) -> Result<u8> {
@@ -306,8 +331,14 @@ fn save_allow(host: &str) -> Result<()> {
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
-    if let Command::Add { source, force, yes } = &command {
-        return add(source, *force, *yes).await;
+    if let Command::Add {
+        source,
+        force,
+        yes,
+        json,
+    } = &command
+    {
+        return add(source, *force, *yes, *json).await;
     }
     let args = match &command {
         Command::Mcp(b) => b,
@@ -398,7 +429,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
-            print(&out, &got, got.markdown())
+            answer(&out, &got)
         }
         Command::Fetch {
             url,
@@ -412,7 +443,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 ExtractArg::Page => Extract::Page,
             };
             let got = web.fetch(&url, extract, start_index, max_length).await?;
-            print(&out, &got, got.markdown())
+            answer(&out, &got)
         }
         Command::Shop {
             query,
@@ -431,8 +462,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 .shop(&query, &stores, sort, per_store.max(1))
                 .await?
                 .at(if full { Detail::Full } else { Detail::Brief });
-            let code = print(&out, &got, got.markdown())?;
-            Ok(if got.failed() { 1 } else { code })
+            answer(&out, &got)
         }
         Command::Stay {
             place,
@@ -462,8 +492,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     offers,
                 )
                 .await?;
-            let code = print(&out, &got, got.markdown())?;
-            Ok(if got.failed() { 1 } else { code })
+            answer(&out, &got)
         }
         Command::Flight {
             from,
@@ -485,8 +514,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
             let got =
                 (web.flights(&journey, adults.is_some(), &sites, sort, per_site.max(1))).await?;
-            let code = print(&out, &got, got.markdown())?;
-            Ok(if got.failed() { 1 } else { code })
+            answer(&out, &got)
         }
         Command::Promos {
             program,
@@ -494,8 +522,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.promos(program.as_deref(), &sites).await?;
-            let code = print(&out, &got, got.markdown())?;
-            Ok(if got.failed() { 1 } else { code })
+            answer(&out, &got)
         }
         Command::Site {
             site,
@@ -504,11 +531,11 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search_site(&site, &query, page.max(1)).await?;
-            print(&out, &got, got.markdown())
+            answer(&out, &got)
         }
         Command::Cashback { store, out } => {
             let got = web.cashback(&store).await?;
-            print(&out, &got, got.markdown())
+            answer(&out, &got)
         }
         Command::Actions { command } => actions(command, web).await,
         Command::Add { .. } => unreachable!("handled before"),
@@ -530,7 +557,8 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                     web.list_actions(&site, action.as_deref(), &params).await?
                 }
             };
-            print(&out, &got, listed(&got))
+            show(&out, true, &got, &listed(&got), &got.warnings);
+            Ok(0)
         }
         ActionsCommand::Check { out } => {
             let (mut all, mut notes) = (Vec::new(), Vec::new());
@@ -540,15 +568,16 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                         .list_actions(&a.site, Some(&a.action), &BTreeMap::new())
                         .await?;
                     all.extend(got.actions);
-                    notes.extend(got.notice);
+                    notes.extend(got.warnings);
                 }
             }
             let got = Actions {
                 actions: all,
-                notice: (!notes.is_empty()).then(|| notes.join(" ")),
+                warnings: notes,
             };
             tell_new(&got);
-            print(&out, &got, listed(&got))
+            show(&out, true, &got, &listed(&got), &got.warnings);
+            Ok(0)
         }
         ActionsCommand::Run {
             site,
@@ -559,17 +588,20 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
         } => {
             let params = params.into_iter().collect();
             let plan = web.plan_action(&site, &action, &params, &items).await?;
-            let confirmed = match confirm_here(&plan).await? {
-                Some(how) => how,
-                None => {
-                    eprintln!("Nothing was done.");
-                    return Ok(1);
-                }
+            let Some(confirmed) = confirm_here(&plan).await? else {
+                let f = Failure::new(Code::Declined, "you didn't confirm, so nothing was done");
+                return Err(f.into());
             };
             // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
             let stop = &crate::actions::CancellationToken::new();
             let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
-            print(&out, &ran, outcomes(&ran))?;
+            show(
+                &out,
+                ran.exit_code() == 0,
+                &ran,
+                &outcomes(&ran),
+                &ran.warnings,
+            );
             Ok(ran.exit_code())
         }
     }
@@ -594,17 +626,19 @@ async fn confirm_here(
     }
     match ask_in_dialog(plan).await {
         Some(yes) => Ok(yes.then_some(Confirmed::Dialog)),
-        None => anyhow::bail!(
+        None => Err(Failure::new(
+            Code::Declined,
             "no terminal and no dialog to confirm in, so nothing was done: run this in a \
-             terminal, or turn dialogs on (--ask always)"
-        ),
+             terminal, or turn dialogs on (--ask always)",
+        )
+        .into()),
     }
 }
 
 /// Notifies about open items that weren't open at the last check.
 fn tell_new(got: &Actions) {
     let Ok(paths) = Paths::get() else { return };
-    let path = paths.data.join("webtools").join("actions-seen.json");
+    let path = paths.data.join("actions-seen.json");
     let seen: std::collections::BTreeSet<String> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -656,15 +690,7 @@ fn listed(got: &Actions) -> String {
         }
         out.push('\n');
     }
-    netted_lines(&noted(out, &got.notice))
-}
-
-/// `out`, then the run's notice, if any, as the other commands print it.
-fn noted(mut out: String, notice: &Option<String>) -> String {
-    if let Some(n) = notice {
-        out += &format!("\n\nNote: {n}");
-    }
-    out
+    netted_lines(&out)
 }
 
 fn outcomes(ran: &Ran) -> String {
@@ -674,23 +700,19 @@ fn outcomes(ran: &Ran) -> String {
         .iter()
         .map(|r| match &r.outcome {
             Outcome::Done { detail } => format!("- {}: done ({detail})", r.title),
-            Outcome::NeedsYou { why, page, .. } => {
+            Outcome::NeedsUser { why, page, .. } => {
                 format!("- {}: needs you: {why} ({page})", r.title)
             }
             Outcome::Failed { why } => format!("- {}: failed: {why}", r.title),
         })
         .collect::<Vec<_>>()
         .join("\n");
-    netted_lines(&noted(out, &ran.notice))
+    netted_lines(&out)
 }
 
-/// The plans, pace and audit log of this process; the log is `actions.jsonl` in ssoxy's data
-/// folder.
+/// The plans, pace and audit log of this process; the log is `log.jsonl` in ssoxy's data folder.
 fn acting() -> Result<Acting> {
-    let paths = Paths::get()?;
-    Ok(Acting::new(
-        paths.data.join("webtools").join("actions.jsonl"),
-    ))
+    Ok(Acting::new(ssoxy_core::log::path(&Paths::get()?)))
 }
 
 /// The user's own site files: the `sites` folder next to ssoxy's config file.
@@ -698,9 +720,27 @@ fn catalog(paths: &Paths) -> std::path::PathBuf {
     paths.config.with_file_name("sites")
 }
 
+/// What `web add` answers (`data`).
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct Added {
+    /// The file it saved.
+    pub path: String,
+    /// The sites it defines.
+    pub sites: Vec<AddedSite>,
+}
+
+/// One site of [`Added`].
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct AddedSite {
+    pub id: String,
+    pub name: String,
+    /// What it is for: a search engine, a store, a place to stay, or `actions`.
+    pub kind: String,
+}
+
 /// Saves the site file at `source`, a path or an https URL, in the user's catalog, once the
 /// user has seen which hosts its sites load with their session and said yes (or passed `yes`).
-async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
+async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
     let text = if let Some(url) = source.strip_prefix("https://") {
         let url = format!("https://{url}");
         let mut r = ssoxy_core::upstream::http_client()
@@ -786,18 +826,31 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
             return Ok(());
         }
         use std::io::IsTerminal as _;
+        let declined = |why: &str| Err(Failure::new(Code::Declined, why).into());
         if !std::io::stdin().is_terminal() {
-            bail!("not added: pass --yes to add it without a terminal to ask in");
+            return declined("not added: pass --yes to add it without a terminal to ask in");
         }
         eprint!("Add it? [y/N] ");
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         match answer.trim().to_lowercase().as_str() {
             "y" | "yes" => Ok(()),
-            _ => bail!("not added"),
+            _ => declined("not added: you didn't say yes"),
         }
     })?;
-    println!("Saved {}:\n{}", path.display(), sites.summary());
+    let data = Added {
+        path: path.display().to_string(),
+        sites: (sites.listed().into_iter())
+            .map(|(id, name, kind)| AddedSite {
+                id,
+                name,
+                kind: kind.to_owned(),
+            })
+            .collect(),
+    };
+    let data = netted(&data)?;
+    let text = format!("Saved {}:\n{}", path.display(), sites.summary());
+    ssoxy_core::output::emit(json, true, &data, &[], &printable(&text));
     Ok(0)
 }
 
@@ -805,6 +858,12 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::notify::init(b.notify);
     ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
+    // Somebody can answer a page that needs them: at a terminal, or at a desktop that shows
+    // dialogs (`--ask never`, or `CI`, turn those off).
+    let attended = {
+        use std::io::IsTerminal as _;
+        std::io::stderr().is_terminal() || ssoxy_core::ask::available()
+    };
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
     crate::browser::check_allow(&settings.allow)?;
@@ -844,7 +903,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Sites::load(&catalog(&paths))?,
         &settings.allow,
     )
-    .showing_challenges(b.show_challenges)
+    .attended(attended)
     .saving_allow(Arc::new(save_allow));
     let web = match cookies {
         Some(source) => web.with_cookies(source),
@@ -886,27 +945,29 @@ impl CookieSource for Capture {
     }
 }
 
-/// `got` as `--json` asks: its JSON as [`netted`] cuts it, else `markdown`, which cuts each of
-/// its fields the same way.
-fn print(out: &Out, got: &impl serde::Serialize, markdown: String) -> Result<u8> {
-    if out.json {
-        let json = serde_json::to_string_pretty(&netted(got)?)?;
-        println!("{}", json_printable(&json));
-    } else {
-        println!("{}", printable(&markdown));
-    }
-    Ok(0)
+/// `got` as `--json` asks (ADR 0038): the envelope with its JSON as [`netted`] cuts it, else
+/// `markdown` on stdout, which cuts each of its fields the same way, and the `warnings` on
+/// stderr. `ok` is whether the command did all of its job: it exits 0.
+fn show(out: &Out, ok: bool, got: &impl serde::Serialize, markdown: &str, warnings: &[String]) {
+    // A page's words can reach a warning: cut and escaped like the rest.
+    let warnings: Vec<String> = warnings
+        .iter()
+        .map(|w| printable(&netted_field(w)))
+        .collect();
+    let data = netted(got).unwrap_or_default();
+    ssoxy_core::output::emit(out.json, ok, &data, &warnings, &printable(markdown));
 }
 
-/// JSON with the control characters serde_json leaves raw (DEL and C1) escaped as `\u00XX`. Pretty
-/// JSON holds raw controls only inside strings, besides its line breaks, so it stays valid.
-fn json_printable(json: &str) -> String {
-    json.chars()
-        .map(|c| match c.is_control() && c != '\n' {
-            true => format!("\\u{:04x}", c as u32),
-            false => c.to_string(),
-        })
-        .collect()
+/// `field` cut to the net's length.
+fn netted_field(field: &str) -> String {
+    netted_lines(field)
+}
+
+/// An [`Answer`] as `--json` asks, and its exit code: 1 when nothing answered.
+fn answer(out: &Out, got: &impl Answer) -> Result<u8> {
+    let failed = got.failed();
+    show(out, !failed, got, &got.markdown(), got.warnings());
+    Ok(u8::from(failed))
 }
 
 /// The browser whose extension loads the pages: `--browser`, else the config file's `browser` when
@@ -962,6 +1023,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn web_add_prints_where_it_saved_and_which_sites() {
+        let added = Added {
+            path: "/home/user/.config/ssoxy/sites/shop.jsonc".into(),
+            sites: vec![AddedSite {
+                id: "shop".into(),
+                name: "Shop".into(),
+                kind: "a store".into(),
+            }],
+        };
+        let json = ssoxy_core::output::Json { json: true };
+        let data = serde_json::to_value(&added).unwrap();
+        let out = ssoxy_core::output::render(json, true, &data, &[], "");
+        ssoxy_core::testkit::golden("web_add", &out);
+    }
+
+    #[test]
     fn the_extension_loads_pages_in_the_browser_given_if_it_runs_there() {
         use ssoxy_extension::HostBrowser;
         let config = |b: Option<AnyBrowser>| {
@@ -994,17 +1071,5 @@ mod tests {
         // The config's Firefox is for the cookies method.
         let firefox = config(Some(AnyBrowser::Firefox));
         assert_eq!(extension_browser(None, &firefox).unwrap(), None);
-    }
-
-    #[test]
-    fn json_cannot_drive_the_terminal() {
-        let value = serde_json::json!({"title": "a\u{1b}]52;c;aGk=\u{7} \u{7f}b\u{9b}2J\nc"});
-        let json = json_printable(&serde_json::to_string_pretty(&value).unwrap());
-        assert!(!json.chars().any(|c| c.is_control() && c != '\n'), "{json}");
-        assert!(json.contains(r"\u007fb\u009b2J"), "{json}");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
-            value
-        );
     }
 }

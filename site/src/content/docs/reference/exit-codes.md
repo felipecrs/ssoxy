@@ -5,12 +5,23 @@ sidebar:
   order: 5
 ---
 
+Four exit codes are ssoxy's own, and they mean the same for every command, with `--json` or
+without. They are classes, not reasons: the reason is the error's `code` (see
+[When a site says no](/web-tools/errors/) and [For agents](/reference/for-agents/)).
+
+| Code | Meaning |
+|------|---------|
+| `0` | The command did all of its job. With `--json`, `ok` is `true`. |
+| `1` | It answered only in part, or it needs you, or you said no: some stores failed or none answered, a site showed a check or a sign-in page (`needs_user`), you declined the confirmation (`declined`). With `--json`, `ok` is `false`, with `data` for a partial answer and `error` for none. |
+| `2` | The arguments to ssoxy are wrong (`invalid_input`; usage on stderr). |
+| `70` | ssoxy itself failed, before or while running (details on stderr; with `--json`, the `error`). |
+
+`ssoxy run` and a shim also pass on the command's own code, which is not ssoxy's to say anything about:
+
 | Code | Meaning |
 |------|---------|
 | the command's own code | the command exited on its own (on Windows, all 32 bits of it) |
 | `128` + signal number | the command was killed by a signal (Linux and macOS); after a Ctrl-C that kills it, ssoxy dies of `SIGINT` instead (see below), which shells show as `130` |
-| `70` | ssoxy failed before or while running the command (details on stderr) |
-| `2` | the arguments to ssoxy are wrong (usage on stderr) |
 
 ## Stopping
 

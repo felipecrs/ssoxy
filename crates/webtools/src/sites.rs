@@ -795,6 +795,19 @@ impl Sites {
         Ok((path, sites))
     }
 
+    /// Each definition's id, name and kind, as `web add` answers.
+    pub fn listed(&self) -> Vec<(String, String, &'static str)> {
+        (self.0.iter())
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.name.clone(),
+                    s.kind.map_or("actions", Kind::noun),
+                )
+            })
+            .collect()
+    }
+
     /// One line per definition: its id, name, kind and the host it loads.
     pub fn summary(&self) -> String {
         let built_in = Sites::built_in().unwrap_or_default();
@@ -2186,8 +2199,8 @@ mod tests {
                 "param `q`'s `title`",
             ),
             (
-                serde_json::json!({"needs_you": [{"css": "p", "why": "Sign\u{2028}in"}]}),
-                "`needs_you` `why`",
+                serde_json::json!({"needs_user": [{"css": "p", "why": "Sign\u{2028}in"}]}),
+                "`needs_user` `why`",
             ),
             (
                 serde_json::json!({"steps": [{"goto": "https://shop.test/"},

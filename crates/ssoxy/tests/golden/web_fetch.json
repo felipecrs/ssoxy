@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "data": {
+    "url": "https://store.test/p/kettle",
+    "title": "Kettle",
+    "content": "# Kettle\n\nBoils water.",
+    "start_index": 0,
+    "total_length": 22,
+    "products": [
+      {
+        "title": "Kettle",
+        "price": 99.9,
+        "currency": "BRL",
+        "store": "store.test",
+        "url": "https://store.test/p/kettle"
+      }
+    ],
+    "products_total": 1,
+    "via": {
+      "method": "cookies",
+      "browser": "Chrome"
+    }
+  },
+  "warnings": []
+}
