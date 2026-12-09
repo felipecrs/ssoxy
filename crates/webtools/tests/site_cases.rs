@@ -5,7 +5,10 @@ use ssoxy_webtools::case::Verdict;
 use ssoxy_webtools::page::Page;
 use ssoxy_webtools::sites::{Kind, Sites};
 
-/// Each built-in site's saved results page, by id: a site can't join the catalog without one.
+/// Each built-in site's saved results page, by id: a site can't join the catalog without one. The
+/// query a page was saved for needn't be its case's: a store marks results `related` only when
+/// its page says it found nothing, so the case's own query can be a common term that keeps
+/// returning results on the real site (Mercado Livre's page was saved for a niche one).
 const FIXTURES: &[(&str, &str)] = &[
     ("google", "google-search.html"),
     ("bing", "bing.html"),

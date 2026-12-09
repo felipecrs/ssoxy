@@ -2,7 +2,7 @@
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
 use crate::browser::{Browser, Via};
-use crate::check::{Checked, Env, Results, Run, Status};
+use crate::check::{Checked, Env, Results, Run};
 use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::mcp::{self, Server};
@@ -135,8 +135,9 @@ pub enum Command {
     /// are broken and which need you. Try it first when a search comes back empty. It loads
     /// one page per site, one site at a time, and only the way the config picks: never another.
     /// Exit code: 0 every site works, 1 one is broken, 3 none is broken but some need you (a
-    /// sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed. See
-    /// https://ssoxy.felipecrs.com/web-tools/check/.
+    /// sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130
+    /// Ctrl-C. With --report: 0 it printed a report, 3 the site needs you, 4 it works, so a
+    /// script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/.
     Check {
         /// The sites to check, by id. Without any, every site that has a test case.
         sites: Vec<String>,
@@ -474,23 +475,20 @@ async fn check(
         results.write(path)?;
     }
     if report {
-        let got = &run.sites[0];
-        if got.status != Status::Broken {
-            eprintln!(
-                "{} is {}: nothing to report. {}",
-                got.site,
-                got.status.as_str(),
-                printable(&got.why)
-            );
-            return Ok(run.exit_code());
+        let id = run.sites[0].site.as_str();
+        let reported = run.reported(id)?;
+        if reported.stdout.is_empty() {
+            eprintln!("{}", printable(&reported.stderr));
+            return Ok(reported.code);
         }
-        print!("{}", printable(&run.report(&got.site)?));
+        print!("{}", printable(&reported.stdout));
         eprintln!(
             "File it at https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml, \
-             or with `ssoxy web check {} --report | gh issue create --repo felipecrs/ssoxy \
-             --title \"Broken site: {}\" --body-file -`.",
-            got.site, got.site
+             or save the report with `ssoxy web check {id} --report > report.md` and run `gh \
+             issue create --repo felipecrs/ssoxy --title \"Broken site: {id}\" --body-file \
+             report.md`."
         );
+        return Ok(reported.code);
     } else if out.json {
         print(out, &run, String::new())?;
     } else {

@@ -38,24 +38,33 @@ front unless `--show-challenges` says so. The run's time against the real sites 
 here: that is the owner's first run.
 
 **Six statuses, two that speak for the definition.** `works` and `broken` say something about the
-site's file. `sign_in` (a sign-in or consent page), `allow` (the extension isn't allowed on the
-domain), `blocked` (a captcha, a rate limit, an HTTP refusal) and `unreachable` (the browser)
-say a person has to act, and learned nothing. The exit code follows: 0 all work, 1 a site is broken,
-3 none is broken but some need the user, 70 (ssoxy's own failure code) when `check` can't run. Not
-2, which clap gives a mistyped flag, so a script can tell them apart.
-`--json` keeps those names.
+site's file. `sign_in` (a sign-in or consent page, or a 401), `allow` (the extension isn't allowed
+on the domain), `blocked` (a captcha, a 403, a 429) and `unreachable` (the browser) say a person
+has to act, and learned nothing. Any other HTTP status is `broken`, a 404 or 410 included: a moved
+search path is the file's to fix, and calling it `blocked` would tell the user to wait. The exit
+code follows: 0 all work, 1 a site is broken, 3 none is broken but some need the user, 70 (ssoxy's
+own failure code) when `check` can't run, 130 on Ctrl-C. Not 2, which clap gives a mistyped flag,
+so a script can tell them apart. `--json` keeps those names.
 
-**The results file keeps only `works` and `broken`.** `--write-status` writes `{site: {status,
-checked, ssoxy}}`. A captcha says nothing of a definition, so the site keeps its last entry and
-its date: the catalog shows when it was last seen to work, not the last time someone was blocked.
+**The results file keeps only `works` and `broken`, of built-in sites.** `--write-status` writes
+`{site: {status, checked, ssoxy}}`. A captcha says nothing of a definition, so the site keeps its
+last entry and its date: the catalog shows when it was last seen to work, not the last time someone
+was blocked. A site in the user's own folder that replaces a built-in id is never recorded as that
+site's status.
 
-**A report carries nothing from the session.** `--report` is built from the site's id, name and
-host, the sample query, the status and code, counts and field names, and the versions. It never
-includes a failure's own message: those quote the page's address, which on a sign-in page can carry
-a return address or a token, and a test holds that line. It refuses a site the user
+**Nothing a page said reaches the output.** A failure's own message quotes the page's address,
+which on a sign-in page can carry a return address or a token, and `--json` lands in issues and CI
+logs. So no result holds it: `why` is a fixed sentence per cause, and the JSON, the text and the
+report are built from the site's id, name and host, the sample query, the status and code, counts
+and field names, and the versions. A test feeds failures that quote a token and finds it nowhere.
+
+**`--report` can't file an empty issue.** It checks the site again and exits 0 only when it printed
+a report (3 when the site needs the user, 4 when it works), so
+`check --report > report.md && gh issue create --body-file report.md` stops on a healthy site.
+Piping it to `gh` can't be made safe: an empty stdin still runs `gh`. It refuses a site the user
 defined, since the issue form is for the built-in ones. The browser's version isn't known to ssoxy
-under the extension, and the extension answers only what it is asked (changing it waits for a
-store review, ADR 0029), so the report names the browser and asks the filer to add the version.
+under the extension, and the extension answers only what it is asked (changing it waits for a store
+review, ADR 0029), so the report names the browser and asks the filer to add the version.
 
 **Status comes from real machines, not CI.** Stores in Brazil may block GitHub's runners, and ssoxy
 may stop having its own browser (#162). The owner runs `ssoxy web check --write-status`, commits

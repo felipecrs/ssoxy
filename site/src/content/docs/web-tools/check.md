@@ -36,10 +36,10 @@ shopee: sign in to the site (or answer its page) in your browser, then check it 
 | Status | What happened | What to do |
 |--------|---------------|------------|
 | `works` | The page loaded and the answer is as good as the case asks. | Nothing. |
-| `broken` | The page loaded, or failed, in a way its definition answers for: no results, fields missing, a page that never showed its data. | [Report it](#report-a-broken-site), or fix the file. |
-| `sign_in` | The site sent the browser to a sign-in page, or asked for cookie consent. | Sign in, or answer its page, in your browser, then check again. |
+| `broken` | The page loaded, or failed, in a way its definition answers for: no results, fields missing, a page that never showed its data, an HTTP error such as a 404 or 410 (the search path moved) or a 5xx. | [Report it](#report-a-broken-site), or fix the file. |
+| `sign_in` | The site sent the browser to a sign-in page (or answered 401), or asked for cookie consent. | Sign in, or answer its page, in your browser, then check again. |
 | `allow` | The extension isn't allowed on the site's domain. | Allow the site in the extension's popup. |
-| `blocked` | A captcha, a rate limit or an HTTP refusal: the site wouldn't show its page. | Open the site in your browser, answer what it asks, wait a few minutes. |
+| `blocked` | A captcha, a rate limit (429) or a refusal (403): the site wouldn't show its page. | Open the site in your browser, answer what it asks, wait a few minutes. |
 | `unreachable` | ssoxy couldn't reach the browser that loads the pages. | Start the browser that runs the ssoxy extension. |
 
 Only `works` and `broken` say something about the definition. The rest say a person has to act,
@@ -47,7 +47,7 @@ and nothing was learned about the site.
 
 The exit code says the same: **0** every site works, **1** a site is broken, **3** none is broken
 but some need you, **70** ssoxy itself failed (it reached no browser, or a name is not a site with a
-test case). A mistyped flag exits 2, as every ssoxy command does.
+test case), **130** you pressed Ctrl-C. A mistyped flag exits 2, as every ssoxy command does.
 
 ## For scripts
 
@@ -59,7 +59,7 @@ test case). A mistyped flag exits 2, as every ssoxy command does.
   "method": "extension",
   "browser": "Chrome",
   "os": "windows",
-  "checked": "2026-12-09",
+  "checked": "2026-12-09",  // the day of the run, in UTC
   "sites": [
     {
       "site": "kabum", "name": "KaBuM!", "kind": "shop", "host": "www.kabum.com.br",
@@ -75,8 +75,9 @@ test case). A mistyped flag exits 2, as every ssoxy command does.
 
 `code` names the cause: `no_results`, `no_match` (the store found nothing and listed other
 products), `missing_fields` or `missing_page_fields`, or the [error code](/web-tools/errors/) a
-tool would give. `missing` counts, for each field, the results that lack it, and `detail` is the
-failure's own words, which may quote the page's address.
+tool would give. `missing` counts, for each field, the results that lack it. The output never
+holds what a page or a failure said, such as the address of a sign-in page, which can carry a
+token: `why` is a fixed sentence for the cause. It is safe to paste into an issue or a CI log.
 
 ## Report a broken site
 
@@ -92,11 +93,14 @@ account. It can't name the browser's version, which the extension doesn't tell s
 file it from the shell:
 
 ```sh
-ssoxy web check kabum --report | gh issue create --repo felipecrs/ssoxy --title "Broken site: kabum" --body-file -
+ssoxy web check kabum --report > report.md && gh issue create --repo felipecrs/ssoxy --title "Broken site: kabum" --body-file report.md
 ```
 
-A report is for the built-in sites, one at a time. A site that works or needs you has nothing to
-report.
+`--report` checks the site again, so the report is for what it finds now. When the site works or
+needs you, there is nothing to report: it prints nothing on stdout, says why on stderr and exits
+with **4** (it works) or **3** (it needs you), so the `&&` stops before `gh` files an empty issue.
+It exits **0** only when it printed a report. A report is for the built-in sites, one at a time;
+pipe it to `gh` only through a file, as above.
 
 ## Keep the catalog's status
 

@@ -1,12 +1,11 @@
 name: Broken site
 description: A built-in site of `ssoxy web` finds nothing, or the wrong things.
 title: "Broken site: "
-labels: ["broken-site"]
 body:
   - type: markdown
     attributes:
       value: |
-        Run `ssoxy web check <site> --report` and paste what it prints into the fields below, or pipe it to `gh issue create --body-file -`. The report holds the site, the sample query, counts and field names, and the versions: nothing from your session.
+        Run `ssoxy web check <site> --report > report.md` and paste what it holds into the fields below, or file it with `gh issue create --body-file report.md`. The report holds the site, the sample query, counts and field names, and the versions: nothing from your session.
 
         A site that is `sign_in`, `allow` or `blocked` in `ssoxy web check` needs you, not a fix to its file: [the check page](https://ssoxy.felipecrs.com/web-tools/check/) says what to do. A pull request that fixes the site's file under `crates/webtools/sites/` is even better.
   - type: input
@@ -35,7 +34,7 @@ body:
     id: ssoxy
     attributes:
       label: ssoxy
-      description: The version, the method and the OS, from `ssoxy --version`.
+      description: The version, method and OS from the report (`ssoxy web check <site> --report`).
     validations:
       required: true
   - type: input

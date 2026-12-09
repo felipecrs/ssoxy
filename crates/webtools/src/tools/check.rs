@@ -129,14 +129,12 @@ mod tests {
             (got.status, got.code.as_deref()),
             (Status::SignIn, Some("sign_in"))
         );
-        // What it quotes of the page stays out of what a report says.
-        assert!(!got.why.contains("account-verification"), "{}", got.why);
-        assert!(
-            got.detail
-                .as_deref()
-                .unwrap_or_default()
-                .contains("account-verification")
-        );
+        // What the page's address holds stays out of the answer, as text and as JSON.
+        let json = serde_json::to_string(&got).unwrap();
+        for out in [got.why.clone(), got.line(), json] {
+            assert!(!out.contains("account-verification"), "{out}");
+            assert!(!out.contains("go=x"), "{out}");
+        }
     }
 
     #[tokio::test]

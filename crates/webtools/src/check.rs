@@ -69,7 +69,9 @@ pub struct Checked {
     /// `captcha`, `http_status`, ...).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    /// A sentence that names no page or account: what `--report` says.
+    /// A fixed sentence for the cause. Nothing the page or the failure said goes into the output,
+    /// which people paste into issues and CI logs: a failure's own message quotes the page's
+    /// address, and a sign-in page's can carry a token.
     pub why: String,
     /// The HTTP status, when the failure had one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,9 +88,10 @@ pub struct Checked {
     /// For each field, how many results lack it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub missing: BTreeMap<String, usize>,
-    /// The failure's own words, which may quote the page's address: local output only.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
+    /// A site of the user's own sites folder, which a built-in one may have replaced: its result
+    /// is not the built-in site's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub custom: bool,
     pub took_ms: u64,
 }
 
@@ -111,7 +114,7 @@ impl Checked {
             min: case.min,
             fields: case.fields.clone(),
             missing: BTreeMap::new(),
-            detail: None,
+            custom: site.custom,
             took_ms: 0,
         })
     }
@@ -126,10 +129,16 @@ impl Checked {
             Code::Consent => (Status::SignIn, "the site asked for cookie consent first"),
             Code::Captcha => (Status::Blocked, "the site showed a captcha or bot check"),
             Code::RateLimited => (Status::Blocked, "the site asked ssoxy to slow down"),
-            Code::HttpStatus => (
-                Status::Blocked,
-                "the site refused the request or failed to serve the page",
-            ),
+            // A refusal is the site turning ssoxy away; any other status (a moved search path is a
+            // 404 or 410) is the site's page not being where the definition expects it.
+            Code::HttpStatus => match failure.status {
+                Some(403 | 429) => (Status::Blocked, "the site refused the request"),
+                Some(401) => (Status::SignIn, "the site wants a sign-in (HTTP 401)"),
+                _ => (
+                    Status::Broken,
+                    "the site answered with an HTTP error, not its results page",
+                ),
+            },
             Code::BrowserUnreachable if crate::browser::refused_by_extension(failure) => (
                 Status::Allow,
                 "the ssoxy extension is not allowed on the site",
@@ -155,8 +164,6 @@ impl Checked {
         self.code = serde_json::to_value(failure.code)
             .ok()
             .and_then(|c| c.as_str().map(str::to_owned));
-        let user = failure.user.as_deref().map(|u| format!(" {u}"));
-        self.detail = Some(format!("{}{}", failure.message, user.unwrap_or_default()));
         self
     }
 
@@ -273,6 +280,32 @@ impl Run {
         lines
     }
 
+    /// What `--report` prints for `id` and how it exits: the report and 0 when the site is
+    /// broken. Else nothing on stdout, the reason on stderr and a non-zero code (3: the site
+    /// needs the user, 4: it works), so `check --report > report.md && gh issue create
+    /// --body-file report.md` never files an empty issue.
+    pub fn reported(&self, id: &str) -> Result<Reported> {
+        let Some(c) = self.sites.iter().find(|s| s.site == id) else {
+            bail!("`{id}` was not checked");
+        };
+        if c.status == Status::Broken {
+            return Ok(Reported {
+                stdout: self.report(id)?,
+                stderr: String::new(),
+                code: 0,
+            });
+        }
+        Ok(Reported {
+            stdout: String::new(),
+            stderr: format!(
+                "{id} is {}: nothing to report. {}",
+                c.status.as_str(),
+                c.why
+            ),
+            code: if c.status == Status::Works { 4 } else { 3 },
+        })
+    }
+
     /// The body of a GitHub issue for the broken site `id`, in the sections of the "Broken site"
     /// issue form (`.github/ISSUE_TEMPLATE/broken-site.yml`). It holds the site, the sample
     /// query, what came back as counts and field names, the versions: nothing the page or the
@@ -305,11 +338,13 @@ impl Run {
             );
         }
         let host = c.host.as_deref().unwrap_or("?");
-        let browser = self
-            .env
-            .browser
-            .as_deref()
-            .unwrap_or("the browser that runs the ssoxy extension");
+        let browser = self.env.browser.as_deref();
+        let browser = match (self.env.method.as_str(), browser) {
+            ("extension", Some(b)) => format!("{b}, through the ssoxy extension"),
+            ("extension", None) => "The browser that runs the ssoxy extension".to_owned(),
+            (_, Some(b)) => format!("{b}, started by ssoxy on a profile of its own"),
+            (_, None) => "The browser ssoxy started on a profile of its own".to_owned(),
+        };
         let sections = [
             (
                 REPORT_HEADINGS[0],
@@ -337,11 +372,20 @@ impl Run {
     }
 }
 
+/// What `--report` prints and how it exits: see [`Run::reported`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reported {
+    pub stdout: String,
+    pub stderr: String,
+    pub code: u8,
+}
+
 /// The sections of a report, in the order of the issue form's fields' labels.
 pub const REPORT_HEADINGS: [&str; 5] = ["Site", "Query", "What came back", "ssoxy", "Browser"];
 
 /// The results the docs publish: for each site, how its case last went. Only `works` and `broken`
-/// are kept: the rest say nothing of the definition, and leave the last entry as it was.
+/// of a built-in site are kept: the rest, and a site of the user's own, say nothing of the
+/// built-in definition, and leave the last entry as it was.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Results(pub BTreeMap<String, Last>);
@@ -369,7 +413,8 @@ impl Results {
     /// `run`'s `works` and `broken` sites over what the file had.
     pub fn record(&mut self, run: &Run) {
         for c in &run.sites {
-            if matches!(c.status, Status::Works | Status::Broken) {
+            // A file of the user's that replaced a built-in site says nothing of the built-in one.
+            if !c.custom && matches!(c.status, Status::Works | Status::Broken) {
                 self.0.insert(
                     c.site.clone(),
                     Last {
@@ -479,7 +524,7 @@ mod tests {
             min: 3,
             fields: vec!["title".into(), "url".into(), "price".into()],
             missing: BTreeMap::new(),
-            detail: None,
+            custom: false,
             took_ms: 1234,
         }
     }
@@ -509,13 +554,7 @@ mod tests {
     fn a_report_names_the_site_and_nothing_of_the_session() {
         let mut c = checked("kabum", Status::Broken);
         c.code = Some("no_results".into());
-        // What the failure quotes: never in a report.
-        c.detail = Some("https://www.kabum.test/login?token=SECRET&user=ana@example.org".into());
         let report = run(vec![c]).report("kabum").unwrap();
-        assert!(
-            !report.contains("SECRET") && !report.contains("ana@"),
-            "{report}"
-        );
         for (heading, shown) in REPORT_HEADINGS.iter().zip(report.split("### ").skip(1)) {
             assert!(shown.starts_with(heading), "{heading}: {shown}");
         }
@@ -526,7 +565,21 @@ mod tests {
         assert!(report.contains("air fryer"), "{report}");
         assert!(report.contains("0 results, 0 with every field"), "{report}");
         assert!(report.contains(&format!("{} (extension method", env!("CARGO_PKG_VERSION"))));
-        assert!(report.contains("Brave. Add its version"), "{report}");
+        assert!(
+            report.contains("Brave, through the ssoxy extension. Add its version"),
+            "{report}"
+        );
+        // Under the other methods ssoxy's own browser loads the pages.
+        let own = Run::new(
+            Env::here("cookies", Some("Chrome".into())),
+            vec![checked("kabum", Status::Broken)],
+        );
+        let report = own.report("kabum").unwrap();
+        assert!(
+            report.contains("Chrome, started by ssoxy on a profile of its own. Add its version"),
+            "{report}"
+        );
+        assert!(report.contains("(cookies method"), "{report}");
         // A site that works, or needs the user, has nothing to report; one never checked, neither.
         let r = run(vec![
             checked("a", Status::Works),
@@ -610,6 +663,101 @@ mod tests {
             json["counts"],
             serde_json::json!({ "works": 1, "broken": 1 })
         );
+    }
+
+    #[test]
+    fn what_a_failure_quotes_never_reaches_the_output() {
+        let quoted = "https://www.kabum.test/login?token=SECRET&user=ana@example.org";
+        let failure = |code| {
+            Failure::new(code, format!("the page ({quoted}) failed"))
+                .user(format!("sign in at {quoted}"))
+        };
+        for code in [
+            Code::SignIn,
+            Code::Unfinished,
+            Code::Other,
+            Code::HttpStatus,
+        ] {
+            let got = checked("kabum", Status::Broken).failed(&failure(code));
+            let run = run(vec![got.clone()]);
+            let mut out = vec![serde_json::to_string_pretty(&run).unwrap(), got.line()];
+            out.extend(run.report("kabum"));
+            for text in out {
+                assert!(
+                    !text.contains("SECRET")
+                        && !text.contains("ana@")
+                        && !text.contains("kabum.test/login"),
+                    "{code:?}: {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_refusal_is_blocked_and_a_page_that_moved_is_broken() {
+        let status = |code, status: Option<u16>| {
+            let failure = Failure {
+                status,
+                ..Failure::new(code, "x")
+            };
+            checked("kabum", Status::Broken).failed(&failure)
+        };
+        for (code, http, expected) in [
+            (Code::HttpStatus, Some(403), Status::Blocked),
+            (Code::HttpStatus, Some(429), Status::Blocked),
+            (Code::RateLimited, None, Status::Blocked),
+            (Code::Captcha, None, Status::Blocked),
+            (Code::HttpStatus, Some(401), Status::SignIn),
+            (Code::HttpStatus, Some(404), Status::Broken),
+            (Code::HttpStatus, Some(410), Status::Broken),
+            (Code::HttpStatus, Some(503), Status::Broken),
+        ] {
+            assert_eq!(status(code, http).status, expected, "{code:?} {http:?}");
+        }
+        // A moved search path is the site's file to fix, and is reported as such.
+        let moved = status(Code::HttpStatus, Some(404));
+        let report = run(vec![moved]).report("kabum").unwrap();
+        assert!(report.contains("`http_status` (HTTP 404)"), "{report}");
+    }
+
+    #[test]
+    fn a_report_that_prints_nothing_exits_non_zero() {
+        let r = run(vec![
+            checked("a", Status::Works),
+            checked("b", Status::SignIn),
+            checked("c", Status::Broken),
+        ]);
+        let got = |id| r.reported(id).unwrap();
+        // Nothing on stdout, so nothing to file: `&&` stops before `gh`.
+        let works = got("a");
+        assert_eq!((works.stdout.as_str(), works.code), ("", 4));
+        assert!(
+            works.stderr.starts_with("a is works: nothing to report"),
+            "{works:?}"
+        );
+        let wall = got("b");
+        assert_eq!((wall.stdout.as_str(), wall.code), ("", 3));
+        // Only a printed report exits 0.
+        let broken = got("c");
+        assert_eq!(broken.code, 0);
+        assert!(
+            broken.stdout.starts_with(
+                "### Site
+
+`c`"
+            ),
+            "{broken:?}"
+        );
+        assert!(r.reported("d").is_err());
+    }
+
+    #[test]
+    fn a_site_of_the_users_own_never_becomes_a_built_ins_result() {
+        let mut mine = checked("bing", Status::Works);
+        mine.custom = true;
+        let mut results = Results::default();
+        results.record(&run(vec![mine, checked("kabum", Status::Works)]));
+        assert_eq!(results.0.keys().collect::<Vec<_>>(), ["kabum"]);
     }
 
     #[test]
