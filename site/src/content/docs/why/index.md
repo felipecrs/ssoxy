@@ -109,4 +109,7 @@ The two also work together. When a tool sends its own token, ssoxy adds your ses
 | Works with nobody signed in | Yes | No |
 | Seen in the audit log as | The token's name | You |
 
+[Alternatives](/why/alternatives/) compares ssoxy with a driven browser, copied cookies, the search
+built into agents and search APIs, with what each costs an agent in tokens.
+
 Next: [install ssoxy](/getting-started/install/), or read [how it works](/concepts/how-it-works/).
