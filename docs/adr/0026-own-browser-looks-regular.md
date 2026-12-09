@@ -1,7 +1,6 @@
 # ADR 0026: ssoxy's own browser looks like a regular browser
 
-Status: proposed (2026-12-05). Supersedes ADR 0017's "ssoxy does not hide that its browser is
-automated".
+Status: accepted (2026-12-05). Supersedes ADR 0017's "ssoxy does not hide that its browser is automated".
 
 ## Context
 

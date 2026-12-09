@@ -63,6 +63,23 @@ when several are, it stops and asks you to pick one with `--browser` or `"browse
 When the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
 within a minute of the fix.
 
+## A site you haven't allowed yet
+
+The extension reads nothing until you allow a site in its popup. If ssoxy asks for a site you
+haven't allowed, the extension hands over no cookies. Its answer names the site and the button to
+click.
+
+```mermaid
+flowchart TD
+    A["A tool's request needs your session"] --> B["ssoxy asks the extension<br/>for the site's cookies"]
+    B --> C{"Did you allow<br/>the site in the popup?"}
+    C -->|Yes| D["The extension hands over the cookies"]
+    D --> E["ssoxy sends the request<br/>with your session"]
+    C -->|No| F["The extension hands over nothing<br/>and says which button to click"]
+    F --> G["You open the site, click the ssoxy icon<br/>and click Allow"]
+    G --> B
+```
+
 ## When the browser isn't running
 
 If the browser isn't running yet, `ssoxy run` with the extension method starts the command anyway

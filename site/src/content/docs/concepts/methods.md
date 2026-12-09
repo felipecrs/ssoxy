@@ -5,9 +5,18 @@ sidebar:
   order: 2
 ---
 
-Each method borrows the session a different way, with different trade-offs in reliability and in
-what it does on your machine. `--method` picks one, and so does `method` in the
-[config file](/reference/configuration/), at the top or for one site.
+A method is how ssoxy gets your session from your browser. There are three, and the default is
+`extension`.
+
+```mermaid
+flowchart LR
+    S["ssoxy"] -->|"extension (default)<br/>native messaging"| E["The ssoxy extension<br/>in your running browser"]
+    S -->|"cookies<br/>reads and decrypts"| C["The browser's cookie store<br/>on disk"]
+    S -->|"capture (experimental)<br/>drives DevTools with keystrokes"| P["A DevTools window<br/>in your browser"]
+```
+
+`--method` picks one, and so does `method` in the [config file](/reference/configuration/), at the
+top or for one site.
 
 | | `extension` (default) | `cookies` | `capture` (experimental) |
 |-|-----------------------|-----------|--------------------------|
@@ -17,43 +26,60 @@ what it does on your machine. `--method` picks one, and so does `method` in the
 | Needs | The [extension set up](/getting-started/extension/) once, and `--browser` when it runs in several | `--browser` | `--browser`, and `--attach` or `--launch` |
 | Subcommands | All | All | `run` and `mcp` only |
 
+Each has one job. `extension` is for everyone who can add the extension. `cookies` is for when you
+can't or won't: it reads the browser's own cookie store with nothing installed, and it is the only
+way to read Firefox. `capture` is the fallback for when neither works, for example when an admin
+hasn't approved the extension and the cookie store can't be read (Chrome and Edge 127 and later on
+Windows). It stays supported but is experimental and isn't the priority: new features reach
+`extension` and `cookies` first, and `capture` gets them when that is cheap
+([ADR 0029](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0029-cheap-to-maintain.md)).
+
 ## extension
 
-The default on every OS. The ssoxy extension reads the cookies of the sites you allowed in its
-popup, from your running browser, and hands them to ssoxy through the browser's native messaging. It
-needs no prompt per run and sees a new login at once, and it is one extension an IT department can
-review and allow. See [Set up the extension](/getting-started/extension/) and
+The default on every OS.
+
+The ssoxy extension reads the cookies of the sites you allowed in its popup, from your running
+browser. It hands them to ssoxy through the browser's native messaging.
+
+- It needs no prompt per run.
+- It sees a new login at once.
+- It is one extension that an IT department can review and allow.
+
+See [Set up the extension](/getting-started/extension/) and
 [ADR 0002](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0002-browser-extension.md).
 
 ## cookies
 
-Reads and decrypts the browser's own cookie store, which `--browser` names, with nothing installed in
-the browser and nothing running. The only method that also reads Firefox. On Windows it can't read
-Chrome or Edge 127 and later, which encrypt their cookies with App-Bound Encryption, and it reads
-other Chromium browsers there only while they are closed. See
+Reads and decrypts the browser's own cookie store, which `--browser` names. Nothing is installed in
+the browser and nothing keeps running. It is the only method that also reads Firefox.
+
+On Windows it can't read Chrome or Edge 127 and later, which encrypt their cookies with
+App-Bound Encryption. It reads other Chromium browsers there only while they are closed. See
 [Supported browsers](/reference/browsers/).
 
 ## capture
 
-Copies the session once on screen, in your own browser, through its DevTools (the page's request,
-copied as cURL or, on Linux, read from the Headers pane), then replays it for every method, not only
-GET. It gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser
-sends to the capture URL, and it needs DevTools allowed and in English.
+Copies the session once on screen, in your own browser, through its DevTools. On Windows and macOS
+it copies the page's request as cURL. On Linux it reads the request from the Headers pane. Then it
+replays the session for every HTTP method, not only GET.
+
+It gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to
+the capture URL. It needs DevTools allowed and in English.
 
 - It runs on Windows, macOS (where it needs the Accessibility permission) and Linux on Wayland
   (GNOME and KDE Plasma).
-- It drives DevTools with keystrokes and the accessibility tree, not the mouse, and takes the
+- It drives DevTools with keystrokes and the accessibility tree, not the mouse. It takes the
   keyboard for a few seconds at start and on expiry, after a
   [dialog](/reference/dialogs-and-notifications/#dialogs) asks you.
-- It needs `--browser`, a Chromium-based one, and `--attach`, to use your running browser, or
-  `--launch`, to start it.
+- It needs `--browser`, a Chromium-based one. It also needs `--attach`, to use your running
+  browser, or `--launch`, to start it.
 - On Windows and macOS the copied command passes through the clipboard. ssoxy clears the clipboard
-  after every capture, even a failed one, and on Windows asks clipboard history (Win+V) to delete
-  the copy, and refuses to run while every copy is synced to the cloud clipboard. A program watching
-  the clipboard or a macOS clipboard manager can still see it; see
+  after every capture, even a failed one. On Windows it also asks clipboard history (Win+V) to
+  delete the copy, and it refuses to run while every copy is synced to the cloud clipboard. A
+  program watching the clipboard, or a macOS clipboard manager, can still see it. See
   [The clipboard, for the capture method](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#the-clipboard-for-the-capture-method).
-- On Linux it reads the request's `Cookie` header from DevTools over the accessibility bus instead,
-  and the clipboard is never involved.
+- On Linux the clipboard is never involved. ssoxy reads the request's `Cookie` header from DevTools
+  over the accessibility bus.
 
 See [ADR 0007](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0007-visible-cookie-capture.md)
 and [ADR 0009](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0009-wayland-screen-methods.md).
@@ -61,6 +87,6 @@ and [ADR 0009](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0009-wayl
 ## Why these three
 
 [ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md)
-records why these three are the ones left, and why they ship as one binary;
-[ADR 0027](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0027-extension-by-default.md) why
-`extension` is the default.
+records why these three are the ones left.
+[ADR 0027](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0027-extension-by-default.md)
+records why `extension` is the default.

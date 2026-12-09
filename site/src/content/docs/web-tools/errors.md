@@ -61,7 +61,7 @@ doesn't hold the tool call open meanwhile. When a call starts to wait for you, o
 slow such as another call's load of the same page, it answers a task at once and goes on in it:
 the task's status says what it waits for, the question about the page reaches the host through
 the task, and the host polls for the answer. Cancelling the task closes the tab too. A call that
-doesn't wait answers as before, and so does every call from a host without tasks, MCPProxy
+doesn't wait answers at once, and so does every call from a host without tasks, MCPProxy
 included.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,

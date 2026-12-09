@@ -1,6 +1,6 @@
 # ADR 0010: Bridge remote MCP servers to stdio
 
-Status: proposed (2026-12-02).
+Status: accepted (2026-12-02). Amended by ADR 0014 (2026-12-03): while signed out, `mcp` answers `initialize` itself and asks the host to open ssoxy's sign-in page.
 
 ## Context
 

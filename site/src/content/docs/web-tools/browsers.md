@@ -21,7 +21,7 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   desktop's screen; shared and service workers still see `HeadlessChrome`
   ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)). Until a live check shows it passes
   their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
-  Magazine Luiza, Casas Bahia) never load in it: searches leave them out and list each under
+  Magazine Luiza, Casas Bahia, Shopee, Booking.com) never load in it: searches leave them out and list each under
   `skipped`, and an agent that names one gets a `browser_unreachable` error that says how to
   switch to `extension`.
 

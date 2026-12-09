@@ -42,8 +42,8 @@ without admin rights: `auth status`, `project list`, `run list`, `api /app/rest/
 `run start`. On Linux with Chromium, through `mise x` and through an installed binary; on Windows 11
 with the extension method and the session in a headless Chrome, from PowerShell and `cmd.exe`, through
 `mise x`.
-Those runs used the CLI's earlier form, with ssoxy's plain-HTTP address. The HTTPS form above was
-checked on 2026-12-05 on Windows 11 and Linux up to TLS through ssoxy, without a TeamCity session.
+Those runs used ssoxy's plain-HTTP address. Of the HTTPS form above, only the TLS step through
+ssoxy was checked, on 2026-12-05 on Windows 11 and Linux, without a TeamCity session.
 
 ## What doesn't work
 

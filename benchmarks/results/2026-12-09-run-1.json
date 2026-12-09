@@ -1,0 +1,2313 @@
+{
+  "date": "2026-12-09",
+  "runs": 5,
+  "platform": "Windows 11 Pro (win32 x64)",
+  "cpu": "AMD Ryzen 7 5800X 8-Core Processor, 16 threads",
+  "memoryGiB": 32,
+  "node": "v26.14.0",
+  "web": {
+    "pages": [
+      "https://en.wikipedia.org/wiki/HTTP_cookie",
+      "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+      "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+      "https://kubernetes.io/docs/concepts/overview/",
+      "https://docs.python.org/3/library/json.html",
+      "https://github.com/tokio-rs/tokio"
+    ],
+    "paths": {
+      "ssoxy-first": {
+        "label": "ssoxy `fetch`, first part (default 5,000 characters)",
+        "trials": [
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1155,
+            "bytes": 4619,
+            "ms": 3791,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1049,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1319,
+            "bytes": 5275,
+            "ms": 1085,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1228,
+            "bytes": 4910,
+            "ms": 1179,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1352,
+            "bytes": 5407,
+            "ms": 1127,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1346,
+            "bytes": 5384,
+            "ms": 2531,
+            "calls": 1
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1155,
+            "bytes": 4619,
+            "ms": 1665,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1088,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1319,
+            "bytes": 5275,
+            "ms": 1107,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1228,
+            "bytes": 4910,
+            "ms": 1902,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1352,
+            "bytes": 5407,
+            "ms": 1179,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1346,
+            "bytes": 5384,
+            "ms": 2672,
+            "calls": 1
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1155,
+            "bytes": 4619,
+            "ms": 1894,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 2018,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1319,
+            "bytes": 5275,
+            "ms": 1217,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1228,
+            "bytes": 4910,
+            "ms": 1706,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1352,
+            "bytes": 5407,
+            "ms": 1146,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1346,
+            "bytes": 5384,
+            "ms": 2511,
+            "calls": 1
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1155,
+            "bytes": 4619,
+            "ms": 1838,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1224,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1319,
+            "bytes": 5275,
+            "ms": 1089,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1228,
+            "bytes": 4910,
+            "ms": 1644,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1352,
+            "bytes": 5407,
+            "ms": 1221,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1346,
+            "bytes": 5384,
+            "ms": 2402,
+            "calls": 1
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1155,
+            "bytes": 4619,
+            "ms": 1766,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1065,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1319,
+            "bytes": 5275,
+            "ms": 1141,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1228,
+            "bytes": 4910,
+            "ms": 1690,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1352,
+            "bytes": 5407,
+            "ms": 1217,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1346,
+            "bytes": 5384,
+            "ms": 3514,
+            "calls": 1
+          }
+        ]
+      },
+      "ssoxy-whole": {
+        "label": "ssoxy `fetch`, whole page in one call",
+        "trials": [
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 0,
+            "ok": true,
+            "tokens": 26758,
+            "bytes": 107031,
+            "ms": 1888,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1219,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 6766,
+            "bytes": 27061,
+            "ms": 1303,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 0,
+            "ok": true,
+            "tokens": 2595,
+            "bytes": 10380,
+            "ms": 1781,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 8583,
+            "bytes": 34331,
+            "ms": 1182,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 0,
+            "ok": true,
+            "tokens": 2231,
+            "bytes": 8923,
+            "ms": 2247,
+            "calls": 1
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 1,
+            "ok": true,
+            "tokens": 26758,
+            "bytes": 107031,
+            "ms": 1451,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1168,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 6766,
+            "bytes": 27061,
+            "ms": 1186,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 1,
+            "ok": true,
+            "tokens": 2595,
+            "bytes": 10380,
+            "ms": 1772,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 8583,
+            "bytes": 34331,
+            "ms": 1274,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 1,
+            "ok": true,
+            "tokens": 2231,
+            "bytes": 8923,
+            "ms": 2961,
+            "calls": 1
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 2,
+            "ok": true,
+            "tokens": 26758,
+            "bytes": 107031,
+            "ms": 1835,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1210,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 6766,
+            "bytes": 27061,
+            "ms": 1069,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 2,
+            "ok": true,
+            "tokens": 2595,
+            "bytes": 10380,
+            "ms": 1615,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 8583,
+            "bytes": 34331,
+            "ms": 1148,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 2,
+            "ok": true,
+            "tokens": 2231,
+            "bytes": 8923,
+            "ms": 2477,
+            "calls": 1
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 3,
+            "ok": true,
+            "tokens": 26758,
+            "bytes": 107031,
+            "ms": 2188,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1115,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 6766,
+            "bytes": 27061,
+            "ms": 1044,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 3,
+            "ok": true,
+            "tokens": 2595,
+            "bytes": 10380,
+            "ms": 1583,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 8583,
+            "bytes": 34331,
+            "ms": 1109,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 3,
+            "ok": true,
+            "tokens": 2231,
+            "bytes": 8923,
+            "ms": 2213,
+            "calls": 1
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 4,
+            "ok": true,
+            "tokens": 26758,
+            "bytes": 107031,
+            "ms": 1222,
+            "calls": 1
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1304,
+            "bytes": 5213,
+            "ms": 1107,
+            "calls": 1
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 6766,
+            "bytes": 27061,
+            "ms": 1054,
+            "calls": 1
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 4,
+            "ok": true,
+            "tokens": 2595,
+            "bytes": 10380,
+            "ms": 1567,
+            "calls": 1
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 8583,
+            "bytes": 34331,
+            "ms": 1086,
+            "calls": 1
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 4,
+            "ok": true,
+            "tokens": 2231,
+            "bytes": 8923,
+            "ms": 2298,
+            "calls": 1
+          }
+        ]
+      },
+      "pw-snapshot": {
+        "label": "Playwright MCP: `browser_navigate` + `browser_snapshot`",
+        "trials": [
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 0,
+            "ok": true,
+            "tokens": 75713,
+            "bytes": 302851,
+            "ms": 1747,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 0,
+            "ok": true,
+            "tokens": 30613,
+            "bytes": 122447,
+            "ms": 1052,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 19326,
+            "bytes": 77303,
+            "ms": 507,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 0,
+            "ok": true,
+            "tokens": 7272,
+            "bytes": 29086,
+            "ms": 1166,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 26074,
+            "bytes": 104291,
+            "ms": 711,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 0,
+            "ok": true,
+            "tokens": 11796,
+            "bytes": 47179,
+            "ms": 1884,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 1,
+            "ok": true,
+            "tokens": 77172,
+            "bytes": 308687,
+            "ms": 1178,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 1,
+            "ok": true,
+            "tokens": 30613,
+            "bytes": 122447,
+            "ms": 815,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 19326,
+            "bytes": 77303,
+            "ms": 487,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 1,
+            "ok": true,
+            "tokens": 7272,
+            "bytes": 29086,
+            "ms": 780,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 26379,
+            "bytes": 105514,
+            "ms": 1685,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 1,
+            "ok": true,
+            "tokens": 16443,
+            "bytes": 65766,
+            "ms": 1288,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 2,
+            "ok": true,
+            "tokens": 77706,
+            "bytes": 310822,
+            "ms": 1185,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 2,
+            "ok": true,
+            "tokens": 31050,
+            "bytes": 124198,
+            "ms": 803,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 19508,
+            "bytes": 78031,
+            "ms": 430,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 2,
+            "ok": true,
+            "tokens": 7340,
+            "bytes": 29355,
+            "ms": 815,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 26379,
+            "bytes": 105514,
+            "ms": 668,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 2,
+            "ok": true,
+            "tokens": 16443,
+            "bytes": 65766,
+            "ms": 1280,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 3,
+            "ok": true,
+            "tokens": 77707,
+            "bytes": 310827,
+            "ms": 999,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 3,
+            "ok": true,
+            "tokens": 31050,
+            "bytes": 124198,
+            "ms": 647,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 19508,
+            "bytes": 78031,
+            "ms": 409,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 3,
+            "ok": true,
+            "tokens": 7340,
+            "bytes": 29355,
+            "ms": 731,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 26379,
+            "bytes": 105514,
+            "ms": 663,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 3,
+            "ok": true,
+            "tokens": 16443,
+            "bytes": 65766,
+            "ms": 1278,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 4,
+            "ok": true,
+            "tokens": 77706,
+            "bytes": 310822,
+            "ms": 1098,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 4,
+            "ok": true,
+            "tokens": 31143,
+            "bytes": 124568,
+            "ms": 1046,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 19508,
+            "bytes": 78031,
+            "ms": 436,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 4,
+            "ok": true,
+            "tokens": 7340,
+            "bytes": 29355,
+            "ms": 756,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 26379,
+            "bytes": 105514,
+            "ms": 644,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 4,
+            "ok": true,
+            "tokens": 16454,
+            "bytes": 65811,
+            "ms": 1393,
+            "calls": 2
+          }
+        ]
+      },
+      "pw-text": {
+        "label": "Playwright MCP: `browser_navigate` + `browser_evaluate` of the page text",
+        "trials": [
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 0,
+            "ok": true,
+            "tokens": 18566,
+            "bytes": 74262,
+            "ms": 1884,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1185,
+            "bytes": 4738,
+            "ms": 1724,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 7664,
+            "bytes": 30653,
+            "ms": 831,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 0,
+            "ok": true,
+            "tokens": 2839,
+            "bytes": 11354,
+            "ms": 1224,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 7291,
+            "bytes": 29159,
+            "ms": 1013,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 0,
+            "ok": true,
+            "tokens": 2698,
+            "bytes": 10789,
+            "ms": 2165,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 1,
+            "ok": true,
+            "tokens": 18566,
+            "bytes": 74262,
+            "ms": 1492,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1185,
+            "bytes": 4738,
+            "ms": 1586,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 7664,
+            "bytes": 30653,
+            "ms": 1010,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 1,
+            "ok": true,
+            "tokens": 2839,
+            "bytes": 11354,
+            "ms": 1406,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 7291,
+            "bytes": 29159,
+            "ms": 1110,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 1,
+            "ok": true,
+            "tokens": 2744,
+            "bytes": 10970,
+            "ms": 2456,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 2,
+            "ok": true,
+            "tokens": 18566,
+            "bytes": 74262,
+            "ms": 2331,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1149,
+            "bytes": 4593,
+            "ms": 2056,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 7664,
+            "bytes": 30653,
+            "ms": 1363,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 2,
+            "ok": true,
+            "tokens": 2839,
+            "bytes": 11354,
+            "ms": 1557,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 7291,
+            "bytes": 29159,
+            "ms": 1257,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 2,
+            "ok": true,
+            "tokens": 2698,
+            "bytes": 10789,
+            "ms": 2194,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 3,
+            "ok": true,
+            "tokens": 18566,
+            "bytes": 74262,
+            "ms": 1434,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1185,
+            "bytes": 4738,
+            "ms": 1519,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 7664,
+            "bytes": 30653,
+            "ms": 854,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 3,
+            "ok": true,
+            "tokens": 2839,
+            "bytes": 11354,
+            "ms": 1136,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 7291,
+            "bytes": 29159,
+            "ms": 1072,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 3,
+            "ok": true,
+            "tokens": 2698,
+            "bytes": 10789,
+            "ms": 2150,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 4,
+            "ok": true,
+            "tokens": 18566,
+            "bytes": 74262,
+            "ms": 1379,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1185,
+            "bytes": 4738,
+            "ms": 1709,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 7664,
+            "bytes": 30653,
+            "ms": 853,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 4,
+            "ok": true,
+            "tokens": 2839,
+            "bytes": 11354,
+            "ms": 1238,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 7291,
+            "bytes": 29159,
+            "ms": 1015,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 4,
+            "ok": true,
+            "tokens": 2698,
+            "bytes": 10789,
+            "ms": 2113,
+            "calls": 2
+          }
+        ]
+      },
+      "dt-snapshot": {
+        "label": "Chrome DevTools MCP: `new_page` + `take_snapshot`",
+        "trials": [
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 0,
+            "ok": true,
+            "tokens": 62909,
+            "bytes": 251631,
+            "ms": 7444,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 0,
+            "ok": true,
+            "tokens": 11437,
+            "bytes": 45745,
+            "ms": 924,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 14010,
+            "bytes": 56037,
+            "ms": 600,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 0,
+            "ok": true,
+            "tokens": 4758,
+            "bytes": 19030,
+            "ms": 1246,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 20101,
+            "bytes": 80402,
+            "ms": 758,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 0,
+            "ok": true,
+            "tokens": 15919,
+            "bytes": 63676,
+            "ms": 1714,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 1,
+            "ok": true,
+            "tokens": 63097,
+            "bytes": 252383,
+            "ms": 1141,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 1,
+            "ok": true,
+            "tokens": 11437,
+            "bytes": 45745,
+            "ms": 697,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 14010,
+            "bytes": 56038,
+            "ms": 435,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 1,
+            "ok": true,
+            "tokens": 4798,
+            "bytes": 19189,
+            "ms": 609,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 20659,
+            "bytes": 82635,
+            "ms": 2308,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 1,
+            "ok": true,
+            "tokens": 16120,
+            "bytes": 64475,
+            "ms": 1752,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 2,
+            "ok": true,
+            "tokens": 63838,
+            "bytes": 255349,
+            "ms": 1643,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 2,
+            "ok": true,
+            "tokens": 11580,
+            "bytes": 46315,
+            "ms": 795,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 14216,
+            "bytes": 56860,
+            "ms": 756,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 2,
+            "ok": true,
+            "tokens": 4798,
+            "bytes": 19189,
+            "ms": 1126,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 20659,
+            "bytes": 82635,
+            "ms": 782,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 2,
+            "ok": true,
+            "tokens": 9500,
+            "bytes": 37997,
+            "ms": 2486,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 3,
+            "ok": true,
+            "tokens": 63838,
+            "bytes": 255349,
+            "ms": 1140,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 3,
+            "ok": true,
+            "tokens": 11580,
+            "bytes": 46315,
+            "ms": 765,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 14216,
+            "bytes": 56860,
+            "ms": 486,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 3,
+            "ok": true,
+            "tokens": 4798,
+            "bytes": 19189,
+            "ms": 767,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 20659,
+            "bytes": 82635,
+            "ms": 732,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 3,
+            "ok": true,
+            "tokens": 16119,
+            "bytes": 64473,
+            "ms": 1580,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 4,
+            "ok": true,
+            "tokens": 63838,
+            "bytes": 255349,
+            "ms": 1340,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 4,
+            "ok": true,
+            "tokens": 11615,
+            "bytes": 46457,
+            "ms": 1072,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 14216,
+            "bytes": 56860,
+            "ms": 820,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 4,
+            "ok": true,
+            "tokens": 4798,
+            "bytes": 19189,
+            "ms": 737,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 20659,
+            "bytes": 82635,
+            "ms": 734,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 4,
+            "ok": true,
+            "tokens": 16119,
+            "bytes": 64473,
+            "ms": 1669,
+            "calls": 2
+          }
+        ]
+      },
+      "dt-text": {
+        "label": "Chrome DevTools MCP: `new_page` + `evaluate_script` of the page text",
+        "trials": [
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 0,
+            "ok": true,
+            "tokens": 18497,
+            "bytes": 73986,
+            "ms": 1135,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 0,
+            "ok": true,
+            "tokens": 1009,
+            "bytes": 4031,
+            "ms": 834,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 7578,
+            "bytes": 30310,
+            "ms": 933,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 0,
+            "ok": true,
+            "tokens": 2769,
+            "bytes": 11074,
+            "ms": 2782,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 0,
+            "ok": true,
+            "tokens": 7218,
+            "bytes": 28870,
+            "ms": 968,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 0,
+            "ok": true,
+            "tokens": 2651,
+            "bytes": 10600,
+            "ms": 1734,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 1,
+            "ok": true,
+            "tokens": 18497,
+            "bytes": 73986,
+            "ms": 1015,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 1,
+            "ok": true,
+            "tokens": 1009,
+            "bytes": 4031,
+            "ms": 777,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 7578,
+            "bytes": 30310,
+            "ms": 671,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 1,
+            "ok": true,
+            "tokens": 2769,
+            "bytes": 11074,
+            "ms": 829,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 1,
+            "ok": true,
+            "tokens": 7218,
+            "bytes": 28870,
+            "ms": 721,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 1,
+            "ok": true,
+            "tokens": 2651,
+            "bytes": 10600,
+            "ms": 1653,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 2,
+            "ok": true,
+            "tokens": 18497,
+            "bytes": 73986,
+            "ms": 1266,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 2,
+            "ok": true,
+            "tokens": 1009,
+            "bytes": 4031,
+            "ms": 828,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 7578,
+            "bytes": 30310,
+            "ms": 718,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 2,
+            "ok": true,
+            "tokens": 2769,
+            "bytes": 11074,
+            "ms": 1016,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 2,
+            "ok": true,
+            "tokens": 7218,
+            "bytes": 28870,
+            "ms": 954,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 2,
+            "ok": true,
+            "tokens": 2651,
+            "bytes": 10600,
+            "ms": 2113,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 3,
+            "ok": true,
+            "tokens": 18497,
+            "bytes": 73986,
+            "ms": 1190,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 3,
+            "ok": true,
+            "tokens": 1009,
+            "bytes": 4031,
+            "ms": 808,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 7578,
+            "bytes": 30310,
+            "ms": 771,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 3,
+            "ok": true,
+            "tokens": 2769,
+            "bytes": 11074,
+            "ms": 951,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 3,
+            "ok": true,
+            "tokens": 7218,
+            "bytes": 28870,
+            "ms": 742,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 3,
+            "ok": true,
+            "tokens": 2651,
+            "bytes": 10600,
+            "ms": 1816,
+            "calls": 2
+          },
+          {
+            "url": "https://en.wikipedia.org/wiki/HTTP_cookie",
+            "pass": 4,
+            "ok": true,
+            "tokens": 18497,
+            "bytes": 73986,
+            "ms": 1073,
+            "calls": 2
+          },
+          {
+            "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+            "pass": 4,
+            "ok": true,
+            "tokens": 1009,
+            "bytes": 4031,
+            "ms": 759,
+            "calls": 2
+          },
+          {
+            "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 7578,
+            "bytes": 30310,
+            "ms": 641,
+            "calls": 2
+          },
+          {
+            "url": "https://kubernetes.io/docs/concepts/overview/",
+            "pass": 4,
+            "ok": true,
+            "tokens": 2769,
+            "bytes": 11074,
+            "ms": 1097,
+            "calls": 2
+          },
+          {
+            "url": "https://docs.python.org/3/library/json.html",
+            "pass": 4,
+            "ok": true,
+            "tokens": 7218,
+            "bytes": 28870,
+            "ms": 953,
+            "calls": 2
+          },
+          {
+            "url": "https://github.com/tokio-rs/tokio",
+            "pass": 4,
+            "ok": true,
+            "tokens": 2651,
+            "bytes": 10600,
+            "ms": 2163,
+            "calls": 2
+          }
+        ]
+      }
+    },
+    "search": {
+      "paths": {
+        "ssoxy-search": {
+          "label": "ssoxy `search_site`",
+          "trials": [
+            {
+              "ok": true,
+              "tokens": 1155,
+              "bytes": 4618,
+              "ms": 3522,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "tokens": 1318,
+              "bytes": 5271,
+              "ms": 2339,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "tokens": 1155,
+              "bytes": 4618,
+              "ms": 2199,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "tokens": 1159,
+              "bytes": 4633,
+              "ms": 2342,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "tokens": 1155,
+              "bytes": 4618,
+              "ms": 2193,
+              "calls": 1
+            }
+          ]
+        },
+        "pw-search": {
+          "label": "Playwright MCP: `browser_navigate` to the results page + `browser_snapshot`",
+          "trials": [
+            {
+              "ok": true,
+              "tokens": 6596,
+              "bytes": 26380,
+              "ms": 1329,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "tokens": 6744,
+              "bytes": 26974,
+              "ms": 1079,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "tokens": 6448,
+              "bytes": 25789,
+              "ms": 1868,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "tokens": 6442,
+              "bytes": 25766,
+              "ms": 1159,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "tokens": 6344,
+              "bytes": 25376,
+              "ms": 1195,
+              "calls": 2
+            }
+          ]
+        },
+        "dt-search": {
+          "label": "Chrome DevTools MCP: `new_page` to the results page + `take_snapshot`",
+          "trials": [
+            {
+              "ok": true,
+              "tokens": 5369,
+              "bytes": 21475,
+              "ms": 1579,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "tokens": 5400,
+              "bytes": 21598,
+              "ms": 1710,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "tokens": 4920,
+              "bytes": 19675,
+              "ms": 1657,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "tokens": 5204,
+              "bytes": 20812,
+              "ms": 1450,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "tokens": 4959,
+              "bytes": 19832,
+              "ms": 2543,
+              "calls": 2
+            }
+          ]
+        }
+      }
+    },
+    "cold": {
+      "ssoxy": 3874,
+      "pw": 3301,
+      "dt": 11088
+    },
+    "versions": {
+      "ssoxy": {
+        "name": "ssoxy-web",
+        "version": "0.10.0",
+        "icons": [
+          {
+            "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5NiA5NiI+CiAgPCEtLSBBIGNvb2tpZSB3aXRoIGEgYml0ZSBvdXQgb2YgaXQsIG9uIGEgYmx1ZSB0aWxlLiBUaGUgUE5HIGljb25zIGFuZCBzdG9yZSBpbWFnZXMgYXJlIGRyYXduIGZyb20gaXQgYnkgaGFuZC4gLS0+CiAgPGRlZnM+CiAgICA8bWFzayBpZD0iYml0ZSI+CiAgICAgIDxyZWN0IHdpZHRoPSI5NiIgaGVpZ2h0PSI5NiIgZmlsbD0iI2ZmZiIvPgogICAgICA8Y2lyY2xlIGN4PSI3MyIgY3k9IjI1IiByPSIxMyIgZmlsbD0iIzAwMCIvPgogICAgPC9tYXNrPgogIDwvZGVmcz4KICA8cmVjdCB3aWR0aD0iOTYiIGhlaWdodD0iOTYiIHJ4PSIyMiIgZmlsbD0iIzFkNGVkOCIvPgogIDxnIG1hc2s9InVybCgjYml0ZSkiPgogICAgPGNpcmNsZSBjeD0iNDgiIGN5PSI1MCIgcj0iMzIiIGZpbGw9IiNmNWMyNmIiLz4KICAgIDxjaXJjbGUgY3g9IjM2IiBjeT0iNDAiIHI9IjUiIGZpbGw9IiM2YjNhMWYiLz4KICAgIDxjaXJjbGUgY3g9IjU3IiBjeT0iNTciIHI9IjUiIGZpbGw9IiM2YjNhMWYiLz4KICAgIDxjaXJjbGUgY3g9IjM1IiBjeT0iNjMiIHI9IjQiIGZpbGw9IiM2YjNhMWYiLz4KICAgIDxjaXJjbGUgY3g9IjU0IiBjeT0iMzYiIHI9IjMuNSIgZmlsbD0iIzZiM2ExZiIvPgogIDwvZz4KPC9zdmc+Cg==",
+            "mimeType": "image/svg+xml",
+            "sizes": [
+              "any"
+            ]
+          }
+        ]
+      },
+      "pw": {
+        "name": "Playwright",
+        "version": "1.66.0-alpha-2026-11-18"
+      },
+      "chrome": "Chrome/158.0.0.0",
+      "dt": {
+        "name": "chrome_devtools",
+        "title": "Chrome DevTools MCP server",
+        "version": "1.15.0"
+      }
+    },
+    "tools_ssoxy": {
+      "count": 6,
+      "tokens": 8099,
+      "bytes": 32394
+    },
+    "tools_pw": {
+      "count": 25,
+      "tokens": 5300,
+      "bytes": 21199
+    },
+    "tools_dt": {
+      "count": 33,
+      "tokens": 8303,
+      "bytes": 33210
+    },
+    "rawHtml": {
+      "https://en.wikipedia.org/wiki/HTTP_cookie": 150546,
+      "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API": 38558,
+      "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html": 14000,
+      "https://kubernetes.io/docs/concepts/overview/": 127153,
+      "https://docs.python.org/3/library/json.html": 29074,
+      "https://github.com/tokio-rs/tokio": 82982
+    }
+  },
+  "apps": {
+    "grafana": {
+      "paths": {
+        "mcp-grafana-summary": {
+          "label": "mcp-grafana behind ssoxy: `get_dashboard_summary` (the uid is known)",
+          "trials": [
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 381,
+              "bytes": 1523,
+              "images": 0,
+              "ms": 1187,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 381,
+              "bytes": 1523,
+              "images": 0,
+              "ms": 849,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 381,
+              "bytes": 1523,
+              "images": 0,
+              "ms": 429,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 381,
+              "bytes": 1523,
+              "images": 0,
+              "ms": 398,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 381,
+              "bytes": 1523,
+              "images": 0,
+              "ms": 488,
+              "calls": 1
+            }
+          ]
+        },
+        "mcp-grafana-search": {
+          "label": "mcp-grafana behind ssoxy: `search_dashboards` + `get_dashboard_summary`",
+          "trials": [
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 465,
+              "bytes": 1858,
+              "images": 0,
+              "ms": 842,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 465,
+              "bytes": 1858,
+              "images": 0,
+              "ms": 843,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 465,
+              "bytes": 1858,
+              "images": 0,
+              "ms": 929,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 465,
+              "bytes": 1858,
+              "images": 0,
+              "ms": 827,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 465,
+              "bytes": 1858,
+              "images": 0,
+              "ms": 842,
+              "calls": 2
+            }
+          ]
+        },
+        "pw-snapshot": {
+          "label": "Playwright MCP: `browser_navigate` + wait + `browser_snapshot` (the URL is known)",
+          "trials": [
+            {
+              "ok": true,
+              "coverage": 0.14285714285714285,
+              "tokens": 2223,
+              "bytes": 8886,
+              "images": 0,
+              "ms": 6217,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 3953,
+              "bytes": 15809,
+              "images": 0,
+              "ms": 5381,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 3381,
+              "bytes": 13521,
+              "images": 0,
+              "ms": 5133,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 4006,
+              "bytes": 16018,
+              "images": 0,
+              "ms": 4920,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 4006,
+              "bytes": 16018,
+              "images": 0,
+              "ms": 4718,
+              "calls": 2
+            }
+          ]
+        },
+        "pw-screenshot": {
+          "label": "Playwright MCP: `browser_navigate` + wait + `browser_take_screenshot`",
+          "trials": [
+            {
+              "ok": true,
+              "coverage": null,
+              "tokens": 1608,
+              "bytes": 1510,
+              "images": 1,
+              "ms": 4845,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": null,
+              "tokens": 1608,
+              "bytes": 1510,
+              "images": 1,
+              "ms": 4930,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": null,
+              "tokens": 1608,
+              "bytes": 1510,
+              "images": 1,
+              "ms": 4775,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": null,
+              "tokens": 1608,
+              "bytes": 1510,
+              "images": 1,
+              "ms": 4906,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": null,
+              "tokens": 1608,
+              "bytes": 1510,
+              "images": 1,
+              "ms": 5020,
+              "calls": 2
+            }
+          ]
+        },
+        "dt-snapshot": {
+          "label": "Chrome DevTools MCP: `new_page` + wait + `take_snapshot`",
+          "trials": [
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 1523,
+              "bytes": 6091,
+              "images": 0,
+              "ms": 10378,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 2018,
+              "bytes": 8070,
+              "images": 0,
+              "ms": 6918,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 1856,
+              "bytes": 7422,
+              "images": 0,
+              "ms": 6260,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 1691,
+              "bytes": 6764,
+              "images": 0,
+              "ms": 5939,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 1686,
+              "bytes": 6743,
+              "images": 0,
+              "ms": 5680,
+              "calls": 2
+            }
+          ]
+        }
+      },
+      "truth": {
+        "dashboard": "(Home) Kubernetes Integration",
+        "panelTitles": 7
+      }
+    },
+    "argocd": {
+      "paths": {
+        "pw-snapshot": {
+          "label": "Playwright MCP: `browser_navigate` + wait + `browser_snapshot`",
+          "trials": [
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 9803,
+              "bytes": 39210,
+              "images": 0,
+              "ms": 7266,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 9766,
+              "bytes": 39064,
+              "images": 0,
+              "ms": 6481,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 9766,
+              "bytes": 39064,
+              "images": 0,
+              "ms": 6021,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 9766,
+              "bytes": 39064,
+              "images": 0,
+              "ms": 6076,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 9795,
+              "bytes": 39179,
+              "images": 0,
+              "ms": 6593,
+              "calls": 2
+            }
+          ]
+        },
+        "dt-snapshot": {
+          "label": "Chrome DevTools MCP: `new_page` + wait + `take_snapshot`",
+          "trials": [
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 3986,
+              "bytes": 15942,
+              "images": 0,
+              "ms": 7116,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 3986,
+              "bytes": 15942,
+              "images": 0,
+              "ms": 6407,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 3986,
+              "bytes": 15942,
+              "images": 0,
+              "ms": 6265,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 3958,
+              "bytes": 15828,
+              "images": 0,
+              "ms": 6213,
+              "calls": 2
+            },
+            {
+              "ok": true,
+              "coverage": 0.17543859649122806,
+              "tokens": 4104,
+              "bytes": 16412,
+              "images": 0,
+              "ms": 6386,
+              "calls": 2
+            }
+          ]
+        },
+        "argocd-mcp": {
+          "label": "argocd-mcp behind ssoxy: `list_applications`",
+          "trials": [
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 11915,
+              "bytes": 47659,
+              "images": 0,
+              "ms": 929,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 11915,
+              "bytes": 47659,
+              "images": 0,
+              "ms": 173,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 11915,
+              "bytes": 47659,
+              "images": 0,
+              "ms": 412,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 11915,
+              "bytes": 47659,
+              "images": 0,
+              "ms": 191,
+              "calls": 1
+            },
+            {
+              "ok": true,
+              "coverage": 1,
+              "tokens": 11915,
+              "bytes": 47659,
+              "images": 0,
+              "ms": 205,
+              "calls": 1
+            }
+          ]
+        }
+      },
+      "truth": {
+        "applications": 57
+      }
+    },
+    "tools": {
+      "mcp-grafana (all 80 tools, the default)": {
+        "count": 80,
+        "tokens": 29519,
+        "bytes": 118075,
+        "coldMs": 6789
+      },
+      "mcp-grafana (-enabled-tools search,dashboard)": {
+        "count": 8,
+        "tokens": 3346,
+        "bytes": 13383,
+        "coldMs": 4306
+      },
+      "argocd-mcp (read-only)": {
+        "count": 11,
+        "tokens": 3278,
+        "bytes": 13109,
+        "coldMs": 14721
+      }
+    }
+  },
+  "session": {
+    "calls": {
+      "good": 5,
+      "expired": 15
+    },
+    "paths": {
+      "ssoxy + MCP server": {
+        "goodRate": 1,
+        "expiredRate": 0,
+        "expiredTokensMedian": 47,
+        "expiredMsMedian": 3,
+        "example": "Request failed: HTTP 401 {\"error\":\"session_expired\",\"message\":\"ssoxy: the session for http://127.0.0.1:63889 expired; log in at http://127.0.0.1:63889/ in your browser, then retry in 3s\"}"
+      },
+      "copied cookie + MCP server": {
+        "goodRate": 1,
+        "expiredRate": 0,
+        "expiredTokensMedian": 13,
+        "expiredMsMedian": 1,
+        "example": "Request failed: HTTP 401 {\"message\":\"Unauthorized\"}"
+      },
+      "Playwright MCP, signed-in profile": {
+        "goodRate": 1,
+        "expiredRate": 0,
+        "expiredTokensMedian": 198,
+        "expiredMsMedian": 123,
+        "example": "### Ran Playwright code ```js await page.goto('http://127.0.0.1:60527/items'); ``` ### Page - Page URL: http://127.0.0.1:60527/login - Page Title: Sign in ### Snapshot - [Snapshot](..\\target\\tmp\\ssoxy-bench-session-8zNZ4l\\pw\\page-2026-12-09"
+      }
+    }
+  }
+}

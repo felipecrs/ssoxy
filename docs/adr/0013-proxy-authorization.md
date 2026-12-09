@@ -1,6 +1,6 @@
 # ADR 0013: A command keeps its own `Authorization` behind ssoxy
 
-Status: proposed (2026-12-03)
+Status: accepted (2026-12-03). Amended by ADR 0018 (2026-12-04): `{proxy}` also carries HTTPS through a per-run CA (`{ca}`), and passes requests to other hosts through without the session.
 
 ## Context
 

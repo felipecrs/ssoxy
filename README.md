@@ -45,22 +45,28 @@ option:
   product, hotel and cashback search, loaded by your own browser, with no API key. It can also act
   for you, such as claiming a free game, once you confirm each run.
 
-Skip it when you can get an API token (use the token), when the app refuses cookie-only API calls,
-or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawler.
+Prefer an API token when you can get a narrow one, or when the job runs with nobody signed in. Skip
+ssoxy when the app refuses cookie-only API calls, or when you need WebSockets. ssoxy never solves a
+captcha, and it is not a crawler. [Why ssoxy](https://ssoxy.felipecrs.com/why/) says when each fits,
+and [Alternatives](https://ssoxy.felipecrs.com/why/alternatives/) compares it with the other tools.
 
 ## Compared with the workarounds
 
-| | Copy the cookie into the tool | Have the agent drive a browser | ssoxy |
-|-|-------------------------------|--------------------------------|-------|
-| The tool sees your cookie | Yes, in its config | No | No |
+| | Copy the cookie (an exporter, `yt-dlp --cookies-from-browser`) | Agent drives a browser (Claude in Chrome, Playwright MCP, Chrome DevTools MCP) | ssoxy |
+|-|-----------------------------|--------------------------------|-------|
+| The tool sees your cookie | Yes, in a file or config | No | No |
 | When the session ends | Copy it again by hand | The agent signs in again, or you do | ssoxy asks you to sign in once and goes on |
 | Works with existing MCP servers and CLIs | Yes | No, the agent clicks through pages | Yes |
 | Speed | API calls | Page loads | API calls |
 
+[Alternatives](https://ssoxy.felipecrs.com/why/alternatives/) names the tools, says where each one
+(API tokens and search APIs too) is the better pick, and has the measurements.
+
 ## Security
 
 - ssoxy sends your cookies only to the site you name, and only from the browser you allowed.
-- Cookie values never go to disk, logs or error messages. The command never sees them.
+- Cookie values never go to logs or error messages, and the command never sees them. ssoxy writes
+  none to disk, except that reading Firefox's cookies copies Firefox's own database for a moment.
 - Every request to the proxy needs the random token, so web pages and other programs on the machine
   can't use your session.
 - The extension reads nothing until you allow a site in its popup. It runs no content scripts on
@@ -77,6 +83,7 @@ command, keeps the cookies in memory, and sends them only to the site you named.
 | Tested integrations | 8 MCP servers and 3 CLIs, with configs that worked against a running app | [Recipes](https://ssoxy.felipecrs.com/recipes/mcp-servers/) |
 | End-to-end in CI | Grafana, Argo CD and Vault MCP servers behind a real SSO login (Dex), signed in with Chromium and Firefox | [SSO lab](docs/e2e-tests.md#the-sso-lab) |
 | A new login counts | Extension: at the next request. Cookie store: 24 to 30 s (Chromium), 12 to 15 s (Firefox) | [How it works](https://ssoxy.felipecrs.com/concepts/how-it-works/#how-soon-a-new-login-counts) |
+| Reading a public page, tokens (median of 6 pages) | `ssoxy web fetch` 4,681. Playwright MCP snapshot 22,260, Chrome DevTools MCP snapshot 14,789, the page text alone about 5,000. Reading a Grafana dashboard: 381 through its MCP server behind ssoxy, 3,253 to 4,105 as a snapshot | [Alternatives](https://ssoxy.felipecrs.com/why/alternatives/) |
 | Google search, pages with results | Plain HTTP fetch 0 of 6. A browser that says it's headless 0 of 3. A browser that looks regular 3 of 3 | [ADR 0017](docs/adr/0017-web-tools.md) |
 | DuckDuckGo, pages with results | Plain HTTP fetch 0 of 7. A browser that looks regular 5 of 5 | [ADR 0017](docs/adr/0017-web-tools.md) |
 | Mercado Livre listings without your session | 0 of 21, whatever fetched them: the site wants a signed-in visitor | [ADR 0017](docs/adr/0017-web-tools.md) |
@@ -97,8 +104,9 @@ in its popup:
 ssoxy install --browser chrome
 ```
 
-Builds for Linux, macOS and Windows, on x86_64 and ARM64. Other ways to install, and company
-machines: [Install](https://ssoxy.felipecrs.com/getting-started/install/).
+Builds for Linux, macOS and Windows, on x86_64 and ARM64. No mise? The
+[install page](https://ssoxy.felipecrs.com/getting-started/install/) has plain download commands,
+and it covers company machines.
 
 ## Try it
 
@@ -133,6 +141,10 @@ The answer has your user name. In an MCP host, put ssoxy in front of the server'
 - [Design decisions](docs/adr): why ssoxy works the way it does, with the measurements.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test and release.
 - [PRIVACY.md](PRIVACY.md): what the extension reads and where it goes.
+
+## Support
+
+ssoxy is free. If it saves you time, you can [sponsor it](https://github.com/sponsors/felipecrs).
 
 ## License
 

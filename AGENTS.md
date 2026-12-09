@@ -27,6 +27,17 @@ build, test and release details for everyone.
 
 - Core code stays generic: no code path for one website. Site behavior is data, such as the site
   definitions in `crates/webtools/sites/`, in a format users can write too.
+  `crates/webtools/tests/no_site_in_code.rs` fails when shipped code names a built-in site.
+- Before adding code, check whether it can be a field in a site file or the config file. Prefer
+  removing to adding: a flag, option or code path with a better replacement goes.
+- Each method has one job (ADR 0029). `extension` is the default. `cookies` reads the browser's own
+  cookie store and is the only way to read Firefox. `capture` is the fallback when neither works,
+  mostly complete and not the priority: a feature lands for `extension` and `cookies` first, and
+  for `capture` at the same time only when that is easy.
+- Keep the extension small. Every change to it waits for a store review, so decisions and site
+  logic live in the binary and the site files, and the extension runs a few steps (read cookies,
+  read a page, run an action). A new binary must work with the extension users already have (ADR
+  0029, "The binary and the extension update apart").
 - The main browser extension (`crates/extension/extension`) never gets the `debugger` permission
   and declares no content scripts. A company's IT review must be able to approve it.
 - Cookie values never go to disk, logs, error messages or the child command.
@@ -37,6 +48,8 @@ build, test and release details for everyone.
 
 - User docs are pages in `site/src/content/docs/`; link between them with absolute paths
   (`/guides/cli-shims/`). Contributor docs stay in `docs/` and the root Markdown files.
+- The install page lists only the ways to install that work today. `packaging/README.md` says what
+  to add there when Homebrew or winget goes live.
 - Recipes and examples start tools with `mise x`, never `npx` or `uvx`: on Windows ssoxy starts
   only `.exe` files by name.
 - When you change behavior, update the page that describes it in the same pull request. The CLI
