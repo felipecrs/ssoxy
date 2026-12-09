@@ -1,7 +1,9 @@
 // A stand-in for the chrome.* APIs the extension's pages use, so popup.html, options.html and
 // welcome.html run in a plain browser tab (popup.rs). `window.__stub` says what the browser
-// would answer: {status, tab, granted, synced, version}. permissions.request grants at once and
-// writes the site list the way background.js does on onAdded, since no worker runs here.
+// would answer: {status, tab, granted, synced, version}, and optionally `fastClock` (Date.now jumps
+// a minute per call) and `syncFails` (storage.sync.remove rejects, as over the quota).
+// permissions.request grants at once and writes the site list the way background.js does on
+// onAdded, since no worker runs here.
 (() => {
   const S = window.__stub;
   const event = () => {
@@ -15,13 +17,18 @@
     const [a, b] = [scopeOf(g), scopeOf(o)];
     return a === "*" || a === b || (a.startsWith("*.") && (b === a.slice(2) || b.endsWith(a.slice(1))));
   };
+  if (S.fastClock) {
+    let now = Date.now();
+    Date.now = () => (now += 60000);
+  }
+  window.__asked = 0;
   const granted = [...S.granted];
   const sync = Object.fromEntries(S.synced.map((p) => ["site:" + p, 1]));
   window.__granted = granted;
   window.__sync = sync;
   window.chrome = {
     runtime: {
-      sendMessage: async () => S.status,
+      sendMessage: async () => (window.__asked++, S.status),
       getManifest: () => ({ version: S.version }),
       openOptionsPage: () => (window.__opened = "options"),
     },
@@ -36,8 +43,8 @@
         return true;
       },
       remove: async ({ origins }) => {
+        // Only this browser's permissions: nothing writes the sync list on removal but forget().
         for (const o of origins) if (granted.includes(o)) granted.splice(granted.indexOf(o), 1);
-        for (const o of origins) delete sync["site:" + o];
         removed.fire({ origins });
         return true;
       },
@@ -48,6 +55,7 @@
       sync: {
         get: async () => ({ ...sync }),
         remove: async (keys) => {
+          if (S.syncFails) throw new Error("QUOTA_BYTES_PER_ITEM quota exceeded");
           for (const k of keys) delete sync[k];
           changed.fire({}, "sync");
         },

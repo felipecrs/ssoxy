@@ -76,16 +76,17 @@ description it links.
 
 ## The list of allowed sites
 
-Each site you allow or remove is also written to the browser's sync storage
-(`chrome.storage.sync`), one entry per site, named by its pattern, such as
-`*://grafana.example.org/*`. The browser's permissions alone stay in one browser. With sync on
+Each site you allow is also written to the browser's sync storage (`chrome.storage.sync`), one
+entry per site, named by its pattern, such as `*://grafana.example.org/*`. The browser's
+permissions alone stay in one browser. With sync on
 (Chrome sync in Chrome, your Microsoft account's sync in Edge), the browser sends the list to your
 account and to your other browsers, as it does for any extension's synced settings. The developer
 never receives it. A browser that doesn't allow those sites yet then offers, in the popup, to allow
 them again with one click, since only you can allow a site. The list holds site names, which may
 be names of your company's internal sites, and never cookies or pages. You can see it on the
-options page, and removing a site there removes it from the list and from every browser that syncs
-it. Turn off Extensions in the browser's sync settings, or sync altogether, to keep the list on
+options page, and removing a site there or in the popup removes it from the list and from every
+browser that syncs it. A site you remove in the browser's own extension settings stays on the list
+and is offered again in the popup. Turn off Extensions in the browser's sync settings, or sync altogether, to keep the list on
 this computer. Sites you allowed before the extension kept this list are added when it starts.
 
 ## Where the cookies go

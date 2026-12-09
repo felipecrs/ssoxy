@@ -22,12 +22,20 @@ follows the user to another browser.
 
 1. The group sits at the end of the tab strip (`tabGroups.move` to index `-1`), still expanded. A
    tab opens at the end, so a read adds its tab where tabs open, and nothing the user has moves.
-2. The extension records each site the user allows or removes in `chrome.storage.sync`, one key per
-   site (`site:*://grafana.example.org/*`), from its service worker (`permissions.onAdded` and
-   `onRemoved`: the popup closes for the browser's prompt, so it can't be the one that writes). A
-   browser whose list has sites it doesn't allow offers "Allow these N sites again" in the popup, on
-   the options page and on the welcome page. A site the list loses in another browser is removed
-   here too, and the sites allowed before the list existed are added when the extension starts.
+2. The extension records each site the user allows in `chrome.storage.sync`, one key per site
+   (`site:*://grafana.example.org/*`), from its service worker (`permissions.onAdded`: the popup
+   closes for the browser's prompt, so it can't be the one that writes). The popup and the options
+   page remove a site from the list, and nothing else does. A browser whose list has sites it
+   doesn't allow offers "Allow these N sites again" in the popup, on the options page and on the
+   welcome page. A site the list loses in another browser is removed here too, and the sites
+   allowed before the list existed are added when the extension starts.
+3. A removal made in the browser's own extension settings (chrome://extensions, or its "On click"
+   site access) stays in that browser. The extension doesn't listen to `permissions.onRemoved`:
+   it fires for every removal, so every other browser would then drop the site as well, and one
+   toggle could empty the list everywhere, restore button included. What the user sees instead is
+   the site still in the list, and the next time the popup opens in that browser it offers the
+   site again under "Allow these N sites again". To drop a site everywhere, use Remove in the
+   popup or on the options page.
 
 ## Evidence
 
@@ -97,6 +105,10 @@ it). The indices are the tab strip model's, the same headless and headed.
 - The list holds site names, which may be a company's internal hosts, and the browser's sync sends
   it to the user's account. PRIVACY.md and the docs say so, and how to keep it on the computer.
 - No new permission: `storage` covers `storage.sync`, and `options_ui` and the welcome tab need none.
-- A site removed in one browser is removed in the others. A mass removal in the sync data would
-  remove the permissions here too; the user allows them again with the popup's button if the list
-  is still there, and with a click each if it isn't.
+- Remove in the popup or on the options page removes a site in every browser that syncs the list.
+  If the sync storage refuses that write (over its quota), the site is still removed in this
+  browser, and the popup and the options page say that the other browsers still list it. A mass
+  removal in the sync data itself would remove the permissions here too; the user allows them
+  again with the popup's button if the list is still there, and with a click each if it isn't.
+- A removal on the extensions page comes back as an offer to allow the site again, which is a
+  nuisance for someone who removed it on purpose. Remove in the popup is the way to mean it.

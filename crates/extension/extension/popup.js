@@ -1,6 +1,6 @@
 // The popup: whether ssoxy is connected, the current tab's site (allow or remove it), and the
 // sites allowed so far. Everything is local: the popup makes no network request.
-import { allow, connection, covers, forget, h, label, pattern, scopes, sites, some, statusLine } from "./sites.js";
+import { NOT_SYNCED, allow, connection, covers, forget, h, label, pattern, scopes, sites, some, statusLine } from "./sites.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -26,11 +26,14 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
 
 // Asks for `patterns` first thing, as the browser wants the click itself, then draws again. The
 // popup may close for the browser's prompt: background.js records the new sites either way.
-const asking = (patterns) => () => allow(patterns).then(render, render);
-const dropping = (patterns) => () => forget(patterns).then(render);
+const asking = (patterns) => () => allow(patterns).then(() => render(), () => render());
+// A removal the sync list refused is said once, under the connection.
+const dropping = (patterns) => async () => render(!(await forget(patterns)));
 
-async function render() {
+async function render(notSynced = false) {
   const st = await sites();
+  $("note").textContent = notSynced ? NOT_SYNCED : "";
+  $("note").classList.toggle("hidden", !notSynced);
   const missing = st.missing;
   $("restore").classList.toggle("hidden", !missing.length);
   $("restore").replaceChildren(

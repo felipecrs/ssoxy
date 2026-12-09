@@ -1,14 +1,16 @@
 // The options page: every site the user allowed, in this browser and in the list the browsers
 // share, to allow again here or to remove everywhere.
-import { allow, forget, h, label, sites, some } from "./sites.js";
+import { NOT_SYNCED, allow, forget, h, label, sites, some } from "./sites.js";
 
 const $ = (id) => document.getElementById(id);
 
-const asking = (patterns) => () => allow(patterns).then(render, render);
-const dropping = (patterns) => () => forget(patterns).then(render);
+const asking = (patterns) => () => allow(patterns).then(() => render(), () => render());
+const dropping = (patterns) => async () => render(!(await forget(patterns)));
 
-async function render() {
+async function render(notSynced = false) {
   const { granted, synced, missing } = await sites();
+  $("note").textContent = notSynced ? NOT_SYNCED : "";
+  $("note").classList.toggle("hidden", !notSynced);
   $("restore").classList.toggle("hidden", !missing.length);
   $("restore").replaceChildren(
     ...(missing.length
@@ -41,5 +43,5 @@ async function render() {
 }
 render();
 chrome.storage.onChanged.addListener((_, area) => area === "sync" && render());
-chrome.permissions.onAdded.addListener(render);
-chrome.permissions.onRemoved.addListener(render);
+chrome.permissions.onAdded.addListener(() => render());
+chrome.permissions.onRemoved.addListener(() => render());

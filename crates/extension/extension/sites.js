@@ -57,12 +57,20 @@ export async function sites() {
 /** Asks the browser to allow the patterns. It needs the click that calls it: call it first in the handler. */
 export const allow = (patterns) => chrome.permissions.request({ origins: patterns });
 
-/** Takes the patterns out of this browser and out of the list the user's other browsers share. */
-export const forget = (patterns) =>
-  Promise.all([
-    chrome.permissions.remove({ origins: patterns }).catch(() => {}),
-    chrome.storage.sync.remove(patterns.map((p) => SITE + p)),
-  ]);
+/**
+ * Takes the patterns out of this browser and out of the list the user's other browsers share, the
+ * only place that removes from the list. Resolves to whether the list took the change: sync can
+ * refuse a write (quota), and the site is gone from this browser either way.
+ */
+export const forget = async (patterns) =>
+  (
+    await Promise.all([
+      chrome.permissions.remove({ origins: patterns }).catch(() => {}),
+      chrome.storage.sync.remove(patterns.map((p) => SITE + p)).then(() => true, () => false),
+    ])
+  )[1];
+
+export const NOT_SYNCED = "Removed here, but the sync storage refused the change, so your other browsers still list it.";
 
 /**
  * What background.js's answer to "status" means to the user: a dot color, a title, the reason with

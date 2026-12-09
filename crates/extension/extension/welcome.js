@@ -4,12 +4,16 @@ import { allow, connection, h, label, sites, some, statusLine } from "./sites.js
 
 const $ = (id) => document.getElementById(id);
 
-// Asks again every few seconds: the user is installing ssoxy in another window, and the extension
-// reconnects within a minute of the fix (or when asked, as here).
-async function connect() {
-  const c = connection(await chrome.runtime.sendMessage("status"), "This page checks again by itself.");
-  $("status").replaceChildren(statusLine(c));
-  if (c.state !== "ok") setTimeout(connect, 3000);
+// While ssoxy isn't connected, asks again every few seconds: the user is installing it in another
+// window. Each ask makes the extension try to start ssoxy's host, so after two minutes this stops
+// and offers "Check again", instead of starting it for as long as the page stays open.
+const EVERY_MS = 3000;
+const GIVE_UP_MS = 2 * 60 * 1000;
+async function connect(since = Date.now()) {
+  const late = Date.now() - since >= GIVE_UP_MS;
+  const c = connection(await chrome.runtime.sendMessage("status"), late ? "Then check again." : "This page checks again by itself.");
+  $("status").replaceChildren(statusLine(c), ...(late && c.state !== "ok" ? [h("p", {}, h("button", { onclick: () => connect() }, "Check again"))] : []));
+  if (c.state !== "ok" && !late) setTimeout(() => connect(since), EVERY_MS);
 }
 connect();
 

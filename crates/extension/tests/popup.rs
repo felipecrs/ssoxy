@@ -310,6 +310,32 @@ async fn the_popup_shows_the_connection_and_the_site() {
         2
     );
 
+    // The sync list refuses the removal (over its quota): the site still goes from this browser,
+    // the popup draws again, and it says once that the other browsers still list it.
+    let mut s = state(
+        ready("chrome"),
+        GRAFANA,
+        &["*://grafana.example.org/*"],
+        &["*://grafana.example.org/*"],
+    );
+    s["syncFails"] = json!(true);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#sites li')").await;
+    assert!(tab.text("#note").await.is_empty());
+    tab.click("#sites", "Remove").await;
+    tab.wait("!document.querySelector('#sites li')").await;
+    assert!(
+        tab.text("#note").await.contains("sync storage refused"),
+        "{}",
+        tab.text("#note").await
+    );
+    assert!(tab.granted().await.is_empty());
+    assert_eq!(tab.buttons("#site").await[0], "Allow grafana.example.org");
+    // Allowing again clears the note.
+    tab.click("#site", "Allow grafana.example.org").await;
+    tab.wait("document.querySelector('#sites li')").await;
+    assert!(tab.text("#note").await.is_empty());
+
     // A tab that is not a web page.
     let s = state(ready("chrome"), "chrome://extensions", &[], &[]);
     let tab = chrome.open("popup.html", &s, false, POPUP).await;
@@ -450,6 +476,38 @@ async fn sites_from_another_browser_are_offered_again() {
     let tab = chrome.open("welcome.html", &s, false, PAGE).await;
     tab.wait("document.querySelector('#status').innerText.startsWith('Connected')")
         .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_welcome_page_stops_asking_after_a_while() {
+    // Each ask makes the extension start ssoxy's host, so a page left open must not ask for ever.
+    // The stub's clock jumps a minute per reading, so the two minutes pass in a few polls.
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let down = json!({ "status": "Specified native messaging host not found.", "name": "chrome" });
+    let mut s = state(down, GRAFANA, &[], &[]);
+    s["fastClock"] = json!(true);
+    let tab = chrome.open("welcome.html", &s, false, PAGE).await;
+    tab.wait("document.querySelector('#status button')").await;
+    assert!(
+        tab.text("#status").await.contains("Then check again."),
+        "{}",
+        tab.text("#status").await
+    );
+    let asked = tab.eval("window.__asked").await.as_u64().unwrap();
+    assert!(asked >= 2, "it asked more than once before giving up");
+    tokio::time::sleep(Duration::from_millis(7000)).await;
+    assert_eq!(
+        tab.eval("window.__asked").await.as_u64().unwrap(),
+        asked,
+        "it kept asking"
+    );
+    // The button asks again, and it gives up again.
+    tab.click("#status", "Check again").await;
+    tab.wait(&format!("window.__asked > {asked}")).await;
+    tab.wait("document.querySelector('#status button')").await;
 }
 
 #[tokio::test]

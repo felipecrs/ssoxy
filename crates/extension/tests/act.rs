@@ -937,11 +937,13 @@ async fn the_allowed_sites_are_kept_in_sync_storage() {
   out.recorded = await keys();
   await recordSites({ permissions: ["tabs"] });
   out.noOrigins = await keys();
-  await forgetSites({ origins: ["*://a.test/*"] });
-  out.forgotten = await keys();
   // Sites allowed before the list existed join it.
   await keepSites();
   out.kept = await keys();
+  // The browser's own removals (a toggle on the extensions page) never touch the list: only the
+  // popup and the options page remove from it, and a site gone from the list goes everywhere.
+  out.listensToAdds = chrome.permissions.onAdded.hasListeners();
+  out.listensToRemovals = chrome.permissions.onRemoved.hasListeners();
   // The list loses a site in another browser: this one drops it, and only it. A removal in this
   // browser's own local storage, or a key of something else, is not a site.
   const calls = [];
@@ -951,8 +953,6 @@ async fn the_allowed_sites_are_kept_in_sync_storage() {
   revokeSites({ "site:*://c.test/*": { oldValue: 1 } }, "local");
   chrome.permissions.remove = real;
   out.revoked = calls;
-  // The first tab the browser opened for the extension: the welcome page, once.
-  out.welcome = (await chrome.tabs.query({})).filter((t) => (t.url ?? "").endsWith("/welcome.html")).length;
   return out;
 "#,
         )
@@ -963,10 +963,35 @@ async fn the_allowed_sites_are_kept_in_sync_storage() {
             "installed": ["site:http://127.0.0.1/*", "site:http://b.test/*"],
             "recorded": ["site:*://*.b.test/*", "site:*://a.test/*"],
             "noOrigins": ["site:*://*.b.test/*", "site:*://a.test/*"],
-            "forgotten": ["site:*://*.b.test/*"],
-            "kept": ["site:*://*.b.test/*", "site:http://127.0.0.1/*", "site:http://b.test/*"],
+            "kept": ["site:*://*.b.test/*", "site:*://a.test/*", "site:http://127.0.0.1/*", "site:http://b.test/*"],
+            "listensToAdds": true,
+            "listensToRemovals": false,
             "revoked": [{ "origins": ["*://a.test/*"] }],
-            "welcome": 1,
         })
     );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_welcome_page_opens_on_install_and_never_on_an_update() {
+    // The browser fires `onInstalled` with a reason; an update can't be made to happen in a test
+    // browser, so the handler is called here as the event would, with each reason.
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r#"
+  const welcomes = async () => (await chrome.tabs.query({})).filter((t) => (t.url || t.pendingUrl || "").endsWith("/welcome.html")).length;
+  await until(async () => (await welcomes()) === 1);
+  const out = { loaded: await welcomes() };
+  for (const reason of ["update", "chrome_update", "shared_module_update"]) await onInstall({ reason });
+  out.updates = await welcomes();
+  await onInstall({ reason: "install" });
+  await until(async () => (await welcomes()) === 2);
+  out.install = await welcomes();
+  return out;
+"#,
+        )
+        .await;
+    // Loading the extension was an install, so its welcome page was already open.
+    assert_eq!(out, json!({ "loaded": 1, "updates": 1, "install": 2 }));
 }
