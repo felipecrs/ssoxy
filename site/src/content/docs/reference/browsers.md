@@ -67,7 +67,7 @@ only to the site it was set under. See
   `~/.config/mozilla/firefox`, where Firefox 147 and later
   [create new ones](https://bugzilla.mozilla.org/show_bug.cgi?id=259356) when `~/.mozilla` doesn't
   exist.
-  <!-- TODO: remove this limit once https://github.com/teng-lin/rookie-cookies/issues/TBD is fixed and released. -->
+  <!-- TODO: remove this limit once https://github.com/teng-lin/rookie-cookies/issues/94 is fixed and released. -->
 
 ## The capture method
 

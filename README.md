@@ -60,7 +60,8 @@ captcha, and it is not a crawler. [Why ssoxy](https://ssoxy.felipecrs.com/why/) 
 ## Security
 
 - ssoxy sends your cookies only to the site you name, and only from the browser you allowed.
-- Cookie values never go to disk, logs or error messages. The command never sees them.
+- Cookie values never go to logs or error messages, and the command never sees them. ssoxy writes
+  none to disk, except that reading Firefox's cookies copies Firefox's own database for a moment.
 - Every request to the proxy needs the random token, so web pages and other programs on the machine
   can't use your session.
 - The extension reads nothing until you allow a site in its popup. It runs no content scripts on

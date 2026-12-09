@@ -53,7 +53,8 @@ ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
 ## Security
 
 - ssoxy sends your cookies only to the site you name, from the browser you allowed it in.
-- Cookie values never go to disk, logs or error messages, and the tool never sees them.
+- Cookie values never go to logs or error messages, and the tool never sees them. ssoxy writes none
+  to disk, except that reading Firefox's cookies copies Firefox's own database for a moment.
 - Every request to the proxy needs a random token, so web pages and other programs on the machine
   can't use your session.
 - The extension reads nothing until you allow a site in its popup. It runs no content scripts on
