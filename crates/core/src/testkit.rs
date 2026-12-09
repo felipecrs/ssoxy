@@ -73,6 +73,20 @@ impl FakeUpstream {
     }
 }
 
+/// A config file in `dir` that allows every host (`allow`, ADR 0040), as `SSOXY_CONFIG` for a
+/// `ssoxy` that serves a fake site: the test is not about the list. A test of the list writes its
+/// own file. One file per test process, written once under a lock, so a `ssoxy` a test starts
+/// never reads it half written.
+pub fn allow_all(dir: &std::path::Path) -> std::path::PathBuf {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let file = dir.join(format!("allow-all-{}.jsonc", std::process::id()));
+    let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if !file.exists() {
+        std::fs::write(&file, r#"{ "allow": ["*"] }"#).expect("write the allow-all config");
+    }
+    file
+}
+
 pub fn start() -> FakeUpstream {
     let (tx, rx) = std::sync::mpsc::channel();
     let rotations = Arc::new(AtomicUsize::new(0));

@@ -1,6 +1,6 @@
 # ADR 0019: Agents act in the user's signed-in session through recipes, and the user confirms each action
 
-Status: accepted (2026-12-04)
+Status: accepted (2026-12-04) Its recipe vocabulary and its `sites` folder are changed by [ADR 0039](0039-catalog-format-and-naming-rules.md) (2026-12-09): one vocabulary for entries and recipes (`css`, `ready`, `each`, JSON Pointer), and the folder is `catalog/`.
 
 ## Context
 

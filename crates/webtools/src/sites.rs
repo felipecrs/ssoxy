@@ -14,6 +14,7 @@ use crate::schema;
 use anyhow::{Context, Result, anyhow, bail};
 use dom_query::{Document, Matcher, NodeRef, Selection};
 use regex_automata::meta::{self, Regex};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -58,7 +59,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
 pub const MAX_FILE: usize = 256 * 1024;
 
 /// Which tool a site serves.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A web search engine, for `search`.
@@ -78,7 +79,7 @@ pub enum Kind {
 }
 
 /// Which browser loads a site's pages (ADR 0017).
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     /// The browser ssoxy's config picks: the user's, through the extension, or ssoxy's own.
@@ -89,7 +90,7 @@ pub enum Backend {
 }
 
 /// One entry of the catalog.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct Site {
     /// What the tools' `engine`, `stores` and `site` arguments call it. The id rule is the config
     /// file's for a site's name ([`ssoxy_core::settings::check_id`]).
@@ -203,7 +204,7 @@ pub struct Site {
 }
 
 /// A page that lists a site's stores, each a link.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct Index {
     /// The page.
     pub url: String,
@@ -240,7 +241,7 @@ impl Index {
 }
 
 /// A site's product pages: where they are, and how to read their product.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProductPage {
     /// Path segments that mark a product page, anywhere in its path: `/dp` is in
     /// `/Disjuntor-Elgin/dp/B0B2K9M1G4`.
@@ -254,7 +255,7 @@ pub struct ProductPage {
 
 /// A `stay` site's page of one place, which a result's `url` opens: the offers of the booking
 /// sites for the trip, and what the page says of the place.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct PlacePage {
     /// A CSS selector that matches once the offers are in.
     #[serde(default)]
@@ -274,7 +275,7 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct Paging {
     pub param: String,
     /// Its value on the first page.
@@ -414,6 +415,34 @@ impl Items {
     }
 }
 
+impl JsonSchema for Items {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Items".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, or `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON).",
+            "anyOf": [
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": { "schema": { "type": "string" } },
+                    "required": ["schema"]
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "script": { "type": "string" },
+                        "pointer": { "type": "string", "minLength": 1 }
+                    },
+                    "required": ["script", "pointer"]
+                }
+            ]
+        })
+    }
+}
+
 impl<'de> Deserialize<'de> for Items {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -454,6 +483,24 @@ impl<'de> Deserialize<'de> for Items {
 #[derive(Debug, Default)]
 pub struct Rules(Vec<Rule>);
 
+impl JsonSchema for Rules {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Rules".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let rule = generator.subschema_for::<Rule>();
+        json_schema!({
+            "description": "How to read a value: one rule, or a list of them, of which the first that finds a value wins. A rule that is a string is a JSON Pointer when it starts with `/` (or is empty), else a CSS selector.",
+            "anyOf": [
+                { "type": "string" },
+                rule,
+                { "type": "array", "items": { "anyOf": [{ "type": "string" }, rule] } }
+            ]
+        })
+    }
+}
+
 impl<'de> Deserialize<'de> for Rules {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         fn one(v: Value) -> Result<Rule, serde_json::Error> {
@@ -480,12 +527,12 @@ impl<'de> Deserialize<'de> for Rules {
 
 /// How to read one value. A plain string is `css` on elements, `pointer` on JSON items: a pointer
 /// starts with `/`, which no selector does.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct Rule {
     /// A CSS selector under the result; `.` or none is the result itself. Every match is tried,
     /// in order, until one gives a value.
     css: Option<String>,
-    /// First move up to the nearest ancestor that matches this selector, then `select`.
+    /// First move up to the nearest ancestor that matches this selector, then `css`.
     closest: Option<String>,
     /// Read this attribute instead of the text.
     attr: Option<String>,
@@ -498,6 +545,7 @@ pub struct Rule {
     /// A regular expression the value must match. When it has a group, the first group's text is
     /// the value; else the whole value is.
     #[serde(default, deserialize_with = "regex")]
+    #[schemars(with = "Option<String>")]
     matches: Option<Regex>,
     /// Build the value: `{@name}` is an attribute, `{query}` the query URL-encoded, and any other
     /// `{...}` the text of a CSS selector (a JSON Pointer on JSON items, `{/offers/price}`).
@@ -510,6 +558,7 @@ pub struct Rule {
     /// URLs: the link is the site's own redirect, which carries its target in a query
     /// parameter (or the first of these that has one): use the target.
     #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "unwraps")]
     unwrap: Vec<Unwrap>,
     /// URLs: drop the query, which only tracks the click.
     #[serde(default)]
@@ -540,6 +589,36 @@ pub struct Unwrap {
 enum Decode {
     /// base64url, padded or not.
     Base64,
+}
+
+impl JsonSchema for Unwrap {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Unwrap".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Where a redirect link carries its target: the query parameter `param`, whose value is the URL, or with `decode`, the URL encoded, after `skip` characters. A bare string is `param`.",
+            "anyOf": [
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": {
+                        "param": { "type": "string" },
+                        "decode": { "enum": ["base64"], "description": "base64url, padded or not." },
+                        "skip": { "type": "integer", "minimum": 0 }
+                    },
+                    "required": ["param"]
+                }
+            ]
+        })
+    }
+}
+
+/// `unwrap` takes one [`Unwrap`] or a list of them.
+fn unwraps(generator: &mut SchemaGenerator) -> Schema {
+    let one = generator.subschema_for::<Unwrap>();
+    json_schema!({ "anyOf": [one, { "type": "array", "items": one }] })
 }
 
 impl<'de> Deserialize<'de> for Unwrap {
@@ -628,13 +707,13 @@ fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Err
     counted(&s).map(Some).map_err(serde::de::Error::custom)
 }
 
-/// [`compile`], counted toward the file's [`REGEXES`]: an `items` `script` is one too.
+/// [`compile`], counted toward the file's [`REGEXES`]: an `each` `script` is one too.
 fn counted(s: &str) -> Result<Regex, String> {
     let n = COMPILED.get() + 1;
     COMPILED.set(n);
     if n > REGEXES {
         return Err(format!(
-            "a site file holds at most {REGEXES} `matches` and `items` `script` patterns"
+            "a site file holds at most {REGEXES} `matches` and `each` `script` patterns"
         ));
     }
     compile(s)
@@ -684,7 +763,7 @@ pub type Item = BTreeMap<String, String>;
 pub struct Sites(Vec<Site>, Marks, Vec<String>);
 
 /// A catalog file: its entries, and the marks of pages that need the user.
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct File {
     /// The schema editors check the file against: not read.
     #[serde(rename = "$schema", default)]
@@ -1220,8 +1299,8 @@ impl Site {
             }
             // A site with only actions: the checks below still hold for it.
             (None, None, None) if !self.actions.is_empty() => {}
-            (None, None, None) => bail!("give `kind`, `url` and `items`, or `actions`"),
-            _ => bail!("`kind`, `url` and `items` go together"),
+            (None, None, None) => bail!("give `kind`, `url` and `each`, or `actions`"),
+            _ => bail!("`kind`, `url` and `each` go together"),
         }
         // ZWNJ and ZWJ spell Persian and Indic names and emoji, and VS15 and VS16 pick text or
         // emoji style (`☕️`, `1️⃣`); each says one bit, which the length cap keeps small.
@@ -1495,7 +1574,7 @@ impl Site {
         }
     }
 
-    /// The results on `page`, and the page's own fields. An error when an `items` `script` gives
+    /// The results on `page`, and the page's own fields. An error when an `each` `script` gives
     /// no list, which is not an empty result.
     pub fn read(&self, page: &Page, query: &str) -> Result<(Vec<Item>, Item), embedded::Unread> {
         let doc = Document::from(page.html.as_str());

@@ -93,6 +93,7 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir, more: &[&s
         ])
         .env("SSOXY_ENDPOINT", endpoint)
         .env("SSOXY_STATE_DIR", state.path())
+        .env("SSOXY_CONFIG", common::allow_all(state.path()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -355,6 +356,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             .env("XDG_CONFIG_HOME", home.join(".config")) // Linux: the host manifests
             .env("XDG_DATA_HOME", home.join(".local/share")) // Linux: the extension
             .env("SSOXY_ENDPOINT", home.join("host.sock"))
+            .env("SSOXY_CONFIG", common::allow_all(home))
             .env("SSOXY_STATE_DIR", home)
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ASK", "never") // nor dialogs

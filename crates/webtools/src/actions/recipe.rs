@@ -5,6 +5,7 @@
 //! selector, and checks what the page says. Everything it does happens on its own `origins`; its
 //! `params` only go into URLs.
 use anyhow::{Result, bail, ensure};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use url::Url;
@@ -25,7 +26,7 @@ pub const PACE_MS: u64 = 3000;
 /// The longest value a param may take.
 pub const PARAM_MAX_LEN: usize = 200;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Action {
     /// What the action does, as a heading: "Claim the free game on GOG".
     pub title: String,
@@ -71,7 +72,7 @@ pub struct Action {
 }
 
 /// A value the agent gives the action: a store's name, a search term.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Param {
     /// Said to the agent and shown to the user.
     pub title: String,
@@ -81,7 +82,7 @@ pub struct Param {
 }
 
 /// How fast and how much the action may act, within ssoxy's hard limits.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct Limits {
     #[serde(default)]
     pub per_day: Option<u32>,
@@ -99,7 +100,7 @@ pub struct Wall {
 }
 
 /// Where the items come from. URLs may hold the params, as `{name}`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum List {
     /// A rendered page, one item per element.
@@ -108,7 +109,7 @@ pub enum List {
     Json(JsonList),
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct PageList {
     pub url: String,
     /// Matches once the items are on the page.
@@ -132,7 +133,7 @@ pub struct PageList {
     pub distinct: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct JsonList {
     pub url: String,
     /// JSON pointer to the array of items.
@@ -151,7 +152,7 @@ pub struct JsonList {
 }
 
 /// A condition on a JSON item.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Cond {
     pub pointer: String,
     /// The value equals this.
@@ -285,7 +286,7 @@ impl From<AnyOfDef> for AnyOf {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     /// Load a page: a URL template over the item's fields and the params.
@@ -302,7 +303,7 @@ pub enum Step {
     StopIf(StopIf),
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Expect {
     /// The target appears.
@@ -325,7 +326,7 @@ pub struct StopIf {
     pub why: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
     Done,

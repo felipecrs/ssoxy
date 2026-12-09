@@ -448,10 +448,14 @@ fn shim_add_refuses_what_would_break_every_call() {
     let listed = text(&user.ssoxy(&["shim", "list"]).stdout);
     assert!(listed.contains(full.to_str().unwrap()), "{listed}");
 
-    // One file where the filesystem ignores case.
-    let out = user.add("Tool", &up, &[]);
+    // A name that is already a site, and one that differs from it by case only, which no id is
+    // (it would be one file where the filesystem ignores case).
+    let out = user.add("tool", &up, &[]);
     let stderr = text(&out.stderr);
     assert!(stderr.contains("a site named tool exists"), "{stderr}");
+    let out = user.add("Tool", &up, &[]);
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("an id is lowercase"), "{stderr}");
 
     // A shim whose site is gone says so, instead of running as ssoxy under the tool's name.
     std::fs::write(user.config(), "{}").unwrap();

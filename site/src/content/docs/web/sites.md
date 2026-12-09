@@ -1,16 +1,19 @@
 ---
 title: Add a site
-description: "The site definition format: add your own search engine, store or website to ssoxy web without writing code."
+description: "The catalog entry format: add your own search engine, store or website to ssoxy web without writing code."
 sidebar:
   order: 4
 ---
 
-Your sites go in the `sites` folder next to [ssoxy's config file](/reference/configuration/), one
-`.jsonc` file per site, read in file-name order. They use the format of the
-[built-in sites](https://github.com/felipecrs/ssoxy/tree/master/crates/webtools/catalog), which are the best examples. A definition with the
-`id` of a built-in one replaces it.
+The catalog is the list of sites `ssoxy web` knows how to search and act on, each an **entry**.
+Your entries go in the `catalog` folder next to [ssoxy's config file](/reference/configuration/),
+one `.jsonc` file per site, read in file-name order. They use the format of the
+[built-in entries](https://github.com/felipecrs/ssoxy/tree/master/crates/webtools/catalog), which are the best examples. An entry with the
+`id` of a built-in one replaces it. The catalog is not the config file's `sites`, which name the
+commands and MCP servers `run` and `mcp` take in place of a URL; both kinds of id follow
+[one rule](#ids).
 
-To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
+To add an entry someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
 it, shows which hosts will load with your signed-in session, which hosts its actions act on
 when it has any, the marks it adds for
 [pages that need you](#pages-that-need-you) and what a built-in site it replaces had that it
@@ -24,26 +27,27 @@ with a saved card (`--yes` skips the question; without a terminal to ask in, it'
 ssoxy web add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/catalog/bing.jsonc
 ```
 
-A site file looks like this:
+A catalog file looks like this:
 
 ```jsonc
 {
-  "sites": [
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
     {
       "id": "mystore",
       "name": "My Store",
       "kind": "shop",
       "url": "https://www.mystore.example/busca/{query:slug}",
       // Products the page describes with schema.org; fields default to the usual ones.
-      "items": { "schema": "Product" }
+      "each": { "schema": "Product" }
     },
     {
       "id": "docsrs",
       "name": "Docs.rs",
       "kind": "site",
       "url": "https://docs.rs/releases/search?query={query}",
-      "wait": ".recent-releases-container",
-      "items": "a.release",
+      "ready": ".recent-releases-container",
+      "each": "a.release",
       "fields": {
         "title": ".name",
         "url": { "attr": "href" },
@@ -56,19 +60,19 @@ A site file looks like this:
 
 | Key | Meaning |
 |-----|---------|
-| `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
+| `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (an [id](#ids)), and its usual name (each at most 64 characters; `add` shows both). |
 | `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `flight` (`search_flights`), `cashback`, `promo` (`points_promos`) or `site` (`search_site`, which takes the site's id or its domain: a defined site is searched with its definition, not through OpenSearch). |
-| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); `{adults}` and `{nights}`. A `{name}` of the `protobuf` key is that message, encoded. |
+| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii_slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); `{adults}` and `{nights}`. A `{name}` of the `protobuf` key is that message, encoded. |
 | `protobuf` | For a `stay` whose address keeps the trip in a query parameter that holds an encoded protobuf message (Google Hotels' `ts`): the message for each `{name}` in `url`, as JSON, written as `url` is, and encoded as base64url without padding. An object of field numbers; a field is a number (a varint), a string, `{ "int": "{nights}" }` (a whole number the trip fills in: `{adults}`, `{nights}` or a date part such as `{checkin:yyyy}`), `{ "times": "{adults}", "of": value }` (`value`, that many times, up to 255), or an object (a message inside it); a list holds a field's values one after the other. Fields are written in order of number, and a message is at most 4,096 bytes. [Google Hotels' definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/google-hotels.jsonc) has one. |
-| `place` | For a `stay`: how to read a place's own page, which a result's `url` opens. `items` is a CSS selector for each offer on it (and `wait` one that matches once they are in); `fields` read each offer, with `provider`, `price` (a night), `cancellation` (when the offer is free to cancel) and `guests`; `page` reads the page's own `address` and `neighborhood`. `search_stays` opens the first `offers` places this way, and notes the places whose page listed no offer. |
+| `place` | For a `stay`: how to read a place's own page, which a result's `url` opens. `each` is a CSS selector for each offer on it (and `ready` one that matches once they are in); `fields` read each offer, with `provider`, `price` (a night), `cancellation` (when the offer is free to cancel) and `guests`; `page` reads the page's own `address` and `neighborhood`. `search_stays` opens the first `offers` places this way, and notes the places whose page listed no offer. |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
-| `wait` | A CSS selector that matches once results are on the page. |
+| `ready` | A CSS selector that matches once results are on the page. |
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
-| `items` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "path": "results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) matches just before the data, such as `app\.init\(`: the data (a `{` or `[`) follows the match, spaces aside, or a quoted string right after it holds the data as text from its first `{` or `[`. Each match reads one value, up to where its brackets close. Every match is tried, and a list with entries wins over an empty one; reading stops after 8 MB of script over every match on a page, and ssoxy then says the page was too long to read rather than that it found nothing. The data may be written as JavaScript: an unquoted key, a name or a number such as `200`, reads as that key, any other bare name (`undefined`, `NaN`, `-Infinity`, a variable) or `@12` reference reads as `null`, and `.5`, `5.` and `+1` read as numbers. Strings in single quotes, escapes JSON lacks (`\x41`, `\'`), hex numbers (`0x1F`), BigInts (`1n`), `5.e3`, `1_000`, `- Infinity` with a space, sums (`1+2`), calls such as `new Date()`, comments and trailing commas don't read, and one of them anywhere in the value leaves the page without its data. A number key keeps its spelling: `{1e3: 1}` reads as key `1e3`, where JavaScript has `1000`. Such data is in the page as soon as it loads, so it needs no `wait`, and a tab in the background reads it before drawing. A page without it, or without a list at `path`, may not have finished loading, and ssoxy says so; only an empty list there is an empty result. |
+| `each` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "pointer": "/results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) matches just before the data, such as `app\.init\(`: the data (a `{` or `[`) follows the match, spaces aside, or a quoted string right after it holds the data as text from its first `{` or `[`. Each match reads one value, up to where its brackets close. Every match is tried, and a list with entries wins over an empty one; reading stops after 8 MB of script over every match on a page, and ssoxy then says the page was too long to read rather than that it found nothing. The data may be written as JavaScript: an unquoted key, a name or a number such as `200`, reads as that key, any other bare name (`undefined`, `NaN`, `-Infinity`, a variable) or `@12` reference reads as `null`, and `.5`, `5.` and `+1` read as numbers. Strings in single quotes, escapes JSON lacks (`\x41`, `\'`), hex numbers (`0x1F`), BigInts (`1n`), `5.e3`, `1_000`, `- Infinity` with a space, sums (`1+2`), calls such as `new Date()`, comments and trailing commas don't read, and one of them anywhere in the value leaves the page without its data. A number key keeps its spelling: `{1e3: 1}` reads as key `1e3`, where JavaScript has `1000`. Such data is in the page as soon as it loads, so it needs no `wait`, and a tab in the background reads it before drawing. A page without it, or without a list at `path`, may not have finished loading, and ssoxy says so; only an empty list there is an empty result. |
 | `fields` | How to read each field of a result (below). |
-| `page` | Fields of the whole page, such as the store a cashback page is about. With `items` from a script's data, they read that data (paths from its top, such as `results.paging.total`); else the page's elements. A `shop`'s `related`, when it finds a value, says the store found nothing for the query: its products come marked `related`, and its `found` count leaves them out. A product whose title holds every word of the query (case and accents aside) is a match all the same. A `stay`'s `checkin`, `checkout` (as `yyyy-mm-dd`) and `adults` say what the page priced: the answer's `observed`, which `search_stays` compares with the trip asked. |
+| `page` | Fields of the whole page, such as the store a cashback page is about. With `each` from a script's data, they read that data (pointers from its top, such as `/results/paging/total`); else the page's elements. A `shop`'s `related`, when it finds a value, says the store found nothing for the query: its products come marked `related`, and its `found` count leaves them out. A product whose title holds every word of the query (case and accents aside) is a match all the same. A `stay`'s `checkin`, `checkout` (as `yyyy-mm-dd`) and `adults` say what the page priced: the answer's `observed`, which `search_stays` compares with the trip asked. |
 | `browser` | `user` for sites that turn automated browsers away: they load only through the extension. |
-| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port or another spelling (capitals) is refused with the right form; so is an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`). Default: the `url`'s host. |
+| `session` | The hosts that load with your session for this entry, which `ssoxy web` counts as allowed with the hosts in [`allow`](/reference/configuration/#allowed-sites), so a built-in site needs no `allow` of its own: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port or another spelling (capitals) is refused with the right form; so is an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`). Default: the `url`'s host. |
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
 | `currency`, `decimal` | For a `shop` or a `stay`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. JSON items write numbers as JSON does (`261.81`), whatever these say. |
@@ -79,9 +83,9 @@ A site file looks like this:
 | `dates` | For a `promo`: how its pages write a date, as a `stay`'s `{checkin:…}` format does (`dd/mm/yyyy`), so `until` reads as a date. |
 | `default` | `false` to search it only when named: a store that mostly shows a bot check, such as Shopee. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
-| `index` | For a `cashback` site whose store pages have no rule a URL can follow (CompareMania names Hoteis.com `hoteiscom` and Booking.com `Booking`): `{ "url", "wait", "items" }`, the page that lists its stores, as `cashback` reads it when a store's own page has no offers. It needs only one page: a site that lists the rest on more pages (CompareMania lists its most popular stores) gets an error that says its list may leave the store out. `items` is a CSS selector for each store's link: its text is the store's name, its `href` the store's page. The store is looked up there by its letters and digits, as given and then without a domain at the end, and the error for a store that isn't there names the closest ones and the pages tried. |
+| `index` | For a `cashback` site whose store pages have no rule a URL can follow (CompareMania names Hoteis.com `hoteiscom` and Booking.com `Booking`): `{ "url", "ready", "each" }`, the page that lists its stores, as `cashback` reads it when a store's own page has no offers. It needs only one page: a site that lists the rest on more pages (CompareMania lists its most popular stores) gets an error that says its list may leave the store out. `each` is a CSS selector for each store's link: its text is the store's name, its `href` the store's page. The store is looked up there by its letters and digits, as given and then without a domain at the end, and the error for a store that isn't there names the closest ones and the pages tried. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
-| `actions` | What ssoxy can do for you on the site ([Act for you](/web/actions/)). A site can have only `actions`, without `kind`, `url` and `items`. The format is in [ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
+| `actions` | What ssoxy can do for you on the site ([Act for you](/web/actions/)). An entry can have only `actions`, without `kind`, `url` and `each`. The format is in [ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `card_price`, `was_price`, `currency`,
@@ -115,18 +119,18 @@ When the price is another, pick it with `matches`. A space ends a number unless 
 `thousands`: then `1 099,00 €` is 1.099,00, and so is a count right before a price
 (`Kit 2 199,00 €` reads 2.199,00).
 
-A field is a CSS selector under the result (`.` is the result itself), a path on JSON items
-(`offers.price`), an object with the keys below, or a list of these, where the first that finds a
-value wins.
+A field is a CSS selector under the result (`.` is the result itself), a JSON Pointer on JSON
+items (`/offers/price`, which starts with `/`, as no selector does), an object with the keys below,
+or a list of these, where the first that finds a value wins.
 
 | Rule key | Meaning |
 |----------|---------|
-| `select` | CSS selector; every match is tried in order. |
+| `css` | CSS selector; every match is tried in order. |
 | `closest` | Move up to the nearest ancestor matching this first. |
 | `attr` | Read this attribute instead of the text. |
 | `matches` | A regular expression the value must match; its first group, if any, is the value. A site file holds at most 64, each with at most 4 groups and compiling to at most 256 KiB (a file of the largest takes about 25 MB); ASCII classes such as `(?-u:\w)` are far smaller than Unicode `\w`. |
-| `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text; on JSON items, `{path}` the value there. |
-| `path` | A path into a JSON item, its steps joined by `.`: a step on a list takes the first entry that has it, and `image[2]` is the third entry of `image`. |
+| `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text; on JSON items, `{/pointer}` the value there. |
+| `pointer` | A [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into a JSON item: `/offers/price`, and `/image/2` is the third entry of `image`. One addition: a key on a list takes the first entry that has it (schema.org's `offers` may be one offer or a list). |
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
 | `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
@@ -134,21 +138,41 @@ value wins.
 | `protobuf` | For a link that keeps a message in a query parameter: `{ "param": "ts", "path": "3.2.2.1", "date": true }` reads the field at the path (field numbers from the top, joined by dots; a list's first value) of the message in `param`. `date` reads a message of year (1), month (2) and day (3) as `yyyy-mm-dd`; `count` reads how many times the field is there. Nothing when the link lacks the parameter, the message or the field. |
 | `prefix`, `suffix` | Text put before and after the value once `matches` has cut it, such as a site's address before an id and `.html` after it. |
 
-ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's
-braces), a bad regular expression or an empty mark is an error that names the site.
+ssoxy checks the file when it starts: a bad selector (also inside a template's braces), a bad
+regular expression, a `css` on JSON items or a `pointer` on elements, or an empty mark is an error
+that names the entry. A key it doesn't know is skipped with a warning that says where it is, as in
+the config file: another machine's newer ssoxy may have added it. The
+[schema](https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json) named by `$schema` makes an
+editor flag a typo.
+
+## One vocabulary
+
+Entries and [action recipes](/web/actions/) share their names: `css` for a CSS selector, `ready`
+for what matches once the page has what the entry waits for, `each` for the elements or items that
+are the results, and a JSON Pointer for anything in JSON data. Every key is snake_case, as are
+the placeholders in them (`{query:ascii_slug}`), the ids of actions and prompts and the names in the
+tools' answers. Only the config file's keys are kebab-case, because they are flags. ADR
+[0039](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0039-catalog-format-and-naming-rules.md)
+has the reasons.
+
+## Ids
+
+An id, of an entry and of a site in the config file alike, is lowercase letters, digits, `-` and
+`_`, starts with a letter or a digit, is at most 64 characters, and doesn't start with `ssoxy`. The
+ids ssoxy ships use `_`.
 
 ## Pages that need you
 
 How ssoxy tells a captcha, a sign-in or a consent page from results is data too:
 [challenges.jsonc](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/challenges.jsonc) holds the marks every site shares,
-and a site's file can add its own next to its `sites`:
+and a file can add its own next to its `entries`:
 
 ```jsonc
 {
-  "sites": [ /* ... */ ],
+  "entries": [ /* ... */ ],
   "challenges": {
     "captcha": { "paths": ["/sorry/"], "html": ["my-captcha-widget"] },
-    "signin": { "paths": ["account-verification"] }
+    "sign_in": { "paths": ["account-verification"] }
   }
 }
 ```

@@ -1,6 +1,6 @@
 # ADR 0025: Keep three methods, in one binary
 
-Status: accepted (2026-12-05). Supersedes ADR 0003 (`ssoxy-devtools`), ADR 0004 (`ssoxy-browser`), ADR 0005 (one binary per method), ADR 0006 (`ssoxy-ui`) and ADR 0021 (ssoxy-webtools' sign-in window). Amended the same day to put the three methods and the web tools in one `ssoxy` binary (see [One binary](#one-binary)). The sections before it name the binaries as they were then. Its per-OS default method is superseded by [ADR 0027](0027-extension-by-default.md) (2026-12-05): `extension` on every OS. Its plain request for a page outside the catalog under the extension is superseded by [ADR 0030](0030-extension-loads-every-page.md) (2026-12-09): the user's browser loads every page.
+Status: accepted (2026-12-05). Supersedes ADR 0003 (`ssoxy-devtools`), ADR 0004 (`ssoxy-browser`), ADR 0005 (one binary per method), ADR 0006 (`ssoxy-ui`) and ADR 0021 (ssoxy-webtools' sign-in window). Amended the same day to put the three methods and the web tools in one `ssoxy` binary (see [One binary](#one-binary)). The sections before it name the binaries as they were then. Its per-OS default method is superseded by [ADR 0027](0027-extension-by-default.md) (2026-12-05): `extension` on every OS. Its plain request for a page outside the catalog under the extension is superseded by [ADR 0030](0030-extension-loads-every-page.md) (2026-12-09): the user's browser loads every page. Its `webtools.allow` is the top-level `allow` of [ADR 0040](0040-one-allow-list.md) (2026-12-09), which every method reads.
 
 ## Context
 

@@ -188,7 +188,7 @@ pub(crate) fn address(url: &Url, max: usize) -> String {
 /// How pages that need the user look: hosts, paths, HTML and titles that mark a captcha, a
 /// sign-in or a consent page. Data, from the catalog's `challenges` (https://ssoxy.felipecrs.com/web/sites/#pages-that-need-you): a shared
 /// list in `challenges.jsonc`, and each site file's own.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct Marks {
     #[serde(default)]
     pub captcha: Mark,
@@ -203,7 +203,7 @@ pub struct Marks {
 
 /// One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its
 /// HTML, or of its title (lowercase).
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct Mark {
     #[serde(default)]
     pub hosts: Vec<String>,

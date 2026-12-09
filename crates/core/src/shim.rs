@@ -443,10 +443,11 @@ fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> R
             let mut names: Vec<String> = names.collect();
             match given {
                 Some(mut site) => {
-                    // Any case: one shim file on a filesystem that ignores it, such as Windows'.
-                    if let Some(other) = names.iter().find(|n| n.eq_ignore_ascii_case(&name)) {
+                    // An id is lowercase (`check_id`), so a name that differs only by case, which
+                    // would be one shim file where the filesystem ignores case, never gets here.
+                    if names.contains(&name) {
                         bail!(
-                            "a site named {other} exists: `{own} shim add {other}` makes it a shim \
+                            "a site named {name} exists: `{own} shim add {name}` makes it a shim \
                              as it is; to change it, edit it in {}",
                             paths.config.display()
                         );
