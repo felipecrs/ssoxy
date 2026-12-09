@@ -1,0 +1,179 @@
+---
+title: "Notion (as a guest)"
+description: "Read Notion pages as a workspace guest with your browser's sign-in: ssoxy web, or an unofficial MCP server on Notion's web API. What Notion's own tools refuse a guest, and a live check for the first guest to try it."
+---
+
+A Notion guest reads the pages shared with them in the browser, and Notion's own routes for tools
+and agents refuse them. Your browser is signed in, though, and ssoxy lends that session to a
+program. This page covers two ways to use it. **Neither has run against a signed-in Notion account
+yet**: what was tested, and the check a guest can run, are at the end.
+
+## What a guest can't use
+
+| Route | A guest? | Why |
+|-------|----------|-----|
+| Notion's hosted MCP server, `https://mcp.notion.com/mcp` | No | [Notion's FAQ](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs): only workspace members can connect, and Notion refuses a guest's authorization |
+| The official open-source server (`@notionhq/notion-mcp-server`) and any server that asks for an integration token | No | An [internal connection](https://developers.notion.com/guides/connections-and-tokens/internal-connections) takes a workspace owner, and guests can't own one |
+| A personal access token, and the `ntn` CLI | No | [Notion's docs](https://developers.notion.com/guides/connections-and-tokens/personal-access-tokens#who-can-create-pats): guests and restricted members can't create one or run `ntn login` |
+
+Read on 2026-12-09. Notion also calls the open-source server no longer actively maintained.
+
+## Allow Notion in the extension
+
+[Set up the extension](/getting-started/extension/) in the browser where you read Notion, then open
+`https://app.notion.com`, click the ssoxy icon and allow it. If the popup offers the parent domain
+`notion.com`, allow that too.
+
+Notion is moving its web app from `www.notion.so` to `app.notion.com`: a Notion engineer wrote in
+August 2026 that the old domain is being decommissioned
+([react-notion-x#710](https://github.com/NotionX/react-notion-x/issues/710)), and a
+`www.notion.so/<page-id>` link redirects to `app.notion.com/p/<page-id>` (checked 2026-12-09).
+Use `app.notion.com` links, or allow both hosts.
+
+## Read pages with ssoxy web
+
+The `fetch` tool of [`ssoxy web`](/web-tools/) loads a page in your browser, signed in as you, and
+returns it as Markdown. It works for a guest because it needs no token and no API: the page loads
+as it does when you open it. Add the server to your MCP host once:
+
+```json
+{
+  "mcpServers": {
+    "web": {
+      "command": "ssoxy",
+      "args": ["web", "mcp"]
+    }
+  }
+}
+```
+
+Then give the agent a link, copied from the browser's address bar:
+`https://app.notion.com/p/<page-id>`. From a shell:
+
+```sh
+ssoxy web fetch 'https://app.notion.com/p/<page-id>' --max-length 5000
+```
+
+Three things to expect:
+
+- Notion draws a page with scripts after it loads. ssoxy reads the page once its text stops
+  changing, which can come before Notion has drawn the page's body. A good answer starts with the
+  page's title and text. A bad one is only the sidebar (Search, Home, Inbox) or an `empty_page`
+  error. Step 2 of the [check](#live-check-for-a-guest-account) tells which you get.
+- `fetch` reads one page by link. It can't search the workspace, and it reads a database as the
+  page shows it.
+- The tab opens in the background in your browser and closes once read.
+
+## An MCP server on Notion's web API
+
+The website itself talks to a web API, authenticated by your session's `token_v2` cookie. Notion
+doesn't document or support that API, it can change without notice, and Notion's terms may not
+allow using it this way: read them first. Several open-source tools speak it. Whether a guest's
+session reaches the pages the guest sees in the browser is what the live check finds out.
+
+[notion-private-mcp](https://github.com/kirvigen/notion-private-api-mcp) 0.2.0 (MIT, Node.js, May
+2026) is the one that fits ssoxy: it sends `Cookie: token_v2=<NOTION_TOKEN_V2>` with Node's `fetch`
+to a base URL you can set, with no other login. The other open-source tools are libraries
+([notion-client](https://www.npmjs.com/package/notion-client)) or keep the cookie in their own
+store and hard-code `www.notion.so`
+([agent-notion](https://github.com/shhac/agent-notion), a Go CLI).
+
+### Install
+
+```sh
+mise use -g node npm:notion-private-mcp
+```
+
+Add `@0.2.0` to pin the version. The setup below needs `NODE_USE_ENV_PROXY`, so Node.js must be
+v22.21.0 or later, or v24.0.0 or later. [Install the tools ssoxy runs](/guides/install-tools/)
+covers the `PATH` your MCP host needs.
+
+### Configuration
+
+```json
+{
+  "mcpServers": {
+    "notion": {
+      "command": "ssoxy",
+      "args": [
+        "run", "https://app.notion.com", "--mcp",
+        "--env", "NOTION_TOKEN_V2=ssoxy",
+        "--env", "NOTION_PRIVATE_API_BASE=https://app.notion.com",
+        "--env", "HTTPS_PROXY={proxy}", "--env", "NO_PROXY=", "--env", "no_proxy=",
+        "--env", "NODE_USE_ENV_PROXY=1", "--env", "NODE_EXTRA_CA_CERTS={ca}",
+        "--", "notion-private-mcp"
+      ]
+    }
+  }
+}
+```
+
+The server can't send a header of ssoxy's, so it goes through ssoxy as its HTTPS proxy
+([When the tool needs the site's own https:// URL](/guides/connect-a-tool/#when-the-tool-needs-the-sites-own-https-url)).
+`NOTION_TOKEN_V2` only has to be non-empty: ssoxy drops the cookie the server sends and sends the
+cookies of your browser's session in its place. The real `token_v2` never reaches the server, its
+environment or its logs, and the placeholder is no secret.
+
+Its tools are `get_page`, `get_block` and `get_block_children`, which return Notion's raw block
+JSON, plus `markdown_to_blocks` and `get_style_documentation`. It has three catches:
+
+- It can write. `create_page`, `append_blocks`, `replace_page_content`, `update_block_text`,
+  `delete_blocks` and `sync_markdown_file` change the pages you can edit, and the server has no
+  read-only mode. Deny them in your MCP host.
+- It has no search. The agent needs a page's link or ID, and walks a page's blocks to read it.
+- Its page links point at `www.notion.so`, which redirects.
+
+## What was tested
+
+On 2026-12-09, with a development build of ssoxy on Windows 11:
+
+- ssoxy's proxy tests, with a fake site at an `https://` address and a client that uses ssoxy as
+  its HTTPS proxy, as the configuration above does: the session goes to the site, the client's own
+  `Cookie` header never does, and another site's page goes without the session. The cookie
+  selection tests cover which cookies reach which host: a cookie on `.example.com` reaches the
+  host and its subdomains, and a host-only cookie reaches only that host.
+- A cookie's value stays out of the command's output and environment, ssoxy's output and the
+  files ssoxy writes, in an end-to-end run with the real `ssoxy` binary against a fake site. The
+  same check fails when the site echoes the cookie back, so it does catch a leak.
+- Notion's docs and redirects above, read with `curl` and web search, with no account.
+  `POST https://mcp.notion.com/mcp` with no login answers `401`, with an OAuth challenge.
+- notion-private-mcp 0.2.0, read before anything ran it: its one network call is a `fetch` to the
+  base URL, and its one file read is a Markdown file you name.
+
+Not tested: any request with a signed-in Notion session, a guest's included. `ssoxy web fetch`
+never read a Notion page. `notion-private-mcp` never ran through ssoxy, so the placeholder
+`NOTION_TOKEN_V2` and the proxy variables are the guides' recipe applied to it, and unverified. The
+cookies a guest's session holds, and whether `token_v2` sits on `notion.com` or `notion.so`, are
+second-hand: [CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md)
+say the web app takes it from `app.notion.com`.
+
+## Live check for a guest account
+
+Please run these in the browser and account you read Notion with, and send back the answers marked
+**Send**. None of them needs you to send a page's content.
+
+1. Install ssoxy and the extension, and allow `app.notion.com` as above. Open a page shared with
+   you in that browser, and copy its link. Where it starts with `www.notion.so`, write
+   `app.notion.com/p/` and the 32-character ID at the end of the link in its place.
+2. Read the page:
+
+   ```sh
+   ssoxy web fetch 'https://app.notion.com/p/<page-id>' --max-length 300
+   ```
+
+   **Send**: which it is. *Good*: the answer starts with the page's title and text. *Bad*: only the
+   sidebar's words (Search, Home, Inbox, Settings), or an error: send its `code`. Run it again
+   after ten seconds and send whether the answer changed.
+3. Ask Notion's web API for your spaces, through ssoxy, with `curl`:
+
+   ```sh
+   ssoxy run https://app.notion.com --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' -X POST https://app.notion.com/api/v3/getSpaces -H 'content-type: application/json' -d '{}' -w '\nHTTP %{http_code}\n'
+   ```
+
+   **Send**: the `HTTP` number, and whether the JSON before it names the workspace you are a guest
+   in (yes or no). Not the JSON. `200` and a yes is *good*. `401` means Notion got no session:
+   allow `notion.com` in the extension's popup. `403` with an HTML page is Cloudflare turning the
+   request away.
+4. To try the MCP server, add the configuration above, restart your MCP host and ask the agent to
+   read the page by its link. **Send**: whether `get_page` returned a title, and the text of any
+   error.
