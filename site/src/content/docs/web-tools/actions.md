@@ -36,8 +36,10 @@ so.
 
 With the `cookies` or `capture` method, actions run in ssoxy's own browser, with your session
 copied in from your browser at a sign-in, as for any page; on a site that loads only in your own
-browser (Epic, Méliuz), an action fails and says why. With the `extension` method (the default),
-they run in your browser through the extension, on the sites you allowed in its popup. Either way a
+browser (Epic, Méliuz), an action fails with `extension_required`. With the `extension` method
+(the default), they run in your browser through the extension, on the sites you allowed in its
+popup, and fail with `extension_not_connected` when ssoxy can't reach it, as a page load does (see
+[Errors](/web-tools/errors/)). Either way a
 captcha stops the item. Before each page load and click, and after each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder.
 Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
 toward the action's daily limit, and the ones not started don't.
