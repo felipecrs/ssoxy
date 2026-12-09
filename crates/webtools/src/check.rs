@@ -102,7 +102,7 @@ impl Checked {
         Some(Checked {
             site: site.id.clone(),
             name: site.name.clone(),
-            kind: site.kind,
+            kind: site.kind?,
             host: site.host(),
             query: case.query.clone(),
             status: Status::Broken,
@@ -114,7 +114,7 @@ impl Checked {
             min: case.min,
             fields: case.fields.clone(),
             missing: BTreeMap::new(),
-            custom: site.custom,
+            custom: site.source.is_some(),
             took_ms: 0,
         })
     }
@@ -442,7 +442,7 @@ pub fn catalog(results: &Results) -> Result<String> {
     }
     let mut page = String::from(
         "---\ntitle: Site catalog\ndescription: \"The sites ssoxy web ships with, what each is for, \
-         and whether it still works.\"\nsidebar:\n  order: 6\n---\n\n\
+         and whether it still works.\"\nsidebar:\n  order: 7\n---\n\n\
          <!-- Generated from crates/webtools/sites by `SSOXY_WRITE_CATALOG=1 cargo test -p \
          ssoxy-webtools catalog`: edit the site files, and crates/webtools/sites/status.json \
          with `ssoxy web check --write-status`, not this page. -->\n\n\
@@ -498,6 +498,25 @@ pub fn catalog(results: &Results) -> Result<String> {
                 s.host().unwrap_or_default(),
                 yes(s.default),
                 yes(s.sign_in),
+            );
+        }
+    }
+    let rows: Vec<_> = files
+        .iter()
+        .flat_map(|(file, sites)| sites.iter().map(move |s| (*file, s)))
+        .filter(|(_, s)| s.kind.is_none())
+        .collect();
+    if !rows.is_empty() {
+        page += "\n## Actions only\n\nSites with [actions](/web-tools/actions/) and nothing to \
+                 search, so `ssoxy web check` does not run them.\n\n\
+                 | Site | Actions |\n|------|---------|\n";
+        for (file, s) in rows {
+            let actions: Vec<_> = s.actions.keys().map(|a| format!("`{a}`")).collect();
+            page += &format!(
+                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/{file}.jsonc) (`{}`) | {} |\n",
+                s.name,
+                s.id,
+                actions.join(", "),
             );
         }
     }

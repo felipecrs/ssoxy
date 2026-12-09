@@ -269,8 +269,8 @@ impl std::error::Error for Gone {}
 /// A tab with the session was about to leave its hosts for `to`, by a redirect or a
 /// navigation: stopped before the request went out. `to` loads isolated.
 #[derive(Debug)]
-struct Escaped {
-    to: Url,
+pub(crate) struct Escaped {
+    pub(crate) to: Url,
 }
 
 impl std::fmt::Display for Escaped {
@@ -308,9 +308,10 @@ pub struct Browser {
     /// The session cookies it had when it last quit, which its profile doesn't keep: set again
     /// when it starts.
     kept: Mutex<Vec<Cookie>>,
-    tabs: Semaphore,
-    /// When each site's last page load started.
-    paced: Mutex<HashMap<String, Instant>>,
+    /// Tabs open now. An action's tab holds a permit too, so the idle close waits for it.
+    pub(crate) tabs: Arc<Semaphore>,
+    /// When each site's last page load, or an action's last click, started.
+    pub(crate) paced: Arc<Mutex<HashMap<String, Instant>>>,
     last_use: Mutex<Instant>,
     /// Tabs left open in the user's browser for them to answer, by id.
     held: Mutex<HashMap<u64, Held>>,
@@ -409,7 +410,7 @@ impl Browser {
             closed: Default::default(),
             profile: Default::default(),
             kept: Default::default(),
-            tabs: Semaphore::new(TABS),
+            tabs: Arc::new(Semaphore::new(TABS)),
             paced: Default::default(),
             last_use: Mutex::new(Instant::now()),
             held: Default::default(),
@@ -529,7 +530,7 @@ impl Browser {
 
     /// ssoxy's own browser and its [`disguise`]: started on the first request, and again after
     /// it quit. One it can't disguise is no browser: it quits, and the error says why.
-    async fn own(&self) -> Result<(Arc<Mux>, Arc<Value>)> {
+    pub(crate) async fn own(&self) -> Result<(Arc<Mux>, Arc<Value>)> {
         let mut own = self.own.lock().await;
         if self.closed.load(Ordering::Relaxed) {
             bail!("ssoxy web is stopping");
@@ -538,9 +539,12 @@ impl Browser {
             return Ok(m.clone());
         }
         let kind = self.kind;
-        tokio::task::spawn_blocking(move || check_policies_once(|| cdp::check_policies(kind)))
-            .await
-            .context("policy check panicked")??;
+        static PASSED: AtomicBool = AtomicBool::new(false);
+        tokio::task::spawn_blocking(move || {
+            check_policies_once(&PASSED, || cdp::check_policies(kind))
+        })
+        .await
+        .context("policy check panicked")??;
         let dir = {
             let mut profile = lock(&self.profile);
             if profile.is_none() {
@@ -611,14 +615,7 @@ impl Browser {
 
     /// Waits until `host` has had [`PACE`] since its last page load, and books the next one.
     async fn pace(&self, host: &str) {
-        let wait = {
-            let mut paced = lock(&self.paced);
-            let now = Instant::now();
-            let next = paced.get(host).map_or(now, |t| (*t + PACE).max(now));
-            paced.insert(host.to_owned(), next);
-            next - now
-        };
-        tokio::time::sleep(wait).await;
+        pace(&self.paced, host, PACE).await;
     }
 
     /// Quits ssoxy's own browser, keeping its session cookies for its next start; the user's
@@ -905,14 +902,13 @@ impl Browse for Browser {
     }
 }
 
-/// Runs `check` (the policy check) until it first passes, then never again in this process,
-/// which starts one browser. It starts a headless browser, which every start would otherwise pay
+/// Runs `check` (the policy check) until it first passes, as `passed` records, then never again
+/// in this process, which starts one browser. It starts a headless browser, which every start would otherwise pay
 /// again, and a policy that turns DevTools off mid-run fails the start itself anyway.
-fn check_policies_once(check: impl FnOnce() -> Result<()>) -> Result<()> {
-    static PASSED: AtomicBool = AtomicBool::new(false);
-    if !PASSED.load(Ordering::Relaxed) {
+fn check_policies_once(passed: &AtomicBool, check: impl FnOnce() -> Result<()>) -> Result<()> {
+    if !passed.load(Ordering::Relaxed) {
         check()?;
-        PASSED.store(true, Ordering::Relaxed);
+        passed.store(true, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -1038,10 +1034,10 @@ async fn close_when_idle(b: std::sync::Weak<Browser>) {
 /// A tab ssoxy opened. It closes when the last copy of it goes, unless closed already, so a
 /// tool call cancelled mid-load leaves no tab behind.
 #[derive(Clone)]
-struct Tab {
-    mux: Arc<Mux>,
-    target: String,
-    session: String,
+pub(crate) struct Tab {
+    pub(crate) mux: Arc<Mux>,
+    pub(crate) target: String,
+    pub(crate) session: String,
     open: Arc<Open>,
 }
 
@@ -1103,10 +1099,38 @@ async fn close_target(mux: &Mux, target: &str, context: Option<&str>) {
 }
 
 impl Tab {
+    /// A handle on the tab `target`, attached as `session`, that never closes it: for a tab a
+    /// page opened, which its owner closes.
+    pub(crate) fn borrowed(mux: Arc<Mux>, target: String, session: String) -> Tab {
+        let open = Arc::new(Open {
+            mux: mux.clone(),
+            target: target.clone(),
+            session: session.clone(),
+            frames: Arc::new(Frames::new()),
+            context: None,
+            closed: true.into(),
+        });
+        Tab {
+            mux,
+            target,
+            session,
+            open,
+        }
+    }
+
+    /// Leaves the tab open when its last copy goes.
+    pub(crate) fn keep(&self) {
+        self.open.closed.store(true, Ordering::Relaxed);
+    }
+
     /// A new tab. `isolated` puts it in a new browser context, like a private window: no
     /// cookies, storage or cache from the profile, and disposed with the tab. `disguise`, the
     /// user agent and client hints it and its frames show sites, as [`disguise`] makes them.
-    async fn open(mux: Arc<Mux>, isolated: bool, disguise: Option<Arc<Value>>) -> Result<Tab> {
+    pub(crate) async fn open(
+        mux: Arc<Mux>,
+        isolated: bool,
+        disguise: Option<Arc<Value>>,
+    ) -> Result<Tab> {
         let context = match isolated {
             true => {
                 let params = json!({ "disposeOnDetach": true });
@@ -1154,23 +1178,28 @@ impl Tab {
             open,
         };
         if let Some(d) = disguise {
-            tab.call("Emulation.setUserAgentOverride", (*d).clone())
-                .await?;
-            // A session of its own, as the tab's events are [`Tab::guard`]'s.
-            let params = json!({ "targetId": &tab.target, "flatten": true });
-            let v = (tab.mux)
-                .call("Target.attachToTarget", params, None, COMMAND)
-                .await?;
-            let watch = v["sessionId"].as_str().unwrap_or_default().to_owned();
-            disguise_frames(tab.mux.clone(), watch, d, tab.open.frames.clone()).await?;
+            tab.disguise(d).await?;
         }
         Ok(tab)
+    }
+
+    /// Shows sites `disguise` in the tab and its frames, as [`disguise`] makes it.
+    pub(crate) async fn disguise(&self, d: Arc<Value>) -> Result<()> {
+        self.call("Emulation.setUserAgentOverride", (*d).clone())
+            .await?;
+        // A session of its own, as the tab's events are [`Tab::guard`]'s.
+        let params = json!({ "targetId": &self.target, "flatten": true });
+        let v = (self.mux)
+            .call("Target.attachToTarget", params, None, COMMAND)
+            .await?;
+        let watch = v["sessionId"].as_str().unwrap_or_default().to_owned();
+        disguise_frames(self.mux.clone(), watch, d, self.open.frames.clone()).await
     }
 
     /// Stops the tab's top-level requests to hosts outside `scope` before they go out:
     /// `Fetch` pauses each one, each redirect hop included, and one outside is failed and kept.
     /// The first host it stopped, once it has.
-    async fn guard(&self, scope: &Scope) -> Result<Arc<Mutex<Option<Url>>>> {
+    pub(crate) async fn guard(&self, scope: &Scope) -> Result<Arc<Mutex<Option<Url>>>> {
         let left: Arc<Mutex<Option<Url>>> = Arc::default();
         let mut events = self.mux.events(&self.session);
         let (mux, session, main) = (self.mux.clone(), self.session.clone(), self.target.clone());
@@ -1208,13 +1237,19 @@ impl Tab {
         Ok(left)
     }
 
-    async fn call(&self, method: &str, params: Value) -> Result<Value> {
+    /// Lets the tab go anywhere again.
+    pub(crate) async fn unguard(&self) {
+        self.mux.unlisten(&self.session);
+        let _ = self.call("Fetch.disable", json!({})).await;
+    }
+
+    pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value> {
         self.mux
             .call(method, params, Some(&self.session), COMMAND)
             .await
     }
 
-    async fn eval(&self, expression: &str) -> Result<Value> {
+    pub(crate) async fn eval(&self, expression: &str) -> Result<Value> {
         let params =
             json!({ "expression": expression, "returnByValue": true, "awaitPromise": true });
         let v = self.call("Runtime.evaluate", params).await?;
@@ -1225,6 +1260,18 @@ impl Tab {
     }
 
     async fn load(&self, url: &Url, load: &Load) -> Result<Page> {
+        self.go(url, load).await?;
+        let page = self.read(url, load).await?;
+        // A page can change its address without a request (`history.pushState`).
+        if !load.isolated && outside(&load.scope, &page.url) {
+            return Err(Escaped { to: page.url }.into());
+        }
+        Ok(page)
+    }
+
+    /// Loads `url` as [`Tab::load`] does, kept within `load.scope` when it isn't isolated, and
+    /// waits for its content without reading it.
+    pub(crate) async fn go(&self, url: &Url, load: &Load) -> Result<()> {
         let left = match load.isolated {
             true => None,
             false => Some(self.guard(&load.scope).await?),
@@ -1244,18 +1291,13 @@ impl Tab {
         if let Some(to) = left() {
             return Err(escaped(to));
         }
-        let page = self.read(url, load).await?;
         if let Some(why) = lock(&self.open.frames.failed).clone() {
             bail!(
                 "ssoxy stopped loading {}: {why}",
                 crate::page::short(url.as_str())
             );
         }
-        // A page can change its address without a request (`history.pushState`).
-        if !load.isolated && outside(&load.scope, &page.url) {
-            return Err(escaped(page.url));
-        }
-        Ok(page)
+        Ok(())
     }
 
     /// The page as it is now, after scrolling as `load` says, with the linked file it asks for.
@@ -1343,9 +1385,21 @@ impl Tab {
         Ok(())
     }
 
-    async fn close(&self) {
+    pub(crate) async fn close(&self) {
         self.open.close().await;
     }
+}
+
+/// Waits until `host` has had `gap` since the last time booked in `paced`, and books the next.
+pub(crate) async fn pace(paced: &Mutex<HashMap<String, Instant>>, host: &str, gap: Duration) {
+    let wait = {
+        let mut paced = lock(paced);
+        let now = Instant::now();
+        let next = paced.get(host).map_or(now, |t| (*t + gap).max(now));
+        paced.insert(host.to_owned(), next);
+        next - now
+    };
+    tokio::time::sleep(wait).await;
 }
 
 /// The frames and workers a tab started, as [`disguise_frames`] watches them.
@@ -1488,7 +1542,7 @@ async fn disguise_target(
 
 /// What ssoxy's own browser behind `mux` tells sites it is: its own user agent and client hints,
 /// read from it, without headless mode's name ([`disguised`]). An error says why it can't.
-async fn disguise(mux: &Arc<Mux>) -> Result<Value> {
+pub(crate) async fn disguise(mux: &Arc<Mux>) -> Result<Value> {
     let read = async {
         let version = mux
             .call("Browser.getVersion", json!({}), None, COMMAND)
@@ -1838,13 +1892,15 @@ pub(crate) mod tests {
             runs.set(runs.get() + 1);
             Err(anyhow::anyhow!("blocked"))
         };
-        assert!(check_policies_once(failing).is_err());
+        // A flag of its own: the other tests' browsers pass the real one.
+        let passed = AtomicBool::new(false);
+        assert!(check_policies_once(&passed, failing).is_err());
         let passing = || {
             runs.set(runs.get() + 1);
             Ok(())
         };
-        check_policies_once(passing).unwrap();
-        check_policies_once(passing).unwrap();
+        check_policies_once(&passed, passing).unwrap();
+        check_policies_once(&passed, passing).unwrap();
         assert_eq!(
             runs.get(),
             2,

@@ -1,6 +1,6 @@
 # ADR 0016: The command's output names the site
 
-Status: proposed (2026-12-03)
+Status: accepted (2026-12-03). Amended by ADR 0018 (2026-12-04): the per-run CA it set aside now carries `{proxy}` over HTTPS, opt-in through `{ca}`.
 
 ## Context
 

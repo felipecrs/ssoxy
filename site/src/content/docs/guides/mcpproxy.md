@@ -11,8 +11,7 @@ agents one endpoint for all of them. ssoxy runs there as a stdio server, but mcp
 things that get in its way unless you set the server up for them: it may run servers in Docker, it
 passes them only part of your environment, and it looks commands up its own way.
 
-Tested with mcpproxy 0.76.0 and ssoxy 0.4.1, with the flags that version took; the recipes as
-written need ssoxy 0.5.0 or later.
+Tested with mcpproxy 0.76.0.
 
 ## Set it up
 
@@ -24,7 +23,7 @@ written need ssoxy 0.5.0 or later.
    ```
 
    ssoxy uses the extension method, which reads the cookies from the running browser. Set it up
-   once as in [Set up the extension method](/getting-started/extension/).
+   once as in [Set up the extension](/getting-started/extension/).
 
    The tray starts mcpproxy when you sign in to Windows, usually before your browser. The server
    starts anyway, and its tool calls fail with `could not reach the ssoxy browser extension` until
@@ -70,12 +69,12 @@ written need ssoxy 0.5.0 or later.
    ```
 
    For a [remote MCP server](/guides/remote-mcp/), the arguments are
-   `["mcp", "https://app.example.org/mcp"]`. Once mcpproxy handles sign-in requests
-   ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)),
-   add `"client_features": ["elicitation"]` to its entry, so that mcpproxy shows ssoxy's sign-in
-   page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
+   `["mcp", "https://app.example.org/mcp"]`. mcpproxy doesn't handle sign-in requests yet
+   ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)).
+   When it does, add `"client_features": ["elicitation"]` to the entry, so that mcpproxy shows ssoxy's
+   sign-in page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
 
-   <!-- TODO: drop "Once mcpproxy handles sign-in requests" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released, and name that version. -->
+   <!-- TODO: say which mcpproxy version handles sign-in requests, and drop "doesn't handle sign-in requests yet", once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released. -->
 
 4. Approve the server. mcpproxy quarantines a server it first finds in the config file
    ([Security quarantine](https://docs.mcpproxy.app/features/security-quarantine/)).
@@ -168,9 +167,7 @@ logged in.
 
 - An `mcp` server that starts logged out answers mcpproxy's `initialize` itself, so its start
   doesn't fail. Once you've signed in, ssoxy starts the remote server's session and tells mcpproxy
-  that the tools changed. In a Windows lab, they were listed 1.5 seconds after the sign-in. Before,
-  the start failed, and the server connected only at mcpproxy's next retry: 38 seconds later in the
-  lab, and up to about 5 minutes.
+  that the tools changed. In a Windows lab, they were listed 1.5 seconds after the sign-in.
 - mcpproxy pings each server every 30 seconds. The `mcp` server answers the ping itself, so a
   server nobody uses doesn't read your session or open the login page. mcpproxy also retries a
   failed tool listing every 30 seconds. An `mcp` server that started logged out answers those
@@ -190,13 +187,14 @@ logged in.
 
 ## Signing in from mcpproxy
 
-<!-- TODO: drop "Once mcpproxy handles…" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released, and name that version. -->
+<!-- TODO: say which mcpproxy version handles sign-in requests, and drop "doesn't handle these requests yet", once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released. -->
 
 An `mcp` server that needs you to sign in tells mcpproxy so, with a link to a sign-in page that
 ssoxy serves on `127.0.0.1`. The page opens the site's login in the browser ssoxy reads, with the
-method's steps, and says when ssoxy has your session. Once mcpproxy handles these requests
-([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)), it
-shows the server as "Sign-in required", and its Sign in action opens that page. The server is
+method's steps, and says when ssoxy has your session. mcpproxy doesn't handle these requests yet
+([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)).
+When it does, it will show the server as "Sign-in required", and its Sign in action will open that
+page. The server is
 connected again, tools included, about 5 seconds after you sign in. ssoxy checks for your session
 less often the longer it waits, at most every 30 seconds, so a sign-in minutes later can take up to
 about 30 seconds to show.
@@ -256,8 +254,8 @@ signed-out start shows "Sign-in required" instead of failing and retrying.
 
 When the session ends at the site, the next call fails with an authentication error and the server
 shows "Sign-in required" again. `serve` keeps the tokens it gave mcpproxy, so restarting `serve` or
-mcpproxy, or editing the server's entry, doesn't sign you out. Tested with private mcpproxy builds of
-that pull request and of v0.74.0-dev against a test server, not a real site.
+mcpproxy, or editing the server's entry, doesn't sign you out. This setup was tested against a test server, not a
+real site.
 
 ## Troubleshooting
 

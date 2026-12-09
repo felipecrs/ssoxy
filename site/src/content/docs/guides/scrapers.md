@@ -6,7 +6,7 @@ sidebar:
   label: "Scrapers"
 ---
 
-A scraper you run under `ssoxy-<method> run` can reach the site with your session without ever
+A scraper you run under `ssoxy run` can reach the site with your session without ever
 seeing a cookie. It uses ssoxy as its HTTPS proxy, `{proxy}`, and trusts the certificate ssoxy
 makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site's real URLs.
 
@@ -178,8 +178,7 @@ Tested with Crawlee 4.0.0 and Playwright's headless shell. Crawlee 4 still start
 proxy-chain server for each browser, with no password and no upstream; it never reaches ssoxy, so it
 carries no session.
 
-<!-- TODO: drop FetchHttpClient once https://github.com/apify/impit/issues/649 is fixed and released in Crawlee's impit -->
-
+<!-- TODO: drop FetchHttpClient and its note above once https://github.com/apify/impit/issues/649 is fixed and released in Crawlee's impit. -->
 
 ## An open-source Apify actor
 

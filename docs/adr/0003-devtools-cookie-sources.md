@@ -1,7 +1,6 @@
 # ADR 0003: Ask the browser for cookies through its DevTools protocol
 
-Status: proposed (2026-11-28), then merged. It has shipped as the `ssoxy-devtools` method since
-v0.1.0. Superseded by ADR 0025 (2026-12-05), which dropped the method.
+Status: superseded by ADR 0025 (2026-12-05), which dropped the method. It shipped as `ssoxy-devtools` from v0.1.0.
 
 Note (2026-12-02): since ADR 0005 each method is a binary of its own, so `--devtools` is required
 and never falls back to the cookie-database method, `ssoxy-cookies`. The code lives in

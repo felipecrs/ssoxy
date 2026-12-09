@@ -25,7 +25,7 @@ impl<B: Browse> Web<B> {
         let mut checked = Checked::new(site).context("a site with a `test`")?;
         let started = Instant::now();
         let url = match site.kind {
-            Kind::Stay => case
+            Some(Kind::Stay) => case
                 .trip(today())
                 .and_then(|trip| site.stay_url(&case.query, &trip)),
             _ => site.url(&case.query, 1),

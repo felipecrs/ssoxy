@@ -29,7 +29,9 @@ const FIXTURES: &[(&str, &str)] = &[
 #[test]
 fn every_built_in_site_has_a_case_and_a_saved_page() {
     let sites = Sites::built_in().unwrap();
-    let mut ids: Vec<_> = sites.iter().map(|s| s.id.as_str()).collect();
+    // A site with only actions searches nothing: it has no case.
+    let searching = || sites.iter().filter(|s| s.kind.is_some());
+    let mut ids: Vec<_> = searching().map(|s| s.id.as_str()).collect();
     let mut saved: Vec<_> = FIXTURES.iter().map(|(id, _)| *id).collect();
     ids.sort();
     saved.sort();
@@ -37,7 +39,7 @@ fn every_built_in_site_has_a_case_and_a_saved_page() {
         ids, saved,
         "add a `test` to the site's file and its page to FIXTURES"
     );
-    for s in sites.iter() {
+    for s in searching() {
         assert!(s.test.is_some(), "`{}` has no `test`", s.id);
     }
 }
@@ -55,7 +57,7 @@ fn each_saved_page_meets_its_sites_case() {
         ))
         .unwrap();
         let url = match site.kind {
-            Kind::Stay => site.stay_url(
+            Some(Kind::Stay) => site.stay_url(
                 &case.query,
                 &case.trip(ssoxy_webtools::check::today()).unwrap(),
             ),

@@ -2,7 +2,7 @@
 title: Check that sites work
 description: "ssoxy web check runs each site's test case in your own browser and says which sites work, which are broken and which need you."
 sidebar:
-  order: 5
+  order: 6
 ---
 
 A site changes its page, and its definition quietly stops reading it. `ssoxy web check` is the

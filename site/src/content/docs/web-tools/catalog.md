@@ -2,7 +2,7 @@
 title: Site catalog
 description: "The sites ssoxy web ships with, what each is for, and whether it still works."
 sidebar:
-  order: 6
+  order: 7
 ---
 
 <!-- Generated from crates/webtools/sites by `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog`: edit the site files, and crates/webtools/sites/status.json with `ssoxy web check --write-status`, not this page. -->
@@ -57,3 +57,14 @@ Tools: `search_site`, `ssoxy web site`.
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
 | [Booking.com](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/booking.jsonc) (`booking`) | www.booking.com | yes | no | not checked yet | - |
+
+## Actions only
+
+Sites with [actions](/web-tools/actions/) and nothing to search, so `ssoxy web check` does not run them.
+
+| Site | Actions |
+|------|---------|
+| [Epic Games Store](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/epic.jsonc) (`epic`) | `claim_free_games` |
+| [GOG](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/gog.jsonc) (`gog`) | `claim_free_games` |
+| [Amazon Luna](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/luna.jsonc) (`luna`) | `claim_free_games` |
+| [Méliuz](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/meliuz.jsonc) (`meliuz`) | `activate_cashback` |

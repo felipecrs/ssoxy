@@ -76,7 +76,10 @@ impl Case {
         if self.fields.is_empty() {
             bail!("`fields` names the fields each result has, such as [\"title\", \"url\"]");
         }
-        let usual: &[(&str, &[&str])] = match (&site.items, site.kind) {
+        let (Some(kind), Some(items)) = (site.kind, &site.items) else {
+            bail!("a site with only actions has nothing to search, so no `test`");
+        };
+        let usual: &[(&str, &[&str])] = match (items, kind) {
             (Items::Schema(_), Kind::Shop) => PRODUCT,
             (Items::Schema(_), Kind::Search | Kind::Site) => ARTICLE,
             _ => &[],
