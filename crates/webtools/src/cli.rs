@@ -97,11 +97,15 @@ pub enum Command {
         /// The most places from each site.
         #[arg(long, default_value_t = mcp::PER_SITE)]
         per_site: usize,
+        /// How many places, from the first, to open on their own page for their address and
+        /// every provider's offer: one more page load each. 0 for none.
+        #[arg(long, default_value_t = mcp::OFFERS)]
+        offers: usize,
         #[command(flatten)]
         out: Out,
     },
-    /// Search one website with its own search: a domain or URL, or a site defined in
-    /// ssoxy's sites folder.
+    /// Search one website with its own search: a domain or URL, or the id of a site with a
+    /// definition, such as `booking` (built in) or one in ssoxy's sites folder.
     Site {
         site: String,
         query: String,
@@ -396,6 +400,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             sites,
             by_price,
             per_site,
+            offers,
             out,
         } => {
             let sort = if by_price {
@@ -412,6 +417,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     &sites,
                     sort,
                     per_site.max(1),
+                    offers,
                 )
                 .await?;
             let code = print(&out, &got, got.markdown())?;

@@ -110,8 +110,8 @@ pub struct StayArgs {
     pub checkin: String,
     /// The day you leave, as yyyy-mm-dd: after `checkin`.
     pub checkout: String,
-    /// How many adults, 1 to 20; 2 when left out. A site whose address can't take it (Google
-    /// Hotels) prices for its own number, and says so when you name another.
+    /// How many adults, 1 to 20; 2 when left out. A site whose address can't take it prices for
+    /// its own number, and says so when you name another.
     #[schemars(range(min = 1, max = 20))]
     pub adults: Option<u8>,
     /// Lodging sites to search, by the ids in this tool's description. Leave it out to search
@@ -125,12 +125,16 @@ pub struct StayArgs {
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
     pub per_site: usize,
+    /// How many places, from the first, to open on their own page for their address and every
+    /// provider's offer, which checks the price: one more page load each. 0 for none.
+    #[serde(default = "offers")]
+    pub offers: usize,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SiteArgs {
-    /// The site: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a site the
-    /// user defined.
+    /// The site: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a site with a
+    /// definition (`booking`, or one the user defined).
     pub site: String,
     /// What to search for on it.
     pub query: String,
@@ -142,7 +146,8 @@ pub struct SiteArgs {
 #[derive(Deserialize, JsonSchema)]
 pub struct CashbackArgs {
     /// The store: its id in the catalog (`mercadolivre`), or its name as the cashback site
-    /// writes it ("Magazine Luiza").
+    /// writes it ("Magazine Luiza"). A domain at the end ("Booking.com") is tried as written and
+    /// without; a store the site doesn't know gets its closest names back.
     pub store: String,
 }
 
@@ -161,6 +166,11 @@ fn per_store() -> usize {
 pub const PER_SITE: usize = 10;
 fn per_site() -> usize {
     PER_SITE
+}
+/// The places `search_stays` opens for their offers when the agent names no number.
+pub const OFFERS: usize = 3;
+fn offers() -> usize {
+    OFFERS
 }
 /// The adults a trip is for when the agent names none: the most common default.
 pub const ADULTS: u8 = 2;
@@ -183,7 +193,8 @@ impl Host {
         };
         match &self.1 {
             // A question that timed out stays in the task's `inputRequests` until the call ends.
-            // TODO: remove once https://github.com/modelcontextprotocol/rust-sdk/issues/1579 is fixed and released
+            // TODO: remove once rmcp 3.13.0 is released (https://github.com/modelcontextprotocol/rust-sdk/pull/1551):
+            // it withdraws a request when its future is dropped (https://github.com/modelcontextprotocol/rust-sdk/pull/1588).
             Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(text, params))
                 .await
                 .ok()
@@ -406,10 +417,15 @@ impl<B: Acts + 'static> Server<B> {
             (
                 "search_stays",
                 format!(
-                    "Search hotels and other places to stay for a trip's dates, with each \
-                     night's price, the total, stars and rating: {} by default. An ad for a place \
-                     the results don't list comes without a price, and names its provider. \
-                     Lodging sites (`sites`): {}. Reads each site's first results page.",
+                    "Search hotels and other places to stay for a trip's dates and adults, with \
+                     each night's price, the total, stars and rating: {} by default. \
+                     `requested` is the trip asked and each site's `observed` the dates and \
+                     guests its page priced: when they differ, its `caveats` say so. The first \
+                     `offers` places also come with their address, every provider's price \
+                     (`offers`) and `warnings` when the cheapest is far below the others. An ad \
+                     for a place the results don't list comes without a price, and names its \
+                     provider. Lodging sites (`sites`): {}. Reads each site's first results \
+                     page.",
                     sites.names(Kind::Stay),
                     sites.ids(Kind::Stay)
                 ),
@@ -418,10 +434,11 @@ impl<B: Acts + 'static> Server<B> {
                 "search_site",
                 format!(
                     "Search one website with its own search box: any site that describes its \
-                     search (OpenSearch), such as most wikis, or a site the user defined. \
-                     Returns its results, its products when it is a store, or else the start of \
-                     the results page as Markdown. The stores of `search_products` ({}) are \
-                     searched there, and the engines of `search` ({}) there.",
+                     search (OpenSearch), such as most wikis, or a defined site ({}) by its id or domain. \
+                     Returns its results, its products when it is a store, or else \
+                     the start of the results page as Markdown. The stores of `search_products` \
+                     ({}) are searched there, and the engines of `search` ({}) there.",
+                    sites.ids(Kind::Site),
                     sites.ids(Kind::Shop),
                     sites.ids(Kind::Search)
                 ),
@@ -559,7 +576,9 @@ impl<B: Acts + 'static> Server<B> {
             let trip = crate::tools::trip(&a.checkin, &a.checkout, a.adults.unwrap_or(ADULTS))?;
             let named = a.adults.is_some();
             (self.web)
-                .stays(&a.place, &trip, named, &a.sites, a.sort, a.per_site)
+                .stays(
+                    &a.place, &trip, named, &a.sites, a.sort, a.per_site, a.offers,
+                )
                 .await
         };
         // Every site failed: still their answers, flagged as an error, as `search_products` does.
@@ -988,6 +1007,8 @@ mod tests {
         };
         assert!(described("search").contains("use `search_products`"));
         assert!(described("search_site").contains("`mercadolivre`"));
+        assert!(described("search_site").contains("`booking`"));
+        assert!(described("search_products").contains("`shopee`"));
         assert!(described("fetch").contains("`products` gives"));
         assert!(described("list_actions").contains("with `run_action`"));
         assert!(described("run_action").contains("from `list_actions`"));

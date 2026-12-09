@@ -7,7 +7,9 @@
 use crate::browser::{self, Load};
 use crate::dom;
 use crate::embedded;
+use crate::items::Hit;
 use crate::page::{Marks, Page};
+use crate::proto;
 use crate::schema;
 use anyhow::{Context, Result, anyhow, bail};
 use dom_query::{Document, Matcher, NodeRef, Selection};
@@ -30,11 +32,13 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("kabum", include_str!("../sites/kabum.jsonc")),
     ("magalu", include_str!("../sites/magalu.jsonc")),
     ("casasbahia", include_str!("../sites/casasbahia.jsonc")),
+    ("shopee", include_str!("../sites/shopee.jsonc")),
     (
         "google-shopping",
         include_str!("../sites/google-shopping.jsonc"),
     ),
     ("comparemania", include_str!("../sites/comparemania.jsonc")),
+    ("booking", include_str!("../sites/booking.jsonc")),
     (
         "google-hotels",
         include_str!("../sites/google-hotels.jsonc"),
@@ -138,9 +142,18 @@ pub struct Site {
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
     #[serde(default)]
     pub units: BTreeMap<String, u64>,
-    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for.
+    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for when
+    /// nothing in its address (the `url` or a `protobuf` template) asks for them, or how many its
+    /// page means when a link leaves the guests out.
     #[serde(default)]
     pub adults: Option<u8>,
+    /// For a `stay`: the query parameters of `url` that hold a protobuf message, by the `{name}`
+    /// the `url` writes each as. See [`proto::Message`] for how a message is written.
+    #[serde(default)]
+    pub protobuf: BTreeMap<String, proto::Message>,
+    /// For a `stay`: how to read a place's own page, which a result's `url` opens.
+    #[serde(default)]
+    pub place: Option<PlacePage>,
     /// The hosts that may load with the user's session for this site: hosts or `*.domain`.
     /// Default: the host of `url`.
     #[serde(default)]
@@ -164,6 +177,48 @@ pub struct Site {
     /// store's `name`: `{"amazon": "Amazon"}`. `cashback` takes a store's id as well as its name.
     #[serde(default)]
     pub stores: BTreeMap<String, String>,
+    /// For a `cashback` site: the page that lists its stores, which `cashback` reads when the
+    /// store it was asked for has no page of that name.
+    #[serde(default)]
+    pub index: Option<Index>,
+}
+
+/// A page that lists a site's stores, each a link.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Index {
+    /// The page.
+    pub url: String,
+    /// A CSS selector that matches once the list is on the page.
+    #[serde(default)]
+    pub wait: Option<String>,
+    /// A CSS selector for each store's link: its text is the store's name, its `href` its page.
+    pub items: String,
+}
+
+impl Index {
+    pub fn load(&self) -> Load {
+        Load {
+            ready: self.wait.clone(),
+            ..Load::default()
+        }
+    }
+
+    /// The stores `page` lists, each as a `title` and a `url`.
+    pub fn read(&self, page: &Page) -> Vec<Item> {
+        let doc = Document::from(page.html.as_str());
+        let Some(links) = doc.try_select(&self.items) else {
+            return Vec::new();
+        };
+        let item = |n: &NodeRef| {
+            let href = n.attr("href")?;
+            Some(Item::from([
+                ("title".to_owned(), dom::text(n)),
+                ("url".to_owned(), link(&href, &page.url, None)),
+            ]))
+        };
+        links.nodes().iter().filter_map(item).collect()
+    }
 }
 
 /// A site's product pages: where they are, and how to read their product.
@@ -178,6 +233,25 @@ pub struct ProductPage {
     /// CSS selectors of what its text leaves out, such as a hidden template its scripts show.
     #[serde(default)]
     pub drop: Vec<String>,
+}
+
+/// A `stay` site's page of one place, which a result's `url` opens: the offers of the booking
+/// sites for the trip, and what the page says of the place.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacePage {
+    /// A CSS selector that matches once the offers are in.
+    #[serde(default)]
+    pub wait: Option<String>,
+    /// Each offer: a CSS selector.
+    pub items: String,
+    /// How to read each field of an offer: `provider`, `price` (a night), `cancellation`,
+    /// `guests`.
+    #[serde(default)]
+    pub fields: BTreeMap<String, Rules>,
+    /// Fields of the whole page: `address`, `neighborhood`.
+    #[serde(default)]
+    pub page: BTreeMap<String, Rules>,
 }
 
 fn yes() -> bool {
@@ -203,9 +277,10 @@ fn ten() -> u32 {
 /// The most adults a trip takes.
 pub const ADULTS_MAX: u8 = 20;
 
-/// A stay's dates and guests, for a `stay` site's `url`: `{checkin}` and `{checkout}` write a
-/// date as `yyyy-mm-dd`, or in the format after a colon (`{checkin:dd/mm/yyyy}`, where `yyyy`,
-/// `mm` and `dd` are its year, month and day); `{adults}` is how many adults.
+/// A stay's dates and guests, for a `stay` site's `url` and `protobuf`: `{checkin}` and
+/// `{checkout}` write a date as `yyyy-mm-dd`, or in the format after a colon
+/// (`{checkin:dd/mm/yyyy}`, where `yyyy`, `mm` and `dd` are its year, month and day); `{adults}`
+/// is how many adults, `{nights}` how many nights.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Trip {
     pub checkin: jiff::civil::Date,
@@ -228,8 +303,10 @@ impl Trip {
     }
 
     /// `template` with the trip's placeholders filled, each value URL-encoded.
-    fn fill(&self, template: &str) -> String {
-        let mut out = template.replace("{adults}", &self.adults.to_string());
+    pub(crate) fn fill(&self, template: &str) -> String {
+        let mut out = template
+            .replace("{adults}", &self.adults.to_string())
+            .replace("{nights}", &self.nights().to_string());
         for (name, day) in [("{checkin", self.checkin), ("{checkout", self.checkout)] {
             let mut from = 0;
             while let Some(at) = out[from..].find(name).map(|i| from + i) {
@@ -373,6 +450,9 @@ pub struct Rule {
     /// URLs: drop these query parameters, which only track the click.
     #[serde(default)]
     strip_params: Vec<String>,
+    /// The link has a protobuf message in a query parameter: read a field of it, such as the
+    /// dates Google's link says it priced.
+    protobuf: Option<proto::Read>,
     /// Text to put before the value, once `matches` has cut it: a site's address before an id.
     prefix: Option<String>,
     /// Text to put after it: `.html` after an id.
@@ -945,18 +1025,36 @@ impl Site {
             }
             a.validate().with_context(|| format!("action `{name}`"))?;
         }
-        if self.adults.is_some() && self.kind != Some(Kind::Stay) {
-            bail!("`adults` is for a `stay`");
+        if self.kind != Some(Kind::Stay) {
+            if self.adults.is_some() {
+                bail!("`adults` is for a `stay`");
+            }
+            if !self.protobuf.is_empty() {
+                bail!("`protobuf` is for a `stay`");
+            }
+            if self.place.is_some() {
+                bail!("`place` is for a `stay`");
+            }
         }
         match (self.kind, &self.url, &self.items) {
             (Some(kind), Some(template), Some(_)) => {
                 let url = if kind == Kind::Stay {
                     let has = |name: &str| {
-                        template.contains(&format!("{{{name}}}"))
-                            || template.contains(&format!("{{{name}:"))
+                        let (whole, format) = (format!("{{{name}}}"), format!("{{{name}:"));
+                        [&whole, &format].iter().any(|t| {
+                            template.contains(t.as_str())
+                                || self.protobuf.values().any(|m| m.mentions(t))
+                        })
                     };
                     if !(has("checkin") && has("checkout")) {
-                        bail!("a `stay`'s `url` needs `{{checkin}}` and `{{checkout}}`");
+                        bail!(
+                            "a `stay`'s `url` or `protobuf` needs `{{checkin}}` and `{{checkout}}`"
+                        );
+                    }
+                    for name in self.protobuf.keys() {
+                        if !template.contains(&format!("{{{name}}}")) {
+                            bail!("`protobuf` `{name}` is not in `url` as `{{{name}}}`");
+                        }
                     }
                     match self.adults {
                         Some(n) if !(1..=ADULTS_MAX).contains(&n) => {
@@ -1047,8 +1145,28 @@ impl Site {
         if let Some(w) = &self.wait {
             css(w).context("wait")?;
         }
+        if let Some(index) = &self.index {
+            if self.kind != Some(Kind::Cashback) {
+                bail!("`index` is for a `cashback` site");
+            }
+            let url =
+                Url::parse(&index.url).with_context(|| format!("`index.url` {:?}", index.url))?;
+            if !matches!(url.scheme(), "http" | "https") {
+                bail!("`index.url` must be http or https");
+            }
+            if let Some(w) = &index.wait {
+                css(w).context("index.wait")?;
+            }
+            css(&index.items).context("index.items")?;
+        }
         if let Some(Items::Css(s)) = &self.items {
             css(s).context("items")?;
+        }
+        if let Some(place) = &self.place {
+            css(&place.items).context("place.items")?;
+            if let Some(w) = &place.wait {
+                css(w).context("place.wait")?;
+            }
         }
         if let Some(product) = &self.product {
             if product.paths.is_empty() || product.paths.iter().any(|p| !path(p)) {
@@ -1069,7 +1187,10 @@ impl Site {
             .flat_map(|p| &p.fields)
             .map(|f| (f, true));
         let page = !matches!(self.items, Some(Items::Script { .. }));
-        let on_pages = self.page.iter().map(|f| (f, page)).chain(product);
+        let places = (self.place.iter()).flat_map(|p| p.fields.iter().chain(&p.page));
+        let on_pages = (self.page.iter().map(|f| (f, page)))
+            .chain(product)
+            .chain(places.map(|f| (f, true)));
         for ((name, rules), element) in fields.chain(on_pages) {
             for r in &rules.0 {
                 let checked = || -> Result<()> {
@@ -1088,6 +1209,9 @@ impl Site {
                     }
                     if r.unwrap.iter().any(|u| u.param.is_empty()) {
                         bail!("`unwrap` names a query parameter, such as \"url\"");
+                    }
+                    if let Some(p) = &r.protobuf {
+                        p.check()?;
                     }
                     Ok(())
                 };
@@ -1133,11 +1257,25 @@ impl Site {
 
     /// A `stay`'s results page for `query`, the place, on `trip`.
     pub fn stay_url(&self, query: &str, trip: &Trip) -> Result<Url> {
-        self.filled(&trip.fill(self.template()?), query, 1)
+        let mut url = self.template()?.to_owned();
+        for (name, message) in &self.protobuf {
+            let encoded = message
+                .encode(trip)
+                .with_context(|| format!("protobuf `{name}`"))?;
+            url = url.replace(&format!("{{{name}}}"), &encoded);
+        }
+        self.filled(&trip.fill(&url), query, 1)
     }
 
     fn template(&self) -> Result<&str> {
         self.url.as_deref().context("this site has no search")
+    }
+
+    /// Whether this `stay` site's address takes the number of adults, or prices for its own
+    /// (`adults`).
+    pub fn takes_adults(&self) -> bool {
+        self.url.as_deref().is_some_and(|u| u.contains("{adults}"))
+            || self.protobuf.values().any(|m| m.mentions("{adults}"))
     }
 
     fn filled(&self, template: &str, query: &str, page: u32) -> Result<Url> {
@@ -1257,6 +1395,31 @@ impl Site {
 }
 
 impl Site {
+    /// What a place's own page says, read with its `place` fields: each offer on it, and the
+    /// page's own fields. Nothing when the site has no `place`.
+    pub fn place(&self, page: &Page) -> Option<(Vec<Item>, Item)> {
+        let def = self.place.as_ref()?;
+        let doc = Document::from(page.html.as_str());
+        let ctx = Ctx {
+            query: "",
+            caches: Default::default(),
+        };
+        let root = doc.root();
+        let about: Item = (def.page.iter())
+            .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
+            .collect();
+        let nodes = (doc.try_select(&def.items)).map_or_else(Vec::new, |s| s.nodes().to_vec());
+        let mut offers = vec![Item::new(); nodes.len()];
+        for (k, r) in &def.fields {
+            for (offer, n) in offers.iter_mut().zip(&nodes) {
+                if let Some(v) = r.on_node(n, &ctx) {
+                    offer.insert(k.clone(), v);
+                }
+            }
+        }
+        Some((offers, about))
+    }
+
     /// The product on `page`, one of its product pages, read with its `product` fields.
     pub fn product(&self, page: &Page) -> Option<Item> {
         let def = self.product.as_ref()?;
@@ -1402,6 +1565,14 @@ impl Rule {
     }
 
     fn finish(&self, raw: &str, ctx: &Ctx) -> Option<String> {
+        let decoded;
+        let raw = match &self.protobuf {
+            Some(p) => {
+                decoded = p.read(raw)?;
+                decoded.as_str()
+            }
+            None => raw,
+        };
         let s = dom::squash(raw);
         let s = match &self.matches {
             Some(re) => {
@@ -1605,6 +1776,87 @@ fn words(text: &str, ascii: bool) -> Vec<String> {
     spaced.split_whitespace().map(str::to_owned).collect()
 }
 
+/// `name` as a cashback site's list of stores spells it: lowercase letters and digits only, so
+/// "Hoteis.com" and "Pão de Açúcar" are `hoteiscom` and `paodeacucar`.
+pub fn fold(name: &str) -> String {
+    words(name, true).concat()
+}
+
+/// `name` without a domain at its end: "Booking.com" is "booking", "Expedia.com.br" is
+/// "expedia". Only a suffix the public suffix list knows counts (not "H.Stern"), and one that
+/// leaves a name.
+pub fn without_domain(name: &str) -> Option<String> {
+    let lower = name.trim().to_lowercase();
+    let suffix = psl::suffix(lower.as_bytes()).filter(|s| s.typ() == Some(psl::Type::Icann))?;
+    let rest = lower
+        .strip_suffix(std::str::from_utf8(suffix.as_bytes()).ok()?)?
+        .strip_suffix('.')?;
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// The store `name` is in a site's `list`: one with the same letters and digits, or else, for a
+/// name that ends in a domain, the same without it. A site writes "Hoteis.com" so, and "Booking"
+/// for Booking.com.
+pub fn named<'a>(list: &'a [Hit], name: &str) -> Option<&'a Hit> {
+    let keys = [Some(name.to_owned()), without_domain(name)];
+    keys.into_iter()
+        .flatten()
+        .map(|n| fold(&n))
+        .filter(|k| !k.is_empty())
+        .find_map(|k| list.iter().find(|s| fold(&s.title) == k))
+}
+
+/// The shortest name, in letters, that counts as close to another because it holds it or is
+/// held by it: a short one such as "cea" is inside many longer names.
+const HOLDS_MIN: usize = 4;
+
+/// The names in `list` closest to `name`, closest first, at most `most`: those a typo away, then
+/// those that hold it or are held by it (the nearest in length first), then those a few letters
+/// off.
+pub fn closest<'a>(list: &'a [Hit], name: &str, most: usize) -> Vec<&'a str> {
+    let wanted = fold(&without_domain(name).unwrap_or_else(|| name.to_owned()));
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let far = wanted.chars().count() / 3 + 1;
+    let mut found: Vec<(u8, usize, &str)> = (list.iter())
+        .filter_map(|s| {
+            let key = fold(&s.title);
+            let off = edits(&key, &wanted);
+            let holds = key.len().min(wanted.len()) >= HOLDS_MIN
+                && (key.contains(&wanted) || wanted.contains(&key));
+            Some(if off <= far.min(2) {
+                (0, off, s.title.as_str())
+            } else if holds {
+                (1, key.len().abs_diff(wanted.len()), s.title.as_str())
+            } else if off <= far {
+                (2, off, s.title.as_str())
+            } else {
+                return None;
+            })
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found.into_iter().take(most).map(|(.., n)| n).collect()
+}
+
+/// How many letters `a` and `b` differ by: the Levenshtein distance.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = (diag + usize::from(x != *y)).min(up + 1).min(row[j] + 1);
+            diag = up;
+        }
+    }
+    row[b.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1612,6 +1864,70 @@ mod tests {
     fn site(json: &str) -> Site {
         let mut s = Sites::parse(&format!("{{\"sites\": [{json}]}}")).unwrap();
         s.0.remove(0)
+    }
+
+    #[test]
+    fn a_domain_at_the_end_of_a_name_is_dropped() {
+        let bare = |n: &str| without_domain(n);
+        assert_eq!(bare("Booking.com").as_deref(), Some("booking"));
+        assert_eq!(bare("Expedia.com.br").as_deref(), Some("expedia"));
+        assert_eq!(bare(" Hoteis.COM ").as_deref(), Some("hoteis"));
+        assert_eq!(bare("Casas Bahia.com.br").as_deref(), Some("casas bahia"));
+        // Not a domain: no dot, an unknown suffix, or nothing left of the name.
+        for name in [
+            "Booking",
+            "Mercado Livre",
+            "H.Stern",
+            ".com",
+            "com",
+            "Tok&Stok",
+        ] {
+            assert_eq!(bare(name), None, "{name}");
+        }
+        assert_eq!(fold("Hoteis.com"), "hoteiscom");
+        assert_eq!(fold("Pão de Açúcar"), "paodeacucar");
+    }
+
+    #[test]
+    fn a_store_is_named_as_a_list_writes_it() {
+        let list: Vec<Hit> = ["Booking", "Hoteis.com", "Magazine Luiza", "Pão de Açúcar"]
+            .map(|title| Hit {
+                title: title.into(),
+                url: format!("https://x.test/cashback-{}", slug(title, true)),
+                snippet: None,
+                more: Default::default(),
+            })
+            .into();
+        let at = |name: &str| named(&list, name).map(|h| h.title.as_str());
+        assert_eq!(at("booking"), Some("Booking"));
+        assert_eq!(at("Booking.com"), Some("Booking"));
+        assert_eq!(at("Hoteis.com"), Some("Hoteis.com"));
+        assert_eq!(at("pao de acucar"), Some("Pão de Açúcar"));
+        assert_eq!(at("Hoteis"), None);
+        assert_eq!(at(""), None);
+        let close = |name: &str| closest(&list, name, 3);
+        assert_eq!(close("Hoteis"), ["Hoteis.com"]);
+        assert_eq!(close("Magazine Luisa"), ["Magazine Luiza"]);
+        assert_eq!(close("Expedia.com.br"), Vec::<&str>::new());
+        assert!(close("???").is_empty());
+    }
+
+    #[test]
+    fn the_closest_names_are_not_crowded_by_short_ones() {
+        let list: Vec<Hit> = ["CEA", "Casas Bahia", "Extra", "Magazine", "Magazine Luiza"]
+            .map(|title| Hit {
+                title: title.into(),
+                url: String::new(),
+                snippet: None,
+                more: Default::default(),
+            })
+            .into();
+        let close = |name: &str| closest(&list, name, 3);
+        // "cea" and "extra" are inside many names: a name that holds them is no reason.
+        assert_eq!(close("Casas Bahia Ceará"), ["Casas Bahia"]);
+        assert_eq!(close("Casas Bahia Extra Ceará"), ["Casas Bahia", "Extra"]);
+        // A typo away comes before a name that is held.
+        assert_eq!(close("Magazine Luisa"), ["Magazine Luiza", "Magazine"]);
     }
 
     #[test]
@@ -2204,6 +2520,110 @@ mod tests {
     }
 
     #[test]
+    fn a_stay_keeps_its_trip_in_a_protobuf_parameter() {
+        let site = |extra: &str, url: &str| {
+            let json = format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "stay", "url": "{url}", "items": "li"{extra}}}]}}"#
+            );
+            Sites::parse(&json).map_err(|e| format!("{e:#}"))
+        };
+        let message = r#", "protobuf": {"ts": {"1": {"int": "{nights}"},
+            "2": {"times": "{adults}", "of": 7},
+            "3": {"1": {"int": "{checkin:yyyy}"}, "2": {"int": "{checkin:mm}"},
+                  "3": {"int": "{checkin:dd}"}, "4": {"int": "{checkout:yyyy}"},
+                  "5": {"int": "{checkout:mm}"}, "6": {"int": "{checkout:dd}"}}}}"#;
+        let day = |d: &str| d.parse().unwrap();
+        let trip = Trip::new(day("2026-12-30"), day("2027-01-02"), 3);
+        let s = site(message, "https://s.example/?q={query}&ts={ts}").unwrap();
+        let s = s.get(Kind::Stay, "s").unwrap();
+        // Nights, three adults, and the dates as the message's own numbers.
+        assert_eq!(
+            s.stay_url("x", &trip).unwrap().as_str(),
+            "https://s.example/?q=x&ts=CAMQBxAHEAcaDgjqDxAMGB4g6w8oATAC"
+        );
+        assert!(s.takes_adults());
+        // The same trip, as a plain address, writes `{nights}` too.
+        let plain = site(
+            "",
+            "https://s.example/?q={query}&n={nights}&in={checkin}&out={checkout}",
+        );
+        let plain = plain.unwrap();
+        let url = plain.get(Kind::Stay, "s").unwrap().stay_url("x", &trip);
+        assert!(
+            url.unwrap()
+                .as_str()
+                .ends_with("&n=3&in=2026-12-30&out=2027-01-02")
+        );
+        let why = |extra: &str, url: &str| site(extra, url).unwrap_err();
+        let e = why(
+            message,
+            "https://s.example/?q={query}&in={checkin}&out={checkout}",
+        );
+        assert!(e.contains("`protobuf` `ts` is not in `url`"), "{e}");
+        let e = why(
+            r#", "protobuf": {"ts": {"1": 1}}"#,
+            "https://s.example/?q={query}&ts={ts}",
+        );
+        assert!(e.contains("needs `{checkin}` and `{checkout}`"), "{e}");
+        let e = why(
+            r#", "protobuf": {"ts": {"x": 1}}"#,
+            "https://s.example/?q={query}&ts={ts}",
+        );
+        assert!(e.contains("no field number"), "{e}");
+        // A message that can't be written for the trip fails the site's own check.
+        let e = why(
+            r#", "protobuf": {"ts": {"1": {"int": "{checkin}"}, "2": {"int": "{checkout}"}}}"#,
+            "https://s.example/?q={query}&ts={ts}",
+        );
+        assert!(e.contains("no whole number"), "{e}");
+        let e = format!(
+            "{:#}",
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "shop", "url": "https://s.example/?q={{query}}", "items": "li"{message}}}]}}"#
+            ))
+            .unwrap_err()
+        );
+        assert!(e.contains("`protobuf` is for a `stay`"), "{e}");
+    }
+
+    #[test]
+    fn a_stay_site_reads_its_place_pages_with_selectors_that_hold() {
+        let site = |extra: &str, kind: &str| {
+            let url = if kind == "stay" {
+                "https://s.example/?q={query}&in={checkin}&out={checkout}"
+            } else {
+                "https://s.example/?q={query}"
+            };
+            let json = format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "{kind}", "url": "{url}", "items": "li"{extra}}}]}}"#
+            );
+            Sites::parse(&json)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let place = r#", "place": {"items": "div[data-p]", "fields": {"price": "span"}}"#;
+        assert_eq!(site(place, "stay"), Ok(()));
+        let e = site(place, "shop").unwrap_err();
+        assert!(e.contains("`place` is for a `stay`"), "{e}");
+        let e = site(r#", "place": {"items": "div[["}"#, "stay").unwrap_err();
+        assert!(e.contains("place.items"), "{e}");
+        let e = site(r#", "place": {"items": "div", "wait": "[["}"#, "stay").unwrap_err();
+        assert!(e.contains("place.wait"), "{e}");
+        let e = site(
+            r#", "place": {"items": "div", "fields": {"price": "[["}}"#,
+            "stay",
+        )
+        .unwrap_err();
+        assert!(e.contains("field `price`"), "{e}");
+        let bad = r#"{"select": "a", "attr": "href", "protobuf": {"param": "ts", "path": "a"}}"#;
+        let e = site(&format!(r#", "page": {{"checkin": {bad}}}"#), "stay").unwrap_err();
+        assert!(
+            e.contains("field `checkin`") && e.contains("joined by dots"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn adults_is_for_a_stay_whose_url_cant_say() {
         let site = |kind: &str, url: &str, adults: &str| {
             let json = format!(
@@ -2242,8 +2662,10 @@ mod tests {
                 "kabum",
                 "magalu",
                 "casasbahia",
+                "shopee",
                 "google_shopping",
                 "comparemania",
+                "booking",
                 "google_hotels",
                 "epic",
                 "gog",

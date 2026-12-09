@@ -37,10 +37,6 @@ jobs:
       MBX_TARGET_VIEWS: "0"
       MBX_SHARE_OUT_DIR: "0"
       MBX_CACHE_LINKS: "0"
-      # Unix build scripts mbx caches run through a launcher in target/<profile>/.mbx-build-script-shims,
-      # which rust-cache's cleanup drops, so a restored build script fails to start.
-      # TODO: remove once https://github.com/jdx/mr-boxington/issues/1096 is fixed and released
-      MBX_BUILD_SCRIPT_EXECUTION: "0"
       # The browser tests (the extension's, webtools', a running Firefox) drive a real browser on
       # throwaway profiles against the fake upstream. Without this they skip, so a developer's
       # `mise run check` never launches a browser; CI sets it so they are actually exercised.
@@ -63,7 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # v1: caches saved before MBX_BUILD_SCRIPT_EXECUTION hold mbx's build-script launchers.
+          # v1: skips the caches that hold mbx 2.0.0's build-script launchers, which failed once restored.
           prefix-key: v1-rust
       # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
@@ -725,7 +721,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # build needs changes, which tag pushes skip, and a skipped job skips every job after it unless
+    # its `if` checks status itself.
+    if: ${{ !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     # After packslip, so the release goes up with its signed bundles or not at all.
     needs: [tested, build, packslip, extension]
     runs-on: ubuntu-latest
@@ -782,7 +780,9 @@ jobs:
   # this file, signing from another one, or setting `attest: false` makes mise refuse the next release
   # for every existing user. See https://packslip.dev/docs/trust/#no-downgrade-and-approvals.
   packslip:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # build needs changes, which tag pushes skip, and a skipped job skips every job after it unless
+    # its `if` checks status itself.
+    if: ${{ !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     needs: [tested, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -823,7 +823,7 @@ jobs:
   # repository's release tags in this environment.
   chrome-web-store:
     if: >-
-      startsWith(github.ref, 'refs/tags/v') && needs.extension.outputs.changed == 'true' &&
+      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.extension.outputs.changed == 'true' &&
       vars.CHROME_WEB_STORE == 'true'
     needs: [extension, release]
     runs-on: ubuntu-latest
@@ -878,7 +878,7 @@ jobs:
   # (https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api).
   edge-add-ons:
     if: >-
-      startsWith(github.ref, 'refs/tags/v') && needs.extension.outputs.changed == 'true' &&
+      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.extension.outputs.changed == 'true' &&
       vars.EDGE_ADD_ONS == 'true'
     needs: [extension, release]
     runs-on: ubuntu-latest

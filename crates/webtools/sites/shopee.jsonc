@@ -1,0 +1,59 @@
+// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web-tools/sites/ has the format.
+//
+// Shopee draws its results with scripts, and answers a browser it doesn't trust with a bot check
+// (`/verify/traffic/error`) or a sign-in page. Both come back as the user-needed flow: the tool
+// says the page needs the user, and ssoxy never solves the check or hides that its browser is
+// automated. Measured 2026-12-05: two searches in the owner's own browser, signed out of
+// Shopee, both ended on the bot check. The selectors below follow the markup Shopee's search
+// page is documented to use (`data-sqe` attributes, `-i.<shop>.<item>` product links); they are
+// untested on a live results page.
+{
+  "sites": [
+    {
+      "id": "shopee",
+      "name": "Shopee",
+      "kind": "shop",
+      "currency": "BRL",
+      "decimal": ",",
+      "units": { "mil": 1000 },
+      // Searched only when named: a price comparison shouldn't stop to ask the user for a bot
+      // check that a browser signed out of Shopee gets every time.
+      "default": false,
+      // Only the user's browser, signed in to Shopee: its session is what the page loads with.
+      "browser": "user",
+      "session": ["shopee.com.br"],
+      "url": "https://shopee.com.br/search?keyword={query}",
+      // Zero-based: `page=1` is the second page.
+      "paging": { "param": "page", "first": 0, "step": 1 },
+      // A product link, which the scripts draw once the results are in, and a few screens of
+      // scrolling for the cards below the first rows.
+      "wait": "a[href*='-i.']",
+      "scroll": 3,
+      // The card, or its link when the card is only that. The outer one comes first, and a
+      // product both match is one.
+      "items": ".shopee-search-item-result__item, [data-sqe='item'], a[href*='-i.']",
+      "fields": {
+        "title": [
+          "[data-sqe='name']",
+          { "select": "img[alt]", "attr": "alt" }
+        ],
+        // "/Some-Name-i.123456.7890123": the shop and the item.
+        "id": [
+          { "select": "a[href*='-i.']", "attr": "href", "matches": "-i\\.(\\d+\\.\\d+)" },
+          { "select": ".", "attr": "href", "matches": "-i\\.(\\d+\\.\\d+)" }
+        ],
+        // Without `sp_atk` and the other tracking parameters.
+        "url": [
+          { "select": "a[href*='-i.']", "attr": "href", "strip_query": true },
+          { "select": ".", "attr": "href", "strip_query": true }
+        ],
+        // "R$" and the amount sit in separate elements; a range ("R$ 49,90 - R$ 79,90") reads
+        // as its lower end.
+        "price": { "words": true, "matches": "(R\\$ ?\\d[\\d.]*,\\d{2})" },
+        // "1,2mil vendidos", "500+ vendidos", "10mil+ vendidos".
+        "sold": { "words": true, "matches": "([\\d.,]+ ?(?:mil)?)\\+? ?vendidos?" },
+        "sponsored": { "select": "div, span", "leaves": true, "matches": "(?i)^an[uú]ncio$" }
+      }
+    }
+  ]
+}

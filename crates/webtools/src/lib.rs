@@ -11,6 +11,7 @@ pub mod items;
 pub mod markdown;
 pub mod mcp;
 pub mod page;
+pub mod proto;
 mod schema;
 pub mod sites;
 pub mod tools;
