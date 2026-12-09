@@ -1,7 +1,6 @@
 # ADR 0005: One binary per method, in a Cargo workspace
 
-Status: accepted (2026-11-30). Superseded by ADR 0025 (2026-12-05), which put the methods left in one
-`ssoxy` binary.
+Status: superseded by ADR 0025 (2026-12-05), which put the methods left in one `ssoxy` binary. The workspace, `ssoxy-core` and one library crate per method remain.
 
 ## Context
 

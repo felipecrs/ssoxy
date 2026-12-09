@@ -1,6 +1,6 @@
 # ADR 0018: Scrapers get the session through `{proxy}` over HTTPS; store actors stay on Apify
 
-Status: proposed (2026-12-04)
+Status: accepted (2026-12-04).
 
 ## Context
 
