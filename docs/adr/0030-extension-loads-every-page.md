@@ -103,6 +103,9 @@ ssoxy only looks. It never answers a check, and never looks for another way arou
   answer that lists sites or stores, each failed one has none: the answer's own `via` covers them.
 - A page that is an image or another file with no text is `unsupported`, with no retry time, since
   waiting never gives it text. Only a web page that shows none is `empty_page`.
+- An action whose list is a public JSON endpoint (ADR 0019) still reads it with a plain request.
+  It is data an API serves, not a page a site can turn a browser away from, and nothing falls back
+  to it. An action's list that is a page loads as any page does.
 
 ## Alternatives
 

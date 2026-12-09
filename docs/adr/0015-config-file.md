@@ -1,6 +1,6 @@
 # ADR 0015: One config file names the sites, and dotfiles can keep it
 
-Status: proposed (2026-12-03)
+Status: accepted (2026-12-03). Amended by ADR 0025 (2026-12-05): `method` picks a method inside the one `ssoxy` binary, not the binary that runs the site.
 
 ## Context
 

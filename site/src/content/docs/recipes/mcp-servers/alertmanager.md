@@ -26,6 +26,6 @@ expire silences.
 The server has no setting for a bearer token, so the token goes as the Basic password and the
 user name can be anything.
 
-Tested on 2026-12-02 with ssoxy 0.3.0 on Linux (Chromium), Alertmanager 0.35.1 behind
+Tested on 2026-12-02 on Linux (Chromium), Alertmanager 0.35.1 behind
 oauth2-proxy 7.15.6 with Dex as the identity provider, and alertmanager-mcp-server 1.3.1 and
 1.4.0: `get_alerts`, `get_status`, `get_alert_groups`, `post_silence` and `delete_silence`.

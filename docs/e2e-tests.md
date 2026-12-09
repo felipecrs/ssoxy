@@ -234,7 +234,7 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   image is ours. Its entrypoint starts a system bus and the session; GNOME Shell asks logind for the
   session only when `/run/systemd/seats` exists, which the systemd package leaves behind with no
   logind running, so the entrypoint removes it.
-- `e2e/linux/kde.Dockerfile` is linuxserver.io's webtop (`ubuntu-kde`), as the owner suggested:
+- `e2e/linux/kde.Dockerfile` is linuxserver.io's webtop (`ubuntu-kde`):
   Plasma 6.6 with KWin on Wayland and xdg-desktop-portal-kde. Its own entrypoint starts the desktop.
   The cases drive the image's Chromium 156, xtradeb's build (`SSOXY_E2E_BROWSER=chromium`), because
   Google Chrome 158 aborts at start on that Plasma: its Qt 6 shim cannot load Qt 6.10's Wayland
@@ -301,7 +301,7 @@ Chromium reads, and in the certificate database of Firefox's profile. Every serv
 | `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`). It fetches Dex's keys over HTTPS and checks them against the lab CA, which `lab-ca` copies out of Caddy's data for it |
 | `grafana` | Grafana with its own SSO login, under the sub path `/grafana`: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
-| `client` | Chromium, Firefox ESR, `ssoxy`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP (Firefox over WebDriver BiDi) and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
+| `client` | Chromium, Firefox ESR, `ssoxy`, `mcp-grafana` 2.5.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP (Firefox over WebDriver BiDi) and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
 
 ### The IAP stand-in
 

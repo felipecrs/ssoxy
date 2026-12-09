@@ -80,7 +80,9 @@ impl Code {
             Code::HttpStatus => {
                 "The site refused or failed to serve the page; `status` is the HTTP status."
             }
-            Code::Unfinished => "The page didn't finish loading what ssoxy waits for.",
+            Code::Unfinished => {
+                "The page didn't finish loading what ssoxy waits for, or the user's answer to a confirmation never came."
+            }
             Code::EmptyPage => {
                 "The page loaded and showed no text: it may not have finished, or be a bot check ssoxy doesn't know."
             }
@@ -96,7 +98,9 @@ impl Code {
             Code::WrongTool => "Another tool reads this site; `agent` names the call.",
             Code::InvalidInput => "An argument is wrong; `message` says which.",
             Code::NotFound => "There is nothing at that address, or the site lists nothing for it.",
-            Code::Unsupported => "ssoxy can't read this page or this kind of site.",
+            Code::Unsupported => {
+                "ssoxy can't read this page or this kind of site, or run an action in the user's browser yet."
+            }
             Code::Other => "Any other failure; `message` has its text.",
         }
     }

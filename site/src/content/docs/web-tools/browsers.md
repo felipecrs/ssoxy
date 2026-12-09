@@ -18,6 +18,8 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
   extension versions. When the extension runs in more than one browser, `--browser` or the config
   file's `browser` picks one.
+  The one plain request left is an action's list that is a public JSON endpoint (ADR 0019): data, not
+  a page, and nothing falls back to it.
 - `cookies` or `capture`: **ssoxy's own browser**,
   started without a window on the first request, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),

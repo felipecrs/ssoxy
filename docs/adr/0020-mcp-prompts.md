@@ -1,6 +1,6 @@
 # ADR 0020: ssoxy-webtools adds prompts and stderr lines, not tasks, Apps or MCP log messages
 
-Status: proposed (2026-12-04)
+Status: accepted (2026-12-04). Partly superseded by ADR 0023 (2026-12-05): calls that wait for the user become MCP tasks for hosts that declare them.
 
 ## Context
 

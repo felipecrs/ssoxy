@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`ssoxy web` gives an agent six tools that load pages in a real browser. It needs no API key
+`ssoxy web` gives an agent tools that load pages in a real browser. It needs no API key
 and no sign-up. Why it works the way it does, with the measurements, is in
 [ADR 0017](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0017-web-tools.md).
 
@@ -17,6 +17,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping side by side, and Shopee when you name it (`stores: ["shopee"]`), five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. A product without a price says why in `no_price` (`out_of_stock`, `price_in_cart` or `not_read`). `price` is the lowest a buyer can pay: where Amazon, KaBuM!, Magazine Luiza or Casas Bahia sell for less by PIX, that price, with the card price as `list_price`; `sort: price` sorts by it. `original_price` is a price before a sale, never the card price. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller, brand and installments; Casas Bahia installments; Shopee units sold; Google Shopping seller and installments. Shopee loads only in your browser, signed in to Shopee: a browser that isn't gets its bot check or sign-in page, which ssoxy asks you to answer and never solves, so a price comparison leaves it out unless you name it. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
 | `search_stays` | Hotels and other places to stay in a `place` from `checkin` to `checkout` (`yyyy-mm-dd`), for `adults` (2 by default), from Google Hotels, ten per site (`per_site`, those with a price first): name, a night's `price`, the `total`, stars, rating, reviews, and `sponsored` for ads. `sort: price` puts the cheapest night first. Google takes the dates and the adults in its `ts` parameter, which ssoxy builds from the site's definition, so the list and the place pages its links open price the trip asked. `requested` is the trip asked and each site's `observed` the dates and adults its page says it priced (read from the links it builds); when they differ, or the page doesn't say, the site's `caveats` say so, as they do when it priced other nights than asked. The first `offers` places (3 by default, 0 for none) are also opened on their own page, one more page load each: they come with their `address` and `neighborhood`, an `offers` list (the five cheapest providers, each with a night's `price`, its `guests` and its `cancellation` when it is free) and `warnings` when the cheapest offer is under 70% of the median of the others' (a price like that is often not for the room the others sell), when it is priced for other guests than asked, or when the page lists no offers. An ad comes without a price, which on Google isn't for the dates asked, names its `provider`, and links to Google's page of the hotel rather than the ad click; an ad for a place the results also list is that place. [ADR 0024](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0024-stays.md) has the measurements, and [ADR 0032](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0032-protobuf-in-site-data.md) why the trip goes in `ts` from the site's file. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. Give the store's id (`mercadolivre`) or its name; one CompareMania has no page for is looked up in its list of its most popular stores, then with its punctuation gone (`Trip.com` is `tripcom`) and without a domain at the end (`Booking.com` is `Booking`). When none is found, the error names the closest stores in that list and the pages tried: CompareMania may still have a page for a store outside it. |
+| `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for you](/web-tools/actions/). |
 
 Every answer says how its pages loaded, in `via` (`method`, `browser` and whether ssoxy's own
 browser did it), and a failure has a stable `code`: [the list](/web-tools/errors/#error-codes).
@@ -41,8 +42,8 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 
 `mise x` installs ssoxy on first use and runs it. By default the pages load in your running
 browser through the ssoxy extension, so set that up once with `ssoxy install --browser <name>`, as
-in [Set up the extension method](/getting-started/extension/); `--browser` doesn't
-apply there. With `"method": "cookies"` or `"capture"` in
+in [Set up the extension](/getting-started/extension/). `--browser` picks one browser when the
+extension runs in several. With `"method": "cookies"` or `"capture"` in
 [ssoxy's config file](/reference/configuration/), ssoxy starts its own browser instead: the
 config's `browser` when that is Chromium-based, else the first of Chrome, Edge, Brave, Chromium and
 Vivaldi that is installed. Add `"--browser", "edge"` to pick one.

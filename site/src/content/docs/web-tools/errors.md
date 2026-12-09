@@ -11,7 +11,7 @@ that says which, and what to do: try another source, wait, or ask you to sign in
 
 Every failure is the same object, in `structuredContent` (each tool's output schema describes
 it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
-of `search_products` has its own `error`. `ssoxy web ... --json` prints the same JSON.
+of `search_products` and each action of `list_actions` has its own `error`. `ssoxy web ... --json` prints the same JSON.
 
 | Field | What it holds |
 |-------|---------------|
@@ -36,7 +36,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `consent` | The site asks for cookie consent first. | Ask the user to answer it, in their browser. |
 | `rate_limited` | The site asked ssoxy to slow down (HTTP 429, or its own page). | Wait `retry_after_s`. |
 | `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |
-| `unfinished` | The page didn't finish loading what ssoxy waits for. | Try again in a moment. |
+| `unfinished` | The page didn't finish loading what ssoxy waits for, or the user's answer to a confirmation never came. | Try again in a moment. |
 | `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
 | `site_not_allowed` | The user hasn't allowed the site in the ssoxy extension, so the browser won't let ssoxy read it. `message` names the host, and `user` the click. | Ask the user to click the extension's icon on that site and "Allow", then call again. |
 | `extension_not_connected` | ssoxy can't reach the extension in the user's browser. `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
@@ -44,7 +44,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
 | `invalid_input` | An argument is wrong, or the URL isn't http or https; `message` says which. | Fix it and call again. |
 | `not_found` | There is nothing at that address, or the site lists nothing for it. | Check the address or the name. |
-| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, a redirect through more than five other sites, or redirects in a loop. | Use another source. |
+| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, a redirect through more than five other sites, or redirects in a loop. It can't run an action in your own browser through the extension yet either. | Use another source. |
 | `other` | Any other failure; `message` has its text. | Read `message`. |
 
 ## How a page was loaded
@@ -109,7 +109,7 @@ doesn't hold the tool call open meanwhile. When a call starts to wait for you, o
 slow such as another call's load of the same page, it answers a task at once and goes on in it:
 the task's status says what it waits for, the question about the page reaches the host through
 the task, and the host polls for the answer. Cancelling the task closes the tab too. A call that
-doesn't wait answers as before, and so does every call from a host without tasks, MCPProxy
+doesn't wait answers at once, and so does every call from a host without tasks, MCPProxy
 included.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
