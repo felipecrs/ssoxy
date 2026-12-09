@@ -143,10 +143,51 @@ pub struct Stay {
     /// A paid placement.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sponsored: bool,
+    /// Where it is: the street, from its own page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The neighborhood, from its own page: all a rental says of where it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neighborhood: Option<String>,
+    /// What each provider charges for the trip, cheapest first, from the place's own page: at
+    /// most [`OFFERS_MAX`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<StayOffer>,
+    /// What to check before relying on its price: an offer far below the others, offers for
+    /// other guests than asked, a page that listed none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// The nights the site priced, when it says: checked against the trip's.
     #[serde(skip)]
     #[schemars(skip)]
     pub nights: Option<u32>,
+}
+
+/// The most offers a place lists.
+pub const OFFERS_MAX: usize = 5;
+
+/// What one provider charges for a place on the trip.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct StayOffer {
+    /// Who sells it: a booking site, or the hotel itself.
+    pub provider: String,
+    /// One night, in the place's `currency`.
+    pub price: f64,
+    /// Free cancellation, as the site words it ("Cancelamento gratuito até 12 de dez."); absent
+    /// when it shows none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancellation: Option<String>,
+    /// How many guests the price is for, when the page says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guests: Option<u8>,
+}
+
+/// What a place's own page says: where it is, and every provider's offer, cheapest first.
+#[derive(Debug, Default, PartialEq)]
+pub struct Place {
+    pub address: Option<String>,
+    pub neighborhood: Option<String>,
+    pub offers: Vec<StayOffer>,
 }
 
 /// How much of each product to return.
@@ -351,7 +392,50 @@ fn stay(i: Item, site: &str, how: dom::Style) -> Option<Stay> {
         reviews,
         nights,
         sponsored: i.contains_key("sponsored"),
+        address: None,
+        neighborhood: None,
+        offers: Vec::new(),
+        warnings: Vec::new(),
     })
+}
+
+/// A place's own page as [`Place`]: its page fields, and its offers (those with a provider and
+/// a price) with the cheapest of each provider only, cheapest first.
+pub fn place(offers: Vec<Item>, about: Item, how: dom::Style) -> Place {
+    let mut by: Vec<StayOffer> = Vec::new();
+    for i in offers.into_iter().map(capped) {
+        let price = (i.get("price"))
+            .and_then(|t| dom::money(t, how))
+            .map(|p| p.0)
+            .filter(|p| *p > 0.0);
+        let (Some(provider), Some(price)) = (i.get("provider"), price) else {
+            continue;
+        };
+        let offer = StayOffer {
+            provider: provider.clone(),
+            price,
+            cancellation: i.get("cancellation").cloned(),
+            guests: (i.get("guests"))
+                .and_then(|t| dom::number(t))
+                .filter(|n| (1.0..=255.0).contains(n))
+                .map(|n| n as u8),
+        };
+        match by.iter_mut().find(|o| o.provider == offer.provider) {
+            // The cheaper wins; of equal ones, the row that says its guests.
+            Some(o) if offer.price < o.price || (offer.price == o.price && o.guests.is_none()) => {
+                *o = offer
+            }
+            Some(_) => {}
+            None => by.push(offer),
+        }
+    }
+    by.sort_by(|a, b| a.price.total_cmp(&b.price));
+    let about = capped(about);
+    Place {
+        address: about.get("address").cloned(),
+        neighborhood: about.get("neighborhood").cloned(),
+        offers: by,
+    }
 }
 
 /// Offers with a program and a rate, best first within each kind, at most [`ITEMS_MAX`]. A rate
@@ -688,6 +772,105 @@ mod tests {
             "https://www.google.com/travel/hotels/entity/CgoI7-DRm-Wlo-wNEAE?hl=pt-BR&gl=br&curr=BRL"
         );
         assert_eq!(got[4].price, Some(115.0));
+    }
+
+    #[test]
+    fn google_hotels_says_what_its_links_priced() {
+        let url = "https://www.google.com/travel/search?q=hot%C3%A9is+em+Belo+Horizonte";
+        // The links of the older page carry no guests field: Google's default.
+        let (_, about) = read(Kind::Stay, "google_hotels", "google-hotels.html", url, "x");
+        let about: Vec<_> = about
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            about,
+            [("checkin", "2026-12-30"), ("checkout", "2027-01-02")]
+        );
+        // A page of 1 adult, 2 nights: three places.
+        let (items, about) = read(
+            Kind::Stay,
+            "google_hotels",
+            "google-hotels-trip.html",
+            url,
+            "x",
+        );
+        let about: Vec<_> = about
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            about,
+            [
+                ("adults", "1"),
+                ("checkin", "2026-12-14"),
+                ("checkout", "2026-12-16")
+            ]
+        );
+        let sites = Sites::built_in().unwrap();
+        let how = sites.get(Kind::Stay, "google_hotels").unwrap().style();
+        let (got, total) = stays(items, "google_hotels", how);
+        assert_eq!(total, 3);
+        let got: Vec<_> = got
+            .iter()
+            .map(|s| (s.title.as_str(), s.price, s.nights))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Gran Chevalier Hotel", Some(330.0), Some(2)),
+                ("Hotel Garden", Some(326.0), Some(2)),
+                ("ibis budget São Paulo Jardins", Some(272.0), Some(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn google_hotels_place_page_gives_its_address_and_offers_once_each() {
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/google-hotels-place.html",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let sites = Sites::built_in().unwrap();
+        let site = sites.get(Kind::Stay, "google_hotels").unwrap();
+        let page = Page::from_html("https://www.google.com/travel/hotels/entity/x", html);
+        let (rows, about) = site.place(&page).unwrap();
+        // The featured Booking.com row and the six of the list; the rooms under the first are
+        // no rows of their own.
+        assert_eq!(rows.len(), 7);
+        let got = place(rows, about, site.style());
+        assert_eq!(
+            got.address.as_deref(),
+            Some("R. Joaquim Floriano, 261 - Itaim Bibi, São Paulo - SP, 04534-010")
+        );
+        assert_eq!(got.neighborhood.as_deref(), Some("Itaim Bibi"));
+        let offers: Vec<_> = (got.offers.iter())
+            .map(|o| (o.provider.as_str(), o.price, o.guests))
+            .collect();
+        assert_eq!(
+            offers,
+            [
+                ("Gran Chevalier Hotel", 330.0, Some(1)),
+                ("Trip.com", 333.0, Some(1)),
+                ("trivago.com.br", 333.0, Some(1)),
+                // Its page says 2 guests, where the 1 adult asked.
+                ("Decolar", 369.0, Some(2)),
+                ("Booking.com", 370.0, Some(1)),
+                ("Agoda", 370.0, Some(1)),
+            ]
+        );
+        // The hotel's own offer is free of nothing; Booking.com's featured offer is, as its page
+        // words it, and a room under it that is dearer doesn't change that.
+        assert_eq!(got.offers[0].cancellation, None);
+        assert_eq!(
+            got.offers[4].cancellation.as_deref(),
+            Some("Cancelamento gratuito até 11 de dez.")
+        );
+        // A page that lists none, such as one whose offers had not loaded: nothing, said as such.
+        let empty = Page::from_html("https://www.google.com/x", "<h2>Todas as opções</h2>");
+        let (rows, about) = site.place(&empty).unwrap();
+        assert_eq!(place(rows, about, site.style()), Place::default());
     }
 
     #[test]
