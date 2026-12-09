@@ -34,8 +34,8 @@ enum Command {
     Serve(ServeCmd),
     /// Print the names (never values) of the cookies ssoxy would send to TARGET.
     Cookies(CookiesCmd),
-    /// Web search, pages as Markdown, and product, stay and cashback search, all loaded by your own
-    /// browser. `ssoxy web mcp` serves them to an MCP host.
+    /// Web search, pages as Markdown, and product, stay, flight, cashback and points promotion
+    /// search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host.
     #[command(subcommand)]
     Web(ssoxy_webtools::cli::Command),
     /// Register the native messaging host a browser starts for the extension method, and add the

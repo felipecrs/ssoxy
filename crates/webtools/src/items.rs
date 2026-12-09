@@ -269,6 +269,82 @@ pub struct Offer {
     pub value: Option<f64>,
 }
 
+/// One flight as a flight search site lists it: paid in cash (`price`), in points (`points`
+/// of a `program`, plus `taxes`), or either. On a round trip it is the outbound leg, priced for
+/// both ways: the return legs are not listed.
+#[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Flight {
+    /// The airline, or airlines, as the site names them.
+    pub airline: String,
+    /// What it costs in `currency`: for every passenger, and both ways on a round trip, as the
+    /// site prices it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+    /// ISO 4217 code, such as BRL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// What it costs in points or miles of `program`, besides `taxes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points: Option<u64>,
+    /// The points program, such as Smiles or LATAM Pass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// The taxes paid in money on top of `points`, in `currency`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taxes: Option<f64>,
+    /// What a thousand of its points are worth when they pay for it instead of `price`:
+    /// (price − taxes) ÷ points × 1000, in `currency`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_per_1000: Option<f64>,
+    /// When it leaves and lands, as the site writes them ("06:25").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depart: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrive: Option<String>,
+    /// How long, as the site writes it ("1 h 25 min").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<String>,
+    /// How many stops: 0 for a direct flight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stops: Option<u8>,
+    /// The flight search site searched (`sites` argument id), such as `google_flights`.
+    pub site: String,
+    /// Who sells it, an airline or an agency, when the site says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Where to see or book it: the results page, when the site gives it no page of its own.
+    pub url: String,
+    /// A paid placement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sponsored: bool,
+}
+
+/// One points promotion, such as a bonus for moving points from a bank to an airline program.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Promo {
+    /// The promotion as the site words it.
+    pub title: String,
+    /// Its kind, as the site names it: a transfer bonus, points sold at a discount.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Where the points come from, such as a bank's program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The program they go to, or that runs it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The bonus in percent, the most it pays: the program's rules may pay less.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bonus: Option<f64>,
+    /// The last day it runs, as yyyy-mm-dd.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// The promotions site searched (`sites` argument id).
+    pub site: String,
+    /// The promotion's own page.
+    pub url: String,
+}
+
 /// The first [`ITEMS_MAX`] results with a title and a URL, each URL once, and how many there
 /// are in all.
 pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
@@ -405,6 +481,83 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         sponsored: i.contains_key("sponsored"),
         related: i.contains_key("related"),
     })
+}
+
+/// The first [`ITEMS_MAX`] flights with an airline (`title`) and a URL, each `id` (or else URL)
+/// once, as [`products`] keeps products, and how many there are in all.
+pub fn flights(items: Vec<Item>, site: &str, how: dom::Style) -> (Vec<Flight>, usize) {
+    once(items, |i| flight(i, site, how), |f| f.sponsored)
+}
+
+/// `i` as a flight, when it has an airline (`title`) and a URL.
+fn flight(i: Item, site: &str, how: dom::Style) -> Option<Flight> {
+    let mut i = capped(i);
+    let (airline, url) = (i.remove("title")?, i.remove("url")?);
+    let money = |k: &str| (i.get(k)).and_then(|t| dom::money(t, how));
+    let (price, taxes) = (money("price").filter(|p| p.0 > 0.0), money("taxes"));
+    let points = (i.get("points"))
+        .and_then(|t| dom::count(t, how))
+        .filter(|p| *p > 0);
+    let value_per_1000 = match (&price, points) {
+        (Some(p), Some(n)) => {
+            let cash = p.0 - taxes.as_ref().map_or(0.0, |t| t.0);
+            Some((cash / n as f64 * 1000.0 * 100.0).round() / 100.0).filter(|v| *v > 0.0)
+        }
+        _ => None,
+    };
+    let stops = (i.get("stops"))
+        .and_then(|t| dom::number(t))
+        .filter(|n| *n < 10.0);
+    Some(Flight {
+        airline,
+        currency: (i.remove("currency"))
+            .or_else(|| price.as_ref().or(taxes.as_ref()).and_then(|p| p.1.clone())),
+        price: price.map(|p| p.0),
+        points,
+        program: i.remove("program"),
+        taxes: taxes.map(|t| t.0),
+        value_per_1000,
+        depart: i.remove("depart"),
+        arrive: i.remove("arrive"),
+        duration: i.remove("duration"),
+        stops: stops.map(|n| n as u8),
+        site: site.to_owned(),
+        provider: i.remove("provider"),
+        url,
+        sponsored: i.contains_key("sponsored"),
+    })
+}
+
+/// The first [`ITEMS_MAX`] promotions with a title and a URL, each once, and how many there
+/// are in all, their `until` read as `dates` writes a date. Those that ended before `today` are
+/// left out of both.
+pub fn promos(
+    items: Vec<Item>,
+    site: &str,
+    dates: Option<&str>,
+    today: jiff::civil::Date,
+) -> (Vec<Promo>, usize) {
+    let all = items.into_iter().filter_map(|i| {
+        let mut i = capped(i);
+        let (title, url) = (i.remove("title")?, i.remove("url")?);
+        let until = (i.remove("until"))
+            .and_then(|u| crate::sites::read_date(&u, dates.unwrap_or("yyyy-mm-dd")));
+        (until.is_none_or(|u| u >= today)).then(|| Promo {
+            title,
+            kind: i.remove("kind"),
+            from: i.remove("from"),
+            to: i.remove("to"),
+            bonus: i.get("bonus").and_then(|b| dom::number(b)),
+            until: until.map(|u| u.to_string()),
+            site: site.to_owned(),
+            url,
+        })
+    });
+    let mut seen = HashSet::new();
+    let kept: Vec<Promo> =
+        (all.filter(|p| seen.insert((p.title.clone(), p.url.clone())))).collect();
+    let total = kept.len();
+    (kept.into_iter().take(ITEMS_MAX).collect(), total)
 }
 
 /// `i` as a place to stay, when it has a title and a URL.

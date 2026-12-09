@@ -30,6 +30,33 @@
         "wait": "table",
         "items": "table tbody tr td:first-child a"
       }
+    },
+    {
+      "id": "comparemania_promos",
+      "name": "CompareMania",
+      "kind": "promo",
+      // Signed-in visitors only: the page sends anyone else to /account/login, which the shared
+      // sign-in marks catch (2026-12-09).
+      "url": "https://www.comparemania.com.br/promocoes-bonificadas",
+      "dates": "dd/mm/yyyy",
+      "wait": ".tab-content",
+      // One tab per kind of promotion, each card a link to the program's page, active and
+      // ended ones alike: ssoxy leaves out those past their date.
+      "items": ".tab-pane a[href]:has(p)",
+      "fields": {
+        "title": "p",
+        "url": { "attr": "href", "strip_params": ["utm_source", "utm_medium", "utm_campaign"] },
+        // The first logo is where the points come from, the last where they go.
+        "from": { "select": "img[alt]:first-of-type", "attr": "alt" },
+        "to": { "select": "img[alt]:last-of-type", "attr": "alt" },
+        "bonus": { "select": "p", "matches": "(?:até )?([\\d,]+)% de bônus" },
+        "until": { "select": "span", "matches": "Válido até (\\d\\d/\\d\\d/\\d{4})" },
+        "kind": { "closest": ".tab-pane", "select": "h3", "matches": "^(.+?) ativ[ao]s e encerrad[ao]s$" }
+      }
     }
-  ]
+  ],
+  "challenges": {
+    // A page for subscribers only, shown to a visitor without the plan.
+    "subscription": { "html": ["Somente assinantes podem visualizar"] }
+  }
 }

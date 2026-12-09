@@ -242,6 +242,19 @@ impl From<&Refusal> for Failure {
             )
             .agent(ask)
             .user(format!("sign in to {site} in your own browser.")),
+            Refusal::Subscription { url, .. } => Failure::new(
+                Code::Subscription,
+                format!(
+                    "{site} shows this page ({}) only to its paying subscribers, and the account \
+                     signed in there isn't one.",
+                    short(url)
+                ),
+            )
+            .agent("Use another source, or ask the user whether they subscribe to it.")
+            .user(format!(
+                "subscribe to {site}'s paid plan, or sign in there with the account that has it, \
+                 in your own browser."
+            )),
             Refusal::Unfinished { url, wait, .. } => {
                 let short = short(url);
                 let what = match wait {

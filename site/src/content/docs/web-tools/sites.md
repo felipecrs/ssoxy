@@ -57,7 +57,7 @@ A site file looks like this:
 | Key | Meaning |
 |-----|---------|
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
-| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `cashback` or `site` (`search_site`, which takes the site's id or its domain: a defined site is searched with its definition, not through OpenSearch). |
+| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `flight` (`search_flights`), `cashback`, `promo` (`points_promos`) or `site` (`search_site`, which takes the site's id or its domain: a defined site is searched with its definition, not through OpenSearch). |
 | `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); `{adults}` and `{nights}`. A `{name}` of the `protobuf` key is that message, encoded. |
 | `protobuf` | For a `stay` whose address keeps the trip in a query parameter that holds an encoded protobuf message (Google Hotels' `ts`): the message for each `{name}` in `url`, as JSON, written as `url` is, and encoded as base64url without padding. An object of field numbers; a field is a number (a varint), a string, `{ "int": "{nights}" }` (a whole number the trip fills in: `{adults}`, `{nights}` or a date part such as `{checkin:yyyy}`), `{ "times": "{adults}", "of": value }` (`value`, that many times, up to 255), or an object (a message inside it); a list holds a field's values one after the other. Fields are written in order of number, and a message is at most 4,096 bytes. [Google Hotels' definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/google-hotels.jsonc) has one. |
 | `place` | For a `stay`: how to read a place's own page, which a result's `url` opens. `items` is a CSS selector for each offer on it (and `wait` one that matches once they are in); `fields` read each offer, with `provider`, `price` (a night), `cancellation` (when the offer is free to cancel) and `guests`; `page` reads the page's own `address` and `neighborhood`. `search_stays` opens the first `offers` places this way, and notes the places whose page listed no offer. |
@@ -74,7 +74,9 @@ A site file looks like this:
 | `currency`, `decimal` | For a `shop` or a `stay`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. JSON items write numbers as JSON does (`261.81`), whatever these say. |
 | `thousands` | For a `shop` or a `stay` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
-| `adults` | For a `stay` whose `url` has no `{adults}`, two things. How many adults its prices are for when nothing in its address (the `url` or a `protobuf` template) asks for them, which an agent that names another number is told. And how many adults its `page` means when a link leaves the guests out (Google Hotels: 2, its default, though its `protobuf` does ask for the adults). |
+| `adults` | For a `stay` or a `flight` whose addresses have no `{adults}`, two things. How many adults its prices are for when nothing in its address (the `url` or a `protobuf` template) asks for them, which an agent that names another number is told. And how many adults its `page` means when a link leaves the guests out (Google Hotels: 2, its default, though its `protobuf` does ask for the adults; Google Flights: 1). |
+| `round_trip_url` | For a `flight`: the results page of a trip with a return. A `flight`'s `url` is one way and has `{from}` and `{to}`, the airports' IATA codes, `{depart}`, a date as a `stay`'s `{checkin}` is, and may have `{adults}`; this one also has `{return}`. Without it, the site searches one way only, and a round trip there says so. |
+| `dates` | For a `promo`: how its pages write a date, as a `stay`'s `{checkin:…}` format does (`dd/mm/yyyy`), so `until` reads as a date. |
 | `default` | `false` to search it only when named: a store that mostly shows a bot check, such as Shopee. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `index` | For a `cashback` site whose store pages have no rule a URL can follow (CompareMania names Hoteis.com `hoteiscom` and Booking.com `Booking`): `{ "url", "wait", "items" }`, the page that lists its stores, as `cashback` reads it when a store's own page has no offers. It needs only one page: a site that lists the rest on more pages (CompareMania lists its most popular stores) gets an error that says its list may leave the store out. `items` is a CSS selector for each store's link: its text is the store's name, its `href` the store's page. The store is looked up there by its letters and digits, as given and then without a domain at the end, and the error for a store that isn't there names the closest ones and the pages tried. |
@@ -86,8 +88,11 @@ come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
 `sponsored`, `unavailable`, `unpriced` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
 nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
-`reviews`, `sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from
-`page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
+`reviews`, `sponsored` and `id`; `flight` reads `title` (the airline), `url` (the results page
+when it has none), `price`, `points`, `program`, `taxes`, `currency`, `depart`, `arrive`,
+`duration`, `stops`, `provider`, `sponsored` and `id`, and `price_level` from `page`; `promo`
+reads `title`, `url`, `kind`, `from`, `to`, `bonus` and `until`; `cashback` reads `program` and
+`rate` per row and `store` from `page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
 one. A product without a price says why in `no_price`: `out_of_stock` when schema.org's
 `availability` says it can't be bought (`OutOfStock`, `SoldOut`, `Discontinued`) or the definition
 gives an `unavailable` field with any text, such as the card's "currently unavailable";
@@ -148,7 +153,12 @@ and a site's file can add its own next to its `sites`:
 }
 ```
 
-Each of `captcha`, `signin` and `consent` takes `hosts` (the host starts with one), `paths` (the
+A `subscription` mark tells a page the site shows only to its paying subscribers, such as
+CompareMania's "Somente assinantes podem visualizar". On a page that holds none of the results
+asked for, the tool answers `subscription` instead of an empty result; a page with results is
+read as usual, whatever else it says.
+
+Each of `captcha`, `signin`, `consent` and `subscription` takes `hosts` (the host starts with one), `paths` (the
 path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
 page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
 `html` mark inside a form, or in the script or stylesheet that loads it, doesn't count on a page
