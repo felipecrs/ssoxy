@@ -1,0 +1,57 @@
+// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web-tools/sites/ has the format.
+{
+  "sites": [
+    {
+      "id": "google_flights",
+      "name": "Google Flights",
+      "kind": "flight",
+      "currency": "BRL",
+      "decimal": ",",
+      // Its prices are for 1 adult: its search can't be told more (below).
+      "adults": 1,
+      // Google Flights reads the trip written into its search in English, with dates as
+      // yyyy-mm-dd: "on 2027-01-15 one way", and "on 2027-01-15 through 2027-01-20" for a round
+      // trip, priced both ways (measured 2026-12-09). "returning 2027-01-20" was not read, and
+      // "2 adults" or "for 2 adults" left the search unread.
+      "url": "https://www.google.com/travel/flights?q=Flights%20to%20{to}%20from%20{from}%20on%20{depart}%20one%20way&hl=pt-BR&gl=br&curr=BRL",
+      "round_trip_url": "https://www.google.com/travel/flights?q=Flights%20to%20{to}%20from%20{from}%20on%20{depart}%20through%20{return}&hl=pt-BR&gl=br&curr=BRL",
+      // Not with the user's session: www.google.com gives it only to /search. Its results come
+      // in the page's HTML, without a captcha for a signed-out browser (2026-12-09).
+      "wait": "[role=link][aria-label*=' Reais brasileiros']",
+      // Each flight, as one link whose label says it all. Google lists its top flights, then
+      // every flight: the same flight twice, with the same label.
+      "items": "li:has(> div > [role=link][aria-label*=' Reais brasileiros'])",
+      "fields": {
+        "id": { "select": "[role=link][aria-label]", "attr": "aria-label" },
+        // "Voo direto da Gol.", "Voo da Azul e Tap Air Portugal com 1 parada."
+        "title": {
+          "select": "[role=link][aria-label]",
+          "attr": "aria-label",
+          "matches": "Voo (?:direto )?da (.+?)(?: com \\d+ paradas?)?\\. "
+        },
+        // "A partir de 2859 Reais brasileiros", "Preço total a partir de 713 Reais brasileiros,
+        // ida e volta": for every passenger, and both ways.
+        "price": {
+          "select": "[role=link][aria-label]",
+          "attr": "aria-label",
+          "matches": "[Aa] partir de (\\d+) Reais brasileiros"
+        },
+        "depart": "span[role=text][aria-label^='Horário de partida']",
+        // "06:30+1" for the next day.
+        "arrive": "span[role=text][aria-label^='Horário de chegada']",
+        "duration": "[aria-label^='Duração total:']",
+        "stops": [
+          { "select": "[aria-label^='Voo com ']", "attr": "aria-label", "matches": "(\\d+) escalas?" },
+          { "select": "[aria-label='Voo direto.']", "template": "0" }
+        ]
+      },
+      "page": {
+        // "Os preços estão baixos no momento (R$ 367 mais barato que o normal para a pesquisa)."
+        "price_level": {
+          "select": "[role=heading][aria-level='4']",
+          "matches": "^(Os preços estão .+?)\\.?$"
+        }
+      }
+    }
+  ]
+}

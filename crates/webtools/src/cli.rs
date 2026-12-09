@@ -97,6 +97,46 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Search flights between two airports on a date, one way or with a return.
+    Flight {
+        /// The airport you leave from, by its IATA code (CNF).
+        from: String,
+        /// The airport you fly to, by its IATA code (GRU).
+        to: String,
+        /// The day you leave, as yyyy-mm-dd.
+        #[arg(long)]
+        depart: String,
+        /// The day you fly back, as yyyy-mm-dd. Without it, one way.
+        #[arg(long = "return")]
+        ret: Option<String>,
+        /// How many adults, 1 to 20 (1 without it). A site whose address can't take it prices
+        /// for its own number, and says so when you name another.
+        #[arg(long)]
+        adults: Option<u8>,
+        /// A flight search site, by its id in the site catalog. Repeatable. Without it, the
+        /// default ones.
+        #[arg(long = "site")]
+        sites: Vec<String>,
+        /// Sort by price, cheapest first, instead of each site's own order.
+        #[arg(long)]
+        by_price: bool,
+        /// The most flights from each site.
+        #[arg(long, default_value_t = mcp::PER_SITE)]
+        per_site: usize,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Points promotions that still run, such as a bonus for moving points to an airline.
+    Promos {
+        /// Only those that name this program or bank (Smiles, Livelo).
+        program: Option<String>,
+        /// A promotions site, by its id in the site catalog. Repeatable. Without it, the
+        /// default ones.
+        #[arg(long = "site")]
+        sites: Vec<String>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Search one website with its own search: a domain or URL, or a site defined in
     /// ssoxy's sites folder.
     Site {
@@ -216,6 +256,8 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         | Command::Fetch { out, .. }
         | Command::Shop { out, .. }
         | Command::Stay { out, .. }
+        | Command::Flight { out, .. }
+        | Command::Promos { out, .. }
         | Command::Site { out, .. }
         | Command::Cashback { out, .. } => &out.browser,
         Command::Add { .. } => unreachable!("handled above"),
@@ -354,6 +396,38 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     per_site.max(1),
                 )
                 .await?;
+            let code = print(&out, &got, got.markdown())?;
+            Ok(if got.failed() { 1 } else { code })
+        }
+        Command::Flight {
+            from,
+            to,
+            depart,
+            ret,
+            adults,
+            sites,
+            by_price,
+            per_site,
+            out,
+        } => {
+            let sort = if by_price {
+                Sort::Price
+            } else {
+                Sort::Relevance
+            };
+            let journey =
+                crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
+            let got =
+                (web.flights(&journey, adults.is_some(), &sites, sort, per_site.max(1))).await?;
+            let code = print(&out, &got, got.markdown())?;
+            Ok(if got.failed() { 1 } else { code })
+        }
+        Command::Promos {
+            program,
+            sites,
+            out,
+        } => {
+            let got = web.promos(program.as_deref(), &sites).await?;
             let code = print(&out, &got, got.markdown())?;
             Ok(if got.failed() { 1 } else { code })
         }

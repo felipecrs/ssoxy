@@ -28,7 +28,7 @@ pub struct Failure {
 }
 
 /// What kind of failure, to branch on: `captcha`, `sign_in` or `consent` (a page that needs the
-/// user), `rate_limited`, `http_status` (in `status`), `unfinished` (the page didn't finish
+/// user), `subscription` (a page for the site's paying subscribers), `rate_limited`, `http_status` (in `status`), `unfinished` (the page didn't finish
 /// loading), `not_allowed` (ssoxy won't load it), `browser_unreachable` (the user's browser),
 /// `wrong_tool` (`agent` names the call), `invalid_input` (`message` says which), `not_found`,
 /// `unsupported` (ssoxy can't read it) or `other`.
@@ -39,6 +39,7 @@ pub struct Failure {
 pub enum Code {
     Captcha,
     SignIn,
+    Subscription,
     Consent,
     RateLimited,
     HttpStatus,
@@ -218,6 +219,19 @@ impl From<&Refusal> for Failure {
             )
             .agent(ask)
             .user(format!("sign in to {site} in your own browser.")),
+            Refusal::Subscription { url, .. } => Failure::new(
+                Code::Subscription,
+                format!(
+                    "{site} shows this page ({}) only to its paying subscribers, and the account \
+                     signed in there isn't one.",
+                    short(url)
+                ),
+            )
+            .agent("Use another source, or ask the user whether they subscribe to it.")
+            .user(format!(
+                "subscribe to {site}'s paid plan, or sign in there with the account that has it, \
+                 in your own browser."
+            )),
             Refusal::Unfinished { url, wait, .. } => {
                 let short = short(url);
                 let what = match wait {

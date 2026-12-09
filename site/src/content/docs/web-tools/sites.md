@@ -53,7 +53,7 @@ A site file looks like this:
 | Key | Meaning |
 |-----|---------|
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
-| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `cashback` or `site` (`search_site`). |
+| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `flight` (`search_flights`), `cashback`, `promo` (`points_promos`) or `site` (`search_site`). |
 | `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); and `{adults}`. |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `wait` | A CSS selector that matches once results are on the page. |
@@ -68,7 +68,9 @@ A site file looks like this:
 | `currency`, `decimal` | For a `shop` or a `stay`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. JSON items write numbers as JSON does (`261.81`), whatever these say. |
 | `thousands` | For a `shop` or a `stay` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
-| `adults` | For a `stay` whose `url` has no `{adults}`: how many adults its prices are for (Google Hotels: 2). An agent that names another number is told the prices are for this one. |
+| `adults` | For a `stay` or a `flight` whose `url` has no `{adults}`: how many adults its prices are for (Google Hotels: 2, Google Flights: 1). An agent that names another number is told the prices are for this one. |
+| `round_trip_url` | For a `flight`: the results page of a trip with a return. A `flight`'s `url` is one way and has `{from}` and `{to}`, the airports' IATA codes, `{depart}`, a date as a `stay`'s `{checkin}` is, and may have `{adults}`; this one also has `{return}`. Without it, the site searches one way only, and a round trip there says so. |
+| `dates` | For a `promo`: how its pages write a date, as a `stay`'s `{checkin:…}` format does (`dd/mm/yyyy`), so `until` reads as a date. |
 | `default` | `false` to search it only when named. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
@@ -78,8 +80,11 @@ come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
 `sponsored` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
 nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
-`reviews`, `sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from
-`page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
+`reviews`, `sponsored` and `id`; `flight` reads `title` (the airline), `url` (the results page
+when it has none), `price`, `points`, `program`, `taxes`, `currency`, `depart`, `arrive`,
+`duration`, `stops`, `provider`, `sponsored` and `id`, and `price_level` from `page`; `promo`
+reads `title`, `url`, `kind`, `from`, `to`, `bonus` and `until`; `cashback` reads `program` and
+`rate` per row and `store` from `page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
 one. `id` is the store's own id for a listing, which the results leave out: products with the same
 `id` (or else URL) are one, and an ad for a listing the results also show on their own gives way to
 that listing, unsponsored, where the listing is: an ad's place on the page is paid for.
@@ -135,7 +140,11 @@ and a site's file can add its own next to its `sites`:
 }
 ```
 
-Each of `captcha`, `signin` and `consent` takes `hosts` (the host starts with one), `paths` (the
+A `subscription` mark tells a page the site shows only to its paying subscribers, such as
+CompareMania's "Somente assinantes podem visualizar": it counts even beside the page's own text,
+and the tool answers `subscription`, not an empty result.
+
+Each of `captcha`, `signin`, `consent` and `subscription` takes `hosts` (the host starts with one), `paths` (the
 path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
 page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
 `html` mark inside a form, or in the script or stylesheet that loads it, doesn't count on a page

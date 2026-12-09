@@ -35,6 +35,10 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ),
     ("comparemania", include_str!("../sites/comparemania.jsonc")),
     (
+        "google-flights",
+        include_str!("../sites/google-flights.jsonc"),
+    ),
+    (
         "google-hotels",
         include_str!("../sites/google-hotels.jsonc"),
     ),
@@ -55,6 +59,10 @@ pub enum Kind {
     Cashback,
     /// Where to stay: hotels and the like for some dates, for `search_stays`.
     Stay,
+    /// Flights between two airports on a date, for `search_flights`.
+    Flight,
+    /// Points promotions, such as a transfer bonus, for `points_promos`.
+    Promo,
     /// Any other site's own search, for `search_site`.
     Site,
 }
@@ -121,9 +129,18 @@ pub struct Site {
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
     #[serde(default)]
     pub units: BTreeMap<String, u64>,
-    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for.
+    /// For a `stay` or `flight` whose `url` has no `{adults}`: how many adults its prices are
+    /// for.
     #[serde(default)]
     pub adults: Option<u8>,
+    /// For a `flight`: the results page of a trip with a return, with `{return}` too. Without
+    /// it, the site searches one way only.
+    #[serde(default)]
+    pub round_trip_url: Option<String>,
+    /// For a `promo`: how its dates are written, as `{checkin:…}` writes a date
+    /// (`dd/mm/yyyy`).
+    #[serde(default)]
+    pub dates: Option<String>,
     /// The hosts that may load with the user's session for this site: hosts or `*.domain`.
     /// Default: the host of `url`.
     #[serde(default)]
@@ -212,32 +229,77 @@ impl Trip {
 
     /// `template` with the trip's placeholders filled, each value URL-encoded.
     fn fill(&self, template: &str) -> String {
-        let mut out = template.replace("{adults}", &self.adults.to_string());
-        for (name, day) in [("{checkin", self.checkin), ("{checkout", self.checkout)] {
-            let mut from = 0;
-            while let Some(at) = out[from..].find(name).map(|i| from + i) {
-                let rest = &out[at + name.len()..];
-                let Some(end) = rest.find('}') else { break };
-                let format = match &rest[..end] {
-                    "" => "yyyy-mm-dd",
-                    f => match f.strip_prefix(':') {
-                        Some(f) => f,
-                        // Another name that starts the same: not ours.
-                        None => {
-                            from = at + 1;
-                            continue;
-                        }
-                    },
-                };
-                let date = (format.replace("yyyy", &format!("{:04}", day.year())))
-                    .replace("mm", &format!("{:02}", day.month()))
-                    .replace("dd", &format!("{:02}", day.day()));
-                let date = encode(&date);
-                out.replace_range(at..at + name.len() + end + 1, &date);
-                from = at + date.len();
-            }
+        let out = template.replace("{adults}", &self.adults.to_string());
+        with_dates(
+            out,
+            &[("{checkin", self.checkin), ("{checkout", self.checkout)],
+        )
+    }
+}
+
+/// `out` with each date placeholder (`{name}` or `{name:format}`, `name` given with its `{`)
+/// written as `yyyy-mm-dd` or in its format, URL-encoded.
+fn with_dates(mut out: String, days: &[(&str, jiff::civil::Date)]) -> String {
+    for &(name, day) in days {
+        let mut from = 0;
+        while let Some(at) = out[from..].find(name).map(|i| from + i) {
+            let rest = &out[at + name.len()..];
+            let Some(end) = rest.find('}') else { break };
+            let format = match &rest[..end] {
+                "" => "yyyy-mm-dd",
+                f => match f.strip_prefix(':') {
+                    Some(f) => f,
+                    // Another name that starts the same: not ours.
+                    None => {
+                        from = at + 1;
+                        continue;
+                    }
+                },
+            };
+            let date = encode(&written(day, format));
+            out.replace_range(at..at + name.len() + end + 1, &date);
+            from = at + date.len();
         }
-        out
+    }
+    out
+}
+
+/// `day` in `format`, where `yyyy`, `mm` and `dd` are its year, month and day.
+fn written(day: jiff::civil::Date, format: &str) -> String {
+    (format.replace("yyyy", &format!("{:04}", day.year())))
+        .replace("mm", &format!("{:02}", day.month()))
+        .replace("dd", &format!("{:02}", day.day()))
+}
+
+/// The date `text` is, written in `format` (as [`written`] writes it).
+pub fn read_date(text: &str, format: &str) -> Option<jiff::civil::Date> {
+    let format = (format.replace('%', "%%").replace("yyyy", "%Y"))
+        .replace("mm", "%m")
+        .replace("dd", "%d");
+    jiff::civil::Date::strptime(format, text.trim()).ok()
+}
+
+/// A flight search: between two airports (IATA codes) on `depart`, back on `ret` when it has
+/// one, for `adults`. A `flight` site's `url` writes them as `{from}`, `{to}`, `{depart}`,
+/// `{return}` (dates as a stay's are) and `{adults}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Journey {
+    pub from: String,
+    pub to: String,
+    pub depart: jiff::civil::Date,
+    pub ret: Option<jiff::civil::Date>,
+    pub adults: u8,
+}
+
+impl Journey {
+    /// `template` with the journey's placeholders filled, each value URL-encoded.
+    fn fill(&self, template: &str) -> String {
+        let out = (template.replace("{adults}", &self.adults.to_string()))
+            .replace("{from}", &encode(&self.from))
+            .replace("{to}", &encode(&self.to));
+        let mut days = vec![("{depart", self.depart)];
+        days.extend(self.ret.map(|r| ("{return", r)));
+        with_dates(out, &days)
     }
 }
 
@@ -856,6 +918,8 @@ impl Kind {
             Kind::Shop => "store",
             Kind::Cashback => "cashback site",
             Kind::Stay => "lodging site",
+            Kind::Flight => "flight search site",
+            Kind::Promo => "points promotions site",
             Kind::Site => "site",
         }
     }
@@ -877,23 +941,57 @@ impl Site {
                 if !(has("checkin") && has("checkout")) {
                     bail!("a `stay`'s `url` needs `{{checkin}}` and `{{checkout}}`");
                 }
-                match self.adults {
-                    Some(n) if !(1..=ADULTS_MAX).contains(&n) => {
-                        bail!("`adults` is 1 to {ADULTS_MAX}, not {n}")
-                    }
-                    Some(_) if self.url.contains("{adults}") => bail!(
-                        "`adults` is for a `url` without `{{adults}}`: this one prices the \
-                         adults asked"
-                    ),
-                    _ => {}
-                }
+                self.adults_fit()?;
                 let day = |d: &str| d.parse().expect("a date");
                 let trip = Trip::new(day("2026-12-30"), day("2027-01-02"), 2);
                 self.stay_url("x", &trip)?
             }
-            _ if self.adults.is_some() => bail!("`adults` is for a `stay`"),
+            Kind::Flight => {
+                let has = |url: &str, name: &str| {
+                    url.contains(&format!("{{{name}}}")) || url.contains(&format!("{{{name}:"))
+                };
+                if !["from", "to", "depart"].iter().all(|n| has(&self.url, n)) {
+                    bail!("a `flight`'s `url` needs `{{from}}`, `{{to}}` and `{{depart}}`");
+                }
+                if has(&self.url, "return") {
+                    bail!("a `flight`'s `url` is one way: `{{return}}` goes in `round_trip_url`");
+                }
+                if let Some(round) = &self.round_trip_url
+                    && !["from", "to", "depart", "return"]
+                        .iter()
+                        .all(|n| has(round, n))
+                {
+                    bail!(
+                        "`round_trip_url` needs `{{from}}`, `{{to}}`, `{{depart}}` and `{{return}}`"
+                    );
+                }
+                self.adults_fit()?;
+                let day = |d: &str| d.parse().expect("a date");
+                let mut journey = Journey {
+                    from: "GRU".into(),
+                    to: "LIS".into(),
+                    depart: day("2026-12-30"),
+                    ret: Some(day("2027-01-02")),
+                    adults: 1,
+                };
+                self.flight_url(&journey)?;
+                journey.ret = None;
+                self.flight_url(&journey)?.expect("one way")
+            }
+            _ if self.adults.is_some() => bail!("`adults` is for a `stay` or a `flight`"),
             _ => self.url("x", 1)?,
         };
+        if self.round_trip_url.is_some() && self.kind != Kind::Flight {
+            bail!("`round_trip_url` is for a `flight`");
+        }
+        if let Some(f) = &self.dates {
+            if self.kind != Kind::Promo {
+                bail!("`dates` is for a `promo`");
+            }
+            if !(f.contains("yyyy") && f.contains("mm") && f.contains("dd")) {
+                bail!("`dates` writes a date with `yyyy`, `mm` and `dd`, such as \"dd/mm/yyyy\"");
+            }
+        }
         if !matches!(url.scheme(), "http" | "https") {
             bail!("`url` must be http or https");
         }
@@ -1046,6 +1144,30 @@ impl Site {
         self.filled(&trip.fill(&self.url), query, 1)
     }
 
+    /// A `flight`'s results page for `journey`: its `round_trip_url` when it has a return.
+    /// `None` for a return on a site that searches one way only.
+    pub fn flight_url(&self, journey: &Journey) -> Result<Option<Url>> {
+        let template = match (journey.ret, &self.round_trip_url) {
+            (Some(_), Some(t)) => t,
+            (Some(_), None) => return Ok(None),
+            (None, _) => &self.url,
+        };
+        self.filled(&journey.fill(template), "", 1).map(Some)
+    }
+
+    /// `adults`, for a `url` that can't say how many: 1 to [`ADULTS_MAX`].
+    fn adults_fit(&self) -> Result<()> {
+        match self.adults {
+            Some(n) if !(1..=ADULTS_MAX).contains(&n) => {
+                bail!("`adults` is 1 to {ADULTS_MAX}, not {n}")
+            }
+            Some(_) if self.url.contains("{adults}") => bail!(
+                "`adults` is for a `url` without `{{adults}}`: this one prices the adults asked"
+            ),
+            _ => Ok(()),
+        }
+    }
+
     fn filled(&self, template: &str, query: &str, page: u32) -> Result<Url> {
         let filled = template
             .replace("{query:slug}", &slug(query, false))
@@ -1118,7 +1240,7 @@ impl Site {
                         match self.kind {
                             Kind::Shop => PRODUCT,
                             Kind::Search | Kind::Site => ARTICLE,
-                            Kind::Cashback | Kind::Stay => &[],
+                            Kind::Cashback | Kind::Stay | Kind::Flight | Kind::Promo => &[],
                         },
                     ),
                     Items::Css(_) => unreachable!("read above"),
@@ -1979,6 +2101,63 @@ mod tests {
     }
 
     #[test]
+    fn a_flight_site_says_what_its_addresses_lack() {
+        let site = |extra: &str| {
+            let json = format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "flight", "items": "li", {extra}}}]}}"#
+            );
+            Sites::parse(&json)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let one_way = r#""url": "https://s.example/{from}/{to}/{depart:dd-mm-yyyy}""#;
+        assert_eq!(site(one_way), Ok(()));
+        let e = site(r#""url": "https://s.example/{from}/{to}""#).unwrap_err();
+        assert!(e.contains("needs `{from}`, `{to}` and `{depart}`"), "{e}");
+        let e = site(r#""url": "https://s.example/{from}/{to}/{depart}/{return}""#).unwrap_err();
+        assert!(e.contains("goes in `round_trip_url`"), "{e}");
+        let e = site(&format!(
+            r#"{one_way}, "round_trip_url": "https://s.example/{{from}}""#
+        ))
+        .unwrap_err();
+        assert!(e.contains("`round_trip_url` needs"), "{e}");
+        let e = site(&format!(r#"{one_way}, "dates": "dd/mm/yyyy""#)).unwrap_err();
+        assert!(e.contains("`dates` is for a `promo`"), "{e}");
+        let s = Sites::parse(&format!(
+            r#"{{"sites": [{{"id": "s", "name": "S", "kind": "flight", "items": "li", {one_way},
+            "round_trip_url": "https://s.example/{{from}}/{{to}}/{{depart}}/{{return:dd.mm}}"}}]}}"#
+        ))
+        .unwrap();
+        let mut j = Journey {
+            from: "CNF".into(),
+            to: "GRU".into(),
+            depart: "2027-01-15".parse().unwrap(),
+            ret: None,
+            adults: 1,
+        };
+        let s = s.get(Kind::Flight, "s").unwrap();
+        let url = |j: &Journey| s.flight_url(j).unwrap().unwrap().to_string();
+        assert_eq!(url(&j), "https://s.example/CNF/GRU/15-01-2027");
+        j.ret = Some("2027-01-20".parse().unwrap());
+        assert_eq!(url(&j), "https://s.example/CNF/GRU/2027-01-15/20.01");
+    }
+
+    #[test]
+    fn site_dates_read_in_their_format() {
+        let day = |y, m, d| jiff::civil::Date::new(y, m, d).unwrap();
+        assert_eq!(
+            read_date(" 06/12/2026 ", "dd/mm/yyyy"),
+            Some(day(2026, 12, 6))
+        );
+        assert_eq!(
+            read_date("2026-12-06", "yyyy-mm-dd"),
+            Some(day(2026, 12, 6))
+        );
+        assert_eq!(read_date("31/02/2026", "dd/mm/yyyy"), None);
+        assert_eq!(read_date("06/12", "dd/mm/yyyy"), None);
+    }
+
+    #[test]
     fn the_built_in_sites_load() {
         let s = Sites::built_in().unwrap();
         let ids: Vec<_> = s.0.iter().map(|s| s.id.as_str()).collect();
@@ -1996,6 +2175,8 @@ mod tests {
                 "casasbahia",
                 "google_shopping",
                 "comparemania",
+                "comparemania_promos",
+                "google_flights",
                 "google_hotels"
             ]
         );

@@ -17,7 +17,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 use url::Url;
 
+mod flights;
+mod promos;
 mod stays;
+pub use flights::{Flown, journey};
+pub use promos::Promos;
 pub use stays::{SiteAnswer, Stayed, trip};
 
 /// The most characters of a page's URL after its host, as a result shows it: a page can

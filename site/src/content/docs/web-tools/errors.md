@@ -15,7 +15,7 @@ of `search_products` has its own `error`.
 
 | Field | What it holds |
 |-------|---------------|
-| `code` | What kind, to branch on: `captcha`, `sign_in`, `consent`, `rate_limited`, `http_status`, `unfinished`, `not_allowed`, `browser_unreachable`, `wrong_tool`, `invalid_input`, `not_found`, `unsupported` or `other`. |
+| `code` | What kind, to branch on: `captcha`, `sign_in`, `consent`, `subscription` (a page for the site's paying subscribers, with a `user` hint naming its plan), `rate_limited`, `http_status`, `unfinished`, `not_allowed`, `browser_unreachable`, `wrong_tool`, `invalid_input`, `not_found`, `unsupported` or `other`. |
 | `site` | The host that failed. |
 | `message` | What happened. |
 | `status` | The HTTP status, with `http_status`. |

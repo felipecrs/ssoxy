@@ -7,8 +7,8 @@ use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::sites::Kind;
 use crate::tools::{
-    ASK, Allow, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped, SiteSearched, Sort,
-    Stayed, Web,
+    ASK, Allow, Ask, Cashback, Fetched, Flown, PROGRESS, Progress, Promos, Searched, Shopped,
+    SiteSearched, Sort, Stayed, Web,
 };
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
@@ -121,6 +121,47 @@ pub struct StayArgs {
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
     pub per_site: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct FlightArgs {
+    /// The airport you leave from, by its three-letter IATA code ("CNF"). For a city with
+    /// several airports, search each.
+    pub from: String,
+    /// The airport you fly to, by its IATA code ("GRU").
+    pub to: String,
+    /// The day you leave, as yyyy-mm-dd: today or later.
+    pub depart: String,
+    /// The day you fly back, as yyyy-mm-dd, for a round trip priced both ways. Leave it out for
+    /// one way.
+    #[serde(rename = "return")]
+    pub ret: Option<String>,
+    /// How many adults, 1 to 20; 1 when left out. A site whose address can't take it (Google
+    /// Flights) prices for its own number, and says so when you name another.
+    #[schemars(range(min = 1, max = 20))]
+    pub adults: Option<u8>,
+    /// Flight search sites to search, by the ids in this tool's description. Leave it out to
+    /// search the default ones.
+    #[serde(default)]
+    pub sites: Vec<String>,
+    /// `relevance` (each site's order, taking turns) or `price` (cheapest first).
+    #[serde(default)]
+    pub sort: Sort,
+    /// The most flights from each site, of its first results page.
+    #[serde(default = "per_site")]
+    #[schemars(range(min = 1))]
+    pub per_site: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PromoArgs {
+    /// Only promotions that name this program or bank ("Smiles", "Livelo"). Leave it out for
+    /// all of them.
+    pub program: Option<String>,
+    /// Promotions sites to read, by the ids in this tool's description. Leave it out to read
+    /// the default ones.
+    #[serde(default)]
+    pub sites: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -387,6 +428,27 @@ impl<B: Browse + 'static> Server<B> {
                 ),
             ),
             (
+                "search_flights",
+                format!(
+                    "Search flights between two airports on a date, one way or with a return, \
+                     with each flight's airline, times, stops and price, and how today's prices \
+                     compare with the usual: {} by default. Flight search sites (`sites`): {}. \
+                     Reads each site's first results page.",
+                    sites.names(Kind::Flight),
+                    sites.ids(Kind::Flight)
+                ),
+            ),
+            (
+                "points_promos",
+                format!(
+                    "Points promotions that still run, such as a bonus for moving bank points to \
+                     an airline program, with the most each pays and its last day: {} by \
+                     default. Sites (`sites`): {}.",
+                    sites.names(Kind::Promo),
+                    sites.ids(Kind::Promo)
+                ),
+            ),
+            (
                 "search_site",
                 format!(
                     "Search one website with its own search box: any site that describes its \
@@ -537,6 +599,62 @@ impl<B: Browse + 'static> Server<B> {
     }
 
     #[tool(
+        description = "Search flights between two airports on a date.",
+        annotations(
+            title = "Flight search",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = schema_for_output::<Flown>(),
+        // A plane.
+        icons = glyph(r#"<path d="M10 20l2-6-7-3V9l8 2V5a1.5 1.5 0 0 1 3 0v6l5-1v2l-5 3 1 5-2 1-2-4z"/>"#)
+    )]
+    async fn search_flights(
+        &self,
+        cx: RequestContext<RoleServer>,
+        Parameters(a): Parameters<FlightArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = async {
+            let journey = crate::tools::journey(
+                &a.from,
+                &a.to,
+                &a.depart,
+                a.ret.as_deref(),
+                a.adults.unwrap_or(1),
+            )?;
+            (self.web)
+                .flights(&journey, a.adults.is_some(), &a.sites, a.sort, a.per_site)
+                .await
+        };
+        // Every site failed: still their answers, flagged as an error, as `search_products` does.
+        run(cx, call, Flown::failed).await
+    }
+
+    #[tool(
+        description = "Points promotions that still run.",
+        annotations(
+            title = "Points promotions",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = schema_for_output::<Promos>(),
+        // A gift.
+        icons = glyph(r#"<rect x="3" y="8" width="18" height="4"/><path d="M5 12v9h14v-9M12 8v13M12 8C9 8 7 4 9 3s3 5 3 5c0 0 1-6 3-5s0 5-3 5"/>"#)
+    )]
+    async fn points_promos(
+        &self,
+        cx: RequestContext<RoleServer>,
+        Parameters(a): Parameters<PromoArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = self.web.promos(a.program.as_deref(), &a.sites);
+        run(cx, call, Promos::failed).await
+    }
+
+    #[tool(
         description = "Search one website with its own search box.",
         annotations(
             title = "Search a site",
@@ -586,10 +704,11 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's
     the user's browser, or the user's running browser. Pages load at a person's pace, a few \
     seconds each. Find pages with `search` and read one with `fetch`, which also gives a store \
     product page's `products`. Compare a product's prices across stores with `search_products`, \
-    not `search`, and hotels for a trip's dates with `search_stays`. Search inside one website \
+    not `search`, hotels for a trip's dates with `search_stays`, and flights with \
+    `search_flights`. Search inside one website \
     with `search_site`: the stores and engines of the other tools are searched there instead. \
     Check what cashback sites pay at a store with \
-    `cashback`. When a site shows a captcha or a sign-in page in the user's browser, a tool may \
+    `cashback`, and which points promotions run with `points_promos`. When a site shows a captcha or a sign-in page in the user's browser, a tool may \
     ask the user to answer it there and wait for them; ssoxy never solves captchas. A failed call \
     answers `isError` with an `error` object: branch on its `code`, do what its `agent` says, \
     ask the user what its `user` says, and leave its `site` alone for `retry_after_s` seconds.";
@@ -923,7 +1042,9 @@ mod tests {
             [
                 "cashback",
                 "fetch",
+                "points_promos",
                 "search",
+                "search_flights",
                 "search_products",
                 "search_site",
                 "search_stays"
@@ -942,6 +1063,8 @@ mod tests {
         assert!(described("search_site").contains("`mercadolivre`"));
         assert!(described("fetch").contains("`products` gives"));
         assert!(described("search_stays").contains("`google_hotels`"));
+        assert!(described("search_flights").contains("`google_flights`"));
+        assert!(described("points_promos").contains("`comparemania_promos`"));
         // A string continued without its `\` keeps the next line's indent.
         for t in &tools {
             assert!(!described(&t.name).contains("  "), "{}", t.name);

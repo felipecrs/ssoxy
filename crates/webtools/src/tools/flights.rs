@@ -1,0 +1,471 @@
+//! `search_flights`: flights between two airports on a date, from the `flight` sites side by
+//! side, as `search_stays` searches the lodging sites.
+use super::{Sort, Web, at_least_one, merge, net, noted};
+use crate::browser::Browse;
+use crate::failure::{Code, Failure};
+use crate::items::{self, Flight};
+use crate::sites::{ADULTS_MAX, Journey, Kind};
+use anyhow::Result;
+use futures_util::future::join_all;
+use jiff::civil::Date;
+use serde::Serialize;
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Flown {
+    /// Every site's flights, cheapest first when sorted by price.
+    pub flights: Vec<Flight>,
+    /// What each flight search site answered.
+    pub sites: Vec<FlightSite>,
+    /// Default flight search sites left out, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct FlightSite {
+    pub site: String,
+    /// The results page searched.
+    pub url: String,
+    /// How many flights it listed.
+    pub found: usize,
+    /// It listed more than `per_site`: these are its first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// How today's prices compare with the usual for this search, as the site words it
+    /// ("Os preços estão baixos no momento…").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_level: Option<String>,
+    /// Where its prices may not be for the journey asked, such as for other passengers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub caveats: Vec<String>,
+    /// Why the site gave no answer, and what to do about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Failure>,
+}
+
+impl Flown {
+    /// No site answered, not even with nothing found.
+    pub fn failed(&self) -> bool {
+        self.flights.is_empty() && self.sites.iter().all(|s| s.error.is_some())
+    }
+
+    pub fn markdown(&self) -> String {
+        let mut out = String::new();
+        for (i, f) in self.flights.iter().enumerate() {
+            out += &format!("{}. [{}]({})", i + 1, net(&f.airline), net(&f.url));
+            let cur = net(f.currency.as_deref().unwrap_or(""));
+            let mut facts = Vec::new();
+            if let (Some(d), Some(a)) = (&f.depart, &f.arrive) {
+                facts.push(format!("{}–{}", net(d), net(a)));
+            }
+            facts.extend(f.duration.as_deref().map(net));
+            facts.extend(f.stops.map(|n| match n {
+                0 => "direct".to_owned(),
+                1 => "1 stop".to_owned(),
+                n => format!("{n} stops"),
+            }));
+            if let Some(p) = f.price {
+                facts.push(format!("{cur} {p:.2}").trim().to_owned());
+            }
+            if let Some(n) = f.points {
+                let program = f.program.as_deref().map(net).unwrap_or_default();
+                let mut p = format!("{n} points {program}").trim().to_owned();
+                if let Some(t) = f.taxes {
+                    p += &format!(" + {cur} {t:.2} taxes");
+                }
+                facts.push(p);
+            }
+            if let Some(v) = f.value_per_1000 {
+                facts.push(format!("{cur} {v:.2} per 1000 points").trim().to_owned());
+            }
+            facts.push(net(&f.site));
+            facts.extend(f.provider.as_deref().map(|p| format!("by {}", net(p))));
+            if f.sponsored {
+                facts.push("sponsored".into());
+            }
+            out += &format!(": {}\n", facts.join(" · "));
+        }
+        out += "\nSites:";
+        for s in &self.sites {
+            let (site, url) = (net(&s.site), net(&s.url));
+            match &s.error {
+                Some(e) => out += &format!("\n- {site}: {}", net(&e.to_string())),
+                None => out += &format!("\n- {site}: {} flights ({url})", s.found),
+            }
+            if let Some(l) = &s.price_level {
+                out += &format!("\n  - {}", net(l));
+            }
+            for c in &s.caveats {
+                out += &format!("\n  - {}", net(c));
+            }
+        }
+        for s in &self.skipped {
+            out += &format!("\n- skipped {}", net(s));
+        }
+        noted(out, &self.notice)
+    }
+}
+
+/// The journey from `from` to `to` (IATA airport codes) on `depart`, back on `ret` when given
+/// (`yyyy-mm-dd`), for `adults`, or an [`Code::InvalidInput`] failure that says what to fix.
+pub fn journey(
+    from: &str,
+    to: &str,
+    depart: &str,
+    ret: Option<&str>,
+    adults: u8,
+) -> Result<Journey> {
+    let invalid = |why: String, fix: &str| -> anyhow::Error {
+        Failure::new(Code::InvalidInput, why).agent(fix).into()
+    };
+    let airport = |name: &str, code: &str| {
+        let code = code.trim().to_ascii_uppercase();
+        match code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()) {
+            true => Ok(code),
+            false => Err(invalid(
+                format!("`{name}` {code:?} is no airport code such as GRU"),
+                "Call again with the airport's three-letter IATA code.",
+            )),
+        }
+    };
+    let day = |name: &str, text: &str| {
+        text.trim().parse::<Date>().map_err(|_| {
+            invalid(
+                format!("`{name}` {text:?} is no date written as 2026-12-30"),
+                &format!("Call again with `{name}` as yyyy-mm-dd."),
+            )
+        })
+    };
+    let (from, to) = (airport("from", from)?, airport("to", to)?);
+    if from == to {
+        return Err(invalid(
+            format!("`from` and `to` are both {from}"),
+            "Call again with two airports.",
+        ));
+    }
+    let depart = day("depart", depart)?;
+    let ret = ret.map(|r| day("return", r)).transpose()?;
+    let fix = "Call again with the dates or passengers fixed.";
+    // Today somewhere on Earth: no time zone is more than a day from UTC's date.
+    let today = (jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now())).date();
+    if depart < today.yesterday().unwrap_or(today) {
+        return Err(invalid(format!("`depart` {depart} is in the past"), fix));
+    }
+    if let Some(r) = ret.filter(|r| *r < depart) {
+        return Err(invalid(
+            format!("`return` {r} is before `depart` {depart}"),
+            fix,
+        ));
+    }
+    if !(1..=ADULTS_MAX).contains(&adults) {
+        return Err(invalid(
+            format!("`adults` is {adults}: it is 1 to {ADULTS_MAX}"),
+            fix,
+        ));
+    }
+    Ok(Journey {
+        from,
+        to,
+        depart,
+        ret,
+        adults,
+    })
+}
+
+impl<B: Browse + 'static> Web<B> {
+    /// Searches `sites` (every default flight search site when empty) side by side for
+    /// `journey`. `adults_named` says the agent asked for a number of adults, which a site whose
+    /// address can't say it ignores.
+    pub async fn flights(
+        &self,
+        journey: &Journey,
+        adults_named: bool,
+        sites: &[String],
+        sort: Sort,
+        per_site: usize,
+    ) -> Result<Flown> {
+        self.in_call(async {
+            at_least_one("per_site", per_site)?;
+            let (chosen, skipped) = self.chosen(Kind::Flight, Some(sites)).await?;
+            if chosen.is_empty() {
+                let code = match skipped.is_empty() {
+                    true => Code::Other,
+                    false => Code::BrowserUnreachable,
+                };
+                let why = match skipped.is_empty() {
+                    true => "no flight search site is defined".to_owned(),
+                    false => format!(
+                        "no flight search site can be searched now:\n{}",
+                        skipped.join("\n")
+                    ),
+                };
+                return Err(Failure::new(code, why).into());
+            }
+            let route = format!("{} {}", journey.from, journey.to);
+            let answers = join_all(chosen.iter().map(|s| {
+                let route = &route;
+                async move {
+                    let Some(url) = s.flight_url(journey)? else {
+                        let f = Failure::new(
+                            Code::Unsupported,
+                            format!("{} searches one-way flights only", s.name),
+                        )
+                        .agent("Search each way as a one-way flight.");
+                        return anyhow::Ok((*s, None, Err(f.into())));
+                    };
+                    let got = self.read(s, &url, route).await.map(|(items, about, _)| {
+                        // A flight with no page of its own is on the results page.
+                        let items = items.into_iter().map(|mut i| {
+                            i.entry("url".into()).or_insert_with(|| url.to_string());
+                            i
+                        });
+                        (items::flights(items.collect(), &s.id, s.style()), about)
+                    });
+                    anyhow::Ok((*s, Some(url), got))
+                }
+            }))
+            .await;
+            let (mut lists, mut answered) = (Vec::new(), Vec::new());
+            for answer in answers {
+                let (s, url, got) = answer?;
+                let mut caveats = Vec::new();
+                if adults_named && !s.url.contains("{adults}") && s.adults != Some(journey.adults) {
+                    caveats.push(match s.adults {
+                        Some(n) => {
+                            format!("its address can't say how many adults: its prices are for {n}")
+                        }
+                        None => "its address can't say how many adults: its prices are for the \
+                                 passengers it assumes"
+                            .into(),
+                    });
+                }
+                let (found, truncated, price_level, error) = match got {
+                    Ok(((mut found, total), mut about)) => {
+                        found.truncate(per_site);
+                        (found, total > per_site, about.remove("price_level"), None)
+                    }
+                    Err(e) => (Vec::new(), false, None, Some(Failure::of(&e))),
+                };
+                answered.push(FlightSite {
+                    site: s.id.clone(),
+                    url: url.map(String::from).unwrap_or_default(),
+                    found: found.len(),
+                    truncated,
+                    price_level,
+                    caveats,
+                    error,
+                });
+                lists.push(found);
+            }
+            Ok(Flown {
+                flights: merge(lists, sort, |f| f.price),
+                sites: answered,
+                skipped,
+                notice: self.notice(),
+            })
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page::Page;
+    use crate::tools::NET;
+    use crate::tools::tests::{netted_both, web};
+
+    fn google_flights() -> Page {
+        let html = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/google-flights.html"
+        ))
+        .unwrap();
+        Page::from_html("about:blank", html)
+    }
+
+    #[tokio::test]
+    async fn flights_sort_by_price_and_say_how_prices_compare() {
+        let w = web(vec![("www.google.com", google_flights())]);
+        let trip = journey("cnf", "LIS", "2099-02-10", None, 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        let site = &got.sites[0];
+        assert_eq!((site.site.as_str(), site.found), ("google_flights", 3));
+        assert!(
+            site.url.contains("LIS%20from%20CNF%20on%202099-02-10"),
+            "{}",
+            site.url
+        );
+        assert!(site.caveats.is_empty(), "{:?}", site.caveats);
+        assert_eq!(
+            site.price_level.as_deref(),
+            Some(
+                "Os preços estão baixos no momento (R$ 367 mais barato que o normal para a pesquisa)"
+            )
+        );
+        let f = &got.flights[0];
+        assert_eq!(f.airline, "Gol");
+        assert_eq!(
+            (f.price, f.currency.as_deref()),
+            (Some(2859.0), Some("BRL"))
+        );
+        assert_eq!(
+            (f.depart.as_deref(), f.arrive.as_deref()),
+            (Some("06:05"), Some("21:45"))
+        );
+        assert_eq!(
+            (f.duration.as_deref(), f.stops),
+            (Some("12 h 40 min"), Some(1))
+        );
+        // A flight without a page of its own links to the results.
+        assert_eq!(f.url, site.url);
+        let prices: Vec<_> = got.flights.iter().filter_map(|f| f.price).collect();
+        assert_eq!(prices, [2859.0, 3486.0, 3616.0]);
+        assert_eq!(got.flights[1].stops, Some(0));
+        // Two adults where the address can't say: its prices are for one.
+        let two = journey("CNF", "LIS", "2099-02-10", None, 2).unwrap();
+        let got = (w.flights(&two, true, &[], Sort::Relevance, 1))
+            .await
+            .unwrap();
+        assert_eq!(got.flights.len(), 1);
+        assert!(got.sites[0].truncated);
+        assert_eq!(
+            got.sites[0].caveats,
+            ["its address can't say how many adults: its prices are for 1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_round_trip_uses_the_sites_round_trip_address() {
+        let w = web(vec![("www.google.com", google_flights())]);
+        let trip = journey("CNF", "LIS", "2099-02-10", Some("2099-02-20"), 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        let url = &got.sites[0].url;
+        assert!(
+            url.contains("on%202099-02-10%20through%202099-02-20"),
+            "{url}"
+        );
+    }
+
+    #[test]
+    fn a_flight_with_points_says_what_a_thousand_are_worth() {
+        let item = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let style = crate::dom::Style {
+            currency: Some("BRL"),
+            decimal: Some(','),
+            thousands: None,
+            units: None,
+        };
+        let (got, _) = items::flights(
+            vec![item(&[
+                ("title", "LATAM"),
+                ("url", "https://s.test/f"),
+                ("price", "R$ 1.200,00"),
+                ("points", "45.000 pontos"),
+                ("program", "LATAM Pass"),
+                ("taxes", "R$ 75,00"),
+            ])],
+            "s",
+            style,
+        );
+        // (1200 − 75) ÷ 45000 × 1000.
+        assert_eq!(got[0].value_per_1000, Some(25.0));
+        assert_eq!((got[0].points, got[0].taxes), (Some(45_000), Some(75.0)));
+    }
+
+    #[test]
+    fn a_journey_that_cannot_be_says_what_to_fix() {
+        let why = |from, to, depart, ret, adults| {
+            let e = journey(from, to, depart, ret, adults).err().unwrap();
+            let f = Failure::of(&e);
+            assert_eq!(f.code, Code::InvalidInput);
+            f.message
+        };
+        assert!(why("Belo Horizonte", "GRU", "2099-01-01", None, 1).contains("airport code"));
+        assert!(why("GRU", "GRU", "2099-01-01", None, 1).contains("both GRU"));
+        assert!(why("CNF", "GRU", "01/01/2099", None, 1).contains("as 2026-12-30"));
+        assert!(why("CNF", "GRU", "2020-01-01", None, 1).contains("in the past"));
+        assert!(why("CNF", "GRU", "2099-01-02", Some("2099-01-01"), 1).contains("before"));
+        assert!(why("CNF", "GRU", "2099-01-01", None, 0).contains("1 to 20"));
+        let ok = journey(" cnf ", "gru", "2099-01-01", Some("2099-01-01"), 1).unwrap();
+        assert_eq!((ok.from.as_str(), ok.to.as_str()), ("CNF", "GRU"));
+    }
+
+    #[test]
+    fn every_flight_is_cut_and_still_the_result() {
+        let long = "q".repeat(2 * NET);
+        let got = Flown {
+            flights: vec![Flight {
+                airline: long.clone(),
+                url: format!("https://s.test/?q={long}"),
+                price: Some(393.0),
+                currency: Some("BRL".into()),
+                site: "google_flights".into(),
+                duration: Some(long.clone()),
+                ..Flight::default()
+            }],
+            sites: vec![FlightSite {
+                site: "google_flights".into(),
+                url: format!("https://s.test/?q={long}"),
+                found: 1,
+                truncated: false,
+                price_level: Some(long.clone()),
+                caveats: vec![long.clone()],
+                error: None,
+            }],
+            skipped: vec![long.clone()],
+            notice: None,
+        };
+        netted_both(&got, got.markdown());
+    }
+
+    #[test]
+    fn flight_lines_say_times_stops_prices_and_points() {
+        let got = Flown {
+            flights: vec![Flight {
+                airline: "LATAM".into(),
+                url: "https://s.test/f".into(),
+                price: Some(1200.0),
+                currency: Some("BRL".into()),
+                points: Some(45_000),
+                program: Some("LATAM Pass".into()),
+                taxes: Some(75.0),
+                value_per_1000: Some(25.0),
+                depart: Some("06:25".into()),
+                arrive: Some("07:50".into()),
+                duration: Some("1 h 25 min".into()),
+                stops: Some(0),
+                site: "s".into(),
+                ..Flight::default()
+            }],
+            sites: vec![FlightSite {
+                site: "s".into(),
+                url: "https://s.test/".into(),
+                found: 1,
+                truncated: false,
+                price_level: Some("Os preços estão normais".into()),
+                caveats: Vec::new(),
+                error: None,
+            }],
+            skipped: Vec::new(),
+            notice: None,
+        };
+        assert_eq!(
+            got.markdown(),
+            "1. [LATAM](https://s.test/f): 06:25–07:50 · 1 h 25 min · direct · BRL 1200.00 · \
+             45000 points LATAM Pass + BRL 75.00 taxes · BRL 25.00 per 1000 points · s\n\
+             \nSites:\n- s: 1 flights (https://s.test/)\n  - Os preços estão normais"
+        );
+    }
+}
