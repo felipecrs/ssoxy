@@ -49,7 +49,7 @@ impl Status {
             Status::Allow => Some("allow the site in the ssoxy extension's popup"),
             Status::Blocked => Some("open the site in your browser, answer what it asks, wait"),
             Status::Unreachable => Some(
-                "start the browser that runs the ssoxy extension, or set `method` to `extension`",
+                "start the browser that runs the ssoxy extension, check your connection, or try again later",
             ),
             Status::Works | Status::Broken => None,
         }
@@ -136,6 +136,11 @@ impl Checked {
             Code::HttpStatus => match failure.status {
                 Some(403 | 429) => (Status::Blocked, "the site refused the request"),
                 Some(401) => (Status::SignIn, "the site wants a sign-in (HTTP 401)"),
+                // The site's server failing says nothing of its definition.
+                Some(500..=599) => (
+                    Status::Unreachable,
+                    "the site's server failed (an HTTP 5xx), so no page came",
+                ),
                 _ => (
                     Status::Broken,
                     "the site answered with an HTTP error, not its results page",
@@ -172,14 +177,19 @@ impl Checked {
                 Status::Broken,
                 "the page holds more script than ssoxy reads looking for its results",
             ),
+            // A page that never loaded (no network, a name that doesn't resolve, a refused
+            // connection, a timeout) comes back from the browser as a plain error, which is this
+            // code: it says nothing of the definition either.
+            Code::Other => (
+                Status::Unreachable,
+                "the page did not load: the network, the browser or the site's server failed",
+            ),
             _ => (Status::Broken, "the page could not be read"),
         };
         self.status = status;
         self.why = why.to_owned();
         self.http_status = failure.status;
-        self.code = serde_json::to_value(failure.code)
-            .ok()
-            .and_then(|c| c.as_str().map(str::to_owned));
+        self.code = Some(failure.code.as_str().to_owned());
         self
     }
 
@@ -260,7 +270,7 @@ impl Run {
         let has = |s| self.counts.contains_key(&s);
         match (
             has(Status::Broken),
-            self.counts.len() == usize::from(has(Status::Works)),
+            self.counts.keys().all(|s| *s == Status::Works),
         ) {
             (true, _) => 1,
             (false, true) => 0,
@@ -366,7 +376,13 @@ impl Run {
                 REPORT_HEADINGS[0],
                 format!("`{}` ({}, {host})", c.site, c.name),
             ),
-            (REPORT_HEADINGS[1], c.query.clone()),
+            (
+                REPORT_HEADINGS[1],
+                match c.query.is_empty() {
+                    true => "none: the site takes no query".to_owned(),
+                    false => c.query.clone(),
+                },
+            ),
             (REPORT_HEADINGS[2], came),
             (
                 REPORT_HEADINGS[3],
@@ -446,7 +462,12 @@ impl Results {
     /// Writes the file: sorted by site, two-space JSON.
     pub fn write(&self, path: &Path) -> Result<()> {
         let json = serde_json::to_string_pretty(self)? + "\n";
-        std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))
+        // A temporary file beside it, then a rename: a run that dies halfway leaves the old file.
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp);
+        std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
     }
 }
 
@@ -480,6 +501,16 @@ pub fn catalog(results: &Results) -> Result<String> {
             Kind::Stay,
             "Places to stay",
             "`search_stays`, `ssoxy web stay`",
+        ),
+        (
+            Kind::Flight,
+            "Flights",
+            "`search_flights`, `ssoxy web flight`",
+        ),
+        (
+            Kind::Promo,
+            "Points promotions",
+            "`points_promos`, `ssoxy web promos`",
         ),
         (
             Kind::Cashback,
@@ -745,7 +776,8 @@ mod tests {
             (Code::HttpStatus, Some(401), Status::SignIn),
             (Code::HttpStatus, Some(404), Status::Broken),
             (Code::HttpStatus, Some(410), Status::Broken),
-            (Code::HttpStatus, Some(503), Status::Broken),
+            (Code::HttpStatus, Some(503), Status::Unreachable),
+            (Code::Other, None, Status::Unreachable),
             (Code::Consent, None, Status::SignIn),
             (Code::SiteNotAllowed, None, Status::Allow),
             (Code::ExtensionNotConnected, None, Status::Unreachable),
@@ -774,6 +806,60 @@ mod tests {
         let moved = status(Code::HttpStatus, Some(404));
         let report = run(vec![moved]).report("kabum").unwrap();
         assert!(report.contains("`http_status` (HTTP 404)"), "{report}");
+    }
+
+    #[test]
+    fn an_outage_is_neither_recorded_nor_reported() {
+        // A page that never loads (no network, a name that doesn't resolve, a timeout) comes back
+        // from the browser as a plain error, and a site's own outage as a 5xx.
+        let down = |code, status| {
+            let failure = Failure {
+                status,
+                ..Failure::new(code, "x")
+            };
+            checked("kabum", Status::Broken).failed(&failure)
+        };
+        let known = || {
+            let last = Last {
+                status: Status::Works,
+                checked: "2026-12-01".into(),
+                ssoxy: "0.9.0".into(),
+            };
+            Results(BTreeMap::from([("kabum".to_owned(), last)]))
+        };
+        for got in [
+            down(Code::Other, None),
+            down(Code::HttpStatus, Some(503)),
+            down(Code::HttpStatus, Some(500)),
+        ] {
+            assert_eq!(got.status, Status::Unreachable, "{got:?}");
+            let run = run(vec![got]);
+            // The user acts, or waits: no file is wrong, so not exit 1.
+            assert_eq!(run.exit_code(), 3);
+            // The site's last `works` and its date stay in the results file.
+            let mut results = known();
+            results.record(&run);
+            assert_eq!(results, known());
+            // And no issue is printed for a site that is fine.
+            let reported = run.reported("kabum").unwrap();
+            assert_eq!((reported.stdout.as_str(), reported.code), ("", 3));
+            assert!(run.report("kabum").is_err());
+        }
+    }
+
+    #[test]
+    fn the_results_file_is_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("ssoxy-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("status.json");
+        std::fs::write(&path, "old").unwrap();
+        let results = Results::default();
+        results.write(&path).unwrap();
+        assert_eq!(Results::read(&path).unwrap(), results);
+        // The temporary file beside it is gone once the rename is done.
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

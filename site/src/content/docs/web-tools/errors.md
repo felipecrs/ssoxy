@@ -33,6 +33,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 |------|------|------------|
 | `captcha` | The site showed a captcha or bot check. ssoxy never answers one. | Use another source and leave the site alone for `retry_after_s`; the user can answer it in their browser. |
 | `sign_in` | The site sent the browser to a sign-in page. | Ask the user to sign in, in their browser. |
+| `subscription` | The site shows this page only to its paying subscribers, and the account signed in there isn't one. | Use another source, or ask the user whether they subscribe; `user` names the plan. |
 | `consent` | The site asks for cookie consent first. | Ask the user to answer it, in their browser. |
 | `rate_limited` | The site asked ssoxy to slow down (HTTP 429, or its own page). | Wait `retry_after_s`. |
 | `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |

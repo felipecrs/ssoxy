@@ -19,6 +19,8 @@ use url::Url;
 
 pub mod actions;
 mod check;
+mod flights;
+mod promos;
 
 /// Why a wait for the user ended without them.
 pub(crate) fn late() -> Option<String> {
@@ -29,6 +31,8 @@ pub(crate) fn late() -> Option<String> {
 }
 
 mod stays;
+pub use flights::{Flown, journey};
+pub use promos::Promos;
 pub use stays::{SiteAnswer, Stayed, trip};
 
 /// The most characters of a page's URL after its host, as a result shows it: a page can

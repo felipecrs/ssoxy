@@ -34,14 +34,20 @@ page gave (the saved pages are trimmed), so a healthy site isn't flagged for lis
 for it wherever it holds for the tools, with no code of its own to keep in step. Sites run one at
 a time, so no host has two requests open, and the browser's existing pause between two pages of
 one host (1.5 s) paces them. It waits for no one to answer a page, and brings nothing to the
-front unless `--show-challenges` says so. The run's time against the real sites isn't measured
+front unless `--show-challenges` says so; then it holds the tab for the user to answer, for up to
+five minutes, as the tools do. The run's time against the real sites isn't measured
 here: that is the owner's first run.
 
 **Six statuses, two that speak for the definition.** `works` and `broken` say something about the
 site's file. `sign_in` (a sign-in or consent page, or a 401), `allow` (the extension isn't allowed
-on the domain), `blocked` (a captcha, a 403, a 429) and `unreachable` (the browser) say a person
-has to act, and learned nothing. Any other HTTP status is `broken`, a 404 or 410 included: a moved
-search path is the file's to fix, and calling it `blocked` would tell the user to wait. The exit
+on the domain), `blocked` (a captcha, a 403, a 429) and `unreachable` say a person has to act, or
+try again, and learned nothing. `unreachable` is a browser or extension ssoxy can't reach, a page
+that never loaded (no network, no DNS, a refused connection, a timeout: all of which come back
+as a plain error, from ssoxy's own browser as from the extension) and a 5xx. A bad day for the
+site's server or the user's network says nothing of its file: calling it `broken` would exit 1,
+overwrite the site's last `works` in the results file and print an issue for a site that is
+fine. Any other HTTP status is `broken`, a 404 or 410 included: a moved search path is the
+file's to fix, and calling it `blocked` would tell the user to wait. The exit
 code follows: 0 all work, 1 a site is broken, 3 none is broken but some need the user, 70 (ssoxy's
 own failure code) when `check` can't run, 130 on Ctrl-C. Not 2, which clap gives a mistyped flag,
 so a script can tell them apart. `--json` keeps those names.
@@ -73,12 +79,10 @@ with the site files. A scheduled run for the sites that answer from a runner is 
 
 ## Consequences
 
-- A new built-in site needs a `test` and a saved page. The pull requests that add sites before this
-  lands add theirs when they merge it.
+- A new built-in site that searches needs a `test` and a saved page; one with only actions needs
+  neither, and `check` doesn't run actions. A `flight`'s case names its two airport codes as its
+  query (`GRU LIS`) and a one way journey 30 days ahead, and a `promo` site takes no query.
 - The catalog says "not checked yet" until the first `--write-status` run.
-- Until #206 lands, the tools still load a page outside a site's `session_paths` by the plain request
-  ADR 0025 allows under `extension`: of the built-in sites, Google Hotels' results page. `check`
-  follows them, and stops doing it when they do.
 - `check` is no proof a site works for everyone: it runs one query, in one browser, signed in or
   not as the user is.
 - Not done: `ssoxy web new <url>` to draft a definition (#178's idea 4), the extension reporting

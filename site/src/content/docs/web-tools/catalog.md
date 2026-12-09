@@ -42,6 +42,22 @@ Tools: `search_stays`, `ssoxy web stay`.
 |------|------|------------|---------------|--------|--------------|
 | [Google Hotels](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/google-hotels.jsonc) (`google_hotels`) | www.google.com | yes | no | not checked yet | - |
 
+## Flights
+
+Tools: `search_flights`, `ssoxy web flight`.
+
+| Site | Host | By default | Needs sign-in | Status | Last checked |
+|------|------|------------|---------------|--------|--------------|
+| [Google Flights](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/google-flights.jsonc) (`google_flights`) | www.google.com | yes | no | not checked yet | - |
+
+## Points promotions
+
+Tools: `points_promos`, `ssoxy web promos`.
+
+| Site | Host | By default | Needs sign-in | Status | Last checked |
+|------|------|------------|---------------|--------|--------------|
+| [CompareMania](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/comparemania.jsonc) (`comparemania_promos`) | www.comparemania.com.br | yes | yes | not checked yet | - |
+
 ## Cashback
 
 Tools: `cashback`, `ssoxy web cashback`.

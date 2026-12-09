@@ -70,6 +70,8 @@ pub enum Refusal {
     Denied { site: String, status: u16 },
     /// The site has to be signed in to.
     SignIn { site: String, url: String },
+    /// The page is for the site's subscribers only, and the user's account isn't one.
+    Subscription { site: String, url: String },
     /// Read with nothing found, and without what its site waits for (`wait`), or without the
     /// data its results come from (no `wait`): the page hadn't finished, or shows something
     /// else. Never an empty result.
@@ -101,6 +103,7 @@ impl Refusal {
             | Refusal::RateLimited { site }
             | Refusal::Denied { site, .. }
             | Refusal::SignIn { site, .. }
+            | Refusal::Subscription { site, .. }
             | Refusal::Unfinished { site, .. }
             | Refusal::TooLong { site, .. } => site,
         }
@@ -112,6 +115,7 @@ impl Refusal {
             Refusal::Challenge { .. } => "a captcha or bot check",
             Refusal::Consent { .. } => "a cookie-consent page",
             Refusal::SignIn { .. } => "a sign-in page",
+            Refusal::Subscription { .. } => "a page for subscribers only",
             Refusal::RateLimited { .. } => "a rate limit",
             Refusal::Denied { .. } => "a refusal",
             Refusal::Unfinished { .. } => "a page that didn't finish loading",
@@ -126,6 +130,7 @@ impl Refusal {
             | Refusal::Consent { url, .. }
             | Refusal::SignIn { url, .. } => Url::parse(url).ok(),
             Refusal::RateLimited { .. }
+            | Refusal::Subscription { .. }
             | Refusal::Denied { .. }
             | Refusal::Unfinished { .. }
             | Refusal::TooLong { .. } => None,
@@ -192,6 +197,9 @@ pub struct Marks {
     pub signin: Mark,
     #[serde(default)]
     pub consent: Mark,
+    /// A page the site shows only to its subscribers, in place of the content.
+    #[serde(default)]
+    pub subscription: Mark,
 }
 
 /// One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its
@@ -338,6 +346,7 @@ impl Marks {
         self.captcha.add(other.captcha);
         self.signin.add(other.signin);
         self.consent.add(other.consent);
+        self.subscription.add(other.subscription);
     }
 
     /// Each kind of page with its marks, one line each, for a person to read; empty kinds left
@@ -347,6 +356,7 @@ impl Marks {
             ("captcha", &self.captcha),
             ("sign-in", &self.signin),
             ("consent", &self.consent),
+            ("subscribers-only", &self.subscription),
         ];
         kinds
             .into_iter()
@@ -368,7 +378,12 @@ impl Marks {
 
     /// An empty mark matches every page: refused.
     pub fn check_marks(&self) -> anyhow::Result<()> {
-        for m in [&self.captcha, &self.signin, &self.consent] {
+        for m in [
+            &self.captcha,
+            &self.signin,
+            &self.consent,
+            &self.subscription,
+        ] {
             if [&m.hosts, &m.paths, &m.html, &m.titles]
                 .iter()
                 .any(|v| v.iter().any(|s| s.trim().is_empty()))
@@ -434,11 +449,14 @@ impl Marks {
         if self.signin.host(page).is_some() {
             return Err(Refusal::SignIn { site, url });
         }
+        let path = page.url.path().to_ascii_lowercase();
+        let title = page.title.to_lowercase();
         if has_content {
             return Ok(());
         }
-        let path = page.url.path().to_ascii_lowercase();
-        let title = page.title.to_lowercase();
+        if self.subscription.path(&path).is_some() || self.subscription.body(page, &title) {
+            return Err(Refusal::Subscription { site, url });
+        }
         if self.signin.path(&path).is_some() || self.signin.body(page, &title) {
             return Err(Refusal::SignIn { site, url });
         }
@@ -695,6 +713,22 @@ mod tests {
                 site: "shop.test".into()
             })
         );
+    }
+
+    #[test]
+    fn a_page_for_subscribers_says_so_unless_it_has_the_content() {
+        // CompareMania's flights in points, to a visitor without the plan.
+        let html = "<main><h1>Passagens com pontos</h1><p>Somente assinantes podem visualizar \
+                    as passagens.</p><p>Nenhum registro encontrado</p></main>";
+        let locked = page("https://www.comparemania.com.br/passagem-com-pontos", html);
+        // The results asked for, with one locked widget beside them, are still the results.
+        assert_eq!(check(&locked, true), Ok(()));
+        let e = check(&locked, false).unwrap_err();
+        assert!(matches!(e, Refusal::Subscription { .. }), "{e:?}");
+        assert_eq!(e.page(), None);
+        let f = crate::failure::Failure::from(&e);
+        assert_eq!(f.code, crate::failure::Code::Subscription);
+        assert!(f.user.unwrap().contains("comparemania.com.br's paid plan"));
     }
 
     #[test]

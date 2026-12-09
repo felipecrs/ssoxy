@@ -14,6 +14,7 @@ use serde::Serialize;
 pub enum Code {
     Captcha,
     SignIn,
+    Subscription,
     Consent,
     RateLimited,
     HttpStatus,
@@ -31,9 +32,10 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order the docs list them.
-    pub const ALL: [Code; 15] = [
+    pub const ALL: [Code; 16] = [
         Code::Captcha,
         Code::SignIn,
+        Code::Subscription,
         Code::Consent,
         Code::RateLimited,
         Code::HttpStatus,
@@ -54,6 +56,7 @@ impl Code {
         match self {
             Code::Captcha => "captcha",
             Code::SignIn => "sign_in",
+            Code::Subscription => "subscription",
             Code::Consent => "consent",
             Code::RateLimited => "rate_limited",
             Code::HttpStatus => "http_status",
@@ -75,6 +78,9 @@ impl Code {
         match self {
             Code::Captcha => "The site showed a captcha or bot check. ssoxy never answers one.",
             Code::SignIn => "The site sent the browser to a sign-in page.",
+            Code::Subscription => {
+                "The site shows this page only to its paying subscribers, and the account signed in there isn't one."
+            }
             Code::Consent => "The site asks for cookie consent first, which ssoxy never answers.",
             Code::RateLimited => "The site asked ssoxy to slow down (HTTP 429, or its own page).",
             Code::HttpStatus => {
@@ -129,6 +135,7 @@ mod tests {
         let counted = |c: Code| match c {
             Code::Captcha
             | Code::SignIn
+            | Code::Subscription
             | Code::Consent
             | Code::RateLimited
             | Code::HttpStatus

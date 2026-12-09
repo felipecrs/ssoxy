@@ -19,7 +19,8 @@ it looks like (at least `min` results that each have the `fields` it names, such
 URL and a price). `check` loads each site's results page for that query, once, the way the tools
 do: in your own browser through the extension, or in ssoxy's own when your config says so. It checks one site at a time, with ssoxy's usual pause between two pages of
 one host, and it waits for no one: a page that needs you (a captcha, a sign-in) is reported, not
-shown on your screen, unless you pass `--show-challenges`.
+shown on your screen. With `--show-challenges` it brings that page to the front instead, and
+waits up to five minutes for you to answer it.
 
 It prints a line per site as it goes, then a summary and what is left for you to do:
 
@@ -40,7 +41,7 @@ shopee: sign in to the site (or answer its page) in your browser, then check it 
 | `sign_in` | The site sent the browser to a sign-in page (or answered 401), or asked for cookie consent. | Sign in, or answer its page, in your browser, then check again. |
 | `allow` | The extension isn't allowed on the site's domain. | Allow the site in the extension's popup. |
 | `blocked` | A captcha, a rate limit (429) or a refusal (403): the site wouldn't show its page. | Open the site in your browser, answer what it asks, wait a few minutes. |
-| `unreachable` | ssoxy couldn't reach the extension in the browser that loads the pages, or the config has ssoxy's own browser load them. | Start the browser that runs the ssoxy extension, or set `method` to `extension`. |
+| `unreachable` | The page didn't load: ssoxy couldn't reach the extension in the browser (or the config has its own browser load the pages), the network failed, or the site's server answered with a 5xx. | Start the browser that runs the ssoxy extension, check your connection, or try again later. |
 
 Only `works` and `broken` say something about the definition. The rest say a person has to act,
 and nothing was learned about the site.

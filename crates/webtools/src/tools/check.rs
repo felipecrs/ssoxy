@@ -2,9 +2,9 @@
 use super::Web;
 use crate::browser::Browse;
 use crate::case::Case;
-use crate::check::{Checked, Status, today};
+use crate::check::{Checked, Env, Status, today};
 use crate::failure::{Code, Failure};
-use crate::sites::{Kind, Site};
+use crate::sites::Site;
 use anyhow::{Context, Result};
 use std::time::Instant;
 
@@ -15,30 +15,28 @@ impl<B: Browse> Web<B> {
         self.browser.unreachable().await
     }
 
+    /// How this run loads pages, for a report: the config's method, and the browser that loads
+    /// them when ssoxy knows which (the one the extension answers in, or its own).
+    pub async fn env(&self) -> Env {
+        let how = self.loaded().await;
+        Env::here(&how.method, how.browser)
+    }
+
     /// Loads `site`'s results page for its case's sample query, once, as a tool call does, and
     /// judges what the site's definition reads from it. It is one page load, by the same path
-    /// as every tool's: in the user's browser under the extension, never by another way; it
-    /// waits for no one to answer a page, and the caller runs sites one at a time.
+    /// as every tool's: in the user's browser under the extension, never by another way. It
+    /// waits for no one to answer a page, unless `--show-challenges` has it hold the tab for the
+    /// user; the caller runs sites one at a time.
     pub async fn check(&self, site: &Site) -> Result<Checked> {
         let case = site.test.as_ref();
         let case = case.with_context(|| format!("`{}` has no `test`", site.id))?;
         let mut checked = Checked::new(site).context("a site with a `test`")?;
         let started = Instant::now();
-        let url = match site.kind {
-            Some(Kind::Stay) => case
-                .trip(today())
-                .and_then(|trip| site.stay_url(&case.query, &trip)),
-            _ => site.url(&case.query, 1),
-        };
-        let url = match url {
-            Ok(url) => url,
+        let read = match case.url(site, today()) {
+            Ok(url) => self.read(site, &url, &case.query).await,
             // A definition whose address can't be built is broken, not a reason to stop.
-            Err(e) => {
-                let why = Failure::new(Code::InvalidInput, format!("{e:#}"));
-                return Ok(checked.failed(&why));
-            }
+            Err(e) => Err(Failure::new(Code::InvalidInput, format!("{e:#}")).into()),
         };
-        let read = self.read(site, &url, &case.query).await;
         checked.took_ms = started.elapsed().as_millis() as u64;
         Ok(match read {
             Ok((items, about, _)) => judged(checked, site, case, &items, &about),
@@ -135,6 +133,31 @@ mod tests {
             assert!(!out.contains("account-verification"), "{out}");
             assert!(!out.contains("go=x"), "{out}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_never_loads_says_nothing_of_the_definition() {
+        // The fake browser has no page for the host, as a real one has none with the network
+        // down: a plain error, with no failure attached.
+        let w = web(vec![]);
+        let site = w.sites().iter().find(|s| s.id == "bing").unwrap();
+        let got = w.check(site).await.unwrap();
+        assert_eq!(
+            (got.status, got.code.as_deref()),
+            (Status::Unreachable, Some("other")),
+            "{got:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn flights_and_promotions_are_checked_too() {
+        let page = saved("google-flights.html", "about:blank");
+        let got = checked("google_flights", "www.google.com", page).await;
+        assert_eq!(got.status, Status::Works, "{got:?}");
+        let page = saved("comparemania-promos.html", "about:blank");
+        let got = checked("comparemania_promos", "www.comparemania.com.br", page).await;
+        assert_eq!(got.status, Status::Works, "{got:?}");
+        assert_eq!(got.query, "");
     }
 
     #[tokio::test]

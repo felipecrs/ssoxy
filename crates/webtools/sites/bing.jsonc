@@ -5,7 +5,6 @@
       "id": "bing",
       "name": "Bing",
       "kind": "search",
-      // The sample search `ssoxy web check` runs: at least `min` results with every one of `fields`.
       "test": { "query": "rust html to markdown crate", "min": 5, "fields": ["title", "url"] },
       // Only its results pages get the session: any other path could forward it elsewhere.
       "session_paths": ["/search"],

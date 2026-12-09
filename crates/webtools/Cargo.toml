@@ -48,8 +48,8 @@ base64 = "0.23.1"
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
 regex = "1.13.2"
 # Actions (ADR 0019): store dates (Epic's promotion ends) and the audit log's timestamps, and a
-# stay's dates.
-jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
+# stay's dates. The system time zone dates a promotion's last day where the user is.
+jiff = { version = "1.1.0", default-features = false, features = ["std", "serde", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 # Plan ids the user's confirmation is bound to.
 getrandom = "0.4.3"
 # `matches`, built with bounds the regex crate doesn't offer: the features regex itself uses.

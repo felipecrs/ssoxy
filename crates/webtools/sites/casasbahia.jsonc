@@ -5,7 +5,6 @@
       "id": "casasbahia",
       "name": "Casas Bahia",
       "kind": "shop",
-      // The sample search `ssoxy web check` runs: at least `min` results with every one of `fields`.
       "test": { "query": "air fryer", "min": 3, "fields": ["title", "url", "price"] },
       "currency": "BRL",
       // ssoxy's own profile gets HTTP 403 with an empty page; the user's browser gets the

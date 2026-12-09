@@ -179,6 +179,8 @@ fn site_names() -> BTreeSet<String> {
         Kind::Shop,
         Kind::Cashback,
         Kind::Stay,
+        Kind::Flight,
+        Kind::Promo,
         Kind::Site,
     ] {
         for site in sites.of(kind) {

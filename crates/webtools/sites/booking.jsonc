@@ -5,7 +5,6 @@
       "id": "booking",
       "name": "Booking.com",
       "kind": "site",
-      // The sample search `ssoxy web check` runs: at least `min` results with every one of `fields`.
       "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url"] },
       // Booking.com has no OpenSearch link, so `search_site` can't find its search on its own.
       // It answers an automated browser with an AWS WAF challenge (HTTP 202, no results; measured

@@ -1,8 +1,8 @@
 //! A site's test case, in its file: the sample query `ssoxy web check` runs, and what a good
 //! answer to it looks like (docs/adr/0034-site-checks.md). Data, like the rest of the site.
 use crate::dom;
-use crate::sites::{ARTICLE, Item, Items, Kind, PRODUCT, Site, Trip, hidden};
-use anyhow::{Result, bail};
+use crate::sites::{ARTICLE, Item, Items, Journey, Kind, PRODUCT, Site, Trip, hidden};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use url::Url;
@@ -15,12 +15,16 @@ const QUERY_MAX: usize = 64;
 const STAY_IN_DAYS: i64 = 30;
 const STAY_NIGHTS: i64 = 2;
 const STAY_ADULTS: u8 = 2;
+/// A `flight`'s sample journey: one way, this many days from today, for one adult.
+const FLIGHT_IN_DAYS: i64 = 30;
 
 /// What a good answer to a sample query looks like.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Case {
-    /// What to search for: a place for a `stay`, a store's name for a `cashback` site.
+    /// What to search for: a place for a `stay`, a store's name for a `cashback` site, two airport
+    /// codes (`GRU LIS`) for a `flight`. A `promo` site has no query.
+    #[serde(default)]
     pub query: String,
     /// The fewest results a good answer has that carry every field in `fields`. Default: 1.
     #[serde(default = "one")]
@@ -57,18 +61,25 @@ impl Case {
     /// Catches a case that could never pass or never fail: an empty query, a field the site
     /// doesn't read.
     pub(crate) fn check(&self, site: &Site) -> Result<()> {
-        let q = self.query.trim();
-        if q.is_empty() || self.query.chars().count() > QUERY_MAX {
-            bail!(
-                "`query` is 1 to {QUERY_MAX} characters, not {:?}",
-                self.query
-            );
+        let promo = site.kind == Some(Kind::Promo);
+        if promo != self.query.is_empty() || self.query.chars().count() > QUERY_MAX {
+            bail!(match promo {
+                true => "a `promo` site takes no `query`".to_owned(),
+                false => format!(
+                    "`query` is 1 to {QUERY_MAX} characters, not {:?}",
+                    self.query
+                ),
+            });
         }
         if self.query.chars().any(hidden) {
             bail!(
                 "`query` has a control or invisible character: {:?}",
                 self.query
             );
+        }
+        if site.kind == Some(Kind::Flight) {
+            self.journey(jiff::civil::date(2030, 1, 1))
+                .context("a `flight`'s `query` is its two airport codes, such as \"GRU LIS\"")?;
         }
         if !(1..=MIN_MAX).contains(&self.min) {
             bail!("`min` is 1 to {MIN_MAX}, not {}", self.min);
@@ -102,6 +113,23 @@ impl Case {
         let first = today.checked_add(jiff::Span::new().days(STAY_IN_DAYS))?;
         let last = first.checked_add(jiff::Span::new().days(STAY_NIGHTS))?;
         Ok(Trip::new(first, last, STAY_ADULTS))
+    }
+
+    /// The one way journey a `flight` site's case searches, counting from `today`.
+    fn journey(&self, today: jiff::civil::Date) -> Result<Journey> {
+        let (from, to) = self.query.split_once(' ').context("two airport codes")?;
+        let depart = today.checked_add(jiff::Span::new().days(FLIGHT_IN_DAYS))?;
+        crate::tools::journey(from, to, &depart.to_string(), None, 1)
+    }
+
+    /// The results page `site`'s case searches, counting from `today`.
+    pub fn url(&self, site: &Site, today: jiff::civil::Date) -> Result<Url> {
+        match site.kind {
+            Some(Kind::Stay) => site.stay_url(&self.query, &self.trip(today)?),
+            Some(Kind::Flight) => (site.flight_url(&self.journey(today)?)?)
+                .context("a one way search needs no return address"),
+            _ => site.url(&self.query, 1),
+        }
     }
 
     /// `items` and the page's own fields `about`, as `site` read them, against this case.
@@ -223,6 +251,43 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_flight_names_two_airports_and_a_promo_no_query() {
+        let parse = |kind: &str, url: &str, case: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "x", "name": "X", "kind": "{kind}", "url": "{url}",
+                    "items": "li", "fields": {{ "title": "a" }}, "test": {case}}}]}}"#
+            ))
+        };
+        let flight = "https://x.test/?f={from}&t={to}&d={depart}";
+        let ok = parse(
+            "flight",
+            flight,
+            r#"{ "query": "GRU LIS", "fields": ["title"] }"#,
+        )
+        .unwrap();
+        let site = ok.iter().next().unwrap();
+        let url = site
+            .test
+            .as_ref()
+            .unwrap()
+            .url(site, jiff::civil::date(2027, 1, 1));
+        assert_eq!(
+            url.unwrap().as_str(),
+            "https://x.test/?f=GRU&t=LIS&d=2027-01-31"
+        );
+        for bad in ["GRU", "GRU LISBON", "gr1 LIS"] {
+            let case = format!(r#"{{ "query": "{bad}", "fields": ["title"] }}"#);
+            let e = format!("{:#}", parse("flight", flight, &case).unwrap_err());
+            assert!(e.contains("two airport codes"), "{bad}: {e}");
+        }
+        let promo = r#"{ "fields": ["title"] }"#;
+        assert!(parse("promo", "https://x.test/", promo).is_ok());
+        let case = r#"{ "query": "x", "fields": ["title"] }"#;
+        let e = format!("{:#}", parse("promo", "https://x.test/", case).unwrap_err());
+        assert!(e.contains("takes no `query`"), "{e}");
     }
 
     #[test]

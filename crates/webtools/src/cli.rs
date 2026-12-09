@@ -2,7 +2,7 @@
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
 use crate::browser::{Browser, Via};
-use crate::check::{Checked, Env, Results, Run};
+use crate::check::{Checked, Results, Run};
 use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::mcp::{self, Server};
@@ -102,6 +102,46 @@ pub enum Command {
         /// every provider's offer: one more page load each. 0 for none.
         #[arg(long, default_value_t = mcp::OFFERS)]
         offers: usize,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Search flights between two airports on a date, one way or with a return.
+    Flight {
+        /// The airport you leave from, by its IATA code (CNF).
+        from: String,
+        /// The airport you fly to, by its IATA code (GRU).
+        to: String,
+        /// The day you leave, as yyyy-mm-dd.
+        #[arg(long)]
+        depart: String,
+        /// The day you fly back, as yyyy-mm-dd. Without it, one way.
+        #[arg(long = "return")]
+        ret: Option<String>,
+        /// How many adults, 1 to 20 (1 without it). A site whose address can't take it prices
+        /// for its own number, and says so when you name another.
+        #[arg(long)]
+        adults: Option<u8>,
+        /// A flight search site, by its id in the site catalog. Repeatable. Without it, the
+        /// default ones.
+        #[arg(long = "site")]
+        sites: Vec<String>,
+        /// Sort by price, cheapest first, instead of each site's own order.
+        #[arg(long)]
+        by_price: bool,
+        /// The most flights from each site.
+        #[arg(long, default_value_t = mcp::PER_SITE)]
+        per_site: usize,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Points promotions that still run, such as a bonus for moving points to an airline.
+    Promos {
+        /// Only those that name this program or bank (Smiles, Livelo).
+        program: Option<String>,
+        /// A promotions site, by its id in the site catalog. Repeatable. Without it, the
+        /// default ones.
+        #[arg(long = "site")]
+        sites: Vec<String>,
         #[command(flatten)]
         out: Out,
     },
@@ -298,6 +338,8 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         | Command::Fetch { out, .. }
         | Command::Shop { out, .. }
         | Command::Stay { out, .. }
+        | Command::Flight { out, .. }
+        | Command::Promos { out, .. }
         | Command::Site { out, .. }
         | Command::Cashback { out, .. }
         | Command::Check { out, .. } => &out.browser,
@@ -308,11 +350,11 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         },
         Command::Add { .. } => unreachable!("handled above"),
     };
-    let (web, browser, env) = web(args)?;
+    let (web, browser) = web(args)?;
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
     // deletes the profile it left (`browser::sweep`).
     let done = tokio::select! {
-        done = serve(command, web, env) => done,
+        done = serve(command, web) => done,
         code = stopped() => {
             // A question still open, such as a capture's for the screen, closes as Not now.
             ssoxy_core::ask::close();
@@ -359,7 +401,7 @@ async fn stopped() -> u8 {
     ctrl_c.await
 }
 
-async fn serve(command: Command, web: Web<Browser>, env: Env) -> Result<u8> {
+async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
     match command {
         Command::Mcp(_) => {
             // The host keeps stderr as the server's log: say how each page went there.
@@ -447,6 +489,38 @@ async fn serve(command: Command, web: Web<Browser>, env: Env) -> Result<u8> {
             let code = print(&out, &got, got.markdown())?;
             Ok(if got.failed() { 1 } else { code })
         }
+        Command::Flight {
+            from,
+            to,
+            depart,
+            ret,
+            adults,
+            sites,
+            by_price,
+            per_site,
+            out,
+        } => {
+            let sort = if by_price {
+                Sort::Price
+            } else {
+                Sort::Relevance
+            };
+            let journey =
+                crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
+            let got =
+                (web.flights(&journey, adults.is_some(), &sites, sort, per_site.max(1))).await?;
+            let code = print(&out, &got, got.markdown())?;
+            Ok(if got.failed() { 1 } else { code })
+        }
+        Command::Promos {
+            program,
+            sites,
+            out,
+        } => {
+            let got = web.promos(program.as_deref(), &sites).await?;
+            let code = print(&out, &got, got.markdown())?;
+            Ok(if got.failed() { 1 } else { code })
+        }
         Command::Site {
             site,
             query,
@@ -465,7 +539,7 @@ async fn serve(command: Command, web: Web<Browser>, env: Env) -> Result<u8> {
             report,
             write_status,
             out,
-        } => check(&web, env, &sites, report, write_status.as_deref(), &out).await,
+        } => check(&web, &sites, report, write_status.as_deref(), &out).await,
         Command::Actions { command } => actions(command, web).await,
         Command::Add { .. } => unreachable!("handled before"),
     }
@@ -501,7 +575,6 @@ fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
 /// `--report` or text asks.
 async fn check(
     web: &Web<Browser>,
-    env: Env,
     ids: &[String],
     report: bool,
     write_status: Option<&std::path::Path>,
@@ -529,7 +602,7 @@ async fn check(
         }
         done.push(got);
     }
-    let run = Run::new(env, done);
+    let run = Run::new(web.env().await, done);
     if let Some(path) = write_status {
         let mut results = Results::read(path)?;
         results.record(&run);
@@ -847,7 +920,7 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
     Ok(0)
 }
 
-fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>, Env)> {
+fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::notify::init(b.notify);
     ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
@@ -862,17 +935,9 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>, Env)> {
         Method::Extension => b.browser.unwrap_or(BrowserKind::Chrome),
         Method::Cookies | Method::Capture => pick(b.browser, &config)?,
     };
-    // For `check`'s report: the browser that loads the pages, when ssoxy knows which.
-    let mut shown = Some(kind.name().to_owned());
     let (via, cookies): (Via, Option<Arc<dyn CookieSource>>) = match method {
         Method::Extension => {
-            let host = extension_browser(b.browser, &config)?;
-            let of = |k: &&BrowserKind| ssoxy_extension::HostBrowser::of(**k) == host;
-            shown = host.and_then(|_| {
-                let kind = BrowserKind::value_variants().iter().find(of);
-                kind.map(|k| k.name().to_owned())
-            });
-            ssoxy_extension::use_browser(host);
+            ssoxy_extension::use_browser(extension_browser(b.browser, &config)?);
             (Via::User, None)
         }
         Method::Cookies => {
@@ -890,6 +955,9 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>, Env)> {
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
     let browser = Browser::new(kind, settings.lang, via);
+    if via == Via::User {
+        browser.act_through(Arc::new(crate::act::extension::NativeHost));
+    }
     let web = Web::new(
         browser.clone(),
         Sites::load(&catalog(&paths))?,
@@ -901,14 +969,12 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>, Env)> {
         Some(source) => web.with_cookies(source),
         None => web,
     };
-    let how = match method {
-        Method::Extension => "extension",
-        Method::Cookies => "cookies",
-        Method::Capture => "capture",
+    let web = match method {
+        Method::Capture => web.with_method("capture"),
+        Method::Cookies => web.with_method("cookies"),
+        Method::Extension => web.with_method("extension"),
     };
-    // `capture` loads in ssoxy's own browser, as `cookies` does.
-    let web = web.with_method(how);
-    Ok((web, browser, Env::here(how, shown)))
+    Ok((web, browser))
 }
 
 /// The capture method as the source of the user's cookies for any site: it copies the request for

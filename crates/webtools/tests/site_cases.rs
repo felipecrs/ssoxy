@@ -3,7 +3,7 @@
 //! last time one was seen. `ssoxy web check` runs the same case against the real site.
 use ssoxy_webtools::case::Verdict;
 use ssoxy_webtools::page::Page;
-use ssoxy_webtools::sites::{Kind, Sites};
+use ssoxy_webtools::sites::Sites;
 
 /// Each built-in site's saved results page, by id: a site can't join the catalog without one. The
 /// query a page was saved for needn't be its case's: a store marks results `related` only when
@@ -24,6 +24,8 @@ const FIXTURES: &[(&str, &str)] = &[
     ("comparemania", "comparemania.html"),
     ("booking", "booking.html"),
     ("google_hotels", "google-hotels.html"),
+    ("google_flights", "google-flights.html"),
+    ("comparemania_promos", "comparemania-promos.html"),
 ];
 
 #[test]
@@ -56,14 +58,8 @@ fn each_saved_page_meets_its_sites_case() {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
-        let url = match site.kind {
-            Some(Kind::Stay) => site.stay_url(
-                &case.query,
-                &case.trip(ssoxy_webtools::check::today()).unwrap(),
-            ),
-            _ => site.url(&case.query, 1),
-        };
-        let page = Page::from_html(url.unwrap().as_str(), html);
+        let url = case.url(site, ssoxy_webtools::check::today()).unwrap();
+        let page = Page::from_html(url.as_str(), html);
         let (items, about) = site.read(&page, &case.query).unwrap();
         let verdict: Verdict = case.judge(site, &items, &about);
         eprintln!(
