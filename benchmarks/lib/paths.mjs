@@ -1,5 +1,6 @@
 // How each path under test is started. Every server runs headless, on a throwaway profile, and
 // none of them touches your own browser, your ssoxy config or the ssoxy extension.
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -13,6 +14,9 @@ export const BENCH_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 export function scratch(label) {
   const dir = mkdtempSync(join(tmpdir(), `ssoxy-bench-${label}-`));
   mkdirSync(join(dir, 'home'));
+  // `cookies` makes `ssoxy web` use its own headless browser. That browser may copy a real
+  // browser's cookies when a site in ssoxy's catalog shows a sign-in page, which `ssoxyEnv` with
+  // `sandbox` rules out.
   writeFileSync(join(dir, 'config.jsonc'), JSON.stringify({ method: 'cookies', browser: 'chrome' }));
   return dir;
 }
@@ -21,23 +25,49 @@ export function scratch(label) {
  * ssoxy's environment for a benchmark: nothing opens on the desktop, and nothing reaches your
  * config, your folders or the extension (the endpoint names a pipe or socket nobody listens on).
  */
-export function ssoxyEnv(dir) {
-  return {
+export function ssoxyEnv(dir, { sandbox = false } = {}) {
+  const env = {
     SSOXY_NO_OPEN: '1',
     SSOXY_ASK: 'never',
     SSOXY_NOTIFY: 'never',
     SSOXY_CONFIG: join(dir, 'config.jsonc'),
     SSOXY_HOME: join(dir, 'home'),
     SSOXY_STATE_DIR: join(dir, 'home', 'state'),
-    SSOXY_ENDPOINT: process.platform === 'win32' ? '\\.\pipe\ssoxy-bench-none' : join(dir, 'none.sock'),
+    SSOXY_ENDPOINT: process.platform === 'win32' ? '\\\\.\\pipe\\ssoxy-bench-none' : join(dir, 'none.sock'),
   };
+  if (sandbox) {
+    // Every folder ssoxy could look in for a browser's profile now holds nothing, so no run can
+    // read your cookies. Only `ssoxy web` needs this: `ssoxy run` gets a seeded cookie instead.
+    const home = join(dir, 'nohome');
+    mkdirSync(join(home, 'AppData', 'Roaming'), { recursive: true });
+    mkdirSync(join(home, 'AppData', 'Local'), { recursive: true });
+    Object.assign(env, {
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: join(home, 'AppData', 'Roaming'),
+      LOCALAPPDATA: join(home, 'AppData', 'Local'),
+      XDG_CONFIG_HOME: join(home, '.config'),
+      XDG_DATA_HOME: join(home, '.local', 'share'),
+    });
+  }
+  return env;
+}
+
+/** Stop unless ssoxy, in the sandbox, finds no browser profile to read cookies from. */
+export function assertNoRealCookies(dir) {
+  const r = spawnSync('ssoxy', ['cookies', 'https://example.com', '--method', 'cookies', '--browser', 'chrome'], {
+    cwd: BENCH_DIR, env: { ...process.env, ...ssoxyEnv(dir, { sandbox: true }) }, encoding: 'utf8', windowsHide: true,
+  });
+  if (r.status === 0 || !/no chrome profile/i.test(r.stderr ?? '')) {
+    throw new Error(`the sandbox lets ssoxy see a browser profile, so the benchmark stops (ssoxy said: ${(r.stderr ?? '').slice(0, 300)})`);
+  }
 }
 
 const mise = (tool, bin, args) => ['x', tool, '--', bin, ...args];
 const start = (cmd, args, opts) => McpClient.start(cmd, args, { cwd: BENCH_DIR, ...opts });
 
 /** `ssoxy web mcp`: web tools that load pages in ssoxy's own headless browser. */
-export const startSsoxyWeb = (dir) => start('ssoxy', ['web', 'mcp'], { env: ssoxyEnv(dir) });
+export const startSsoxyWeb = (dir) => start('ssoxy', ['web', 'mcp'], { env: ssoxyEnv(dir, { sandbox: true }) });
 
 export const startPlaywright = (dir) =>
   start('mise', mise('npm:@playwright/mcp', 'playwright-mcp', ['--headless', '--isolated', '--browser', 'chrome', '--output-dir', join(dir, 'playwright')]));

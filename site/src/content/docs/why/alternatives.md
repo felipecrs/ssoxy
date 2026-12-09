@@ -9,17 +9,18 @@ This page names the tools you could use instead of ssoxy, says when each one is 
 shows what they cost an agent in tokens.
 
 Reading a public page through `ssoxy web fetch` costs about 3 times fewer tokens than a
-Playwright MCP snapshot of the same page, and 17 times fewer for the first part ssoxy returns
-by default (median of six pages, five runs each). Asking the browser for the page text instead costs
-about what ssoxy costs. Other tasks go the other way, and the numbers below show those too.
+Playwright MCP snapshot of the same page (2.4 times fewer than a Chrome DevTools MCP one), and 17
+and 11 times fewer for the first part ssoxy returns by default (median of six pages, five runs
+each). Asking the browser for the page text instead costs about what ssoxy costs. Other tasks go
+the other way, and the numbers below show those too.
 
 ## The short version
 
 | Alternative | Pick it when | ssoxy is better when | ssoxy is worse when |
 |-------------|--------------|----------------------|---------------------|
 | [API token or service account](#api-tokens-and-service-accounts) | The app issues a narrow one, or nobody is signed in (CI, cron) | No token is on offer, or approval takes days | The job runs unattended, or you need a credential narrower than yours |
-| [An agent that drives your own browser](#an-agent-that-drives-your-own-browser) (Claude in Chrome, Playwright MCP's extension mode, Chrome DevTools MCP's `--autoConnect`) | The app has no API, or the task is clicks and forms | The app has an MCP server or a CLI, so data comes back and not pages | The task needs the page itself |
-| [An agent that drives its own browser](#an-agent-that-drives-its-own-browser) (Playwright MCP, Chrome DevTools MCP, browser-use) | You need clicks, forms, tests of your own app or another browser engine | You only read: 3 to 17 times fewer tokens per page than a snapshot | You need a click |
+| [An agent that drives your own browser](#an-agent-that-drives-your-own-browser) (Claude in Chrome, Playwright MCP's extension mode, Chrome DevTools MCP's `--autoConnect`, browser-use) | The app has no API, or the task is clicks and forms | The app has an MCP server or a CLI, so data comes back and not pages | The task needs the page itself |
+| [An agent that drives its own browser](#an-agent-that-drives-its-own-browser) (Playwright MCP, Chrome DevTools MCP) | You need clicks, forms, tests of your own app or another browser engine | You only read: 2.4 to 17 times fewer tokens per page than a snapshot (2.9 to 16.6 against Playwright MCP's, 2.4 to 11.1 against Chrome DevTools MCP's) | You need a click |
 | [Copying the cookie](#copying-the-cookie) (a cookie exporter, `yt-dlp --cookies-from-browser`, "Copy as cURL") | A one-off, or a machine with no browser | The cookie would sit in a file, and the session will end | The machine has no browser |
 | [Search and fetch built into the agent](#the-search-and-fetch-built-into-agents) | You want nothing to install, or the agent runs in a cloud | The page needs a browser or your sign-in | Nobody is at the machine |
 | [A search API with a key](#search-apis-that-need-a-key) | The agent runs unattended or at volume | You search a few times a day and want no key | Almost everything else |
@@ -49,47 +50,50 @@ a floor for the browser paths: a real agent also spends tokens deciding what to 
 ### Reading a public page
 
 Six pages (Wikipedia, MDN, the Rust book, kubernetes.io, the Python docs, a GitHub repository),
-five runs each, in headless browsers on throwaway profiles.
+five runs each, in headless browsers on throwaway profiles. Every path loads each page cold: ssoxy
+in a new private browser context, and the other two servers in a new isolated context they open for
+the read (`browser_tabs` and `new_page`).
 
 | Path | Calls | Tokens per page (median) | Range over the pages | Seconds |
 |------|------:|-------------------------:|---------------------:|--------:|
-| ssoxy `fetch`, first part (5,000 characters, the default) | 1 | 1,312 | 1,155 to 1,352 | 1.4 |
-| ssoxy `fetch`, the whole page in one call | 1 | 4,681 | 1,304 to 26,758 | 1.4 |
-| Playwright MCP, `browser_navigate` and `browser_snapshot` | 2 | 22,944 | 7,340 to 77,706 | 0.8 |
-| Playwright MCP, `browser_navigate` and `browser_evaluate` of the page text | 2 | 5,065 | 1,185 to 18,566 | 1.4 |
-| Chrome DevTools MCP, `new_page` and `take_snapshot` | 2 | 15,168 | 4,798 to 63,838 | 0.8 |
-| Chrome DevTools MCP, `new_page` and `evaluate_script` of the page text | 2 | 4,994 | 1,009 to 18,497 | 1.0 |
+| ssoxy `fetch`, first part (5,000 characters, the default) | 1 | 1,312 | 1,155 to 1,352 | 1.2 |
+| ssoxy `fetch`, the whole page in one call | 1 | 4,681 | 1,304 to 26,758 | 1.6 |
+| Playwright MCP, open the page and `browser_snapshot` | 2 | 22,260 | 7,178 to 76,197 | 1.2 |
+| Playwright MCP, open the page and `browser_evaluate` of the page text | 2 | 5,103 | 1,218 to 18,599 | 1.7 |
+| Chrome DevTools MCP, `new_page` and `take_snapshot` | 2 | 14,789 | 4,805 to 63,844 | 0.8 |
+| Chrome DevTools MCP, `new_page` and `evaluate_script` of the page text | 2 | 5,001 | 1,015 to 18,503 | 0.9 |
 
-All 30 reads worked on every path. Playwright MCP 0.0.86's `browser_navigate` answers with a link to
-a snapshot file, so the flow calls `browser_snapshot` to get the page into the answer. Against the snapshots, the whole page through ssoxy is 3.0 times
-smaller than Playwright's and 2.4 times smaller than Chrome DevTools MCP's, and its first part is
-17.2 and 11.4 times smaller. Against the page text, the whole page is the same size (1.0 times),
-and the first part 3.9 times smaller.
+All 30 reads worked on every path. Opening a page in Playwright MCP 0.0.86 answers with a link to
+a snapshot file, so the flow calls `browser_snapshot` to get the page into the answer. Against the
+snapshots, the whole page through ssoxy is 2.9 times smaller than Playwright's and 2.4 times smaller
+than Chrome DevTools MCP's, and its first part is 16.6 and 11.1 times smaller. Against the page text,
+the whole page is the same size (1.0 times), and the first part 3.8 to 3.9 times smaller.
 
 - The snapshot is the cost. An [independent test](https://garyparker.dev/blog/playwright-mcp-vs-cli-tokens)
   found the snapshot to be nearly all of the tokens a Playwright MCP call returns. An agent that
   asks the browser for the page text pays about what ssoxy does. ssoxy gives that by default, with
   the links and headings kept as Markdown.
-- ssoxy is no faster here. A read took 1.4 seconds, against 0.8 for the snapshot paths. ssoxy
-  loads each page in a new private browser context, which may account for some of the gap.
+- ssoxy is no faster here. A read took 1.2 to 1.6 seconds, against 0.8 to 1.7 for the browser
+  paths, and all of them load the page cold, so a warm cache doesn't explain the gap. Chrome
+  DevTools MCP was the quickest.
 
 <details>
 <summary>Tokens per page</summary>
 
 | Page | ssoxy first part | ssoxy whole page | Playwright snapshot | Playwright text | DevTools snapshot | DevTools text | Raw HTML |
 |------|-----:|-----:|-----:|-----:|-----:|-----:|-----:|
-| en.wikipedia.org/wiki/HTTP_cookie | 1,155 | 26,758 | 77,706 | 18,566 | 63,838 | 18,497 | 150,546 |
-| developer.mozilla.org/en-US/docs/Web/API/Fetch_API | 1,304 | 1,304 | 31,050 | 1,185 | 11,580 | 1,009 | 38,558 |
-| doc.rust-lang.org/book/ch04-01-what-is-ownership.html | 1,319 | 6,766 | 19,508 | 7,664 | 14,216 | 7,578 | 14,000 |
-| kubernetes.io/docs/concepts/overview/ | 1,228 | 2,595 | 7,340 | 2,839 | 4,798 | 2,769 | 127,153 |
-| docs.python.org/3/library/json.html | 1,352 | 8,583 | 26,379 | 7,291 | 20,659 | 7,218 | 29,074 |
-| github.com/tokio-rs/tokio | 1,346 | 2,231 | 16,443 | 2,698 | 16,119 | 2,651 | 82,982 |
+| en.wikipedia.org/wiki/HTTP_cookie | 1,155 | 26,758 | 76,197 | 18,599 | 63,844 | 18,503 | 150,546 |
+| developer.mozilla.org/en-US/docs/Web/API/Fetch_API | 1,304 | 1,304 | 29,775 | 1,218 | 11,586 | 1,015 | 38,558 |
+| doc.rust-lang.org/book/ch04-01-what-is-ownership.html | 1,319 | 6,766 | 19,008 | 7,703 | 14,222 | 7,585 | 14,000 |
+| kubernetes.io/docs/concepts/overview/ | 1,228 | 2,595 | 7,178 | 2,872 | 4,805 | 2,776 | 127,153 |
+| docs.python.org/3/library/json.html | 1,352 | 8,583 | 25,512 | 7,334 | 20,665 | 7,225 | 29,074 |
+| github.com/tokio-rs/tokio | 1,346 | 2,231 | 11,419 | 2,474 | 15,356 | 2,641 | 82,983 |
 
 </details>
 
-A site search shows the same gap. Wikipedia's search through `search_site` returned 1,155 tokens
-(median of five runs, five different queries), and the results page through Playwright MCP 6,448
-and through Chrome DevTools MCP 5,204. It took 2.3 seconds, against 1.2 and 1.7.
+A site search shows the same token gap. Wikipedia's search through `search_site` returned 1,155 tokens
+(median of five runs, five different queries), and the results page through Playwright MCP 6,323
+and through Chrome DevTools MCP 5,243. It took 1.8 seconds, against 1.5 and 1.3.
 
 ### Reading an app's data
 
@@ -98,26 +102,34 @@ need no sign-in, so ssoxy added nothing to the answers here. What differs is wha
 an MCP server's answer, from the official [mcp-grafana](https://github.com/grafana/mcp-grafana) and
 [argocd-mcp](https://github.com/argoproj-labs/mcp-for-argocd), or a snapshot of the page. "Answer
 found" is the share of a ground truth (panel titles, application names) read from the app's own API
-that appears in what the agent got. The browser times include a 4-second wait for the page to
-render, which an agent has to guess.
+that appears in what the agent got, and it is the lowest of the five runs, because a median would
+hide a run that read half a page. The browser flows wait 8 seconds for the page to render, which an
+agent has to guess. The seconds leave that wait out.
 
-| Task and path | Calls | Tokens | Answer found | Seconds |
-|---------------|------:|-------:|-------------:|--------:|
+| Task and path | Calls | Tokens | Answer found, lowest run | Seconds |
+|---------------|------:|-------:|-------------------------:|--------:|
 | **Grafana dashboard** (7 panel titles) | | | | |
-| mcp-grafana, `get_dashboard_summary` | 1 | 381 | 100% | 0.5 |
+| mcp-grafana, `get_dashboard_summary` | 1 | 381 | 100% | 0.4 |
 | mcp-grafana, `search_dashboards` and `get_dashboard_summary` | 2 | 465 | 100% | 0.8 |
-| Playwright MCP, snapshot | 2 | 3,953 | 100% | 5.1 |
-| Playwright MCP, screenshot | 2 | 1,608 (1 image) | not checked | 4.9 |
-| Chrome DevTools MCP, snapshot | 2 | 1,691 | 100% | 6.3 |
+| Playwright MCP, snapshot | 2 | 4,105 | 100% | 0.8 |
+| Playwright MCP, screenshot | 2 | 1,612 (1 image) | not checked | 0.8 |
+| Chrome DevTools MCP, snapshot | 2 | 3,253 | 100% | 0.8 |
 | **Argo CD applications** (57) | | | | |
 | argocd-mcp, `list_applications` | 1 | 11,915 | 100% | 0.2 |
-| Playwright MCP, snapshot | 2 | 9,766 | 18% | 6.5 |
-| Chrome DevTools MCP, snapshot | 2 | 3,986 | 18% | 6.4 |
+| Playwright MCP, snapshot | 2 | 9,187 | 18% | 3.0 |
+| Chrome DevTools MCP, snapshot | 2 | 3,993 | 18% | 3.2 |
 
-Grafana's answer is about 4 to 10 times smaller through the MCP server. Argo CD's is not: `argocd-mcp`
+Grafana's answer is about 7 to 11 times smaller through the MCP server. Argo CD's is not: `argocd-mcp`
 returns a lot per application, so listing all 57 costs more than a snapshot. The snapshot is smaller
-because it shows 10 of the 57, and an agent would scroll and snapshot again to see the rest. ssoxy
-leaves an MCP server's answer as the server wrote it and adds the sign-in.
+because it shows 10 of the 57 (none of the five runs got more), and an agent would scroll and snapshot
+again to see the rest. ssoxy leaves an MCP server's answer as the server wrote it and adds the
+sign-in.
+
+An earlier run of the same flows waited 4 seconds, in a warm browser. One of its five Playwright MCP
+snapshots of the dashboard held 1 of the 7 titles, because the page had not finished rendering,
+and the snapshots were smaller (3,953 tokens for Playwright MCP, 1,691 for Chrome DevTools MCP).
+That run is kept as [`2026-12-09-run-1.json`](https://github.com/felipecrs/ssoxy/blob/master/benchmarks/results/2026-12-09-run-1.json).
+Argo CD's snapshot showed the same 10 of 57 at both waits.
 
 ### What the agent carries before its first call
 
@@ -142,6 +154,11 @@ A fake app ends every session after five good calls, and the agent keeps calling
 Nobody signs in again, so this shows what the agent is told, and recovery is covered elsewhere. In
 five runs, all 25 good calls worked and all 75 later calls failed on every path.
 
+The two MCP-server rows use a toy server written for this test. It calls the app's API and returns
+the error text, as many servers do. A real server may wrap, shorten or hide that error, so read the
+table as what the agent sees when the server passes the error on, and expect real servers to vary.
+In the first row, the `session_expired` message comes from ssoxy's proxy, not from the toy server.
+
 | Path | The agent reads | Tokens |
 |------|-----------------|-------:|
 | ssoxy and an MCP server | `HTTP 401 {"error":"session_expired","message":"ssoxy: the session for … expired; log in at … in your browser, then retry in 3s"}` | 47 |
@@ -162,9 +179,13 @@ and [How it works](/concepts/how-it-works/#how-soon-a-new-login-counts).
 - Setup: 2026-12-09, Windows 11 on an AMD Ryzen 7 5800X (16 threads, 32 GiB), one machine in
   Brazil. Chrome 158 in headless mode on a throwaway profile, ssoxy 0.10.0
   (its own headless browser, no extension), Playwright MCP 0.0.86, Chrome DevTools MCP 1.15.0,
-  mcp-grafana 2.4.0, argocd-mcp 0.9.0. Five runs of every flow.
+  mcp-grafana 2.4.0, argocd-mcp 0.9.0. The versions are pinned in `benchmarks/mise.toml` and
+  written into the results file. Five runs of every flow, which is the script's default.
+- Seconds are one machine's, and move with the network and the load.
 - Safe to run: nothing opens a window or touches your browser, your sessions or the extension.
-  ssoxy runs with `SSOXY_NO_OPEN=1` and gets a made-up cookie in place of a browser's cookie store.
+  ssoxy runs with `SSOXY_NO_OPEN=1`. `ssoxy web` runs with its home, config and profile folders
+  pointed at empty ones, and the run stops if ssoxy can still find a browser profile. The other
+  ssoxy runs get a made-up cookie in place of a browser's cookie store.
 - Run it yourself: `cd benchmarks && mise install && mise run bench` takes about 15 minutes.
   The [scripts and every result](https://github.com/felipecrs/ssoxy/tree/master/benchmarks) are in the repository.
 
@@ -173,7 +194,8 @@ and [How it works](/concepts/how-it-works/#how-soon-a-new-login-counts).
 - Claude in Chrome, Playwright MCP's extension mode, Chrome DevTools MCP's `--autoConnect` and
   Gemini in Chrome. They drive your own, visible browser, so they can't run headless, and a
   benchmark must never open a window on someone's desktop.
-- browser-use. Its agent needs a model of its own, and its MCP mode is a Python executor.
+- browser-use. Its agent needs a model of its own, and its MCP mode is a Python executor that
+  attaches to your running Chrome.
 - Claude Code's web tools, other providers' search tools and every search API. They need a key,
   and a model reads what they return.
 - Whether a search engine lets a headless browser in. A live bot-check test belongs to a person.
@@ -208,9 +230,9 @@ access, or when the audit log must tell the agent from you.
 
 ### An agent that drives your own browser
 
-Claude in Chrome, Playwright MCP's extension mode, Chrome DevTools MCP with `--autoConnect` and
-Gemini in Chrome's auto browse all let an agent click through the browser you already use, signed
-in as you.
+Claude in Chrome, Playwright MCP's extension mode, Chrome DevTools MCP with `--autoConnect`,
+browser-use and Gemini in Chrome's auto browse all let an agent click through the browser you
+already use, signed in as you.
 
 - [Claude in Chrome](https://code.claude.com/docs/en/chrome) is an extension for paid Claude plans.
   In Claude Code it opens a visible window that shares your login state, and it stops at sign-in
@@ -223,6 +245,10 @@ in as you.
   needs Chrome 144 or later, remote debugging turned on and one click on Allow. It connects to the
   default profile and can reach all its open windows. The project's README warns that an MCP client
   [can inspect and change anything in the browser](https://github.com/ChromeDevTools/chrome-devtools-mcp).
+- [browser-use](https://docs.browser-use.com/open-source/mcp) is a Python library whose agent needs
+  a model of its own. Its MCP mode gives your agent a tool that runs Python against a browser it
+  attaches to, by default your running Chrome over remote debugging, with your sign-ins. Its
+  documents say that code runs with access to the server's environment and files.
 - Gemini in Chrome's [auto browse](https://support.google.com/chrome/answer/16821166) is
   experimental, in English, in the US, and needs a Google AI plan.
 
@@ -236,31 +262,30 @@ named, and the tool never sees them.
 **ssoxy is worse when** the task needs the page itself. It also needs an app that takes a cookie
 alone: one that wants a header only the page's JavaScript sets can't be reached ([the list](/guides/connect-a-tool/#apps-ssoxy-cant-help-with)).
 
-Not measured: none of these can run headless, and the benchmarks never open a window on someone's
-desktop.
+Not measured: Claude in Chrome, the two extension modes and Gemini in Chrome can't run headless,
+and browser-use needs a model of its own. The benchmarks never open a window on someone's desktop
+or attach to your browser.
 
 ### An agent that drives its own browser
 
-Playwright MCP, Chrome DevTools MCP and browser-use start a browser of their own, on a profile of
-their own, and the agent navigates it.
+Playwright MCP and Chrome DevTools MCP start a browser of their own, on a profile of their own, and
+the agent navigates it.
 
 - [Playwright MCP](https://github.com/microsoft/playwright-mcp) (Microsoft, Apache 2.0) returns the
   page as an accessibility tree with element references. Its README calls itself "not a security
   boundary".
 - [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) (the Chrome DevTools
   team) also returns a snapshot, and adds performance traces, network and console tools.
-- [browser-use](https://docs.browser-use.com/open-source/mcp) is a Python library whose agent needs
-  a model of its own. Its MCP mode gives your agent a tool that runs Python against a browser it
-  attaches to, by default your running Chrome over remote debugging.
 
 **Pick one when** the pages are public and you need more than text: forms, clicks, many steps, tests
 of your own app, performance traces, or a browser that isn't Chrome (Playwright MCP also drives
 Firefox and WebKit).
 
-**ssoxy is better when** you only need to read. A snapshot costs several times what Markdown does
-(above). Signing in is the other problem: an isolated profile has no session, and giving it one
-means a storage-state file of cookies on disk. ssoxy's web tools load pages in its own headless
-browser or in yours, and the cookies stay out of the agent's reach.
+**ssoxy is better when** you only need to read, because a snapshot costs several times what
+Markdown does (above). Signing in is the other problem. Both servers start on an isolated profile
+that has no session, and giving it one means a storage-state file of cookies on disk, or pointing
+the agent at your own browser, which is the previous section. ssoxy's web tools load pages in its
+own headless browser or in yours, and the cookies stay out of the agent's reach.
 
 **ssoxy is worse when** the task needs a click. On a public page it adds little beyond the saved
 tokens.
@@ -321,7 +346,7 @@ Google, Bing or DuckDuckGo from your own address.
 
 | API | Price | Free tier |
 |-----|-------|-----------|
-| [Brave Search API](https://brave.com/search/api/) | $5 per 1,000 searches | A small monthly credit, and a card is required |
+| [Brave Search API](https://brave.com/search/api/) | $5 per 1,000 searches, from prepaid credits | Up to $20 of free calls a month, no subscription |
 | [Tavily](https://www.tavily.com/pricing) | $0.008 per credit, a basic search is one | 1,000 credits a month |
 | [Exa](https://exa.ai/pricing) | $4 to $7 per 1,000 searches | $10 of credit a month |
 | [SerpApi](https://serpapi.com/pricing) | $25 for 1,000 searches | 250 a month |

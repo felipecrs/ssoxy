@@ -1,7 +1,7 @@
 // Task: read a public web page. The same URLs through ssoxy's web tools and through the two
 // browser MCP servers an agent would use for it, each in its shortest flow.
-import { runFlow, median, selectedPage } from '../lib/flow.mjs';
-import { startSsoxyWeb, startPlaywright, startDevtools, scratch } from '../lib/paths.mjs';
+import { runFlow, selectedPage, openIn, closeOpened } from '../lib/flow.mjs';
+import { startSsoxyWeb, startPlaywright, startDevtools, scratch, assertNoRealCookies } from '../lib/paths.mjs';
 import { estimateTokens } from '../lib/mcp.mjs';
 
 /** `early` is on the page's first screen, `late` near its end (checked only for whole-page flows). */
@@ -20,10 +20,10 @@ const DROP = 'document.body.innerText';
 const PATHS = [
   ['ssoxy-first', 'ssoxy `fetch`, first part (default 5,000 characters)', 'ssoxy', (u) => [{ tool: 'fetch', args: { url: u } }], ['early']],
   ['ssoxy-whole', 'ssoxy `fetch`, whole page in one call', 'ssoxy', (u) => [{ tool: 'fetch', args: { url: u, max_length: 2_000_000 } }], ['early', 'late']],
-  ['pw-snapshot', 'Playwright MCP: `browser_navigate` + `browser_snapshot`', 'pw', (u) => [{ tool: 'browser_navigate', args: { url: u } }, { tool: 'browser_snapshot' }], ['early', 'late']],
-  ['pw-text', 'Playwright MCP: `browser_navigate` + `browser_evaluate` of the page text', 'pw', (u) => [{ tool: 'browser_navigate', args: { url: u } }, { tool: 'browser_evaluate', args: { function: `() => ${DROP}` } }], ['early', 'late']],
-  ['dt-snapshot', 'Chrome DevTools MCP: `new_page` + `take_snapshot`', 'dt', (u) => [{ tool: 'new_page', args: { url: u } }, { tool: 'take_snapshot', args: (r) => ({ pageId: selectedPage(r[0]) }) }], ['early', 'late']],
-  ['dt-text', 'Chrome DevTools MCP: `new_page` + `evaluate_script` of the page text', 'dt', (u) => [{ tool: 'new_page', args: { url: u } }, { tool: 'evaluate_script', args: (r) => ({ pageId: selectedPage(r[0]), function: `() => ${DROP}` }) }], ['early', 'late']],
+  ['pw-snapshot', 'Playwright MCP: open the page (`browser_tabs`) + `browser_snapshot`', 'pw', (u) => [openIn('pw', u), { tool: 'browser_snapshot' }], ['early', 'late']],
+  ['pw-text', 'Playwright MCP: open the page + `browser_evaluate` of the page text', 'pw', (u) => [openIn('pw', u), { tool: 'browser_evaluate', args: { function: `() => ${DROP}` } }], ['early', 'late']],
+  ['dt-snapshot', 'Chrome DevTools MCP: `new_page` + `take_snapshot`', 'dt', (u) => [openIn('dt', u), { tool: 'take_snapshot', args: (r) => ({ pageId: selectedPage(r[0]) }) }], ['early', 'late']],
+  ['dt-text', 'Chrome DevTools MCP: `new_page` + `evaluate_script` of the page text', 'dt', (u) => [openIn('dt', u), { tool: 'evaluate_script', args: (r) => ({ pageId: selectedPage(r[0]), function: `() => ${DROP}` }) }], ['early', 'late']],
 ];
 
 const SERVERS = { ssoxy: startSsoxyWeb, pw: startPlaywright, dt: startDevtools };
@@ -36,12 +36,13 @@ const QUERIES = ['http cookie', 'http cookies explained', 'browser cookie', 'ses
 const wikiSearch = (q) => `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(q)}&fulltext=1&ns0=1`;
 const SEARCH_PATHS = [
   ['ssoxy-search', 'ssoxy `search_site`', 'ssoxy', (q) => [{ tool: 'search_site', args: { site: 'en.wikipedia.org', query: q } }]],
-  ['pw-search', 'Playwright MCP: `browser_navigate` to the results page + `browser_snapshot`', 'pw', (q) => [{ tool: 'browser_navigate', args: { url: wikiSearch(q) } }, { tool: 'browser_snapshot' }]],
-  ['dt-search', 'Chrome DevTools MCP: `new_page` to the results page + `take_snapshot`', 'dt', (q) => [{ tool: 'new_page', args: { url: wikiSearch(q) } }, { tool: 'take_snapshot', args: (r) => ({ pageId: selectedPage(r[0]) }) }]],
+  ['pw-search', 'Playwright MCP: open the results page + `browser_snapshot`', 'pw', (q) => [openIn('pw', wikiSearch(q)), { tool: 'browser_snapshot' }]],
+  ['dt-search', 'Chrome DevTools MCP: `new_page` to the results page + `take_snapshot`', 'dt', (q) => [openIn('dt', wikiSearch(q)), { tool: 'take_snapshot', args: (r) => ({ pageId: selectedPage(r[0]) }) }]],
 ];
 
 export async function run({ runs, log }) {
   const dir = scratch('web');
+  assertNoRealCookies(dir);
   const out = { pages: PAGES.map((p) => p.url), paths: {}, search: { paths: {} }, cold: {}, versions: {} };
   for (const server of Object.keys(SERVERS)) {
     const t0 = performance.now();
@@ -56,7 +57,7 @@ export async function run({ runs, log }) {
           // ssoxy keeps pages it read for ten minutes, so each read gets its own address.
           const url = server === 'ssoxy' ? `${page.url}${page.url.includes('?') ? '&' : '?'}ssoxy-bench=${id}-${pass}` : page.url;
           const r = await runFlow(client, steps(url));
-          if (server === 'dt') await client.callTool('close_page', { pageId: selectedPage(r.results[0]) });
+          if (server !== 'ssoxy') await closeOpened(client, server, r);
           const text = r.text.toLowerCase();
           const found = need.every((k) => text.includes(page[k]));
           const t = { url: page.url, pass, ok: r.ok && found, tokens: r.tokens, bytes: r.bytes, ms: Math.round(r.ms), calls: r.calls };
@@ -72,7 +73,7 @@ export async function run({ runs, log }) {
       const trials = [];
       for (let pass = 0; pass < runs; pass++) {
         const r = await runFlow(client, steps(QUERIES[pass % QUERIES.length]));
-        if (server === 'dt') await client.callTool('close_page', { pageId: selectedPage(r.results[0]) });
+        if (server !== 'ssoxy') await closeOpened(client, server, r);
         const ok = r.ok && r.text.toLowerCase().includes('cookie');
         trials.push({ ok, tokens: r.tokens, bytes: r.bytes, ms: Math.round(r.ms), calls: r.calls });
         log(`web ${id} run ${pass + 1}: ${ok ? 'ok' : 'FAIL'} ${r.tokens} tokens ${Math.round(r.ms)} ms`);

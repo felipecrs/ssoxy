@@ -62,9 +62,15 @@ h('Search one site (Wikipedia)');
 // Apps
 for (const [key, title] of [['grafana', `Read a Grafana dashboard (${r.apps.grafana.truth.dashboard}, ${r.apps.grafana.truth.panelTitles} panel titles)`], ['argocd', `List Argo CD applications (${r.apps.argocd.truth.applications} applications)`]]) {
   h(title);
-  const rows = Object.values(r.apps[key].paths).map((p) => row(p.label, p.trials[0].calls, n(median(p.trials.map((t) => t.tokens))) + (p.trials[0].images ? ` (${p.trials[0].images} image)` : ''),
-    p.trials[0].coverage === null ? 'not checked' : pct(median(p.trials.map((t) => t.coverage))), s(median(p.trials.map((t) => t.ms))), okRate(p.trials)));
-  out.push(table(['Path', 'Calls', 'Tokens (median)', 'Answer found', 'Seconds (median)', 'Runs that worked'], rows));
+  const rows = Object.values(r.apps[key].paths).map((p) => {
+    const checked = p.trials[0].coverage !== null;
+    const cov = p.trials.map((t) => t.coverage);
+    return row(p.label, p.trials[0].calls, n(median(p.trials.map((t) => t.tokens))) + (p.trials[0].images ? ` (${p.trials[0].images} image)` : ''),
+      checked ? `${pct(median(cov))}, lowest ${pct(Math.min(...cov))}` : 'not checked',
+      checked ? `${p.trials.filter((t) => t.whole).length} of ${p.trials.length}` : 'not checked',
+      s(median(p.trials.map((t) => t.ms))));
+  });
+  out.push(table(['Path', 'Calls', 'Tokens (median)', 'Answer found (median, lowest run)', 'Runs with the whole answer', 'Seconds (median, waits left out)'], rows));
 }
 
 h('Tool definitions in the context before the first call');
@@ -90,5 +96,8 @@ h('When the session has ended');
 }
 
 const text = out.join('\n') + '\n';
-writeFileSync(file.replace(/\.json$/, '.md'), `# Benchmark results, ${r.date}\n\n${r.platform}; ${r.cpu}; ${r.memoryGiB} GiB; Node ${r.node}; ${r.web.versions.chrome ?? ''}; ${r.runs} runs.\n${text}`);
+const pin = (name) => r.pins?.[name] ?? 'unpinned';
+const versions = [`ssoxy ${pin('packslip:github.com/felipecrs/ssoxy')}`, `Playwright MCP ${pin('npm:@playwright/mcp')} (Playwright ${r.web.versions.pw?.version})`,
+  `Chrome DevTools MCP ${pin('npm:chrome-devtools-mcp')}`, `mcp-grafana ${pin('github:grafana/mcp-grafana')}`, `argocd-mcp ${pin('npm:argocd-mcp')}`, r.web.versions.chrome].join('; ');
+writeFileSync(file.replace(/\.json$/, '.md'), `# Benchmark results, ${r.date}\n\n${r.platform}; ${r.cpu}; ${r.memoryGiB} GiB; Node ${r.node}; ${r.runs} runs.\n\nVersions (pinned in mise.toml): ${versions}.\n${text}`);
 console.log(text);
