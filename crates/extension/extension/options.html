@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Allowed sites - ssoxy</title>
+<link rel="icon" href="icon-32.png">
+<link rel="stylesheet" href="ssoxy.css">
+<body class="page">
+<header class="bar"><img src="icon-48.png" alt=""><h1>Allowed sites</h1></header>
+<p>ssoxy reads only the sites you allow here. Click the ssoxy icon on a site to allow it.</p>
+<section id="restore" class="card hidden"></section>
+<p id="note" class="small hidden" role="status"></p>
+<section aria-labelledby="sites-title">
+  <h2 id="sites-title">Sites</h2>
+  <div id="sites"></div>
+</section>
+<section class="card">
+  <h2>Sync</h2>
+  <p class="small">ssoxy keeps the names of the sites you allow in your browser's sync storage, so a browser signed in to the same account can allow them again with one click. Removing a site here removes it from every browser that syncs the list. The list holds site names only, never cookies.</p>
+  <p class="small">Chrome and Edge each sync it through their own account, so the list follows your Chrome profile in Chrome and your Edge profile in Edge. With sync off, or the browser's Extensions sync turned off, it stays on this computer.</p>
+</section>
+<footer>
+  <a href="https://ssoxy.felipecrs.com/" target="_blank" rel="noopener">Docs</a>
+  <a href="https://github.com/felipecrs/ssoxy/blob/master/PRIVACY.md" target="_blank" rel="noopener">Privacy</a>
+</footer>
+<script type="module" src="options.js"></script>
