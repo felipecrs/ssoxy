@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
 
 /// The extension, built into the binary so a release needs nothing else.
-const EXTENSION_FILES: [(&str, &[u8]); 10] = [
+const EXTENSION_FILES: [(&str, &[u8]); 11] = [
     ("manifest.json", MANIFEST.as_bytes()),
     (
         "background.js",
@@ -28,6 +28,7 @@ const EXTENSION_FILES: [(&str, &[u8]); 10] = [
     ("group.html", include_bytes!("../extension/group.html")),
     ("popup.html", include_bytes!("../extension/popup.html")),
     ("popup.js", include_bytes!("../extension/popup.js")),
+    ("ssoxy.css", include_bytes!("../extension/ssoxy.css")),
     ("icon-16.png", include_bytes!("../extension/icon-16.png")),
     ("icon-32.png", include_bytes!("../extension/icon-32.png")),
     ("icon-48.png", include_bytes!("../extension/icon-48.png")),
@@ -794,6 +795,15 @@ mod tests {
         };
         assert!(has(&manifest["background"]["service_worker"]));
         assert!(has(&manifest["action"]["default_popup"]));
+        // A file in the folder that the list forgets would be missing from `install --unpacked`.
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("extension");
+        for file in std::fs::read_dir(folder).unwrap() {
+            let name = file.unwrap().file_name();
+            assert!(
+                EXTENSION_FILES.iter().any(|(f, _)| name == *f),
+                "{name:?} is not embedded"
+            );
+        }
         let icons = [&manifest["icons"], &manifest["action"]["default_icon"]];
         for icon in icons.iter().flat_map(|i| i.as_object().unwrap().values()) {
             assert!(has(icon), "{icon} is not embedded");
