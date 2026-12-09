@@ -129,8 +129,8 @@ pub struct StayArgs {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SiteArgs {
-    /// The site: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a site the
-    /// user defined.
+    /// The site: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a site with a
+    /// definition (`booking`, or one the user defined).
     pub site: String,
     /// What to search for on it.
     pub query: String,
@@ -142,7 +142,8 @@ pub struct SiteArgs {
 #[derive(Deserialize, JsonSchema)]
 pub struct CashbackArgs {
     /// The store: its id in the catalog (`mercadolivre`), or its name as the cashback site
-    /// writes it ("Magazine Luiza").
+    /// writes it ("Magazine Luiza"). A domain at the end ("Booking.com") is tried as written and
+    /// without; a store the site doesn't know gets its closest names back.
     pub store: String,
 }
 
@@ -405,10 +406,11 @@ impl<B: Browse + 'static> Server<B> {
                 "search_site",
                 format!(
                     "Search one website with its own search box: any site that describes its \
-                     search (OpenSearch), such as most wikis, or a site the user defined. \
-                     Returns its results, its products when it is a store, or else the start of \
-                     the results page as Markdown. The stores of `search_products` ({}) are \
-                     searched there, and the engines of `search` ({}) there.",
+                     search (OpenSearch), such as most wikis, or a defined site ({}) by its id or domain. \
+                     Returns its results, its products when it is a store, or else \
+                     the start of the results page as Markdown. The stores of `search_products` \
+                     ({}) are searched there, and the engines of `search` ({}) there.",
+                    sites.ids(Kind::Site),
                     sites.ids(Kind::Shop),
                     sites.ids(Kind::Search)
                 ),
@@ -959,6 +961,8 @@ mod tests {
         };
         assert!(described("search").contains("use `search_products`"));
         assert!(described("search_site").contains("`mercadolivre`"));
+        assert!(described("search_site").contains("`booking`"));
+        assert!(described("search_products").contains("`shopee`"));
         assert!(described("fetch").contains("`products` gives"));
         assert!(described("search_stays").contains("`google_hotels`"));
         // A string continued without its `\` keeps the next line's indent.

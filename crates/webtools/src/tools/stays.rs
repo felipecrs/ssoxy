@@ -483,7 +483,7 @@ impl<B: Browse + 'static> Web<B> {
         if got.0.is_empty()
             && let Some(f) = server_error(&page, &url)
         {
-            return Err(f.into());
+            return Err(self.loaded_failure(f).await.into());
         }
         Ok(got)
     }

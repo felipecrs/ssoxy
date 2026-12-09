@@ -767,6 +767,121 @@ mod tests {
     }
 
     #[test]
+    fn shopee() {
+        // Hand-written from the markup Shopee documents, not saved from the site (see the
+        // fixture): it shows that the definition reads that markup, not that Shopee still uses it.
+        let got = shop(
+            "shopee",
+            "shopee.html",
+            "https://shopee.com.br/search?keyword=mouse",
+            "mouse",
+        );
+        // The ad and its listing are one product, where the listing is.
+        assert_eq!(got.len(), 4, "{got:#?}");
+        let mouse = &got[0];
+        assert_eq!(mouse.title, "Mouse Sem Fio Exemplo 2.4G Recarregável");
+        // Without the tracking parameters.
+        assert_eq!(
+            mouse.url,
+            "https://shopee.com.br/Mouse-Sem-Fio-Exemplo-i.100200300.4000500600"
+        );
+        assert_eq!(mouse.price, Some(29.9));
+        assert_eq!(mouse.currency.as_deref(), Some("BRL"));
+        assert_eq!(mouse.sold, Some(1200));
+        // A range prices at its lower end.
+        assert_eq!(got[1].price, Some(189.9));
+        assert_eq!(got[1].sold, Some(500));
+        let phone = &got[2];
+        assert_eq!(phone.price, Some(59.0));
+        assert!(!phone.sponsored, "{phone:#?}");
+        assert_eq!(phone.sold, Some(20));
+        // "10mil+ vendidos".
+        assert_eq!(got[3].sold, Some(10_000));
+    }
+
+    #[test]
+    fn booking() {
+        // Hand-written from the markup Booking.com documents, not saved from the site.
+        let (items, _) = read(
+            Kind::Site,
+            "booking",
+            "booking.html",
+            "https://www.booking.com/searchresults.pt-br.html?ss=Hotel+Exemplo",
+            "Hotel Exemplo",
+        );
+        let (hits, _) = hits(items);
+        assert_eq!(hits.len(), 4, "{hits:#?}");
+        assert_eq!(hits[0].title, "Exemplo Flat Vila Premium");
+        // No session id, tracking label or dates: the property's own page.
+        assert_eq!(
+            hits[0].url,
+            "https://www.booking.com/hotel/br/exemplo-flat-vila.pt-br.html"
+        );
+        assert_eq!(hits[0].snippet.as_deref(), Some("Vila Exemplo, São Paulo"));
+        assert_eq!(hits[0].more["rating"], "8,6");
+        // A relative link is made absolute.
+        assert_eq!(
+            hits[1].url,
+            "https://www.booking.com/hotel/br/exemplo-hotel-centro.pt-br.html"
+        );
+        // A card without a score has no rating.
+        assert!(!hits[2].more.contains_key("rating"), "{hits:#?}");
+        // A score of 10 is not "1.2" from the 1.204 reviews beside it.
+        assert_eq!(hits[3].more["rating"], "10");
+    }
+
+    #[test]
+    fn comparemania_lists_its_stores() {
+        let sites = Sites::built_in().unwrap();
+        let index = sites
+            .get(Kind::Cashback, "comparemania")
+            .unwrap()
+            .index
+            .as_ref()
+            .unwrap();
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/comparemania-index.html",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let page = Page::from_html("https://www.comparemania.com.br/cashback", html);
+        let (list, total) = hits(index.read(&page));
+        // The cashback table and the points table list the same stores: each once.
+        assert_eq!(total, list.len());
+        let booking = list.iter().find(|s| s.title == "Booking").unwrap();
+        assert_eq!(
+            booking.url,
+            "https://www.comparemania.com.br/cashback-booking"
+        );
+        let hotels = crate::sites::named(&list, "Hoteis.com").unwrap();
+        assert_eq!(
+            hotels.url,
+            "https://www.comparemania.com.br/cashback-hoteiscom"
+        );
+        // "Booking.com" is "Booking" there; "Hoteis" is not "Hoteis.com".
+        assert_eq!(crate::sites::named(&list, "Booking.com"), Some(booking));
+        assert_eq!(crate::sites::named(&list, "Hoteis"), None);
+        assert_eq!(crate::sites::closest(&list, "Hoteis", 3), ["Hoteis.com"]);
+        assert_eq!(
+            crate::sites::closest(&list, "Magazine Luisa", 3),
+            ["Magazine Luiza"]
+        );
+        assert!(crate::sites::closest(&list, "Zzzzzz", 3).is_empty());
+    }
+
+    #[test]
+    fn comparemania_empty_page_has_no_offers() {
+        let (items, _) = read(
+            Kind::Cashback,
+            "comparemania",
+            "comparemania-empty.html",
+            "https://www.comparemania.com.br/cashback-booking-com",
+            "Booking.com",
+        );
+        assert!(offers(items).is_empty());
+    }
+
+    #[test]
     fn google_hotels() {
         let url = "https://www.google.com/travel/search?q=hot%C3%A9is+em+Belo+Horizonte";
         let (items, _) = read(Kind::Stay, "google_hotels", "google-hotels.html", url, "x");

@@ -651,6 +651,18 @@ impl<B: Browse> Web<B> {
         self
     }
 
+    /// `f` with how the page was loaded, unless it has that already: what came of a page that
+    /// loaded fails too, as a server error or a blank page does.
+    async fn loaded_failure(&self, f: Failure) -> Failure {
+        match f.via {
+            Some(_) => f,
+            None => Failure {
+                via: Some(Box::new(self.loaded().await)),
+                ..f
+            },
+        }
+    }
+
     /// How this run loads pages, for each answer.
     async fn loaded(&self) -> Loaded {
         Loaded {
@@ -850,7 +862,7 @@ impl<B: Browse> Web<B> {
         if items.is_empty()
             && let Some(f) = server_error(&page, url)
         {
-            return Err(f.into());
+            return Err(self.loaded_failure(f).await.into());
         }
         Ok((items, about, page.url))
     }
@@ -914,14 +926,7 @@ impl<B: Browse> Web<B> {
         }
         // A failure of a load says how the page was loaded, as a result does.
         match got {
-            Err(e) => {
-                let f = Failure::of(&e);
-                Err(Failure {
-                    via: Some(Box::new(self.loaded().await)),
-                    ..f
-                }
-                .into())
-            }
+            Err(e) => Err(self.loaded_failure(Failure::of(&e)).await.into()),
             got => got,
         }
     }
@@ -1477,7 +1482,8 @@ impl<B: Browse> Web<B> {
             // No text at all is no answer: the agent can't tell it from a page that is blank.
             if r.is_blank() {
                 let f = Failure::empty(r.url.as_str(), &r.doc.title, &r.content_type);
-                return Err(f.site(r.url.host_str().unwrap_or_default()).into());
+                let f = f.site(r.url.host_str().unwrap_or_default());
+                return Err(self.loaded_failure(f).await.into());
             }
             // A page that led elsewhere: a canonical address, a product behind an ad's click
             // counter, or a removed listing's store search. What follows is that other page. A
@@ -1540,7 +1546,10 @@ impl<B: Browse> Web<B> {
             if let Some(r) = lock(&self.pages).get(&key) {
                 return Ok(r);
             }
-            let got = load.await.map(Arc::new).map_err(|e| Failure::of(&e));
+            let got = match load.await {
+                Ok(r) => Ok(Arc::new(r)),
+                Err(e) => Err(self.loaded_failure(Failure::of(&e)).await),
+            };
             // Not a blank page: it fails as `empty_page`, which says to look again soon.
             if let Ok(r) = &got
                 && !r.is_blank()
@@ -1652,7 +1661,17 @@ impl<B: Browse> Web<B> {
     pub async fn search_site(&self, site: &str, query: &str, page: u32) -> Result<SiteSearched> {
         self.in_call(async {
             given(query)?;
-            let defined = self.sites.of(Kind::Site).find(|s| s.id == site);
+            // By its id, or by the domain or URL an agent has from a result: a site with a
+            // definition is searched with it, with no page loaded first to look for OpenSearch.
+            let defined = self
+                .sites
+                .of(Kind::Site)
+                .find(|s| s.id == site)
+                .or_else(|| {
+                    let home = home(site).ok()?;
+                    let host = home.host_str().unwrap_or_default();
+                    self.sites.of(Kind::Site).find(|s| serves(s, host))
+                });
             let (name, template) = match defined {
                 Some(s) => (s.id.clone(), String::new()),
                 None => {
@@ -1784,14 +1803,7 @@ impl<B: Browse> Web<B> {
     /// host's domain is, bare or with `www.`.
     fn searched_elsewhere(&self, home: &Url, query: &str) -> Option<Failure> {
         let host = home.host_str().unwrap_or_default();
-        // Its results host, or that host's domain: not every host of the site, as its help
-        // pages' or developer docs' have searches of their own.
-        let at = |s: &&Site| {
-            s.host().is_some_and(|h| {
-                let domain = psl::domain_str(&h).unwrap_or_default();
-                h == host || domain == host || host.strip_prefix("www.") == Some(domain)
-            })
-        };
+        let at = |s: &&Site| serves(s, host);
         let query = serde_json::to_string(query).unwrap_or_default();
         let (tool, arg) = match self.sites.of(Kind::Search).find(at) {
             Some(e) => ("search", format!("`engine: \"{}\"`", e.id)),
@@ -1919,6 +1931,42 @@ impl<B: Browse> Web<B> {
         .await
     }
 
+    /// The stores `site` lists on its index page, each as a hit: its name and its page. Kept as
+    /// pages are. Empty when it has no index or the page can't be read: the answer that wanted
+    /// the list goes without it.
+    async fn stores_of(&self, site: &Site) -> Vec<Hit> {
+        let Some(index) = &site.index else {
+            return Vec::new();
+        };
+        let Ok(url) = Url::parse(&index.url) else {
+            return Vec::new();
+        };
+        let key = (url.to_string(), Reader::Site(format!("{}/index", site.id)));
+        let load = async {
+            let (items, page) = self
+                .visit(&url, index.load(), site.browser, |p| {
+                    let items = index.read(p);
+                    let found = !items.is_empty();
+                    (items, Ok(found))
+                })
+                .await?;
+            Ok(Rendered {
+                url: page.url,
+                content_type: page.content_type,
+                doc: markdown::Doc {
+                    title: String::new(),
+                    markdown: String::new(),
+                },
+                products: (Vec::new(), 0),
+                listed: items::hits(items),
+            })
+        };
+        match self.page(key, Box::pin(load)).await {
+            Ok(r) => r.listed.0.clone(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// What each cashback site and points program pays at `store`.
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
         self.in_call(async {
@@ -1932,25 +1980,95 @@ impl<B: Browse> Web<B> {
             let id = store.trim().to_lowercase();
             let shop = self.sites.get(Kind::Shop, &id).ok().map(|s| &s.name);
             let store = (source.stores.get(&id).or(shop)).map_or(store, String::as_str);
-            let url = source.url(store, 1)?;
+            let mut url = source.url(store, 1)?;
             let (items, mut about, at) = self.read(source, &url, store).await?;
-            let offers = items::offers(items);
+            let mut offers = items::offers(items);
             if offers.is_empty() {
-                let f = Failure::new(
-                    Code::NotFound,
-                    format!(
-                        "{} lists no cashback for `{store}` ({}). The store may have none, or \
-                         another name there.",
-                        source.name,
-                        crate::page::short(at.as_str()),
-                    ),
-                )
-                .site(at.host_str().unwrap_or_default())
-                .agent(format!(
-                    "Call again with `store` as {} writes it.",
-                    source.name
-                ));
-                return Err(f.into());
+                // The store may be named otherwise there: as its list of stores writes it, with
+                // its punctuation gone ("Trip.com" is `tripcom`), or without a domain at the end
+                // ("Booking.com" is "Booking"), tried in that order.
+                let list = self.stores_of(source).await;
+                let listed = sites::named(&list, store).and_then(|h| Url::parse(&h.url).ok());
+                let compact = Some(sites::fold(store)).filter(|n| !n.is_empty());
+                let compact = compact.and_then(|n| source.url(&n, 1).ok());
+                let bare = sites::without_domain(store).and_then(|n| source.url(&n, 1).ok());
+                let mut tried = vec![url.clone()];
+                // An address that fails to load, as a server error does, ends nothing: the next
+                // may answer. The lookup goes on, and says so at the end.
+                let mut failed = None;
+                for other in [listed, compact, bare].into_iter().flatten() {
+                    if tried.contains(&other) {
+                        continue;
+                    }
+                    tried.push(other.clone());
+                    match self.read(source, &other, store).await {
+                        Ok((items, found, _)) => {
+                            offers = items::offers(items);
+                            if !offers.is_empty() {
+                                (url, about) = (other, found);
+                                break;
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                Failure::of(&e).code,
+                                Code::HttpStatus | Code::Unfinished
+                            ) =>
+                        {
+                            failed.get_or_insert(e);
+                        }
+                        // A check, a sign-in or a browser that can't be reached ends it for the site.
+                        Err(e) => return Err(e),
+                    }
+                }
+                if offers.is_empty() {
+                    // A page that didn't load leaves it unknown whether the store has cashback.
+                    if let Some(e) = failed {
+                        return Err(e);
+                    }
+                    let names = sites::closest(&list, store, 5);
+                    let shown = (names.iter())
+                        .map(|n| format!("`{n}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let close = match names.is_empty() {
+                        true => String::new(),
+                        false => format!(" Closest names there: {shown}."),
+                    };
+                    let pages = (tried.iter())
+                        .map(|u| crate::page::short(u.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    // Its list of stores is a few of them, not the site's pages.
+                    let more = match &source.index {
+                        Some(index) => format!(
+                            " {}'s list of stores ({}) shows only some of them, so it may still \
+                             have a page for this one: `fetch` an address like the pages tried to \
+                             check a spelling.",
+                            source.name,
+                            crate::page::short(&index.url)
+                        ),
+                        None => String::new(),
+                    };
+                    let such = match names.is_empty() {
+                        true => String::new(),
+                        false => format!(", such as {shown}"),
+                    };
+                    let f = Failure::new(
+                        Code::NotFound,
+                        format!(
+                            "{} lists no cashback for `{store}` (pages tried: {pages}). The store \
+                             may have none, or another name there.{close}",
+                            source.name,
+                        ),
+                    )
+                    .site(at.host_str().unwrap_or_default())
+                    .agent(format!(
+                        "Call again with `store` as {} writes it{such}.{more}",
+                        source.name
+                    ));
+                    return Err(f.into());
+                }
             }
             Ok(Cashback {
                 store: (about
@@ -1992,6 +2110,15 @@ impl Searched {
         }
         noted(out, &self.notice)
     }
+}
+
+/// Whether `host` is `site`'s results host, or that host's domain: not every host of the
+/// website, as its help pages' or developer docs' have searches of their own.
+fn serves(site: &Site, host: &str) -> bool {
+    site.host().is_some_and(|h| {
+        let domain = psl::domain_str(&h).unwrap_or_default();
+        h == host || domain == host || host.strip_prefix("www.") == Some(domain)
+    })
 }
 
 /// `page`, loaded for `url`, when the site failed to serve it (HTTP 5xx): an `http_status`
@@ -3946,7 +4073,8 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake);
         let got = w.fetch("https://www.shop.test/p", Extract::Auto, 0, 100);
         assert_eq!(got.await.unwrap().notice, None);
-        // Shopee's traffic block is a bot check, not a page.
+        // Shopee's traffic block is a bot check, not a page. Shopee loads only in the user's
+        // browser.
         let blocked = Page::from_html(
             "https://shopee.com.br/verify/traffic/error?is_initial=true",
             "",
@@ -3955,7 +4083,7 @@ pub(crate) mod tests {
             pages: [("shopee.com.br", blocked)].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::Own, fake);
+        let w = web_with(Via::User, fake);
         let e = w.fetch("https://shopee.com.br/x-i.1.2", Extract::Auto, 0, 100);
         let e = format!("{:#}", e.await.err().unwrap());
         assert!(e.contains("captcha or bot check"), "{e}");
@@ -3981,6 +4109,8 @@ pub(crate) mod tests {
             let f = Failure::of(&e);
             assert_eq!(f.code, Code::EmptyPage, "{f}");
             assert_eq!(f.site.as_deref(), Some(host));
+            // The page loaded, and the failure says how, as one of the load does.
+            assert!(f.via.as_ref().is_some_and(|v| !v.own), "{f}");
             assert_eq!(f.retry_after_s, Some(crate::failure::UNFINISHED_WAIT_S));
             assert!(f.agent.is_some_and(|a| a.contains("another source")));
             assert!(f.user.is_some_and(|u| u.contains("your own browser")));
@@ -4361,6 +4491,7 @@ pub(crate) mod tests {
         );
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
         assert_eq!(f.site.as_deref(), Some("example.org"));
+        assert!(f.via.as_ref().is_some_and(|v| v.own), "{f}");
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.agent.unwrap().contains("another source"));
     }
@@ -4399,6 +4530,152 @@ pub(crate) mod tests {
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.message.contains("cashback-amazon"), "{f}");
+    }
+
+    /// CompareMania, as on 2026-12-09: the page of a store it doesn't know has no offers (HTTP
+    /// 200), its list names "Booking" and "Hoteis.com", and "Trip.com" is `tripcom`.
+    fn comparemania(pages: &[(&'static str, &str)]) -> Web<Fake> {
+        let pages = pages.iter().map(|&(path, fixture_name)| {
+            let url: &'static str =
+                Box::leak(format!("https://www.comparemania.com.br/{path}").into_boxed_str());
+            let mut page = fixture(fixture_name, url);
+            // Its server error page is HTTP 500.
+            if fixture_name.contains("500") {
+                page.status = 500;
+            }
+            (url, page)
+        });
+        web(pages.collect())
+    }
+
+    #[tokio::test]
+    async fn cashback_finds_a_store_its_site_names_otherwise() {
+        let w = comparemania(&[
+            ("cashback", "comparemania-index.html"),
+            ("cashback-booking-com", "comparemania-empty.html"),
+            ("cashback-booking", "comparemania-booking.html"),
+            ("cashback-hoteis-com", "comparemania-empty.html"),
+            ("cashback-hoteiscom", "comparemania-booking.html"),
+            ("cashback-trip-com", "comparemania-empty.html"),
+            ("cashback-tripcom", "comparemania-booking.html"),
+            ("cashback-expedia-com-br", "comparemania-empty.html"),
+            ("cashback-expediacombr", "comparemania-empty.html"),
+            ("cashback-expedia", "comparemania-booking.html"),
+        ]);
+        let at = |s: &str| format!("https://www.comparemania.com.br/{s}");
+        // In its list of stores, as "Booking" and as "Hoteis.com".
+        let got = w.cashback("Booking.com").await.unwrap();
+        assert_eq!(
+            (got.url, got.store.as_str()),
+            (at("cashback-booking"), "Booking")
+        );
+        assert!(!got.offers.is_empty());
+        assert_eq!(
+            w.cashback("Hoteis.com").await.unwrap().url,
+            at("cashback-hoteiscom")
+        );
+        // Not in its list: its punctuation gone, or else without the domain.
+        assert_eq!(
+            w.cashback("Trip.com").await.unwrap().url,
+            at("cashback-tripcom")
+        );
+        assert_eq!(
+            w.cashback("Expedia.com.br").await.unwrap().url,
+            at("cashback-expedia")
+        );
+        // One read of the list for all of them.
+        let listed = loads(&w)
+            .iter()
+            .filter(|(h, _)| h == "www.comparemania.com.br")
+            .count();
+        assert!(listed < 15, "{listed}");
+    }
+
+    #[tokio::test]
+    async fn cashback_goes_on_past_an_address_that_fails() {
+        let pages = |tripcom: &'static str, trip: &'static str| {
+            comparemania(&[
+                ("cashback", "comparemania-index.html"),
+                ("cashback-trip-com", "comparemania-empty.html"),
+                ("cashback-tripcom", tripcom),
+                ("cashback-trip", trip),
+            ])
+        };
+        // `tripcom` fails to load and `trip` answers: that is the answer.
+        let w = pages("comparemania-500.html", "comparemania-booking.html");
+        let got = w.cashback("Trip.com").await.unwrap();
+        assert!(got.url.ends_with("/cashback-trip"), "{}", got.url);
+        // One failed and the other is empty: nobody knows the store has no cashback.
+        let w = pages("comparemania-500.html", "comparemania-empty.html");
+        let f = Failure::of(&w.cashback("Trip.com").await.err().unwrap());
+        assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
+        assert!(f.via.is_some());
+        // Every one is empty: it has none.
+        let w = pages("comparemania-empty.html", "comparemania-empty.html");
+        let f = Failure::of(&w.cashback("Trip.com").await.err().unwrap());
+        assert_eq!(f.code, Code::NotFound);
+    }
+
+    #[tokio::test]
+    async fn cashback_names_the_closest_stores_when_it_finds_none() {
+        let w = comparemania(&[
+            ("cashback", "comparemania-index.html"),
+            ("cashback-hoteis", "comparemania-empty.html"),
+            ("cashback-zzzzzz", "comparemania-empty.html"),
+        ]);
+        let f = Failure::of(&w.cashback("Hoteis").await.err().unwrap());
+        assert_eq!(f.code, Code::NotFound);
+        assert!(
+            f.message.contains("Closest names there: `Hoteis.com`."),
+            "{f}"
+        );
+        // Its list shows only some stores: the agent is told so, and which pages were tried.
+        assert!(f.message.contains("pages tried:"), "{f}");
+        let agent = f.agent.unwrap();
+        assert!(agent.contains("such as `Hoteis.com`"), "{agent}");
+        assert!(agent.contains("shows only some of them"), "{agent}");
+        // Nothing close: no names, and the rest of the advice stays.
+        let f = Failure::of(&w.cashback("Zzzzzz").await.err().unwrap());
+        assert_eq!(f.code, Code::NotFound);
+        assert!(!f.message.contains("Closest"), "{f}");
+        assert!(f.agent.unwrap().contains("`fetch` an address"));
+        // Its list can't be read: the answer is the same, without names.
+        let w = comparemania(&[("cashback-hoteis", "comparemania-empty.html")]);
+        let f = Failure::of(&w.cashback("Hoteis").await.err().unwrap());
+        assert_eq!(f.code, Code::NotFound);
+        assert!(!f.message.contains("Closest"), "{f}");
+    }
+
+    #[tokio::test]
+    async fn search_site_takes_the_domain_of_a_defined_site() {
+        let url = "https://www.booking.com/searchresults.pt-br.html?ss=Hotel+Exemplo";
+        // No home page: nothing loads to look for an OpenSearch description first.
+        let fake = Fake {
+            pages: [(url, fixture("booking.html", url))].into(),
+            ..Fake::default()
+        };
+        // It loads only in the user's own browser.
+        let w = web_with(Via::User, fake);
+        // As an agent has it from a stay's result: its id, its domain or its address.
+        for site in ["booking", "booking.com", "https://www.booking.com/"] {
+            let got = w.search_site(site, "Hotel Exemplo", 1).await.unwrap();
+            assert_eq!(
+                (got.site.as_str(), got.results.len()),
+                ("booking", 4),
+                "{site}"
+            );
+        }
+        assert!(loads(&w).iter().all(|(host, _)| host == "www.booking.com"));
+        // A store is searched with `search_products`, as it was before.
+        let w = web(Vec::new());
+        let f = Failure::of(
+            &w.search_site("shopee.com.br", "mouse", 1)
+                .await
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(f.code, Code::WrongTool);
+        assert!(f.agent.unwrap().contains("`stores: [\"shopee\"]`"));
     }
 
     #[tokio::test]
@@ -5211,7 +5488,7 @@ pub(crate) mod tests {
             )
         };
         let mut w = web(vec![
-            ("docs.test", page("Home")),
+            ("mirror.test", page("Home")),
             ("https://docs.test/search?q=r&p=1", page("Text one")),
             ("https://docs.test/search?q=r&p=2", page("Text two")),
         ]);
@@ -5230,7 +5507,9 @@ pub(crate) mod tests {
                 .results
                 .is_empty()
         );
-        let got = w.search_site("docs.test", "r", 2).await.unwrap();
+        // Another domain whose OpenSearch description leads to the same results URL: a domain
+        // with a definition is searched with it, and this one has none.
+        let got = w.search_site("mirror.test", "r", 2).await.unwrap();
         assert!(got.content.unwrap().contains("Text two"));
     }
 
