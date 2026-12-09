@@ -294,6 +294,7 @@ Commands:
   site      Search one website with its own search: a domain or URL, or the id of a site with a definition, such as `booking` (built in) or one in ssoxy's sites folder
   add       Add a site definition to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
   cashback  What cashback sites and points programs pay at a store
+  actions   Act for yourself on a site, as an agent would through `list_actions` and `run_action`: claim a free game, turn on cashback at a store
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -328,6 +329,17 @@ Options:
           - never
           
           [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
           [default: auto]
 
   -h, --help
@@ -373,6 +385,17 @@ Options:
           - never
           
           [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
           [default: auto]
 
       --json
@@ -431,6 +454,17 @@ Options:
           [env: SSOXY_NOTIFY]
           [default: auto]
 
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
       --json
           Print the answer as JSON, as the MCP tool's `structuredContent`
 
@@ -483,6 +517,17 @@ Options:
           - never
           
           [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
           [default: auto]
 
       --json
@@ -550,6 +595,17 @@ Options:
           [env: SSOXY_NOTIFY]
           [default: auto]
 
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
       --json
           Print the answer as JSON, as the MCP tool's `structuredContent`
 
@@ -596,6 +652,17 @@ Options:
           - never
           
           [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
           [default: auto]
 
       --json
@@ -658,6 +725,199 @@ Options:
           - never
           
           [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --json
+          Print the answer as JSON, as the MCP tool's `structuredContent`
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web actions`
+
+```text
+Act for yourself on a site, as an agent would through `list_actions` and `run_action`: claim a free game, turn on cashback at a store
+
+Usage: ssoxy web actions <COMMAND>
+
+Commands:
+  list   Every site's actions, or what a site's actions could be done to now
+  check  Read every action that needs no params, and notify about what is new since the last check. Changes nothing: run it from cron or Task Scheduler, then act with `actions run`
+  run    Run an action after you confirm it here, or in ssoxy's dialog when this is no terminal
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+### `ssoxy web actions list`
+
+```text
+Every site's actions, or what a site's actions could be done to now
+
+Usage: ssoxy web actions list [OPTIONS] [SITE] [ACTION]
+
+Arguments:
+  [SITE]
+          A site with actions, such as gog or meliuz. Without it, every action, and no page loads
+
+  [ACTION]
+          Only this action of the site
+
+Options:
+      --param <PARAMS>
+          A value for one of the action's params, as NAME=VALUE. Repeatable
+
+      --browser <BROWSER>
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --show-challenges
+          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
+          
+          [env: SSOXY_SHOW_CHALLENGES]
+
+      --notify <NOTIFY>
+          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --json
+          Print the answer as JSON, as the MCP tool's `structuredContent`
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web actions check`
+
+```text
+Read every action that needs no params, and notify about what is new since the last check. Changes nothing: run it from cron or Task Scheduler, then act with `actions run`
+
+Usage: ssoxy web actions check [OPTIONS]
+
+Options:
+      --browser <BROWSER>
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --show-challenges
+          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
+          
+          [env: SSOXY_SHOW_CHALLENGES]
+
+      --notify <NOTIFY>
+          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --json
+          Print the answer as JSON, as the MCP tool's `structuredContent`
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web actions run`
+
+```text
+Run an action after you confirm it here, or in ssoxy's dialog when this is no terminal
+
+Usage: ssoxy web actions run [OPTIONS] <SITE> <ACTION>
+
+Arguments:
+  <SITE>
+          
+
+  <ACTION>
+          
+
+Options:
+      --param <PARAMS>
+          A value for one of the action's params, as NAME=VALUE. Repeatable
+
+      --item <ITEMS>
+          The id of an item to act on, from `actions list`. Repeatable. Without it, every item that is open now
+
+      --browser <BROWSER>
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --show-challenges
+          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
+          
+          [env: SSOXY_SHOW_CHALLENGES]
+
+      --notify <NOTIFY>
+          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
           [default: auto]
 
       --json
