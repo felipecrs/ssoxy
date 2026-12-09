@@ -48,7 +48,7 @@ names its providers after "Ver preços", on Google's page of it.
 
 - Encode Google's `ts`. It carries the dates reliably, but it is a Google protobuf: code for one
   site in core, which the catalog's rule against per-site code forbids, and it carries no guests
-  either.
+  either. (ADR 0029 does it as data in the site file, and it does carry the guests.)
 - Hotels as `shop` sites in `search_products`. Its products have no dates, no total and no class,
   and a store needs none of them. Two tools keep each schema small, which every agent reads on
   every turn.

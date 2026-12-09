@@ -7,6 +7,7 @@ use crate::browser::{self, Load};
 use crate::dom;
 use crate::embedded;
 use crate::page::{Marks, Page};
+use crate::proto;
 use crate::schema;
 use anyhow::{Context, Result, anyhow, bail};
 use dom_query::{Document, Matcher, NodeRef, Selection};
@@ -121,9 +122,17 @@ pub struct Site {
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
     #[serde(default)]
     pub units: BTreeMap<String, u64>,
-    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for.
+    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for when its
+    /// address can't say, or how many its page means when it names none.
     #[serde(default)]
     pub adults: Option<u8>,
+    /// For a `stay`: the query parameters of `url` that hold a protobuf message, by the `{name}`
+    /// the `url` writes each as. See [`proto::Message`] for how a message is written.
+    #[serde(default)]
+    pub protobuf: BTreeMap<String, proto::Message>,
+    /// For a `stay`: how to read a place's own page, which a result's `url` opens.
+    #[serde(default)]
+    pub place: Option<PlacePage>,
     /// The hosts that may load with the user's session for this site: hosts or `*.domain`.
     /// Default: the host of `url`.
     #[serde(default)]
@@ -163,6 +172,25 @@ pub struct ProductPage {
     pub drop: Vec<String>,
 }
 
+/// A `stay` site's page of one place, which a result's `url` opens: the offers of the booking
+/// sites for the trip, and what the page says of the place.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacePage {
+    /// A CSS selector that matches once the offers are in.
+    #[serde(default)]
+    pub wait: Option<String>,
+    /// Each offer: a CSS selector.
+    pub items: String,
+    /// How to read each field of an offer: `provider`, `price` (a night), `cancellation`,
+    /// `guests`.
+    #[serde(default)]
+    pub fields: BTreeMap<String, Rules>,
+    /// Fields of the whole page: `address`, `neighborhood`.
+    #[serde(default)]
+    pub page: BTreeMap<String, Rules>,
+}
+
 fn yes() -> bool {
     true
 }
@@ -186,9 +214,10 @@ fn ten() -> u32 {
 /// The most adults a trip takes.
 pub const ADULTS_MAX: u8 = 20;
 
-/// A stay's dates and guests, for a `stay` site's `url`: `{checkin}` and `{checkout}` write a
-/// date as `yyyy-mm-dd`, or in the format after a colon (`{checkin:dd/mm/yyyy}`, where `yyyy`,
-/// `mm` and `dd` are its year, month and day); `{adults}` is how many adults.
+/// A stay's dates and guests, for a `stay` site's `url` and `protobuf`: `{checkin}` and
+/// `{checkout}` write a date as `yyyy-mm-dd`, or in the format after a colon
+/// (`{checkin:dd/mm/yyyy}`, where `yyyy`, `mm` and `dd` are its year, month and day); `{adults}`
+/// is how many adults, `{nights}` how many nights.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Trip {
     pub checkin: jiff::civil::Date,
@@ -211,8 +240,10 @@ impl Trip {
     }
 
     /// `template` with the trip's placeholders filled, each value URL-encoded.
-    fn fill(&self, template: &str) -> String {
-        let mut out = template.replace("{adults}", &self.adults.to_string());
+    pub(crate) fn fill(&self, template: &str) -> String {
+        let mut out = template
+            .replace("{adults}", &self.adults.to_string())
+            .replace("{nights}", &self.nights().to_string());
         for (name, day) in [("{checkin", self.checkin), ("{checkout", self.checkout)] {
             let mut from = 0;
             while let Some(at) = out[from..].find(name).map(|i| from + i) {
@@ -356,6 +387,9 @@ pub struct Rule {
     /// URLs: drop these query parameters, which only track the click.
     #[serde(default)]
     strip_params: Vec<String>,
+    /// The link has a protobuf message in a query parameter: read a field of it, such as the
+    /// dates Google's link says it priced.
+    protobuf: Option<proto::Read>,
     /// Text to put before the value, once `matches` has cut it: a site's address before an id.
     prefix: Option<String>,
     /// Text to put after it: `.html` after an id.
@@ -871,11 +905,19 @@ impl Site {
         let url = match self.kind {
             Kind::Stay => {
                 let has = |name: &str| {
-                    let url = &self.url;
-                    url.contains(&format!("{{{name}}}")) || url.contains(&format!("{{{name}:"))
+                    let (whole, format) = (format!("{{{name}}}"), format!("{{{name}:"));
+                    [&whole, &format].iter().any(|t| {
+                        self.url.contains(t.as_str())
+                            || self.protobuf.values().any(|m| m.mentions(t))
+                    })
                 };
                 if !(has("checkin") && has("checkout")) {
-                    bail!("a `stay`'s `url` needs `{{checkin}}` and `{{checkout}}`");
+                    bail!("a `stay`'s `url` or `protobuf` needs `{{checkin}}` and `{{checkout}}`");
+                }
+                for name in self.protobuf.keys() {
+                    if !self.url.contains(&format!("{{{name}}}")) {
+                        bail!("`protobuf` `{name}` is not in `url` as `{{{name}}}`");
+                    }
                 }
                 match self.adults {
                     Some(n) if !(1..=ADULTS_MAX).contains(&n) => {
@@ -892,6 +934,8 @@ impl Site {
                 self.stay_url("x", &trip)?
             }
             _ if self.adults.is_some() => bail!("`adults` is for a `stay`"),
+            _ if !self.protobuf.is_empty() => bail!("`protobuf` is for a `stay`"),
+            _ if self.place.is_some() => bail!("`place` is for a `stay`"),
             _ => self.url("x", 1)?,
         };
         if !matches!(url.scheme(), "http" | "https") {
@@ -960,6 +1004,12 @@ impl Site {
         if let Items::Css(s) = &self.items {
             css(s).context("items")?;
         }
+        if let Some(place) = &self.place {
+            css(&place.items).context("place.items")?;
+            if let Some(w) = &place.wait {
+                css(w).context("place.wait")?;
+            }
+        }
         if let Some(product) = &self.product {
             if product.paths.is_empty() || product.paths.iter().any(|p| !path(p)) {
                 bail!("`product.paths` lists URL paths, such as \"/dp\"");
@@ -979,7 +1029,10 @@ impl Site {
             .flat_map(|p| &p.fields)
             .map(|f| (f, true));
         let page = !matches!(self.items, Items::Script { .. });
-        let on_pages = self.page.iter().map(|f| (f, page)).chain(product);
+        let places = (self.place.iter()).flat_map(|p| p.fields.iter().chain(&p.page));
+        let on_pages = (self.page.iter().map(|f| (f, page)))
+            .chain(product)
+            .chain(places.map(|f| (f, true)));
         for ((name, rules), element) in fields.chain(on_pages) {
             for r in &rules.0 {
                 let checked = || -> Result<()> {
@@ -998,6 +1051,9 @@ impl Site {
                     }
                     if r.unwrap.iter().any(|u| u.param.is_empty()) {
                         bail!("`unwrap` names a query parameter, such as \"url\"");
+                    }
+                    if let Some(p) = &r.protobuf {
+                        p.check()?;
                     }
                     Ok(())
                 };
@@ -1043,7 +1099,20 @@ impl Site {
 
     /// A `stay`'s results page for `query`, the place, on `trip`.
     pub fn stay_url(&self, query: &str, trip: &Trip) -> Result<Url> {
-        self.filled(&trip.fill(&self.url), query, 1)
+        let mut url = self.url.clone();
+        for (name, message) in &self.protobuf {
+            let encoded = message
+                .encode(trip)
+                .with_context(|| format!("protobuf `{name}`"))?;
+            url = url.replace(&format!("{{{name}}}"), &encoded);
+        }
+        self.filled(&trip.fill(&url), query, 1)
+    }
+
+    /// Whether this `stay` site's address takes the number of adults, or prices for its own
+    /// (`adults`).
+    pub fn takes_adults(&self) -> bool {
+        self.url.contains("{adults}") || self.protobuf.values().any(|m| m.mentions("{adults}"))
     }
 
     fn filled(&self, template: &str, query: &str, page: u32) -> Result<Url> {
@@ -1162,6 +1231,31 @@ impl Site {
 }
 
 impl Site {
+    /// What a place's own page says, read with its `place` fields: each offer on it, and the
+    /// page's own fields. Nothing when the site has no `place`.
+    pub fn place(&self, page: &Page) -> Option<(Vec<Item>, Item)> {
+        let def = self.place.as_ref()?;
+        let doc = Document::from(page.html.as_str());
+        let ctx = Ctx {
+            query: "",
+            caches: Default::default(),
+        };
+        let root = doc.root();
+        let about: Item = (def.page.iter())
+            .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
+            .collect();
+        let nodes = (doc.try_select(&def.items)).map_or_else(Vec::new, |s| s.nodes().to_vec());
+        let mut offers = vec![Item::new(); nodes.len()];
+        for (k, r) in &def.fields {
+            for (offer, n) in offers.iter_mut().zip(&nodes) {
+                if let Some(v) = r.on_node(n, &ctx) {
+                    offer.insert(k.clone(), v);
+                }
+            }
+        }
+        Some((offers, about))
+    }
+
     /// The product on `page`, one of its product pages, read with its `product` fields.
     pub fn product(&self, page: &Page) -> Option<Item> {
         let def = self.product.as_ref()?;
@@ -1307,6 +1401,14 @@ impl Rule {
     }
 
     fn finish(&self, raw: &str, ctx: &Ctx) -> Option<String> {
+        let decoded;
+        let raw = match &self.protobuf {
+            Some(p) => {
+                decoded = p.read(raw)?;
+                decoded.as_str()
+            }
+            None => raw,
+        };
         let s = dom::squash(raw);
         let s = match &self.matches {
             Some(re) => {
@@ -1953,6 +2055,110 @@ mod tests {
         let other = "https://s.example/?q={query}&in={checkinish}&out={checkout}";
         let e = format!("{:#}", site(other).err().unwrap());
         assert!(e.contains("needs `{checkin}` and `{checkout}`"), "{e}");
+    }
+
+    #[test]
+    fn a_stay_keeps_its_trip_in_a_protobuf_parameter() {
+        let site = |extra: &str, url: &str| {
+            let json = format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "stay", "url": "{url}", "items": "li"{extra}}}]}}"#
+            );
+            Sites::parse(&json).map_err(|e| format!("{e:#}"))
+        };
+        let message = r#", "protobuf": {"ts": {"1": {"int": "{nights}"},
+            "2": {"times": "{adults}", "of": 7},
+            "3": {"1": {"int": "{checkin:yyyy}"}, "2": {"int": "{checkin:mm}"},
+                  "3": {"int": "{checkin:dd}"}, "4": {"int": "{checkout:yyyy}"},
+                  "5": {"int": "{checkout:mm}"}, "6": {"int": "{checkout:dd}"}}}}"#;
+        let day = |d: &str| d.parse().unwrap();
+        let trip = Trip::new(day("2026-12-30"), day("2027-01-02"), 3);
+        let s = site(message, "https://s.example/?q={query}&ts={ts}").unwrap();
+        let s = s.get(Kind::Stay, "s").unwrap();
+        // Nights, three adults, and the dates as the message's own numbers.
+        assert_eq!(
+            s.stay_url("x", &trip).unwrap().as_str(),
+            "https://s.example/?q=x&ts=CAMQBxAHEAcaDgjqDxAMGB4g6w8oATAC"
+        );
+        assert!(s.takes_adults());
+        // The same trip, as a plain address, writes `{nights}` too.
+        let plain = site(
+            "",
+            "https://s.example/?q={query}&n={nights}&in={checkin}&out={checkout}",
+        );
+        let plain = plain.unwrap();
+        let url = plain.get(Kind::Stay, "s").unwrap().stay_url("x", &trip);
+        assert!(
+            url.unwrap()
+                .as_str()
+                .ends_with("&n=3&in=2026-12-30&out=2027-01-02")
+        );
+        let why = |extra: &str, url: &str| site(extra, url).unwrap_err();
+        let e = why(
+            message,
+            "https://s.example/?q={query}&in={checkin}&out={checkout}",
+        );
+        assert!(e.contains("`protobuf` `ts` is not in `url`"), "{e}");
+        let e = why(
+            r#", "protobuf": {"ts": {"1": 1}}"#,
+            "https://s.example/?q={query}&ts={ts}",
+        );
+        assert!(e.contains("needs `{checkin}` and `{checkout}`"), "{e}");
+        let e = why(
+            r#", "protobuf": {"ts": {"x": 1}}"#,
+            "https://s.example/?q={query}&ts={ts}",
+        );
+        assert!(e.contains("no field number"), "{e}");
+        // A message that can't be written for the trip fails the site's own check.
+        let e = why(
+            r#", "protobuf": {"ts": {"1": {"int": "{checkin}"}, "2": {"int": "{checkout}"}}}"#,
+            "https://s.example/?q={query}&ts={ts}",
+        );
+        assert!(e.contains("no whole number"), "{e}");
+        let e = format!(
+            "{:#}",
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "shop", "url": "https://s.example/?q={{query}}", "items": "li"{message}}}]}}"#
+            ))
+            .unwrap_err()
+        );
+        assert!(e.contains("`protobuf` is for a `stay`"), "{e}");
+    }
+
+    #[test]
+    fn a_stay_site_reads_its_place_pages_with_selectors_that_hold() {
+        let site = |extra: &str, kind: &str| {
+            let url = if kind == "stay" {
+                "https://s.example/?q={query}&in={checkin}&out={checkout}"
+            } else {
+                "https://s.example/?q={query}"
+            };
+            let json = format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "{kind}", "url": "{url}", "items": "li"{extra}}}]}}"#
+            );
+            Sites::parse(&json)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let place = r#", "place": {"items": "div[data-p]", "fields": {"price": "span"}}"#;
+        assert_eq!(site(place, "stay"), Ok(()));
+        let e = site(place, "shop").unwrap_err();
+        assert!(e.contains("`place` is for a `stay`"), "{e}");
+        let e = site(r#", "place": {"items": "div[["}"#, "stay").unwrap_err();
+        assert!(e.contains("place.items"), "{e}");
+        let e = site(r#", "place": {"items": "div", "wait": "[["}"#, "stay").unwrap_err();
+        assert!(e.contains("place.wait"), "{e}");
+        let e = site(
+            r#", "place": {"items": "div", "fields": {"price": "[["}}"#,
+            "stay",
+        )
+        .unwrap_err();
+        assert!(e.contains("field `price`"), "{e}");
+        let bad = r#"{"select": "a", "attr": "href", "protobuf": {"param": "ts", "path": "a"}}"#;
+        let e = site(&format!(r#", "page": {{"checkin": {bad}}}"#), "stay").unwrap_err();
+        assert!(
+            e.contains("field `checkin`") && e.contains("joined by dots"),
+            "{e}"
+        );
     }
 
     #[test]
