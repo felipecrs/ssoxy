@@ -58,10 +58,14 @@ name, directly or through the proxy server your system is configured with.
   action does nothing more in it; when it was the action's last tab, the action ends then.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
+- The sites you have allowed: the popup and the options page list them, and show whether the
+  ssoxy program is connected. When you first add the extension (not on an update), it opens a
+  tab with a short welcome page that says the same. These pages make no network request.
 
-The extension keeps none of this. Its only storage is the numbers of the tabs it opened: those of
+The extension keeps none of this. Its storage is the numbers of the tabs it opened: those of
 a page read or an action in the extension's local storage, cleared when the browser starts, and
-those kept for you in the browser's session storage, with an alarm each; all go with the tab.
+those kept for you in the browser's session storage, with an alarm each; all go with the tab. It
+also keeps the list of sites you allowed (see below).
 After the extension's background worker restarts, it closes the read and action tabs it left;
 after the extension updates, only those still in the ssoxy group. After the browser restarts,
 when tab numbers start over, it drops the list and closes nothing; the browser remembers which sites you
@@ -69,6 +73,20 @@ allowed, and you can remove them from the same popup or from the browser's exten
 It has no content scripts that run on their own: it runs a script only in a tab it opened to read
 an allowed page, and makes no network requests besides loading that page and the search
 description it links.
+
+## The list of allowed sites
+
+Each site you allow or remove is also written to the browser's sync storage
+(`chrome.storage.sync`), one entry per site, named by its pattern, such as
+`*://grafana.example.org/*`. The browser's permissions alone stay in one browser. With sync on
+(Chrome sync in Chrome, your Microsoft account's sync in Edge), the browser sends the list to your
+account and to your other browsers, as it does for any extension's synced settings. The developer
+never receives it. A browser that doesn't allow those sites yet then offers, in the popup, to allow
+them again with one click, since only you can allow a site. The list holds site names, which may
+be names of your company's internal sites, and never cookies or pages. You can see it on the
+options page, and removing a site there removes it from the list and from every browser that syncs
+it. Turn off Extensions in the browser's sync settings, or sync altogether, to keep the list on
+this computer. Sites you allowed before the extension kept this list are added when it starts.
 
 ## Where the cookies go
 

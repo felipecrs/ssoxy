@@ -560,7 +560,13 @@ async function snapshot(linked, ms) {
 
 // The listeners make the browser start this service worker when the profile opens.
 chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
+chrome.runtime.onStartup.addListener(keepSites);
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  connect();
+  keepSites();
+  // The first run only, never an update: a page that says what ssoxy is and what to do next.
+  if (reason === "install") chrome.tabs.create({ url: chrome.runtime.getURL("welcome.html") }).catch(() => {});
+});
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT) connect();
   else if (alarm.name.startsWith(KEEP)) letGo(Number(alarm.name.slice(KEEP.length)));
@@ -572,10 +578,34 @@ chrome.alarms.create(RECONNECT, { periodInMinutes: 1 });
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg !== "status") return;
   connect();
-  // A missing host only shows up as a disconnect a moment later.
-  setTimeout(() => reply({ status, browser: servedAs }), 500);
+  // A missing host only shows up as a disconnect a moment later. `name` is this browser, for the
+  // command that sets ssoxy up for it.
+  setTimeout(() => reply({ status, browser: servedAs, name: browserId() }), 500);
   return true;
 });
+
+// The sites the user allowed, kept in storage.sync (`site:<origin pattern>`, one key a site) so
+// the browser's sync carries the list to the user's other browsers, where the popup offers to
+// allow them again: a permission can only be granted from a click, never by sync. The popup closes
+// for the browser's prompt, so this worker, not the popup, writes the list. A site allowed or
+// removed here is added to or removed from the list; one removed from the list by another browser
+// is removed here.
+const SITE = "site:";
+const siteKeys = (origins) => (origins ?? []).filter((o) => typeof o === "string").map((o) => SITE + o);
+const recordSites = ({ origins }) =>
+  chrome.storage.sync.set(Object.fromEntries(siteKeys(origins).map((k) => [k, 1]))).catch(() => {});
+const forgetSites = ({ origins }) => chrome.storage.sync.remove(siteKeys(origins)).catch(() => {});
+function revokeSites(changes, area) {
+  const gone = Object.keys(changes).filter((k) => area === "sync" && k.startsWith(SITE) && changes[k].newValue === undefined);
+  if (gone.length) chrome.permissions.remove({ origins: gone.map((k) => k.slice(SITE.length)) }).catch(() => {});
+}
+chrome.permissions.onAdded.addListener(recordSites);
+chrome.permissions.onRemoved.addListener(forgetSites);
+chrome.storage.onChanged.addListener(revokeSites);
+// Sites allowed before the list existed, or while this worker wasn't running, join it.
+async function keepSites() {
+  await recordSites(await chrome.permissions.getAll());
+}
 connect();
 // Actions: `act` and its ops.
 importScripts("act.js");

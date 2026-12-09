@@ -916,3 +916,57 @@ async fn a_read_leaves_the_users_tabs_where_they_are() {
         json!({ "read": true, "moved": 0, "mine": out["mine"], "groupLast": true, "infoFirst": true, "leftOver": 1 })
     );
 }
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_allowed_sites_are_kept_in_sync_storage() {
+    // A permission can't be granted without a click, so the handlers run here as the browser's
+    // events would call them. A real prompt can't be answered in a headless browser (the request
+    // waits for it), so that step is the one this doesn't cover.
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r#"
+  const keys = async () => Object.keys(await chrome.storage.sync.get(null)).sort();
+  const out = {};
+  // The install recorded the sites already allowed (the test's manifest allows two).
+  await until(async () => (await keys()).length === 2);
+  out.installed = await keys();
+  await chrome.storage.sync.clear();
+  await recordSites({ origins: ["*://a.test/*", "*://*.b.test/*"] });
+  out.recorded = await keys();
+  await recordSites({ permissions: ["tabs"] });
+  out.noOrigins = await keys();
+  await forgetSites({ origins: ["*://a.test/*"] });
+  out.forgotten = await keys();
+  // Sites allowed before the list existed join it.
+  await keepSites();
+  out.kept = await keys();
+  // The list loses a site in another browser: this one drops it, and only it. A removal in this
+  // browser's own local storage, or a key of something else, is not a site.
+  const calls = [];
+  const real = chrome.permissions.remove;
+  chrome.permissions.remove = async (a) => calls.push(a);
+  revokeSites({ "site:*://a.test/*": { oldValue: 1 }, "site:*://b.test/*": { oldValue: 1, newValue: 1 }, other: { oldValue: 1 } }, "sync");
+  revokeSites({ "site:*://c.test/*": { oldValue: 1 } }, "local");
+  chrome.permissions.remove = real;
+  out.revoked = calls;
+  // The first tab the browser opened for the extension: the welcome page, once.
+  out.welcome = (await chrome.tabs.query({})).filter((t) => (t.url ?? "").endsWith("/welcome.html")).length;
+  return out;
+"#,
+        )
+        .await;
+    assert_eq!(
+        out,
+        json!({
+            "installed": ["site:http://127.0.0.1/*", "site:http://b.test/*"],
+            "recorded": ["site:*://*.b.test/*", "site:*://a.test/*"],
+            "noOrigins": ["site:*://*.b.test/*", "site:*://a.test/*"],
+            "forgotten": ["site:*://*.b.test/*"],
+            "kept": ["site:*://*.b.test/*", "site:http://127.0.0.1/*", "site:http://b.test/*"],
+            "revoked": [{ "origins": ["*://a.test/*"] }],
+            "welcome": 1,
+        })
+    );
+}

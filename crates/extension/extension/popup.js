@@ -1,51 +1,81 @@
-// Shows whether ssoxy is connected, and lets the user allow or remove the current tab's site.
-const statusEl = document.getElementById("status");
-const siteEl = document.getElementById("site");
+// The popup: whether ssoxy is connected, the current tab's site (allow or remove it), and the
+// sites allowed so far. Everything is local: the popup makes no network request.
+import { allow, connection, covers, forget, h, label, pattern, scopes, sites, some, statusLine } from "./sites.js";
 
-// The names `ssoxy --browser` takes, as the user knows them.
-const NAMES = { chrome: "Chrome", edge: "Edge", brave: "Brave", chromium: "Chromium" };
+const $ = (id) => document.getElementById(id);
 
-chrome.runtime.sendMessage("status", ({ status, browser }) => {
-  statusEl.textContent =
-    status !== "ready"
-      ? `Not connected to ssoxy: ${status}`
-      : browser
-        ? `Connected to ssoxy as ${NAMES[browser] ?? browser}: --browser ${browser} picks this browser.`
-        : "Connected to ssoxy.";
-});
+chrome.runtime.sendMessage("status").then((reply) => $("status").replaceChildren(statusLine(connection(reply, "Then click the ssoxy icon again."))));
 
-chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
-  let url;
+$("options").onclick = (e) => {
+  e.preventDefault();
+  chrome.runtime.openOptionsPage();
+};
+const { version } = chrome.runtime.getManifest();
+$("version").append(
+  version === "0.0.1" ? `v${version}` : h("a", { href: `https://github.com/felipecrs/ssoxy/releases/tag/v${version}`, target: "_blank", rel: "noopener" }, `v${version}`),
+);
+
+let host = null;
+chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
   try {
-    url = new URL(tab?.url);
+    const url = new URL(tab?.url);
+    if (url.protocol === "https:" || url.protocol === "http:") host = url.hostname;
   } catch {}
-  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
-    siteEl.textContent = "Open the site you want ssoxy to use in this tab, then click here again.";
-    return;
-  }
-  render(url.hostname);
+  render();
 });
 
-// The host itself and each parent domain: a site may set its session cookie on a parent domain,
-// and the browser only hands an extension the cookies of domains it may access.
-function scopes(host) {
-  if (/^[\d.]+$/.test(host) || host.startsWith("[")) return [host];
-  const labels = host.split(".");
-  return [host, ...labels.slice(1, -1).map((_, i) => `*.${labels.slice(i + 1).join(".")}`)];
+// Asks for `patterns` first thing, as the browser wants the click itself, then draws again. The
+// popup may close for the browser's prompt: background.js records the new sites either way.
+const asking = (patterns) => () => allow(patterns).then(render, render);
+const dropping = (patterns) => () => forget(patterns).then(render);
+
+async function render() {
+  const st = await sites();
+  const missing = st.missing;
+  $("restore").classList.toggle("hidden", !missing.length);
+  $("restore").replaceChildren(
+    ...(missing.length
+      ? [
+          h("strong", {}, `${missing.length} ${missing.length === 1 ? "site" : "sites"} you allowed aren't allowed in this browser`),
+          h("p", { className: "muted small" }, some(missing.map(label))),
+          h("button", { className: "primary wide", onclick: asking(missing) }, `Allow ${missing.length === 1 ? "this site" : `these ${missing.length} sites`} again`),
+        ]
+      : []),
+  );
+  $("site").replaceChildren(...(host ? thisSite(st) : [h("p", { className: "muted" }, "Open the site you want ssoxy to use, then click the ssoxy icon again.")]));
+  $("sites").replaceChildren(
+    st.granted.length
+      ? h(
+          "ul",
+          { className: "sites" },
+          st.granted.map((p) =>
+            h("li", {}, h("span", { className: "name" }, label(p)), h("button", { className: "small", ariaLabel: `Remove ${label(p)}`, onclick: dropping([p]) }, "Remove")),
+          ),
+        )
+      : h("p", { className: "muted" }, "None yet."),
+  );
 }
 
-async function render(host) {
-  const buttons = [];
-  for (const scope of scopes(host)) {
-    const origins = [`*://${scope}/*`];
-    const allowed = await chrome.permissions.contains({ origins });
-    const button = document.createElement("button");
-    button.textContent = `${allowed ? "Remove" : "Allow"} ${scope}`;
-    // permissions.request needs the click itself, so nothing is awaited before it.
-    button.onclick = () =>
-      (allowed ? chrome.permissions.remove({ origins }) : chrome.permissions.request({ origins }))
-        .then(() => render(host));
-    buttons.push(button);
-  }
-  siteEl.replaceChildren(...buttons);
+// The current site: one clear button to allow it, the parent domains as other choices.
+function thisSite({ granted }) {
+  const through = granted.filter((p) => covers(p, host));
+  const parents = scopes(host).slice(1);
+  const state = through.length ? h("span", { className: "muted" }, "✓ Allowed") : h("span", { className: "muted" }, "Not allowed");
+  const body = through.length
+    ? [
+        ...through.map((p) => h("button", { className: "wide", onclick: dropping([p]) }, `Remove ${label(p)}`)),
+        // A session cookie on the parent domain needs the parent allowed too.
+        ...(through.some((p) => label(p).startsWith("*.") || label(p) === "All sites")
+          ? []
+          : parents.map((s) => h("button", { className: "wide", onclick: asking([pattern(s)]) }, `Also allow ${s}`))),
+      ]
+    : [
+        h("button", { className: "primary wide", onclick: asking([pattern(host)]) }, `Allow ${host}`),
+        ...parents.map((s) => h("button", { className: "wide", onclick: asking([pattern(s)]) }, `Allow ${s} instead`)),
+        parents.length > 0 && h("p", { className: "muted small" }, "Pick the parent domain if the site keeps its session cookie there."),
+      ];
+  return [
+    h("h2", {}, "This site"),
+    h("div", { className: "card" }, h("div", { className: "row" }, h("strong", {}, host), state), ...body),
+  ];
 }
