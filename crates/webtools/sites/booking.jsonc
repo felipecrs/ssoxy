@@ -23,8 +23,12 @@
         // Without the tracking parameters and the session id the link carries.
         "url": { "select": "a[data-testid='title-link']", "attr": "href", "strip_query": true },
         "snippet": "[data-testid='address']",
-        // "Nota 8,4 Muito bom 1.056 avaliações": the score is the first number with decimals.
-        "rating": { "select": "[data-testid='review-score']", "matches": "(\\d+[.,]\\d)" }
+        // The score's own text: "8,4", or "10". The element it sits in goes on with a label and
+        // the review count ("Muito bom 1.056 avaliações"), whose numbers aren't the score.
+        "rating": [
+          { "select": "[data-testid='review-score'] > div[aria-hidden='true']", "matches": "^(\\d{1,2}(?:[.,]\\d)?)$" },
+          { "select": "[data-testid='review-score']", "words": true, "matches": "^(\\d{1,2}(?:[.,]\\d)?) " }
+        ]
       }
     }
   ],

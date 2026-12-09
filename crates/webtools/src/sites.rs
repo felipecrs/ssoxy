@@ -1599,25 +1599,39 @@ pub fn named<'a>(list: &'a [Hit], name: &str) -> Option<&'a Hit> {
         .find_map(|k| list.iter().find(|s| fold(&s.title) == k))
 }
 
-/// The names in `list` closest to `name`, closest first, at most `most`: those that hold it or
-/// are held by it, then those a few letters away.
+/// The shortest name, in letters, that counts as close to another because it holds it or is
+/// held by it: a short one such as "cea" is inside many longer names.
+const HOLDS_MIN: usize = 4;
+
+/// The names in `list` closest to `name`, closest first, at most `most`: those a typo away, then
+/// those that hold it or are held by it (the nearest in length first), then those a few letters
+/// off.
 pub fn closest<'a>(list: &'a [Hit], name: &str, most: usize) -> Vec<&'a str> {
     let wanted = fold(&without_domain(name).unwrap_or_else(|| name.to_owned()));
     if wanted.is_empty() {
         return Vec::new();
     }
     let far = wanted.chars().count() / 3 + 1;
-    let mut found: Vec<(usize, &str)> = (list.iter())
+    let mut found: Vec<(u8, usize, &str)> = (list.iter())
         .filter_map(|s| {
             let key = fold(&s.title);
-            let holds = key.contains(&wanted) || wanted.contains(&key);
-            let off = if holds { 0 } else { edits(&key, &wanted) };
-            (holds || off <= far).then_some((off, s.title.as_str()))
+            let off = edits(&key, &wanted);
+            let holds = key.len().min(wanted.len()) >= HOLDS_MIN
+                && (key.contains(&wanted) || wanted.contains(&key));
+            Some(if off <= far.min(2) {
+                (0, off, s.title.as_str())
+            } else if holds {
+                (1, key.len().abs_diff(wanted.len()), s.title.as_str())
+            } else if off <= far {
+                (2, off, s.title.as_str())
+            } else {
+                return None;
+            })
         })
         .collect();
     found.sort();
     found.dedup();
-    found.into_iter().take(most).map(|(_, n)| n).collect()
+    found.into_iter().take(most).map(|(.., n)| n).collect()
 }
 
 /// How many letters `a` and `b` differ by: the Levenshtein distance.
@@ -1689,6 +1703,24 @@ mod tests {
         assert_eq!(close("Magazine Luisa"), ["Magazine Luiza"]);
         assert_eq!(close("Expedia.com.br"), Vec::<&str>::new());
         assert!(close("???").is_empty());
+    }
+
+    #[test]
+    fn the_closest_names_are_not_crowded_by_short_ones() {
+        let list: Vec<Hit> = ["CEA", "Casas Bahia", "Extra", "Magazine", "Magazine Luiza"]
+            .map(|title| Hit {
+                title: title.into(),
+                url: String::new(),
+                snippet: None,
+                more: Default::default(),
+            })
+            .into();
+        let close = |name: &str| closest(&list, name, 3);
+        // "cea" and "extra" are inside many names: a name that holds them is no reason.
+        assert_eq!(close("Casas Bahia Ceará"), ["Casas Bahia"]);
+        assert_eq!(close("Casas Bahia Extra Ceará"), ["Casas Bahia", "Extra"]);
+        // A typo away comes before a name that is held.
+        assert_eq!(close("Magazine Luisa"), ["Magazine Luiza", "Magazine"]);
     }
 
     #[test]

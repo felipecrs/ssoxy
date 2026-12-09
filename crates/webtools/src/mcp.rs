@@ -391,7 +391,7 @@ impl<B: Browse + 'static> Server<B> {
                 "search_site",
                 format!(
                     "Search one website with its own search box: any site that describes its \
-                     search (OpenSearch), such as most wikis, or a defined site by its id ({}). \
+                     search (OpenSearch), such as most wikis, or a defined site ({}) by its id or domain. \
                      Returns its results, its products when it is a store, or else \
                      the start of the results page as Markdown. The stores of `search_products` \
                      ({}) are searched there, and the engines of `search` ({}) there.",

@@ -648,7 +648,7 @@ mod tests {
             "mouse",
         );
         // The ad and its listing are one product, where the listing is.
-        assert_eq!(got.len(), 3, "{got:#?}");
+        assert_eq!(got.len(), 4, "{got:#?}");
         let mouse = &got[0];
         assert_eq!(mouse.title, "Mouse Sem Fio Exemplo 2.4G Recarregável");
         // Without the tracking parameters.
@@ -666,6 +666,8 @@ mod tests {
         assert_eq!(phone.price, Some(59.0));
         assert!(!phone.sponsored, "{phone:#?}");
         assert_eq!(phone.sold, Some(20));
+        // "10mil+ vendidos".
+        assert_eq!(got[3].sold, Some(10_000));
     }
 
     #[test]
@@ -679,7 +681,7 @@ mod tests {
             "Hotel Exemplo",
         );
         let (hits, _) = hits(items);
-        assert_eq!(hits.len(), 3, "{hits:#?}");
+        assert_eq!(hits.len(), 4, "{hits:#?}");
         assert_eq!(hits[0].title, "Exemplo Flat Vila Premium");
         // No session id, tracking label or dates: the property's own page.
         assert_eq!(
@@ -695,6 +697,8 @@ mod tests {
         );
         // A card without a score has no rating.
         assert!(!hits[2].more.contains_key("rating"), "{hits:#?}");
+        // A score of 10 is not "1.2" from the 1.204 reviews beside it.
+        assert_eq!(hits[3].more["rating"], "10");
     }
 
     #[test]

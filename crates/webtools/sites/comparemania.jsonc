@@ -21,8 +21,10 @@
       // Its names follow no rule a URL can: "Hoteis.com" is `cashback-hoteiscom` and "Trip.com"
       // `cashback-tripcom`, but "Booking.com" is "Booking" (measured 2026-12-09). When a store's
       // page has no offers, `cashback` looks for the store here, by its name, with or without a
-      // domain at the end, and gives the closest names when there is none. Only stores that pay
-      // something are listed: "Expedia" has a page of its own that this list lacks.
+      // domain at the end, and gives the closest names when there is none. This page lists the
+      // site's most popular stores, about 40 of the 2,500 it has pages for (the rest are in
+      // `/lojas/cashback-mais-popular/pagina/1` to `34`, which this definition doesn't read), so
+      // a store that isn't here may still have a page: "Expedia" does.
       "index": {
         "url": "https://www.comparemania.com.br/cashback",
         "wait": "table",

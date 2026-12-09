@@ -50,8 +50,8 @@
         // "R$" and the amount sit in separate elements; a range ("R$ 49,90 - R$ 79,90") reads
         // as its lower end.
         "price": { "words": true, "matches": "(R\\$ ?\\d[\\d.]*,\\d{2})" },
-        // "1,2mil vendidos", "500+ vendidos".
-        "sold": { "words": true, "matches": "([\\d.,+]+ ?(?:mil)? ?vendidos?)" },
+        // "1,2mil vendidos", "500+ vendidos", "10mil+ vendidos".
+        "sold": { "words": true, "matches": "([\\d.,]+ ?(?:mil)?)\\+? ?vendidos?" },
         "sponsored": { "select": "div, span", "leaves": true, "matches": "(?i)^an[uú]ncio$" }
       }
     }
