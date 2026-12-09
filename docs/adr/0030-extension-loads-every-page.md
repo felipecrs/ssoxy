@@ -40,9 +40,12 @@ it.
 loads to hosts outside a scope, and closes the tab at the first address outside it or on a site the
 user didn't allow. For a host outside the catalog the scope is its own registrable domain and
 subdomains (`*.kde.org` for bugs.kde.org). A redirect to another site stops there, and its target
-loads as a page of its own, which needs its own permission. When the browser hides where the tab
-went (the user didn't allow it there), the call fails with `site_not_allowed` and says to open the
-page and allow the site it ends on.
+loads as a page of its own, which needs its own permission, and so does the next redirect after it,
+for up to five other sites (a shortener, then a tracker, then the page). Each loads with the full
+flow of any page: a bot check there gets the same look, below. A longer chain fails as
+`unsupported`. When the browser hides where the tab went (the user didn't allow it there), the call
+fails with `site_not_allowed`, names the site that sent it on, and says to open the page and allow
+the site it ends on.
 
 **ADR 0026 applies to `cookies` and `capture` only.** Under `extension` ssoxy's own browser never
 starts, so the disguise doesn't come into play there. Its status line said "proposed", although
@@ -60,7 +63,7 @@ documented list, `ssoxy_core::code::Code`, so the CLI's other commands can use i
 | `site_not_allowed` | splits `browser_unreachable` | The user hasn't allowed the site in the extension. |
 | `extension_not_connected` | splits `browser_unreachable` | ssoxy can't reach the extension. The user hint lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered. |
 | `extension_required` | splits `browser_unreachable` | The site loads only in the user's browser, and the config has ssoxy's own browser load pages. |
-| `empty_page` | new | The page loaded and showed no text (#153). |
+| `empty_page` | new | A web page loaded and showed no text (#153). |
 | `invalid_input` | replaces `not_allowed` | A URL that isn't http or https. |
 
 To tell which cause applies, the extension now says its version when it connects, and the host
@@ -72,7 +75,8 @@ whether ssoxy's own browser loaded it.
 ### A check that passes by itself
 
 A page the marks call a bot check goes to the user, as before. Before that, ssoxy looks at the tab
-for 8 seconds, without bringing it to the front or asking anything: a proof of work or a script that
+every 2 seconds for 8 seconds, the last look at the 8th, without bringing it to the front or asking
+anything: a proof of work or a script that
 sets a cookie and reloads is past in seconds, as in any browser, and the user never had to see it.
 ssoxy only looks. It never answers a check, and never looks for another way around one.
 
@@ -88,7 +92,12 @@ ssoxy only looks. It never answers a check, and never looks for another way arou
 - Some pages need a captcha or a sign-in that the plain request never met. The user answers those in
   their browser, as for catalog sites.
 - The extension and ssoxy now carry the extension's version, so an extension at 0.4.x or before
-  shows as "version unknown" in the list.
+  shows as "version unknown" in the list. So does the host that is still running from before an
+  upgrade of ssoxy, until the browser reconnects the extension.
+- A failure of a load carries `via` like a result does, so a failed read says which browser it
+  failed in. Failures before any load (a wrong argument, a wrong tool) have none.
+- A page that is an image or another file with no text is `unsupported`, with no retry time, since
+  waiting never gives it text. Only a web page that shows none is `empty_page`.
 
 ## Alternatives
 

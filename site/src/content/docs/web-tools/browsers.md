@@ -41,8 +41,11 @@ reported as it is.
 With `extension`, the extension's own permission is the gate. Your browser is yours, so a page loads
 with the session it holds, and only on a site you allowed in the extension: for a site outside the
 catalog, the tab may roam that site's own domain and its subdomains and nothing else, and a redirect
-to another site loads as a page of its own, which needs its own permission. `webtools.allow` changes
-nothing there but where a tab may go.
+to another site loads as a page of its own, which needs its own permission. A link shortener or a
+tracker in front of a page works that way, through up to five other sites; past that, the call
+fails. If your browser doesn't say where the tab went (you didn't allow that site), the call fails
+as `site_not_allowed` and says which site sent it on. `webtools.allow` changes nothing there but
+where a tab may go.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site
@@ -55,7 +58,7 @@ target when the link carries it, and otherwise loads the link in a private conte
 redirect follow there. Any other redirect, script navigation or meta refresh that leaves the site's
 hosts is stopped before the request goes out: under the extension a rule on the reading tab blocks it,
 and the target loads as a page of its own, if you allowed it in the extension (else
-`site_not_allowed`). A hop to one of the site's hosts that you haven't allowed in
+`site_not_allowed`, naming that site). A hop to one of the site's hosts that you haven't allowed in
 the extension does get the request (it is the site's), and the extension closes the tab as soon
 as it starts. Requests other than the tab's top-level loads (the page's images, scripts and frames)
 go out as on any visit.

@@ -281,10 +281,12 @@ impl std::fmt::Display for Gone {
 impl std::error::Error for Gone {}
 
 /// A tab with the session was about to leave its hosts for `to`, by a redirect or a
-/// navigation: stopped before the request went out. `to` loads isolated.
+/// navigation: stopped before the request went out. `to` loads isolated. Under the extension
+/// [`Browse::open`] passes it on, for [`Web`](crate::tools::Web) to load `to` as a page of its own;
+/// `to` is the address asked when the browser hid where the tab went.
 #[derive(Debug)]
-struct Escaped {
-    to: Url,
+pub(crate) struct Escaped {
+    pub(crate) to: Url,
 }
 
 impl std::fmt::Display for Escaped {
@@ -675,16 +677,6 @@ impl Browser {
             .context("ssoxy no longer holds that tab")
     }
 
-    /// The scope of a page `to` that a tab was stopped from reaching: its own site under the
-    /// extension, where the user's browser loads it; `scope` as it was in ssoxy's own browser,
-    /// which loads it in a private context that no scope restricts.
-    fn alone(&self, to: &Url, scope: Scope) -> Scope {
-        match self.via {
-            Via::User => Scope::site(to),
-            Via::Own => scope,
-        }
-    }
-
     /// [`Browse::open`] once: an [`Escaped`] error when the page left the session's hosts.
     async fn open_once(&self, url: &Url, load: &Load) -> Result<Page> {
         self.pace(url.host_str().unwrap_or_default()).await;
@@ -800,30 +792,29 @@ impl Browse for Browser {
     }
 
     async fn open(&self, url: &Url, load: Load) -> Result<Page> {
-        match self.open_once(url, &load).await {
-            Err(e) => match e.downcast::<Escaped>() {
-                // The rest of the way as a page of its own, without the session. The extension
-                // may hide where a tab went, when the user didn't allow it there.
-                Ok(Escaped { to }) if self.via == Via::User && &to == url => {
-                    Err(hop_not_allowed(url).into())
-                }
-                Ok(Escaped { to }) => {
-                    let load = Load {
-                        isolated: true,
-                        hold: false,
-                        scope: self.alone(&to, load.scope),
-                        ..load
-                    };
-                    match self.open_once(&to, &load).await {
-                        Err(e) if self.via == Via::User && e.is::<Escaped>() => {
-                            Err(hop_not_allowed(&to).into())
-                        }
-                        got => got,
-                    }
-                }
-                Err(e) => Err(e),
-            },
-            page => page,
+        let e = match self.open_once(url, &load).await {
+            Err(e) => e,
+            page => return page,
+        };
+        let Escaped { to } = match e.downcast::<Escaped>() {
+            Ok(escaped) => escaped,
+            Err(e) => return Err(e),
+        };
+        match self.via {
+            // The extension may hide where a tab went, when the user didn't allow it there: `to`
+            // is then the address asked. Else the target is the caller's to load, and the
+            // extension asks for its own permission.
+            Via::User if &to == url => Err(hop_not_allowed(url).into()),
+            Via::User => Err(Escaped { to }.into()),
+            // The rest of the way as a page of its own, in a context without the session.
+            Via::Own => {
+                let load = Load {
+                    isolated: true,
+                    hold: false,
+                    ..load
+                };
+                self.open_once(&to, &load).await
+            }
         }
     }
 

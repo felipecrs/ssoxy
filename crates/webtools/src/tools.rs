@@ -1,6 +1,6 @@
 //! The tools, shared by the MCP server and the command line: each loads pages through a
 //! [`Browse`], reads them with a site's definition, and says why when a site refused.
-use crate::browser::{Browse, Gone, Load, Peek, Scope, Via};
+use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via};
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
@@ -102,6 +102,10 @@ pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 const PASS_BY_ITSELF: Duration = Duration::from_secs(8);
 /// How often it looks at that page meanwhile.
 const POLL: Duration = Duration::from_secs(2);
+
+/// How many other sites a page may send the user's browser through, each loading as a page of its
+/// own: a link shortener, a tracker, then the page.
+const MAX_HOPS: usize = 5;
 /// How often it tells the MCP host it's still waiting, when the host asked to hear.
 const TICK: Duration = Duration::from_secs(10);
 /// The most products `fetch` lists from a page, which may describe hundreds; it says how many.
@@ -198,6 +202,8 @@ impl Drop for Holding<'_> {
 struct Rendered {
     /// Where the page ended up, after redirects.
     url: Url,
+    /// Its MIME type, when the browser said.
+    content_type: String,
     doc: markdown::Doc,
     /// The schema.org products the page describes, and how many there are.
     products: (Vec<Product>, usize),
@@ -207,13 +213,14 @@ struct Rendered {
 
 impl Rendered {
     /// It lists nothing and shows no text: a site's results end before it, or it didn't load
-    /// in full. Kept by no cache, so the next read looks again.
+    /// in full.
     fn is_empty(&self) -> bool {
         self.listed.0.is_empty() && self.products.0.is_empty() && self.doc.markdown.is_empty()
     }
 
     /// [`Rendered::is_empty`], and no letter or digit in what text it shows: a lone bullet or
-    /// ellipsis of a page that hasn't built itself is no content.
+    /// ellipsis of a page that hasn't built itself is no content. Kept by no cache, so the next
+    /// read looks again.
     fn is_blank(&self) -> bool {
         self.listed.0.is_empty()
             && self.products.0.is_empty()
@@ -863,11 +870,26 @@ impl<B: Browse> Web<B> {
         // A host let in once keeps no session in ssoxy's browser past this call, even one
         // cancelled midway.
         let mut once = ForgetOnDrop(None);
+        let mut at = given.clone();
+        let mut hops = 0;
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
-                .visit_with(given, load.clone(), backend, &read, host)
+                .visit_with(&at, load.clone(), backend, &read, host)
                 .await;
+            // The user's browser went on to another site: its target loads as a page of its own,
+            // which needs the user's permission of its own (ADR 0030).
+            let went = (got.as_ref().err())
+                .and_then(|e| e.downcast_ref::<Escaped>())
+                .map(|e| e.to.clone());
+            if let Some(to) = went {
+                hops += 1;
+                if hops > MAX_HOPS {
+                    break Err(too_many_sites(given, &to).into());
+                }
+                at = to;
+                continue;
+            }
             match got {
                 Err(e) if granted.is_none() && e.is::<Granted>() => {
                     granted = e.downcast::<Granted>().ok();
@@ -888,7 +910,18 @@ impl<B: Browse> Web<B> {
             })?;
             once.0 = None;
         }
-        got
+        // A failure of a load says how the page was loaded, as a result does.
+        match got {
+            Err(e) => {
+                let f = Failure::of(&e);
+                Err(Failure {
+                    via: Some(self.loaded().await),
+                    ..f
+                }
+                .into())
+            }
+            got => got,
+        }
     }
 
     /// [`Web::visit`], with `once` also loading with the user's session for this call. A
@@ -995,6 +1028,8 @@ impl<B: Browse> Web<B> {
         loop {
             let mut page = match self.browser.open(url, load.clone()).await {
                 Ok(page) => page,
+                // The user's browser went on to another site: for `visit` to load.
+                Err(e) if e.is::<Escaped>() => return Err(e),
                 Err(e) => {
                     let mut f = Failure::of(&e);
                     trace(host, by, &f);
@@ -1328,8 +1363,13 @@ impl<B: Browse> Web<B> {
         // The look the last whole-page read was for: another read only once it changes, a page
         // that fills in included.
         let mut read_for: Option<(String, String, String, String)> = None;
-        while tokio::time::Instant::now() + POLL < deadline {
-            tokio::time::sleep(POLL).await;
+        // A look every POLL, the last one at the deadline.
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            tokio::time::sleep(POLL.min(left)).await;
             let marks = &load.marks;
             let past = match self.browser.peek(tab, Peek::Check(marks.clone())).await {
                 Ok(look) if !marks.needs_user(&look) => true,
@@ -1434,7 +1474,7 @@ impl<B: Browse> Web<B> {
             let r = self.rendered(&url, extract).await?;
             // No text at all is no answer: the agent can't tell it from a page that is blank.
             if r.is_blank() {
-                let f = Failure::empty(r.url.as_str(), &r.doc.title);
+                let f = Failure::empty(r.url.as_str(), &r.doc.title, &r.content_type);
                 return Err(f.site(r.url.host_str().unwrap_or_default()).into());
             }
             // A page that led elsewhere: a canonical address, a product behind an ad's click
@@ -1499,8 +1539,9 @@ impl<B: Browse> Web<B> {
                 return Ok(r);
             }
             let got = load.await.map(Arc::new).map_err(|e| Failure::of(&e));
+            // Not a blank page: it fails as `empty_page`, which says to look again soon.
             if let Ok(r) = &got
-                && !r.is_empty()
+                && !r.is_blank()
             {
                 lock(&self.pages).put(key.clone(), r.clone());
             }
@@ -1574,6 +1615,7 @@ impl<B: Browse> Web<B> {
             products,
             listed: items::hits(listed),
             url: page.url,
+            content_type: page.content_type,
             doc,
         })
     }
@@ -1588,6 +1630,7 @@ impl<B: Browse> Web<B> {
                 let (items, _, at) = self.read(site, url, query).await?;
                 Ok(Rendered {
                     url: at,
+                    content_type: String::new(),
                     doc: markdown::Doc {
                         title: String::new(),
                         markdown: String::new(),
@@ -1973,6 +2016,23 @@ fn server_error(page: &Page, url: &Url) -> Option<Failure> {
 /// Whether [`trace`] writes to stderr: in `mcp`, where the host keeps stderr as the server's log,
 /// and not in the commands, whose stderr is the user's terminal.
 pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The user's browser went through more than [`MAX_HOPS`] other sites from `given`, and `last` is
+/// the site it was stopped from reaching.
+fn too_many_sites(given: &Url, last: &Url) -> Failure {
+    let site = given.host_str().unwrap_or_default();
+    Failure::new(
+        Code::Unsupported,
+        format!(
+            "{} sent the browser through more than {MAX_HOPS} other sites, and ssoxy stopped \
+             before {}",
+            crate::page::short(given.as_str()),
+            crate::page::short(last.as_str())
+        ),
+    )
+    .site(site)
+    .agent("Read the address it ends on, if you know it, or use another source.")
+}
 
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
 /// log messages for stderr, which MCP hosts keep in the server's log (ADR 0020). A failure gives
@@ -2816,6 +2876,9 @@ pub(crate) mod tests {
         stall: bool,
         /// Every load in ssoxy's browser once cookies are in it never ends.
         stall_seeded: bool,
+        /// The user's browser stops a tab that goes on to a site outside its scope, as the
+        /// extension does.
+        stops: bool,
     }
 
     impl Browse for Fake {
@@ -2859,6 +2922,10 @@ pub(crate) mod tests {
                 .with_context(|| format!("no page for {host}"))?;
             if page.url.as_str() == "about:blank" {
                 page.url = url.clone();
+            }
+            let to = page.url.host_str().unwrap_or_default();
+            if self.stops && self.via == Via::User && !load.scope.allows(to) {
+                return Err(Escaped { to: page.url }.into());
             }
             if load.hold && self.via == Via::User && self.answers.contains_key(host) {
                 let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
@@ -3993,10 +4060,147 @@ pub(crate) mod tests {
         assert!(format!("{e:#}").contains("captcha"), "{e:#}");
         let waited = start.elapsed();
         assert!(
-            (PASS_BY_ITSELF - POLL..=PASS_BY_ITSELF).contains(&waited),
+            (PASS_BY_ITSELF..PASS_BY_ITSELF + POLL).contains(&waited),
             "{waited:?}"
         );
         assert!(lock(&w.browser.fronted).is_empty());
+    }
+
+    /// Pages that each redirect to the next of `sites`, as the user's browser sees them, and the
+    /// last page `last`: the extension stops a tab at each site's edge.
+    fn chain(sites: &[&'static str], last: Page) -> Web<Fake> {
+        let mut pages: HashMap<&'static str, Page> = HashMap::new();
+        for pair in sites.windows(2) {
+            let next = Page::from_html(&format!("https://{}/next", pair[1]), "");
+            pages.insert(pair[0], next);
+        }
+        pages.insert(sites[sites.len() - 1], last);
+        let fake = Fake {
+            pages,
+            stops: true,
+            ..Fake::default()
+        };
+        web_with(Via::User, fake)
+    }
+
+    #[tokio::test]
+    async fn a_redirect_through_several_sites_loads_each_as_a_page_of_its_own() {
+        let shop = Page::from_html("about:blank", "<main><p>Kettle for sale</p></main>");
+        let w = chain(&["t.example", "bit.example", "shop.example"], shop);
+        let got = w.fetch("https://t.example/r", Extract::Auto, 0, 100).await;
+        let got = got.unwrap();
+        assert!(got.content.contains("Kettle"), "{}", got.content);
+        assert_eq!(got.url, "https://shop.example/next");
+        let hosts: Vec<_> = loads(&w).into_iter().map(|(host, _)| host).collect();
+        assert_eq!(hosts, ["t.example", "bit.example", "shop.example"]);
+        // Each stays on its own site.
+        let scopes: Vec<_> = lock(&w.browser.scopes)
+            .iter()
+            .map(|(_, s)| s[0].clone())
+            .collect();
+        assert_eq!(scopes, ["*.t.example", "*.bit.example", "*.shop.example"]);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_through_too_many_sites_stops_naming_where() {
+        let sites = [
+            "a.example",
+            "b.example",
+            "c.example",
+            "d.example",
+            "e.example",
+        ];
+        let all = [&sites[..], &["f.example", "g.example"]].concat();
+        let w = chain(
+            &all,
+            Page::from_html("about:blank", "<main><p>End</p></main>"),
+        );
+        let e = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::Unsupported, "{f}");
+        assert_eq!(f.site.as_deref(), Some("a.example"));
+        assert!(
+            f.message.contains("more than 5 other sites"),
+            "{}",
+            f.message
+        );
+        assert!(f.message.contains("g.example"), "{}", f.message);
+        // The failure says how it loaded, as an answer does.
+        let via = Loaded {
+            method: "extension".into(),
+            browser: Some("Chrome".into()),
+            own: false,
+        };
+        assert_eq!(f.via, Some(via));
+        // Five other sites on the way, and the page is the sixth.
+        let w = chain(
+            &all[..6],
+            Page::from_html("about:blank", "<main><p>End</p></main>"),
+        );
+        w.fetch("https://a.example/", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bot_check_reached_through_a_redirect_gets_the_same_look() {
+        // KDE's Bugzilla through a link shortener (#165): the check passes by itself.
+        let anubis = || {
+            fixture(
+                "anubis-challenge.html",
+                "https://bugs.example.org/show_bug.cgi",
+            )
+        };
+        let page = Page::from_html(
+            "https://bugs.example.org/show_bug.cgi?id=1",
+            "<main><p>Bug 1: a crash on startup, with steps to reproduce it and a backtrace.</p></main>",
+        );
+        let fake = Fake {
+            pages: [
+                (
+                    "t.example",
+                    Page::from_html("https://bugs.example.org/show_bug.cgi?id=1", ""),
+                ),
+                ("bugs.example.org", anubis()),
+            ]
+            .into(),
+            answers: [("bugs.example.org", vec![anubis(), page])].into(),
+            stops: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).with_grace(PASS_BY_ITSELF);
+        let got = w.fetch("https://t.example/r", Extract::Auto, 0, 100).await;
+        assert!(got.unwrap().content.contains("a crash on startup"));
+        assert!(lock(&w.browser.fronted).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_blank_page_is_looked_at_again_and_an_image_is_not_worth_it() {
+        let blank = Page::from_html("about:blank", "<main><p>•</p></main>");
+        let fake = Fake {
+            pages: [("shop.test", blank)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        for _ in 0..2 {
+            let e = w.fetch("https://shop.test/p", Extract::Auto, 0, 100).await;
+            assert_eq!(Failure::of(&e.err().unwrap()).code, Code::EmptyPage);
+        }
+        // Not kept for 10 minutes while the error says to try in 10 seconds.
+        assert_eq!(loads(&w).len(), 2);
+        let mut image = Page::from_html("about:blank", "<img src=\"k.png\">");
+        image.content_type = "image/png".into();
+        let fake = Fake {
+            pages: [("shop.test", image)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let e = w
+            .fetch("https://shop.test/k.png", Extract::Auto, 0, 100)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!((f.code, f.retry_after_s), (Code::Unsupported, None), "{f}");
+        assert!(f.message.contains("image/png"), "{}", f.message);
     }
 
     #[tokio::test(start_paused = true)]

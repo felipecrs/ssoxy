@@ -22,6 +22,7 @@ of `search_products` has its own `error`. `ssoxy web ... --json` prints the same
 | `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish or came back empty. |
 | `agent` | What the agent can do now: usually another source to try, and for `wrong_tool` the exact call to make. |
 | `user` | What to ask you, when only you can change the answer. |
+| `via` | How the page was loaded, on a failure of a load: the same object a result carries (see [How a page was loaded](#how-a-page-was-loaded)). |
 
 ## Error codes
 
@@ -36,14 +37,14 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `rate_limited` | The site asked ssoxy to slow down (HTTP 429, or its own page). | Wait `retry_after_s`. |
 | `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |
 | `unfinished` | The page didn't finish loading what ssoxy waits for. | Try again in a moment. |
-| `empty_page` | The page loaded and showed no text. It may not have finished loading, be a bot check ssoxy doesn't know, or hold only images or a file. | Try again, or ask the user to open it in their browser. |
+| `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
 | `site_not_allowed` | The user hasn't allowed the site in the ssoxy extension, so the browser won't let ssoxy read it. `message` names the host, and `user` the click. | Ask the user to click the extension's icon on that site and "Allow", then call again. |
-| `extension_not_connected` | ssoxy can't reach the extension in the user's browser. `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser (or `--browser` to name one). |
+| `extension_not_connected` | ssoxy can't reach the extension in the user's browser. `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
 | `extension_required` | The site loads only in the user's own browser, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`). | Use another source, or ask the user to switch `method` to `extension`. |
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
 | `invalid_input` | An argument is wrong, or the URL isn't http or https; `message` says which. | Fix it and call again. |
 | `not_found` | There is nothing at that address, or the site lists nothing for it. | Check the address or the name. |
-| `unsupported` | ssoxy can't read this page or this kind of site. | Use another source. |
+| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, or a redirect through more than five other sites. | Use another source. |
 | `other` | Any other failure; `message` has its text. | Read `message`. |
 
 ## How a page was loaded
@@ -59,11 +60,15 @@ ssoxy extension, and nothing else loads one: no plain request, no other browser.
 `capture` load in ssoxy's own browser (`own` is true), started without a window. `browser` is the
 browser's name when ssoxy knows it.
 
+Right after you upgrade ssoxy, the extension's host that is still running from before reports its
+version as unknown, and ssoxy lists it that way in `extension_not_connected`, until the browser
+reconnects the extension (restart the browser, or reload the extension).
+
 A page that shows no text at all is the `empty_page` error, so a blank page isn't mistaken for an
 empty one; this is `fetch`, where the page is the answer. When a page is a bot check ssoxy
-recognizes, such as Anubis's, ssoxy first looks at its tab for eight seconds, without touching the page: a
-proof of work or a script that sets a cookie and reloads is past by then, as in any browser. If it
-isn't, the page goes to you as a captcha does, below. ssoxy never answers a check or looks for
+recognizes, such as Anubis's, ssoxy first looks at its tab every two seconds for eight seconds,
+without touching the page: a proof of work or a script that sets a cookie and reloads is past by
+then, as in any browser. If it isn't, the page goes to you as a captcha does, below. ssoxy never answers a check or looks for
 another way around one.
 
 A page that found nothing is an error as well when it may not have finished loading:

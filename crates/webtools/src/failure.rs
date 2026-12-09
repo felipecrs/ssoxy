@@ -25,6 +25,10 @@ pub struct Failure {
     /// What to ask the user, when only they can change the answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// How the page was loaded, on a failure of a load: the method and the browser it went wrong
+    /// in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<crate::tools::Loaded>,
 }
 
 /// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web-tools/errors/>.
@@ -41,6 +45,7 @@ impl Failure {
             retry_after_s: None,
             agent: None,
             user: None,
+            via: None,
         }
     }
 
@@ -60,9 +65,19 @@ impl Failure {
     }
 
     /// A page at `url` that loaded and showed no text, under `title` when it had one: no check ssoxy
-    /// knows, and nothing a reader could read. Its scripts may not have finished.
-    pub fn empty(url: &str, title: &str) -> Failure {
+    /// knows, and nothing a reader could read. Its scripts may not have finished, unless it is
+    /// not a web page (`content_type`: an image, say), which never has text: no reason to try
+    /// again.
+    pub fn empty(url: &str, title: &str, content_type: &str) -> Failure {
         let short = crate::page::short(url);
+        let mime = content_type.split(';').next().unwrap_or_default().trim();
+        if !(mime.is_empty() || mime.eq_ignore_ascii_case("text/html") || mime.contains("xhtml")) {
+            return Failure::new(
+                Code::Unsupported,
+                format!("{short} is {mime} content, which has no text for ssoxy web to read"),
+            )
+            .agent("Use another source for it.");
+        }
         let named = match title.trim().is_empty() {
             true => String::new(),
             false => format!(" under the title {:?}", crate::page::line(title, 80)),

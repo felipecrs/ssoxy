@@ -136,8 +136,8 @@ fn version(first: &[u8]) -> Option<String> {
     let msg = serde_json::from_slice::<Value>(first).ok()?;
     let version = msg.get("version")?.as_str()?;
     // What a person reads in a list of what ssoxy sees: short, and nothing a page could shape.
-    (version.len() <= 32 && version.chars().all(|c| c.is_ascii_digit() || c == '.'))
-        .then(|| version.to_owned())
+    let short = !version.is_empty() && version.len() <= 32;
+    (short && version.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| version.to_owned())
 }
 
 /// Hands each answer from the extension to the request waiting for it. Returns when the browser
@@ -396,7 +396,7 @@ mod ask_tests {
         // One that says nothing (0.4.x), or something a person couldn't read in a list.
         assert_eq!(version(br#"{"browser":"brave"}"#), None);
         assert_eq!(version(br#"{"version":"0.5.1 (evil)"}"#), None);
-        assert_eq!(version(br#"{"version":""}"#).as_deref(), Some(""));
+        assert_eq!(version(br#"{"version":""}"#), None);
         assert_eq!(version(br#"{"version":5}"#), None);
         let long = format!(r#"{{"version":"{}"}}"#, "1.".repeat(17));
         assert_eq!(version(long.as_bytes()), None);
