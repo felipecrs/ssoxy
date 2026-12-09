@@ -5,6 +5,7 @@
       "id": "booking",
       "name": "Booking.com",
       "kind": "site",
+      "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url"] },
       // Booking.com has no OpenSearch link, so `search_site` can't find its search on its own.
       // It answers an automated browser with an AWS WAF challenge (HTTP 202, no results; measured
       // 2026-12-09 with a headless browser), and hides prices from one it spots: the user's

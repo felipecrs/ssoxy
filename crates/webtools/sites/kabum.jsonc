@@ -5,6 +5,7 @@
       "id": "kabum",
       "name": "KaBuM!",
       "kind": "shop",
+      "test": { "query": "ssd nvme 1tb", "min": 3, "fields": ["title", "url", "price"] },
       "currency": "BRL",
       // Loads in ssoxy's own profile (measured 2026-12-05: HTTP 200, 60 results).
       "url": "https://www.kabum.com.br/busca/{query:slug}",

@@ -7,6 +7,7 @@
       "id": "mercadolivre",
       "name": "Mercado Livre",
       "kind": "shop",
+      "test": { "query": "air fryer", "min": 3, "fields": ["title", "url", "price"] },
       "currency": "BRL",
       // "Mais de 50mil produtos vendidos".
       "units": { "mil": 1000 },

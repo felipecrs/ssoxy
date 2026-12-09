@@ -6,6 +6,7 @@
       "id": "amazon",
       "name": "Amazon.com.br",
       "kind": "shop",
+      "test": { "query": "ssd nvme 1tb", "min": 5, "fields": ["title", "url", "price"] },
       // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
       "units": { "mil": 1000 },
       "currency": "BRL",
