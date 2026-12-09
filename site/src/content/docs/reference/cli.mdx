@@ -20,7 +20,7 @@ Commands:
   mcp        Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for its site attached to every request
   serve      Serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that connect to a URL. Hosts sign in through ssoxy's own page, with your browser session for its site
   cookies    Print the names (never values) of the cookies ssoxy would send to TARGET
-  web        Web search, pages as Markdown, and product, stay and cashback search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
+  web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
   install    Register the native messaging host a browser starts for the extension method, and add the ssoxy extension to that browser: from its store once the extension is listed there, else written for you to load unpacked. Run once per browser, and again after an upgrade
   uninstall  Remove a browser's native messaging host registration and the entry that adds the extension from its store, and the extension's unpacked files once no browser is registered
   shim       Answer to another name, such as `teamcity`, and run that command through ssoxy when started under it. See `shim add --help`
@@ -281,7 +281,7 @@ Options:
 ## `ssoxy web`
 
 ```text
-Web search, pages as Markdown, and product, stay and cashback search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
+Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
 
 Usage: ssoxy web <COMMAND>
 
@@ -291,6 +291,8 @@ Commands:
   fetch     Print a page as Markdown
   shop      Search stores for a product
   stay      Search hotels and other places to stay for a trip's dates
+  flight    Search flights between two airports on a date, one way or with a return
+  promos    Points promotions that still run, such as a bonus for moving points to an airline
   site      Search one website with its own search: a domain or URL, or a site defined in ssoxy's sites folder
   add       Add a site definition to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
   cashback  What cashback sites and points programs pay at a store
@@ -523,6 +525,112 @@ Options:
           The most places from each site
           
           [default: 10]
+
+      --browser <BROWSER>
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --show-challenges
+          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
+          
+          [env: SSOXY_SHOW_CHALLENGES]
+
+      --notify <NOTIFY>
+          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --json
+          Print the answer as JSON, as the MCP tool's `structuredContent`
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web flight`
+
+```text
+Search flights between two airports on a date, one way or with a return
+
+Usage: ssoxy web flight [OPTIONS] --depart <DEPART> <FROM> <TO>
+
+Arguments:
+  <FROM>
+          The airport you leave from, by its IATA code (CNF)
+
+  <TO>
+          The airport you fly to, by its IATA code (GRU)
+
+Options:
+      --depart <DEPART>
+          The day you leave, as yyyy-mm-dd
+
+      --return <RET>
+          The day you fly back, as yyyy-mm-dd. Without it, one way
+
+      --adults <ADULTS>
+          How many adults, 1 to 20 (1 without it). A site whose address can't take it prices for its own number, and says so when you name another
+
+      --site <SITES>
+          A flight search site, by its id in the site catalog. Repeatable. Without it, the default ones
+
+      --by-price
+          Sort by price, cheapest first, instead of each site's own order
+
+      --per-site <PER_SITE>
+          The most flights from each site
+          
+          [default: 10]
+
+      --browser <BROWSER>
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --show-challenges
+          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
+          
+          [env: SSOXY_SHOW_CHALLENGES]
+
+      --notify <NOTIFY>
+          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --json
+          Print the answer as JSON, as the MCP tool's `structuredContent`
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web promos`
+
+```text
+Points promotions that still run, such as a bonus for moving points to an airline
+
+Usage: ssoxy web promos [OPTIONS] [PROGRAM]
+
+Arguments:
+  [PROGRAM]
+          Only those that name this program or bank (Smiles, Livelo)
+
+Options:
+      --site <SITES>
+          A promotions site, by its id in the site catalog. Repeatable. Without it, the default ones
 
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one

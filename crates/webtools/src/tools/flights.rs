@@ -54,7 +54,11 @@ impl Flown {
     pub fn markdown(&self) -> String {
         let mut out = String::new();
         for (i, f) in self.flights.iter().enumerate() {
-            out += &format!("{}. [{}]({})", i + 1, net(&f.airline), net(&f.url));
+            // A flight on its site's results page, listed below, needs no link of its own.
+            match self.sites.iter().any(|s| s.url == f.url) {
+                true => out += &format!("{}. {}", i + 1, net(&f.airline)),
+                false => out += &format!("{}. [{}]({})", i + 1, net(&f.airline), net(&f.url)),
+            }
             let cur = net(f.currency.as_deref().unwrap_or(""));
             let mut facts = Vec::new();
             if let (Some(d), Some(a)) = (&f.depart, &f.arrive) {
@@ -244,7 +248,11 @@ impl<B: Browse + 'static> Web<B> {
                 let (found, truncated, price_level, error) = match got {
                     Ok(((mut found, total), mut about)) => {
                         found.truncate(per_site);
-                        (found, total > per_site, about.remove("price_level"), None)
+                        {
+                            let level = about.remove("price_level");
+                            let level = level.map(|l| crate::page::line(&l, super::TITLE_MAX));
+                            (found, total > per_site, level, None)
+                        }
                     }
                     Err(e) => (Vec::new(), false, None, Some(Failure::of(&e))),
                 };
@@ -435,7 +443,7 @@ mod tests {
         let got = Flown {
             flights: vec![Flight {
                 airline: "LATAM".into(),
-                url: "https://s.test/f".into(),
+                url: "https://s.test/".into(),
                 price: Some(1200.0),
                 currency: Some("BRL".into()),
                 points: Some(45_000),
@@ -463,7 +471,7 @@ mod tests {
         };
         assert_eq!(
             got.markdown(),
-            "1. [LATAM](https://s.test/f): 06:25–07:50 · 1 h 25 min · direct · BRL 1200.00 · \
+            "1. LATAM: 06:25–07:50 · 1 h 25 min · direct · BRL 1200.00 · \
              45000 points LATAM Pass + BRL 75.00 taxes · BRL 25.00 per 1000 points · s\n\
              \nSites:\n- s: 1 flights (https://s.test/)\n  - Os preços estão normais"
         );
