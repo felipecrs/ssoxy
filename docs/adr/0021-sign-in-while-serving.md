@@ -1,7 +1,6 @@
 # ADR 0021: Sign in while ssoxy-webtools serves an MCP host
 
-Status: accepted (2026-12-04). Superseded by ADR 0025 (2026-12-05): ssoxy-webtools has no
-persistent profile and opens no window; it tells the user to sign in in their own browser.
+Status: superseded by ADR 0025 (2026-12-05). `ssoxy web` keeps no persistent profile and opens no sign-in window: it tells the user to sign in in their own browser.
 
 ## Context
 

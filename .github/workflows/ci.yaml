@@ -936,3 +936,56 @@ jobs:
           The extension needs the ssoxy program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy install --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --method extension --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
           operation=$(start -H 'Content-Type: application/json' -d "$(jq -n --arg notes "$notes" '{notes: $notes}')" "$api")
           finish "$api/operations/${operation##*/}" "The submission"
+
+  # Update the Homebrew tap, felipecrs/homebrew-tap, with each release: the formula template in
+  # packaging/homebrew, filled in with the release's version and the SHA-256 of each archive from
+  # SHA256SUMS. Runs once the repository variable HOMEBREW_TAP is `true`, so it does nothing until the
+  # tap and its token exist, and then fails if the environment lacks the secret HOMEBREW_TAP_TOKEN, a
+  # fine-grained token with write access to the contents of the tap only. Only this job reads that
+  # environment, which admits only release tags. It cannot change the release (packaging/README.md).
+  homebrew-tap:
+    if: >-
+      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && vars.HOMEBREW_TAP == 'true'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: homebrew-tap
+    permissions:
+      contents: read # read the formula template; cannot change the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Update the formula in the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP: ${{ github.repository_owner }}/homebrew-tap
+        shell: bash
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error title=Homebrew tap::The homebrew-tap environment needs the secret HOMEBREW_TAP_TOKEN (packaging/README.md)."
+            exit 1
+          fi
+          version=${GITHUB_REF_NAME#v}
+          curl -fsSLO "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/SHA256SUMS"
+          formula=$(<packaging/homebrew/ssoxy.rb.in)
+          formula=${formula//@VERSION@/$version}
+          for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+            sha=$(awk -v name="ssoxy-$target.tar.gz" '$2 == name { print $1 }' SHA256SUMS)
+            if [ -z "$sha" ]; then
+              echo "::error title=Homebrew tap::SHA256SUMS has no ssoxy-$target.tar.gz."
+              exit 1
+            fi
+            key=${target//-/_}
+            formula=${formula//@SHA256_${key^^}@/$sha}
+          done
+          if [[ $formula =~ @[A-Z0-9_]+@ ]]; then
+            echo "::error title=Homebrew tap::The formula still has a placeholder."
+            exit 1
+          fi
+          printf '%s\n' "$formula" > ssoxy.rb
+          # The contents API wants the file's current SHA to replace it, and none to create it.
+          current=$(gh api "repos/$TAP/contents/Formula/ssoxy.rb" --jq .sha 2> /dev/null || true)
+          args=(-f "message=ssoxy $version" -f "content=$(base64 -w0 ssoxy.rb)")
+          [ -z "$current" ] || args+=(-f "sha=$current")
+          gh api -X PUT "repos/$TAP/contents/Formula/ssoxy.rb" "${args[@]}" > /dev/null

@@ -1,6 +1,6 @@
 # ADR 0024: Hotels are a `stay` kind, with the trip's dates in the site's URL
 
-Status: proposed (2026-12-05)
+Status: accepted (2026-12-05).
 
 ## Context
 

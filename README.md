@@ -44,8 +44,9 @@ option:
 - Web search for agents: `ssoxy web mcp` gives an agent web search, pages as Markdown, and
   product, hotel and cashback search, loaded by your own browser, with no API key.
 
-Skip it when you can get an API token (use the token), when the app refuses cookie-only API calls,
-or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawler.
+Prefer an API token when you can get a narrow one, or when the job runs with nobody signed in. Skip
+ssoxy when the app refuses cookie-only API calls, or when you need WebSockets. ssoxy never solves a
+captcha, and it is not a crawler. [Why ssoxy](https://ssoxy.felipecrs.com/why/) says when each fits.
 
 ## Compared with the workarounds
 
@@ -96,8 +97,9 @@ in its popup:
 ssoxy install --browser chrome
 ```
 
-Builds for Linux, macOS and Windows, on x86_64 and ARM64. Other ways to install, and company
-machines: [Install](https://ssoxy.felipecrs.com/getting-started/install/).
+Builds for Linux, macOS and Windows, on x86_64 and ARM64. No mise? The
+[install page](https://ssoxy.felipecrs.com/getting-started/install/) has plain download commands,
+and it covers company machines.
 
 ## Try it
 
@@ -132,6 +134,10 @@ The answer has your user name. In an MCP host, put ssoxy in front of the server'
 - [Design decisions](docs/adr): why ssoxy works the way it does, with the measurements.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test and release.
 - [PRIVACY.md](PRIVACY.md): what the extension reads and where it goes.
+
+## Support
+
+ssoxy is free. If it saves you time, you can [sponsor it](https://github.com/sponsors/felipecrs).
 
 ## License
 
