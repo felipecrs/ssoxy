@@ -66,8 +66,10 @@ documented list, `ssoxy_core::code::Code`, so the CLI's other commands can use i
 | `empty_page` | new | A web page loaded and showed no text (#153). |
 | `invalid_input` | replaces `not_allowed` | A URL that isn't http or https. |
 
-To tell which cause applies, the extension now says its version when it connects, and the host
-answers a `hello` request with the browser and version it serves.
+To tell which cause applies, the extension now says its version when it connects, beside the
+`protocol` of [ADR 0029](0029-cheap-to-maintain.md), and the host answers a `hello` request with the
+browser and version it serves. The version is for the user to read in the hint (a development build
+says 0.0.1); the binary never decides anything from it. `protocol` stays what it checks.
 
 Every answer carries `via`: the method (`extension`, `cookies` or `capture`), the browser, and
 whether ssoxy's own browser loaded it.

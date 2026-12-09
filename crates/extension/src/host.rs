@@ -1,9 +1,10 @@
 //! The native messaging host. The browser starts it when the extension connects and stops it when
-//! the extension disconnects. The extension first says which browser it runs in, `{browser}`, and
-//! the host listens on that browser's endpoint. It sends the extension `{ready, browser}` once it
-//! listens, or `{error}` when it cannot, then relays each `ssoxy run` request as `{id, url}` and
-//! the extension's answer back. A request `{hello}` it answers itself, with the `{browser,
-//! version}` the extension said it is: what `ssoxy web` lists when it can't reach a browser.
+//! the extension disconnects. The extension first says which browser it runs in, `{browser}`, its
+//! `protocol` (docs/adr/0029-cheap-to-maintain.md) and its `version`, and the host listens on that
+//! browser's endpoint. It sends the extension `{ready, browser}` once it listens, or `{error}` when
+//! it cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
+//! A request `{hello}` it answers itself, with the `{browser, version}` the extension said it is:
+//! what `ssoxy web` lists when it can't reach a browser.
 //! A request from `ssoxy web` adds `read`, and the extension answers with the page it read in a
 //! background tab. One that is `{act}` instead is a step of an action, relayed as `{id, act}`.
 use crate::{HostBrowser, encode, frame_len};
