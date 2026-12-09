@@ -21,7 +21,7 @@ Commands:
   serve      Serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that connect to a URL. Hosts sign in through ssoxy's own page, with your browser session for its site
   cookies    Print the names (never values) of the cookies ssoxy would send to TARGET
   web        Web search, pages as Markdown, and product, stay and cashback search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
-  install    Register the native messaging host a browser starts for the extension method, and add the ssoxy extension to that browser: from its store once the extension is listed there, else written for you to load unpacked. Run once per browser, and again after an upgrade
+  install    Register the native messaging host a browser starts for the extension method, and add the ssoxy extension to that browser from its store, or with `--unpacked` write it for you to load unpacked. Run once per browser, and again after an upgrade
   uninstall  Remove a browser's native messaging host registration and the entry that adds the extension from its store, and the extension's unpacked files once no browser is registered
   shim       Answer to another name, such as `teamcity`, and run that command through ssoxy when started under it. See `shim add --help`
   help       Print this message or the help of the given subcommand(s)
@@ -665,7 +665,7 @@ Options:
 ## `ssoxy install`
 
 ```text
-Register the native messaging host a browser starts for the extension method, and add the ssoxy extension to that browser: from its store once the extension is listed there, else written for you to load unpacked. Run once per browser, and again after an upgrade
+Register the native messaging host a browser starts for the extension method, and add the ssoxy extension to that browser from its store, or with `--unpacked` write it for you to load unpacked. Run once per browser, and again after an upgrade
 
 Usage: ssoxy install [OPTIONS] --browser <BROWSER>
 

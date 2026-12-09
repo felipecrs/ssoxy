@@ -55,9 +55,9 @@ The stores assigned these IDs, which `crates/extension/src/lib.rs` and the table
 
 The native messaging host answers only the IDs in its `allowed_origins`, so a store's copy of the
 extension reaches ssoxy only from a release that lists that store's ID. The host accepts both store
-copies, and `run`'s diagnostics and `uninstall` recognize them. `install` still writes the extension
-to load unpacked until `INSTALL_FROM_STORE`, in the same file, is on: turn it on once both listings
-are public, and `ssoxy install` then has the browser add the extension from its store.
+copies, and `run`'s diagnostics and `uninstall` recognize them. Both listings are public, so
+`INSTALL_FROM_STORE`, in the same file, is on: `ssoxy install` has the browser add the extension
+from its store, and writes it to load unpacked only with `--unpacked`.
 
 ## The first version, by hand
 

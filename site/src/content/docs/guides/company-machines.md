@@ -33,9 +33,9 @@ administrator rights to run.
   cookies with App-Bound Encryption, which ssoxy doesn't read
   (see [App-Bound Encryption](#app-bound-encryption)), so use the extension method with them.
 - `ssoxy install` registers its native messaging host for your user only (`HKCU` on
-  Windows, the browser's data folder in your home on macOS and Linux). Until the extension is
-  listed in the Chrome Web Store and Edge Add-ons, you load it unpacked, which needs Developer
-  mode; once it is listed, `install` has the browser add it from its store, for your user.
+  Windows, the browser's data folder in your home on macOS and Linux), and has the browser add the
+  extension from the Chrome Web Store or Edge Add-ons, for your user. Loading it unpacked instead
+  (`install --unpacked`) needs Developer mode.
   Policies can stop each of these (next section).
 - The capture method needs the Accessibility permission on macOS for the app that runs it. Granting it there takes an administrator, or IT with a profile
   ([below](#accessibility-and-other-privacy-permissions)).
@@ -92,7 +92,7 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 |---|---|---|
 | `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | Only allowed extensions install, and no unpacked one loads, even one on the allowlist | Put the store ID on `ExtensionInstallAllowlist`. See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
 | `ExtensionInstallBlocklist` contains the extension's ID | The extension can't load | Remove it |
-| `BlockExternalExtensions` is `true` | Once the extension is listed, the browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
+| `BlockExternalExtensions` is `true` | The browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
 | `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting`, `tabGroups`, `declarativeNetRequest` or `storage` | The extension can't load | When the `*` entry blocks them, give the extension an entry of its own without them, with `"installation_mode": "allowed"`, since it otherwise takes `*`'s. Otherwise take them off the entry that lists them: the extension's own or the update URL's, which add up |
 | `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `install --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
@@ -193,8 +193,7 @@ names. `install --system` warns when someone other than an administrator could c
 macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
 Windows when it is outside Program Files. The Windows folder doesn't count, because users can
 create files in some of its folders, such as `C:\Windows\Temp`. Each user still runs
-`ssoxy install --browser chrome` for the extension itself, and loads it unpacked until it
-is listed in the stores.
+`ssoxy install --browser chrome` for the extension itself.
 `ssoxy uninstall --browser chrome --system` removes the registration.
 
 ### When extensions are blocked by default
@@ -210,7 +209,7 @@ The extension from the store gets past the block once IT allows its store ID
 ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallBlocklist)):
 
 - On `ExtensionInstallAllowlist`, or with an `ExtensionSettings` entry of its own that allows it.
-  Once the extension is listed, `ssoxy install` has the browser add it as usual.
+  `ssoxy install` then has the browser add it as usual.
 - With an `ExtensionSettings` entry that allows every extension from its store, by the store's
   update URL: `update_url:https://clients2.google.com/service/update2/crx` for the Chrome Web Store
   and `update_url:https://edge.microsoft.com/extensionwebstorebase/v1/crx` for Edge Add-ons.

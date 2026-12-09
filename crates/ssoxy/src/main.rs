@@ -39,8 +39,8 @@ enum Command {
     #[command(subcommand)]
     Web(ssoxy_webtools::cli::Command),
     /// Register the native messaging host a browser starts for the extension method, and add the
-    /// ssoxy extension to that browser: from its store once the extension is listed there, else
-    /// written for you to load unpacked. Run once per browser, and again after an upgrade.
+    /// ssoxy extension to that browser from its store, or with `--unpacked` write it for you to load
+    /// unpacked. Run once per browser, and again after an upgrade.
     Install(InstallArgs),
     /// Remove a browser's native messaging host registration and the entry that adds the extension
     /// from its store, and the extension's unpacked files once no browser is registered.
