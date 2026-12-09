@@ -933,12 +933,12 @@ jobs:
           operation=$(start -H 'Content-Type: application/json' -d "$(jq -n --arg notes "$notes" '{notes: $notes}')" "$api")
           finish "$api/operations/${operation##*/}" "The submission"
 
-  # Update the Homebrew tap, felipecrs/homebrew-tap, with each release: the formula template in
+  # Update the Homebrew tap, felipecrs/tap, with each release: the formula template in
   # packaging/homebrew, filled in with the release's version and the SHA-256 of each archive from
-  # SHA256SUMS. Runs once the repository variable HOMEBREW_TAP is `true`, so it does nothing until the
-  # tap and its token exist, and then fails if the environment lacks the secret HOMEBREW_TAP_TOKEN, a
-  # fine-grained token with write access to the contents of the tap only. Only this job reads that
-  # environment, which admits only release tags. It cannot change the release (packaging/README.md).
+  # SHA256SUMS. Runs once the repository variable HOMEBREW_TAP is `true`, and then fails if the
+  # environment lacks the secret HOMEBREW_TAP_DEPLOY_KEY, a deploy key with write access to that one
+  # repository. Only this job reads that environment, which admits only release tags. It cannot
+  # change the release (packaging/README.md).
   homebrew-tap:
     if: >-
       !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && vars.HOMEBREW_TAP == 'true'
@@ -946,6 +946,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: homebrew-tap
+    concurrency: homebrew-tap # one push at a time: a second one would not fast-forward
     permissions:
       contents: read # read the formula template; cannot change the release
     steps:
@@ -975,8 +976,8 @@ jobs:
           formula=${formula//@VERSION@/$version}
           for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
             sha=$(awk -v name="ssoxy-$target.tar.gz" '$2 == name { print $1 }' SHA256SUMS)
-            if [ -z "$sha" ]; then
-              echo "::error title=Homebrew tap::SHA256SUMS has no ssoxy-$target.tar.gz."
+            if [[ ! $sha =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error title=Homebrew tap::SHA256SUMS has no valid SHA-256 for ssoxy-$target.tar.gz."
               exit 1
             fi
             key=${target//-/_}

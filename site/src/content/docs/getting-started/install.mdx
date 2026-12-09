@@ -42,10 +42,12 @@ mise use -g packslip:github.com/felipecrs/ssoxy@X.Y.Z
 
 ```sh
 brew tap felipecrs/tap https://github.com/felipecrs/tap
-brew install ssoxy
+brew install felipecrs/tap/ssoxy
 ```
 
-Homebrew installs on macOS and Linux. `brew upgrade ssoxy` updates it. Homebrew checks the
+Homebrew installs on macOS and Linux. Installing by the full name `felipecrs/tap/ssoxy` also trusts
+that one formula, which Homebrew asks for with any tap that isn't its own
+([Tap Trust](https://docs.brew.sh/Tap-Trust)). `brew upgrade ssoxy` updates it. Homebrew checks the
 download's SHA-256 against the formula, which the release workflow writes for each release.
 
 ## With plain commands

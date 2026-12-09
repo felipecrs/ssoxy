@@ -49,7 +49,7 @@ build, test and release details for everyone.
 - User docs are pages in `site/src/content/docs/`; link between them with absolute paths
   (`/guides/cli-shims/`). Contributor docs stay in `docs/` and the root Markdown files.
 - The install page lists only the ways to install that work today. `packaging/README.md` says what
-  to add there when Homebrew or winget goes live.
+  to add there when winget goes live.
 - Recipes and examples start tools with `mise x`, never `npx` or `uvx`: on Windows ssoxy starts
   only `.exe` files by name.
 - When you change behavior, update the page that describes it in the same pull request. The CLI
