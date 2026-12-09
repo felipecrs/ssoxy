@@ -1,0 +1,2 @@
+# Playwright MCP writes its snapshots here when it has no --output-dir
+.playwright-mcp/

@@ -95,7 +95,9 @@ ssoxy only looks. It never answers a check, and never looks for another way arou
   shows as "version unknown" in the list. So does the host that is still running from before an
   upgrade of ssoxy, until the browser reconnects the extension.
 - A failure of a load carries `via` like a result does, so a failed read says which browser it
-  failed in. Failures before any load (a wrong argument, a wrong tool) have none.
+  failed in. Failures before any load (a wrong argument, a wrong tool) have none. A URL that isn't
+  http or https is found as the load starts, so its `invalid_input` carries `via` too. Inside an
+  answer that lists sites or stores, each failed one has none: the answer's own `via` covers them.
 - A page that is an image or another file with no text is `unsupported`, with no retry time, since
   waiting never gives it text. Only a web page that shows none is `empty_page`.
 

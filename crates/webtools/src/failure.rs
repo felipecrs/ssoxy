@@ -64,6 +64,11 @@ impl Failure {
         self
     }
 
+    /// Without `via`, for a failure inside an answer that has one of its own.
+    pub fn without_via(self) -> Failure {
+        Failure { via: None, ..self }
+    }
+
     /// A page at `url` that loaded and showed no text, under `title` when it had one: no check ssoxy
     /// knows, and nothing a reader could read. Its scripts may not have finished, unless it is
     /// not a web page (`content_type`: an image, say), which never has text: no reason to try

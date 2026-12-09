@@ -871,7 +871,7 @@ impl<B: Browse> Web<B> {
         // cancelled midway.
         let mut once = ForgetOnDrop(None);
         let mut at = given.clone();
-        let mut hops = 0;
+        let mut trail = vec![given.clone()];
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
@@ -883,10 +883,12 @@ impl<B: Browse> Web<B> {
                 .and_then(|e| e.downcast_ref::<Escaped>())
                 .map(|e| e.to.clone());
             if let Some(to) = went {
-                hops += 1;
-                if hops > MAX_HOPS {
-                    break Err(too_many_sites(given, &to).into());
+                // `given` and the hops so far: past `MAX_HOPS` of them, it is a loop when the
+                // browser is sent to a page it has already been to.
+                if trail.len() > MAX_HOPS {
+                    break Err(too_many_sites(given, &to, trail.contains(&to)).into());
                 }
+                trail.push(to.clone());
                 at = to;
                 continue;
             }
@@ -1892,7 +1894,8 @@ impl<B: Browse> Web<B> {
                         found.truncate(per_store);
                         (found, truncated, None)
                     }
-                    Err(e) => (Vec::new(), false, Some(Failure::of(&e))),
+                    // The answer's `via` says how every store loaded.
+                    Err(e) => (Vec::new(), false, Some(Failure::of(&e).without_via())),
                 };
                 stores.push(StoreAnswer {
                     store: s.id.clone(),
@@ -2018,20 +2021,27 @@ fn server_error(page: &Page, url: &Url) -> Option<Failure> {
 pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The user's browser went through more than [`MAX_HOPS`] other sites from `given`, and `last` is
-/// the site it was stopped from reaching.
-fn too_many_sites(given: &Url, last: &Url) -> Failure {
+/// the site it was stopped from reaching. `looped`: it had already been to `last`.
+fn too_many_sites(given: &Url, last: &Url, looped: bool) -> Failure {
     let site = given.host_str().unwrap_or_default();
-    Failure::new(
-        Code::Unsupported,
-        format!(
-            "{} sent the browser through more than {MAX_HOPS} other sites, and ssoxy stopped \
-             before {}",
-            crate::page::short(given.as_str()),
-            crate::page::short(last.as_str())
+    let (given, last) = (
+        crate::page::short(given.as_str()),
+        crate::page::short(last.as_str()),
+    );
+    let (why, agent) = match looped {
+        true => (
+            format!("{given} redirects in a loop: the browser keeps coming back to {last}"),
+            "Use another source: the redirects never end.",
         ),
-    )
-    .site(site)
-    .agent("Read the address it ends on, if you know it, or use another source.")
+        false => (
+            format!(
+                "{given} sent the browser through more than {MAX_HOPS} other sites, and ssoxy \
+                 stopped before {last}"
+            ),
+            "Read the address it ends on, if you know it, or use another source.",
+        ),
+    };
+    Failure::new(Code::Unsupported, why).site(site).agent(agent)
 }
 
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
@@ -3731,6 +3741,8 @@ pub(crate) mod tests {
         assert_eq!(loads(&w).len(), 2);
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!((e.code, e.status), (Code::HttpStatus, Some(403)));
+        // The answer says how the stores loaded, once.
+        assert!(e.via.is_none() && got.via.own);
         let e = e.to_string();
         assert_eq!(e.matches("refused the request").count(), 1, "{e}");
         assert!(e.contains("also with the user's session"), "{e}");
@@ -4140,6 +4152,26 @@ pub(crate) mod tests {
         w.fetch("https://a.example/", Extract::Auto, 0, 100)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn redirects_in_a_circle_say_so() {
+        let to = |host: &str| Page::from_html(&format!("https://{host}/next"), "");
+        let fake = Fake {
+            pages: [
+                ("a.example", to("b.example")),
+                ("b.example", to("a.example")),
+            ]
+            .into(),
+            stops: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let e = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::Unsupported, "{f}");
+        assert!(f.message.contains("redirects in a loop"), "{}", f.message);
+        assert!(f.message.contains("/next"), "{}", f.message);
     }
 
     #[tokio::test(start_paused = true)]

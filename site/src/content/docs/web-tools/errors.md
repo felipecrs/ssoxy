@@ -22,7 +22,7 @@ of `search_products` has its own `error`. `ssoxy web ... --json` prints the same
 | `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish or came back empty. |
 | `agent` | What the agent can do now: usually another source to try, and for `wrong_tool` the exact call to make. |
 | `user` | What to ask you, when only you can change the answer. |
-| `via` | How the page was loaded, on a failure of a load: the same object a result carries (see [How a page was loaded](#how-a-page-was-loaded)). |
+| `via` | How the page was loaded, on a failure of a load: the same object a result carries (see [How a page was loaded](#how-a-page-was-loaded)). A store's or site's failure inside a result has none: the result's `via` covers it. |
 
 ## Error codes
 
@@ -44,7 +44,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
 | `invalid_input` | An argument is wrong, or the URL isn't http or https; `message` says which. | Fix it and call again. |
 | `not_found` | There is nothing at that address, or the site lists nothing for it. | Check the address or the name. |
-| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, or a redirect through more than five other sites. | Use another source. |
+| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, a redirect through more than five other sites, or redirects in a loop. | Use another source. |
 | `other` | Any other failure; `message` has its text. | Read `message`. |
 
 ## How a page was loaded
