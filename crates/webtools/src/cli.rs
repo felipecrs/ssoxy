@@ -145,7 +145,7 @@ pub enum Command {
         out: Out,
     },
     /// Search one website with its own search: a domain or URL, or the id of a site with a
-    /// definition, such as `booking` (built in) or one in ssoxy's sites folder.
+    /// definition, such as `booking` (built in) or one in the catalog folder next to ssoxy's config file.
     Site {
         site: String,
         query: String,
@@ -670,9 +670,9 @@ fn acting() -> Result<Acting> {
     ))
 }
 
-/// The user's own site files: the `sites` folder next to ssoxy's config file.
+/// The user's own catalog: the `catalog` folder next to ssoxy's config file.
 fn catalog(paths: &Paths) -> std::path::PathBuf {
-    paths.config.with_file_name("sites")
+    paths.config.with_file_name("catalog")
 }
 
 /// Saves the site file at `source`, a path or an https URL, in the user's catalog, once the
@@ -751,6 +751,9 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
         for line in sites.replacing() {
             eprintln!("It {line}.");
         }
+        for line in sites.warnings() {
+            eprintln!("It has {line}.");
+        }
         let marks = sites.marks().summary();
         if !marks.is_empty() {
             eprintln!(
@@ -783,6 +786,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;
+    config.warn();
     crate::browser::check_allow(&config.allow)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
     let method = config.method.map_or_else(Method::default, |m| m.0);

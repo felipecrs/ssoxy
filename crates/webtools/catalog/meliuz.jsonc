@@ -1,6 +1,7 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
-  "sites": [
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
     // An action that isn't a claim: it takes the store as a param and ends at the store.
     {
       "id": "meliuz",

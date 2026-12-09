@@ -1,6 +1,7 @@
 // The marks of pages that need the user, shared by every site: https://ssoxy.felipecrs.com/web/sites/#pages-that-need-you.
 // A site's own file adds the marks only that site uses.
 {
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
   "challenges": {
     // A captcha or bot check: reCAPTCHA, hCaptcha, Cloudflare, HUMAN (PerimeterX), DataDome,
     // Fastly, Akamai, Anubis, AWS WAF, Imperva, DDoS-Guard, Sucuri, Vercel and plain "robot
@@ -52,7 +53,7 @@
         "ddos-guard"
       ]
     },
-    "signin": {
+    "sign_in": {
       "hosts": ["accounts.", "login.", "signin."],
       "paths": ["/login", "/signin"]
     },

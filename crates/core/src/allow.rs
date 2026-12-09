@@ -198,6 +198,7 @@ pub fn command(cmd: Cmd) -> Result<u8> {
     match cmd {
         Cmd::List => {
             let config = Config::load(&paths.config)?;
+            config.warn();
             check_allow(&config.allow)?;
             if config.allow.is_empty() {
                 crate::eprintln!(

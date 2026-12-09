@@ -47,6 +47,9 @@ base64 = "0.23.1"
 # adds a host to `allow` in the config file without touching the rest of it.
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
 regex = "1.13.2"
+# Names the keys of a catalog file that this version doesn't know, to warn about and skip them, as the
+# config file does: a file written for a newer ssoxy may hold keys it added.
+serde_ignored = "0.1.14"
 # Actions (ADR 0019): store dates (Epic's promotion ends) and the audit log's timestamps, and a
 # stay's dates. The system time zone dates a promotion's last day where the user is.
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }

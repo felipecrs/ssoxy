@@ -7,7 +7,7 @@ sidebar:
 
 Your sites go in the `sites` folder next to [ssoxy's config file](/reference/configuration/), one
 `.jsonc` file per site, read in file-name order. They use the format of the
-[built-in sites](https://github.com/felipecrs/ssoxy/tree/master/crates/webtools/sites), which are the best examples. A definition with the
+[built-in sites](https://github.com/felipecrs/ssoxy/tree/master/crates/webtools/catalog), which are the best examples. A definition with the
 `id` of a built-in one replaces it.
 
 To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
@@ -21,7 +21,7 @@ there first. An action from such a file can click any button on its sites, inclu
 with a saved card (`--yes` skips the question; without a terminal to ask in, it's required):
 
 ```sh
-ssoxy web add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/sites/bing.jsonc
+ssoxy web add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/catalog/bing.jsonc
 ```
 
 A site file looks like this:
@@ -59,7 +59,7 @@ A site file looks like this:
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
 | `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `flight` (`search_flights`), `cashback`, `promo` (`points_promos`) or `site` (`search_site`, which takes the site's id or its domain: a defined site is searched with its definition, not through OpenSearch). |
 | `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); `{adults}` and `{nights}`. A `{name}` of the `protobuf` key is that message, encoded. |
-| `protobuf` | For a `stay` whose address keeps the trip in a query parameter that holds an encoded protobuf message (Google Hotels' `ts`): the message for each `{name}` in `url`, as JSON, written as `url` is, and encoded as base64url without padding. An object of field numbers; a field is a number (a varint), a string, `{ "int": "{nights}" }` (a whole number the trip fills in: `{adults}`, `{nights}` or a date part such as `{checkin:yyyy}`), `{ "times": "{adults}", "of": value }` (`value`, that many times, up to 255), or an object (a message inside it); a list holds a field's values one after the other. Fields are written in order of number, and a message is at most 4,096 bytes. [Google Hotels' definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/google-hotels.jsonc) has one. |
+| `protobuf` | For a `stay` whose address keeps the trip in a query parameter that holds an encoded protobuf message (Google Hotels' `ts`): the message for each `{name}` in `url`, as JSON, written as `url` is, and encoded as base64url without padding. An object of field numbers; a field is a number (a varint), a string, `{ "int": "{nights}" }` (a whole number the trip fills in: `{adults}`, `{nights}` or a date part such as `{checkin:yyyy}`), `{ "times": "{adults}", "of": value }` (`value`, that many times, up to 255), or an object (a message inside it); a list holds a field's values one after the other. Fields are written in order of number, and a message is at most 4,096 bytes. [Google Hotels' definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/google-hotels.jsonc) has one. |
 | `place` | For a `stay`: how to read a place's own page, which a result's `url` opens. `items` is a CSS selector for each offer on it (and `wait` one that matches once they are in); `fields` read each offer, with `provider`, `price` (a night), `cancellation` (when the offer is free to cancel) and `guests`; `page` reads the page's own `address` and `neighborhood`. `search_stays` opens the first `offers` places this way, and notes the places whose page listed no offer. |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `wait` | A CSS selector that matches once results are on the page. |
@@ -84,7 +84,7 @@ A site file looks like this:
 | `actions` | What ssoxy can do for you on the site ([Act for you](/web/actions/)). A site can have only `actions`, without `kind`, `url` and `items`. The format is in [ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
-come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price`, `currency`,
+come along); `shop` reads `title`, `url`, `price`, `card_price`, `was_price`, `currency`,
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
 `sponsored`, `unavailable`, `unpriced` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
 nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
@@ -102,13 +102,13 @@ buying options"); else `not_read`: ssoxy found no price, and `fetch` on its `url
 that listing, unsponsored, where the listing is: an ad's place on the page is paid for.
 
 A store that shows two prices now, one paid at once by PIX and one by card or in installments,
-gets both: `price` reads the lower (the PIX price) and `list_price` the other. When a definition
+gets both: `price` reads the lower (the PIX price) and `card_price` the other. When a definition
 reads them the other way round, the lower one is still the `price`, and that is the one
-`search_products` sorts by. `original_price` is the struck-through price before a discount; one
+`search_products` sorts by. `was_price` is the struck-through price before a discount; one
 at or below the card price is the card price itself (Amazon strikes it through beside a PIX
 price), and is left out.
 
-A `price`, `list_price` or `original_price` text may hold more than one amount: the first one
+A `price`, `card_price` or `was_price` text may hold more than one amount: the first one
 wins, read next to its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is
 2,49). With a number on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99).
 When the price is another, pick it with `matches`. A space ends a number unless the site sets
@@ -140,7 +140,7 @@ braces), a bad regular expression or an empty mark is an error that names the si
 ## Pages that need you
 
 How ssoxy tells a captcha, a sign-in or a consent page from results is data too:
-[challenges.jsonc](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/challenges.jsonc) holds the marks every site shares,
+[challenges.jsonc](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/challenges.jsonc) holds the marks every site shares,
 and a site's file can add its own next to its `sites`:
 
 ```jsonc

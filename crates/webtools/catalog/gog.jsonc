@@ -1,6 +1,7 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
-  "sites": [
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
     {
       "id": "gog",
       "name": "GOG",

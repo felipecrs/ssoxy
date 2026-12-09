@@ -26,7 +26,6 @@ pub const PACE_MS: u64 = 3000;
 pub const PARAM_MAX_LEN: usize = 200;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Action {
     /// What the action does, as a heading: "Claim the free game on GOG".
     pub title: String,
@@ -73,7 +72,6 @@ pub struct Action {
 
 /// A value the agent gives the action: a store's name, a search term.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Param {
     /// Said to the agent and shown to the user.
     pub title: String,
@@ -84,7 +82,6 @@ pub struct Param {
 
 /// How fast and how much the action may act, within ssoxy's hard limits.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Limits {
     #[serde(default)]
     pub per_day: Option<u32>,
@@ -93,7 +90,6 @@ pub struct Limits {
 }
 
 /// Something on the page that hands the action over to the user.
-// No `deny_unknown_fields`: serde does not support it next to `flatten`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Wall {
     #[serde(flatten)]
@@ -104,7 +100,7 @@ pub struct Wall {
 
 /// Where the items come from. URLs may hold the params, as `{name}`.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum List {
     /// A rendered page, one item per element.
     Page(PageList),
@@ -113,7 +109,6 @@ pub enum List {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PageList {
     pub url: String,
     /// Matches once the items are on the page.
@@ -138,7 +133,6 @@ pub struct PageList {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct JsonList {
     pub url: String,
     /// JSON pointer to the array of items.
@@ -158,7 +152,6 @@ pub struct JsonList {
 
 /// A condition on a JSON item.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Cond {
     pub pointer: String,
     /// The value equals this.
@@ -171,25 +164,45 @@ pub struct Cond {
 
 /// A value read from an item's element: an attribute, or its text when `attr` is left out. A
 /// bare string is a selector whose text is read.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
 pub enum Field {
     Text(String),
     Full {
         /// Under the item; the item itself when left out.
-        #[serde(default)]
         css: Option<String>,
-        #[serde(default)]
         attr: Option<String>,
         /// Words to cut from the end, like " giveaway" after GOG's game names.
-        #[serde(default)]
         strip: Option<String>,
         /// Read every element `css` matches, in page order, and join their values with this:
         /// for an id no one element holds, like a coupon's title and what it applies to. Each
         /// element's text has a space between its text nodes ("Compra mínima" "R$" "200").
-        #[serde(default)]
         join: Option<String>,
     },
+}
+
+impl<'de> Deserialize<'de> for Field {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Full {
+            css: Option<String>,
+            attr: Option<String>,
+            strip: Option<String>,
+            join: Option<String>,
+        }
+        use serde::de::Error;
+        Ok(match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(s) => Field::Text(s),
+            v => {
+                let f: Full = crate::sites::lenient(v, "a field").map_err(D::Error::custom)?;
+                Field::Full {
+                    css: f.css,
+                    attr: f.attr,
+                    strip: f.strip,
+                    join: f.join,
+                }
+            }
+        })
+    }
 }
 
 /// Elements that match `css` and, when given, whose text contains `text` (case ignored). A
@@ -204,17 +217,38 @@ pub struct Target {
     pub in_item: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum TargetDef {
     Css(String),
     Full {
         css: String,
-        #[serde(default)]
         text: Option<String>,
-        #[serde(default)]
         in_item: bool,
     },
+}
+
+impl<'de> Deserialize<'de> for TargetDef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Full {
+            css: String,
+            #[serde(default)]
+            text: Option<String>,
+            #[serde(default)]
+            in_item: bool,
+        }
+        use serde::de::Error;
+        Ok(match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(css) => TargetDef::Css(css),
+            v => {
+                let f: Full = crate::sites::lenient(v, "a target").map_err(D::Error::custom)?;
+                TargetDef::Full {
+                    css: f.css,
+                    text: f.text,
+                    in_item: f.in_item,
+                }
+            }
+        })
+    }
 }
 
 impl From<TargetDef> for Target {
@@ -252,7 +286,7 @@ impl From<AnyOfDef> for AnyOf {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum Step {
     /// Load a page: a URL template over the item's fields and the params.
     Goto(String),
@@ -269,7 +303,7 @@ pub enum Step {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum Expect {
     /// The target appears.
     Shown(Target),
@@ -281,7 +315,6 @@ pub enum Expect {
     Away,
 }
 
-// No `deny_unknown_fields`: serde does not support it next to `flatten`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StopIf {
     #[serde(flatten)]

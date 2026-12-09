@@ -6,7 +6,7 @@ use regex_automata::{Input, meta::Regex};
 use serde_json::Value;
 
 /// The data that starts where `pattern` matches in the page's inline scripts and holds an array
-/// at `path`, the page's entries: right after the match, a quoted string holds the data as text (from
+/// at the JSON Pointer `path`, the page's entries: right after the match, a quoted string holds the data as text (from
 /// its first `{` or `[`), or the data follows as it is (a `{` or `[`), read as [`lenient`] reads
 /// it. Each match reads one value, never the rest of the script. Every match is tried, and a list
 /// with entries wins over an empty one. [`Unread::Missing`] when no match leads to such an array:
@@ -218,7 +218,7 @@ mod tests {
         ]);
         let q = Regex::new(r"app\.q\(").unwrap();
         assert_eq!(
-            items(&doc, &q, "r.list").unwrap(),
+            items(&doc, &q, "/r/list").unwrap(),
             [
                 serde_json::json!({"t": "A"}),
                 serde_json::json!({"t": null})
@@ -227,21 +227,21 @@ mod tests {
         // No script with the data, no such path, or not an array there: no data at all.
         let missing = Err(Unread::Missing);
         assert_eq!(
-            items(&doc, &Regex::new("nothing").unwrap(), "r.list"),
+            items(&doc, &Regex::new("nothing").unwrap(), "/r/list"),
             missing
         );
-        assert_eq!(items(&doc, &q, "r.missing"), missing);
-        assert_eq!(items(&doc, &q, "r"), missing);
+        assert_eq!(items(&doc, &q, "/r/missing"), missing);
+        assert_eq!(items(&doc, &q, "/r"), missing);
         // Data that follows as it is, not in a string; not data that comes later.
         let doc = page(&[r#"window.state = {r: {list: [{t: "B"}]}};"#.into()]);
         let state = Regex::new(r"window\.state =").unwrap();
-        assert_eq!(items(&doc, &state, "r.list").unwrap().len(), 1);
+        assert_eq!(items(&doc, &state, "/r/list").unwrap().len(), 1);
         let later = page(&[r#"window.state = make({r: {list: [{t: "B"}]}});"#.into()]);
-        assert_eq!(items(&later, &state, "r.list"), missing);
+        assert_eq!(items(&later, &state, "/r/list"), missing);
         // A sum isn't a number.
         for sum in ["[1+2]", "[1+.5]"] {
             let doc = page(&[format!("window.state = {{r: {{list: {sum}}}}};")]);
-            assert_eq!(items(&doc, &state, "r.list"), missing, "{sum}");
+            assert_eq!(items(&doc, &state, "/r/list"), missing, "{sum}");
         }
     }
 
@@ -266,7 +266,7 @@ mod tests {
         ] {
             let doc = page(&[script]);
             let start = std::time::Instant::now();
-            assert!(items(&doc, &Regex::new(pattern).unwrap(), "list").is_err());
+            assert!(items(&doc, &Regex::new(pattern).unwrap(), "/list").is_err());
             let took = start.elapsed();
             assert!(took < limit, "{pattern}: {took:?}");
         }
@@ -281,7 +281,7 @@ mod tests {
             "s".repeat(400_000)
         );
         let q = Regex::new(r"app\.q\(").unwrap();
-        assert_eq!(items(&page(&[calls]), &q, "r.list").unwrap().len(), 2);
+        assert_eq!(items(&page(&[calls]), &q, "/r/list").unwrap().len(), 2);
     }
 
     #[test]
@@ -293,14 +293,14 @@ mod tests {
             "app.q([".repeat(BUDGET / 8)
         );
         let q = Regex::new(r"app\.q\(").unwrap();
-        assert_eq!(items(&page(&[script]), &q, "r.list"), Err(Unread::TooLong));
+        assert_eq!(items(&page(&[script]), &q, "/r/list"), Err(Unread::TooLong));
         // The budget running out inside a character, whichever byte it falls on.
         for pad in ["", " "] {
             let script = format!(
                 "app.q({pad}{{\"r\":{{\"list\":[]}}}});app.q([{}",
                 "é".repeat(BUDGET / 2)
             );
-            let got = items(&page(&[script]), &q, "r.list");
+            let got = items(&page(&[script]), &q, "/r/list");
             assert_eq!(got, Err(Unread::TooLong), "{pad:?}");
         }
     }
@@ -310,7 +310,7 @@ mod tests {
         let q = Regex::new(r"app\.q\(").unwrap();
         let empty = call(r#"{"r":{"list":[]}}"#);
         assert_eq!(
-            items(&page(std::slice::from_ref(&empty)), &q, "r.list"),
+            items(&page(std::slice::from_ref(&empty)), &q, "/r/list"),
             Ok(vec![])
         );
         // Another call, in the same script or a later one, with the list.
@@ -319,7 +319,7 @@ mod tests {
             page(&[empty.clone(), full.clone()]),
             page(&[format!("{empty};{full}")]),
         ] {
-            assert_eq!(items(&doc, &q, "r.list").unwrap().len(), 2);
+            assert_eq!(items(&doc, &q, "/r/list").unwrap().len(), 2);
         }
     }
 }

@@ -1,7 +1,8 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
   "challenges": { "captcha": { "html": ["anomaly.js"] } },
-  "sites": [
+  "entries": [
     {
       "id": "duckduckgo",
       "name": "DuckDuckGo",
@@ -11,11 +12,11 @@
       // The HTML-only version: every result in the first page load.
       "url": "https://html.duckduckgo.com/html/?q={query}",
       "paging": { "param": "s" },
-      "wait": ".result, .no-results",
-      "items": ".result:not(.result--ad)",
+      "ready": ".result, .no-results",
+      "each": ".result:not(.result--ad)",
       "fields": {
         "title": "a.result__a[href]",
-        "url": { "select": "a.result__a[href]", "attr": "href", "unwrap": "uddg" },
+        "url": { "css": "a.result__a[href]", "attr": "href", "unwrap": "uddg" },
         "snippet": ".result__snippet"
       },
       "browser": "user"

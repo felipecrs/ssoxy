@@ -1,4 +1,4 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 //
 // Shopee draws its results with scripts, and answers a browser it doesn't trust with a bot check
 // (`/verify/traffic/error`) or a sign-in page. Both come back as the user-needed flow: the tool
@@ -8,7 +8,8 @@
 // page is documented to use (`data-sqe` attributes, `-i.<shop>.<item>` product links); they are
 // untested on a live results page.
 {
-  "sites": [
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
     {
       "id": "shopee",
       "name": "Shopee",
@@ -27,32 +28,32 @@
       "paging": { "param": "page", "first": 0, "step": 1 },
       // A product link, which the scripts draw once the results are in, and a few screens of
       // scrolling for the cards below the first rows.
-      "wait": "a[href*='-i.']",
+      "ready": "a[href*='-i.']",
       "scroll": 3,
       // The card, or its link when the card is only that. The outer one comes first, and a
       // product both match is one.
-      "items": ".shopee-search-item-result__item, [data-sqe='item'], a[href*='-i.']",
+      "each": ".shopee-search-item-result__item, [data-sqe='item'], a[href*='-i.']",
       "fields": {
         "title": [
           "[data-sqe='name']",
-          { "select": "img[alt]", "attr": "alt" }
+          { "css": "img[alt]", "attr": "alt" }
         ],
         // "/Some-Name-i.123456.7890123": the shop and the item.
         "id": [
-          { "select": "a[href*='-i.']", "attr": "href", "matches": "-i\\.(\\d+\\.\\d+)" },
-          { "select": ".", "attr": "href", "matches": "-i\\.(\\d+\\.\\d+)" }
+          { "css": "a[href*='-i.']", "attr": "href", "matches": "-i\\.(\\d+\\.\\d+)" },
+          { "css": ".", "attr": "href", "matches": "-i\\.(\\d+\\.\\d+)" }
         ],
         // Without `sp_atk` and the other tracking parameters.
         "url": [
-          { "select": "a[href*='-i.']", "attr": "href", "strip_query": true },
-          { "select": ".", "attr": "href", "strip_query": true }
+          { "css": "a[href*='-i.']", "attr": "href", "strip_query": true },
+          { "css": ".", "attr": "href", "strip_query": true }
         ],
         // "R$" and the amount sit in separate elements; a range ("R$ 49,90 - R$ 79,90") reads
         // as its lower end.
         "price": { "words": true, "matches": "(R\\$ ?\\d[\\d.]*,\\d{2})" },
         // "1,2mil vendidos", "500+ vendidos", "10mil+ vendidos".
         "sold": { "words": true, "matches": "([\\d.,]+ ?(?:mil)?)\\+? ?vendidos?" },
-        "sponsored": { "select": "div, span", "leaves": true, "matches": "(?i)^an[uú]ncio$" }
+        "sponsored": { "css": "div, span", "leaves": true, "matches": "(?i)^an[uú]ncio$" }
       }
     }
   ]

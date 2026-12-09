@@ -1,6 +1,7 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
-  "sites": [
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
     {
       "id": "booking",
       "name": "Booking.com",
@@ -16,18 +17,18 @@
       // 25 properties a page, turned by `offset`.
       "paging": { "param": "offset", "first": 0, "step": 25 },
       // Its cards keep their `data-testid` while the class names change at each release.
-      "wait": "[data-testid='property-card']",
-      "items": "[data-testid='property-card']",
+      "ready": "[data-testid='property-card']",
+      "each": "[data-testid='property-card']",
       "fields": {
         "title": "[data-testid='title']",
         // Without the tracking parameters and the session id the link carries.
-        "url": { "select": "a[data-testid='title-link']", "attr": "href", "strip_query": true },
+        "url": { "css": "a[data-testid='title-link']", "attr": "href", "strip_query": true },
         "snippet": "[data-testid='address']",
         // The score's own text: "8,4", or "10". The element it sits in goes on with a label and
         // the review count ("Muito bom 1.056 avaliações"), whose numbers aren't the score.
         "rating": [
-          { "select": "[data-testid='review-score'] > div[aria-hidden='true']", "matches": "^(\\d{1,2}(?:[.,]\\d)?)$" },
-          { "select": "[data-testid='review-score']", "words": true, "matches": "^(\\d{1,2}(?:[.,]\\d)?) " }
+          { "css": "[data-testid='review-score'] > div[aria-hidden='true']", "matches": "^(\\d{1,2}(?:[.,]\\d)?)$" },
+          { "css": "[data-testid='review-score']", "words": true, "matches": "^(\\d{1,2}(?:[.,]\\d)?) " }
         ]
       }
     }

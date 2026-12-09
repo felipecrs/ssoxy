@@ -1,6 +1,7 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
-  "sites": [
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
     {
       "id": "google_shopping",
       "name": "Google Shopping",
@@ -10,26 +11,26 @@
       // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
       "units": { "mil": 1000, "mi": 1000000 },
       "url": "https://www.google.com/search?q={query}&udm=28",
-      "wait": "[data-cid][data-oid]",
+      "ready": "[data-cid][data-oid]",
       "scroll": 1,
-      "items": "[data-cid][data-oid]",
+      "each": "[data-cid][data-oid]",
       // Generated class names: read the cards by their data attributes and accessible labels.
       "fields": {
-        "title": [{ "select": "[role=img][title]", "attr": "title" }, "[aria-labelledby] ~ div, h3"],
+        "title": [{ "css": "[role=img][title]", "attr": "title" }, "[aria-labelledby] ~ div, h3"],
         // Cards open Google's product panel and have no link; this opens the same product with
         // every store's offer.
         "url": {
           "template": "https://www.google.com/search?q={query}&udm=28&prds=catalogid:{@data-cid},gpcid:{@data-gid},headlineOfferDocid:{@data-oid},productDocid:{@data-pid}"
         },
         // "R$ 273,60 agora. 6 parcelas de R$ 48."; a sale adds "Antes: R$ 299,90".
-        "price": { "select": "[aria-label]", "attr": "aria-label", "matches": "\\$" },
-        "original_price": { "select": "[aria-label]", "attr": "aria-label", "matches": "Antes: (.+)" },
-        "installments": { "select": "[aria-label]", "attr": "aria-label", "matches": "^(\\d+ parcelas de.*?)[. ]*$" },
+        "price": { "css": "[aria-label]", "attr": "aria-label", "matches": "\\$" },
+        "was_price": { "css": "[aria-label]", "attr": "aria-label", "matches": "Antes: (.+)" },
+        "installments": { "css": "[aria-label]", "attr": "aria-label", "matches": "^(\\d+ parcelas de.*?)[. ]*$" },
         // The merchant, with "e mais" when several sell it.
         "seller": "[class] > span > span + span, .WJMUdc",
         // "Avaliado com 4,8 de 5. 5,9 mil avaliações."
-        "rating": { "select": "[aria-label]", "attr": "aria-label", "matches": "^(?:Avaliado com|Rated) (.+)" },
-        "reviews": { "select": "[aria-label]", "attr": "aria-label", "matches": "^(?:Avaliado com|Rated) .*?\\. (.+)" }
+        "rating": { "css": "[aria-label]", "attr": "aria-label", "matches": "^(?:Avaliado com|Rated) (.+)" },
+        "reviews": { "css": "[aria-label]", "attr": "aria-label", "matches": "^(?:Avaliado com|Rated) .*?\\. (.+)" }
       },
       "browser": "user"
     }

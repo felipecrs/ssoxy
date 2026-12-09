@@ -950,7 +950,7 @@ pub(crate) mod tests {
     async fn a_list_page_off_the_origins_lists_nothing() {
         let sites = || {
             Sites::parse(
-                r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+                r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"claim": {
                 "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
                 "list": {"page": {"url": "https://shop.test/", "each": "li",
                     "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
@@ -987,7 +987,7 @@ pub(crate) mod tests {
     /// row with an `em` is done.
     pub(crate) fn claims(html: String) -> Web<Fake> {
         let sites = Sites::parse(
-            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+            r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"claim": {
             "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
             "list": {"page": {"url": "https://shop.test/", "each": "li",
                 "fields": {"id": {"css": "a", "attr": "href"}, "title": "a", "notes": "span"},
@@ -1007,7 +1007,7 @@ pub(crate) mod tests {
         let none = BTreeMap::new();
         let sites = || {
             Sites::parse(
-                r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+                r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"claim": {
                 "title": "Claim", "effect": "Claims.", "origins": ["https://free.shop.test"],
                 "list": {"page": {"url": "https://free.shop.test/", "each": "li",
                     "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
@@ -1506,7 +1506,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn in_ssoxys_own_browser_a_sign_in_copies_the_session_and_runs_again() {
         let sites = Sites::parse(
-            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"save": {
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
             "signed_out": "#login",
             "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
@@ -1547,7 +1547,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_sign_in_page_waits_for_the_user_in_the_tab_then_the_item_runs() {
         let sites = Sites::parse(
-            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"save": {
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
             "signed_out": "#login", "challenge": ["#shop-check"],
             "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
@@ -1665,7 +1665,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_hand_off_done_on_the_shop_closes_its_tab() {
         let sites = Sites::parse(
-            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"go": {
+            r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"go": {
             "title": "Go", "effect": "Goes.", "origins": ["https://shop.test"],
             "signed_out": "#login",
             "steps": [{"goto": "https://shop.test/"},
@@ -1704,7 +1704,7 @@ pub(crate) mod tests {
     async fn a_captchas_script_alone_doesnt_keep_the_wait() {
         let sites = Sites::parse(
             r##"{"challenges": {"captcha": {"html": ["challenges.cloudflare.com"]}},
-            "sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            "entries": [{"id": "shop", "name": "Shop", "actions": {"save": {
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
             "signed_out": "#login",
             "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
@@ -1774,7 +1774,7 @@ pub(crate) mod tests {
             false => "",
         };
         Sites::parse(&format!(
-            r##"{{{challenges} "sites": [{{"id": "shop", "name": "Shop", "actions": {{"save": {{
+            r##"{{{challenges} "entries": [{{"id": "shop", "name": "Shop", "actions": {{"save": {{
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
             "signed_out": "#login",
             "steps": [{{"goto": "https://shop.test/"}}, {{"click": "#go"}},
@@ -1867,7 +1867,7 @@ pub(crate) mod tests {
         // cap, and the first gives way, so where the tab went shows whole.
         let why = format!("{}.", "W".repeat(299));
         let sites = Sites::parse(&format!(
-            r##"{{"sites": [{{"id": "shop", "name": "Shop", "actions": {{"save": {{
+            r##"{{"entries": [{{"id": "shop", "name": "Shop", "actions": {{"save": {{
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
             "needs_you": [{{"css": "#login", "why": "{why}"}}],
             "steps": [{{"goto": "https://shop.test/"}}, {{"click": "#go"}},
@@ -1933,7 +1933,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stop_off_the_origins_is_never_waited_for() {
         let sites = Sites::parse(
-            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"save": {
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
             "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
             }}}]}"##,
@@ -1976,7 +1976,7 @@ pub(crate) mod tests {
         // Signed out, the shop shows `#login`, both a sign-in, which is waited for, and a
         // payment form; fronted, the user "signs in" and it goes.
         let sites = Sites::parse(
-            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"save": {
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
             "signed_out": "#login", "payment": ["#login"],
             "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
@@ -2015,7 +2015,7 @@ pub(crate) mod tests {
     /// tab stays open for the user both ways. Outside their browser, it isn't offered at all.
     #[tokio::test(start_paused = true)]
     async fn a_hand_off_leaves_the_store_tab_open() {
-        let file = r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"go": {
+        let file = r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"go": {
             "title": "Go", "effect": "Goes.", "origins": ["https://shop.test"],
             "signed_out": "#login",
             "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": "away"}]
@@ -2102,8 +2102,8 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("meliuz-search.jsonc"),
-            r#"{"sites": [{"id": "meliuz_search", "name": "Méliuz search", "kind": "site",
-                "url": "https://www.meliuz.com.br/busca?q={query}", "items": "a",
+            r#"{"entries": [{"id": "meliuz_search", "name": "Méliuz search", "kind": "site",
+                "url": "https://www.meliuz.com.br/busca?q={query}", "each": "a",
                 "session_paths": ["/busca"]}]}"#,
         )
         .unwrap();
@@ -2146,11 +2146,11 @@ pub(crate) mod tests {
 
     #[test]
     fn a_site_can_have_only_actions() {
-        let only = r#"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+        let only = r#"{"entries": [{"id": "shop", "name": "Shop", "actions": {"save": {
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
             "steps": [{"goto": "https://shop.test/"}, {"expect": {"shown": "p"}}]}}}]}"#;
         assert!(Sites::parse(only).is_ok());
-        let half = r#"{"sites": [{"id": "x", "name": "X", "kind": "shop", "items": "li"}]}"#;
+        let half = r#"{"entries": [{"id": "x", "name": "X", "kind": "shop", "each": "li"}]}"#;
         assert!(format!("{:#}", Sites::parse(half).unwrap_err()).contains("go together"));
         let bad = only.replace("https://shop.test/\"}", "https://evil.test/\"}");
         assert!(Sites::parse(&bad).is_err(), "a goto off the origins");

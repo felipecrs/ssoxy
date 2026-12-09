@@ -3786,6 +3786,7 @@ dependencies = [
  "rmcp",
  "schemars",
  "serde",
+ "serde_ignored",
  "serde_json",
  "ssoxy-capture",
  "ssoxy-cdp",

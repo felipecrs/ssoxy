@@ -1,8 +1,9 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
   // Google sends a browser it suspects to /sorry/.
   "challenges": { "captcha": { "paths": ["/sorry/"] } },
-  "sites": [
+  "entries": [
     {
       "id": "google",
       "name": "Google",
@@ -11,9 +12,9 @@
       "session_paths": ["/search"],
       "url": "https://www.google.com/search?q={query}",
       "paging": { "param": "start" },
-      "wait": "#rso h3, #botstuff",
+      "ready": "#rso h3, #botstuff",
       // Google's class names change; its structure, a heading in a link, has not.
-      "items": "#rso a h3, #search a h3",
+      "each": "#rso a h3, #search a h3",
       "fields": {
         "title": ".",
         // A result may link through /url?url= or /url?q=. A /goto link carries no readable
@@ -26,8 +27,8 @@
           "strip_params": ["srsltid"]
         },
         // Where the link leads, as Google shows it: "https://crates.io › crates".
-        "site": { "closest": "a[href]", "select": "cite" },
-        "snippet": { "closest": "[data-rpos], .tF2Cxc, .MjjYud", "select": "[data-sncf], .VwiC3b" }
+        "site": { "closest": "a[href]", "css": "cite" },
+        "snippet": { "closest": "[data-rpos], .tF2Cxc, .MjjYud", "css": "[data-sncf], .VwiC3b" }
       },
       // Google answers an automated browser with a captcha (ADR 0017).
       "browser": "user",

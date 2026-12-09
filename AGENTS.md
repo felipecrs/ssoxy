@@ -26,7 +26,7 @@ build, test and release details for everyone.
 ## Design rules
 
 - Core code stays generic: no code path for one website. Site behavior is data, such as the site
-  definitions in `crates/webtools/sites/`, in a format users can write too.
+  definitions in `crates/webtools/catalog/`, in a format users can write too.
   `crates/webtools/tests/no_site_in_code.rs` fails when shipped code names a built-in site.
 - Before adding code, check whether it can be a field in a site file or the config file. Prefer
   removing to adding: a flag, option or code path with a better replacement goes.

@@ -44,7 +44,7 @@ impl From<&crate::sites::Site> for Site {
 fn parse(id: &str, json: &str) -> Result<Site> {
     let mut v: serde_json::Value = serde_json::from_str(json)?;
     v["id"] = id.into();
-    let sites = Sites::parse(&serde_json::json!({ "sites": [v] }).to_string())?;
+    let sites = Sites::parse(&serde_json::json!({ "entries": [v] }).to_string())?;
     let site = sites.with_actions().next().context("no actions")?;
     Ok(site.into())
 }
@@ -71,7 +71,7 @@ fn entry(id: &str) -> serde_json::Value {
     let text = BUILT_IN.iter().find(|(n, _)| *n == id).unwrap().1;
     let file: Option<serde_json::Value> =
         jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
-    file.unwrap()["sites"][0].clone()
+    file.unwrap()["entries"][0].clone()
 }
 
 fn action(id: &str, name: &str) -> Action {

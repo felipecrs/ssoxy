@@ -26,7 +26,7 @@ pub struct CompareArgs {
 #[prompt_router(vis = "pub(super)")]
 impl<B: Acts + 'static> Server<B> {
     /// Find the cheapest offers for a product across stores, with each store's cashback.
-    #[prompt(name = "compare-prices")]
+    #[prompt(name = "compare_prices")]
     async fn compare_prices(
         &self,
         Parameters(a): Parameters<CompareArgs>,
@@ -54,7 +54,7 @@ impl<B: Acts + 'static> Server<B> {
              3. Call `fetch` on the cheapest offer left at each store, to check it still \
              stands: leave out an offer whose page shows another product or no stock. A \
              results page can be out of date, so take the price its page shows, unless that \
-             is the result's `list_price` (the card price; a product page may show only that): \
+             is the result's `card_price` (the card price; a product page may show only that): \
              then keep the result's `price`, which a buyer pays by PIX. Skip this for Google \
              Shopping offers: their link opens Google's own page, so keep their price.\n\
              4. Call `cashback` for the stores of the three cheapest offers left, with each \
@@ -72,11 +72,11 @@ impl<B: Acts + 'static> Server<B> {
 
 impl<B: Acts + 'static> Server<B> {
     /// Suggestions for the argument `request` names, from the loaded catalog: store ids for
-    /// `compare-prices`' `stores`. Nothing for anything else.
+    /// `compare_prices`' `stores`. Nothing for anything else.
     pub(super) fn completions(&self, request: &CompleteRequestParams) -> CompleteResult {
         let arg = &request.argument;
         let values = match (request.r#ref.as_prompt_name(), arg.name.as_str()) {
-            (Some("compare-prices"), "stores") => {
+            (Some("compare_prices"), "stores") => {
                 let ids = self.web.sites().of(Kind::Shop).map(|s| s.id.as_str());
                 more(&arg.value, ids)
             }
@@ -148,21 +148,21 @@ mod tests {
 
     #[test]
     fn store_ids_complete_from_the_catalog() {
-        let all = complete("compare-prices", "stores", "");
+        let all = complete("compare_prices", "stores", "");
         let shops: Vec<String> = (server().web.sites().of(Kind::Shop))
             .map(|s| s.id.clone())
             .collect();
         assert!(all.contains(&"mercadolivre".to_owned()), "{all:?}");
         assert_eq!(all, shops);
-        assert_eq!(complete("compare-prices", "stores", "Am"), ["amazon"]);
+        assert_eq!(complete("compare_prices", "stores", "Am"), ["amazon"]);
         // The last item of a list, without the ones already in it.
-        let next = complete("compare-prices", "stores", "amazon, a");
+        let next = complete("compare_prices", "stores", "amazon, a");
         assert_eq!(next, ["amazon,aliexpress"]);
         // Every suggestion is one `prompts/get` takes: catalog ids, as the catalog spells them.
-        let next = complete("compare-prices", "stores", "Amazon, a");
+        let next = complete("compare_prices", "stores", "Amazon, a");
         assert_eq!(next, ["amazon,aliexpress"]);
-        assert!(complete("compare-prices", "stores", "nope, a").is_empty());
-        assert!(complete("compare-prices", "product", "s").is_empty());
+        assert!(complete("compare_prices", "stores", "nope, a").is_empty());
+        assert!(complete("compare_prices", "product", "s").is_empty());
         assert!(complete("other", "stores", "").is_empty());
     }
 
@@ -191,7 +191,7 @@ mod tests {
         );
         // A product page that shows only the card price doesn't undo the PIX price.
         assert!(
-            text.contains("unless that is the result's `list_price`"),
+            text.contains("unless that is the result's `card_price`"),
             "{text}"
         );
         assert!(
@@ -216,7 +216,7 @@ mod tests {
         );
         assert!(caps.tools.is_some());
         let prompts = Server::<crate::tools::tests::Fake>::prompt_router().list_all();
-        let compare = prompts.iter().find(|p| p.name == "compare-prices").unwrap();
+        let compare = prompts.iter().find(|p| p.name == "compare_prices").unwrap();
         let args = compare.arguments.as_deref().unwrap();
         let required: Vec<_> = args.iter().map(|a| (&*a.name, a.required)).collect();
         assert_eq!(

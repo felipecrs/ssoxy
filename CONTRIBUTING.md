@@ -11,7 +11,7 @@ design better. Say so in the pull request.
 ssoxy has one maintainer, so upkeep should cost as little code as possible
 ([ADR 0029](docs/adr/0029-cheap-to-maintain.md)):
 
-- Before adding code, check whether it can be a field in a site file (`crates/webtools/sites/`) or
+- Before adding code, check whether it can be a field in a site file (`crates/webtools/catalog/`) or
   the config file. A site that changes its page is an edit to its `.jsonc` file, shipped in the next
   normal release. A test fails when shipped code names a built-in site.
 - Prefer removing to adding. A flag, option or code path with a better replacement, or used by

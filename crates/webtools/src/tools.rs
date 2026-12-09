@@ -2525,10 +2525,10 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(price) = p.price {
             let cur = net(p.currency.as_deref().unwrap_or(""));
             let mut f = format!("{cur} {price:.2}");
-            if let Some(list) = p.list_price {
+            if let Some(list) = p.card_price {
                 f += &format!(" (list {list:.2})");
             }
-            if let Some(was) = p.original_price {
+            if let Some(was) = p.was_price {
                 f += &format!(" (was {was:.2})");
             }
             facts.insert(0, f.trim().to_owned());
@@ -2836,7 +2836,7 @@ pub(crate) mod tests {
                 title: "T".into(),
                 url: "https://s.test/h".into(),
                 snippet: None,
-                more: [("date".to_owned(), long.clone())].into(),
+                fields: [("date".to_owned(), long.clone())].into(),
             }],
             first: 1,
             results_total: 1,
@@ -2859,11 +2859,11 @@ pub(crate) mod tests {
         let json = netted(&got).unwrap();
         let cut = crate::page::cut(&long, NET);
         assert_eq!(json["content"], long);
-        assert_eq!(json["results"][0]["date"], cut);
+        assert_eq!(json["results"][0]["fields"]["date"], cut);
         assert_eq!(json["products"][0]["seller"], cut);
         // Everything else as it was.
         let mut whole = serde_json::to_value(&got).unwrap();
-        whole["results"][0]["date"] = cut.clone().into();
+        whole["results"][0]["fields"]["date"] = cut.clone().into();
         whole["products"][0]["seller"] = cut.into();
         assert_eq!(json, whole);
         // The Markdown keeps the page's text whole too.
@@ -3933,10 +3933,10 @@ pub(crate) mod tests {
             ),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "wait": "li", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "wait": "li", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let got = w.search_site("docs", "r", 2).await.unwrap();
@@ -4858,8 +4858,8 @@ pub(crate) mod tests {
             store: "kabum".into(),
             url: "https://s.test/p".into(),
             price: Some(1149.99),
-            list_price: Some(1352.93),
-            original_price: Some(1499.0),
+            card_price: Some(1352.93),
+            was_price: Some(1499.0),
             currency: Some("BRL".into()),
             ..Product::default()
         };
@@ -5206,9 +5206,9 @@ pub(crate) mod tests {
         w.fetch(&deep, Extract::Auto, 0, 100).await.unwrap();
         assert_eq!(lock(&w.browser.isolated).last().unwrap(), "www.google.com");
         // A site without `session_paths`: only the redirect check holds it.
-        let site = r#"{"sites": [{"id": "t", "name": "T", "kind": "search", "items": "li",
+        let site = r#"{"entries": [{"id": "t", "name": "T", "kind": "search", "each": "li",
             "url": "https://www.t.example/s?q={query}", "redirects": ["/r"],
-            "fields": {"url": {"select": "a", "attr": "href", "unwrap": "to"}}}]}"#;
+            "fields": {"url": {"css": "a", "attr": "href", "unwrap": "to"}}}]}"#;
         let fake = Fake {
             pages: [("www.t.example", page("about:blank"))].into(),
             ..Fake::default()
@@ -5401,9 +5401,9 @@ pub(crate) mod tests {
                 r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
             ),
         )]);
-        let docs = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#;
+        let docs = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}, "snippet": "p"}}]}"#;
         w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "alpha", 1).await.unwrap();
         assert_eq!(got.results.len(), 2);
@@ -5543,10 +5543,10 @@ pub(crate) mod tests {
             ("https://docs.test/search?q=r&p=3", listing_of(3, 0)),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         w
@@ -5615,10 +5615,10 @@ pub(crate) mod tests {
             ("https://docs.test/search?q=r&p=2", page("Text two")),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}&p=1", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}&p=1", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         // The definition finds no results on its first page: that's its end.
@@ -5645,10 +5645,10 @@ pub(crate) mod tests {
             ("other.test", Page::from_html("about:blank", "<p>Other</p>")),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let site_loads = |w: &Web<Fake>| loads(w).iter().filter(|(h, _)| h == "docs.test").count();
@@ -5845,13 +5845,13 @@ pub(crate) mod tests {
             ),
         )]);
         w.sites = Sites::parse(
-            r#"{"sites": [
+            r#"{"entries": [
             {"id": "links", "name": "Links", "kind": "site",
-             "url": "https://docs.test/search?q={query}", "items": "li",
-             "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}},
+             "url": "https://docs.test/search?q={query}", "each": "li",
+             "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}},
             {"id": "bolds", "name": "Bolds", "kind": "site",
-             "url": "https://docs.test/search?q={query}", "items": "li",
-             "fields": {"title": "b", "url": {"select": "a", "attr": "href"}}}]}"#,
+             "url": "https://docs.test/search?q={query}", "each": "li",
+             "fields": {"title": "b", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let links = w.search_site("links", "r", 1).await.unwrap();
@@ -5920,9 +5920,9 @@ pub(crate) mod tests {
             "docs.test",
             Page::from_html("about:blank", "<li><a href=/a>A</a></li>"),
         )]);
-        let engine = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "search",
-            "url": "https://docs.test/search?q={query}", "items": "li",
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#;
+        let engine = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "search",
+            "url": "https://docs.test/search?q={query}", "each": "li",
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#;
         w.sites = Sites::parse(engine).unwrap();
         assert_eq!(
             w.search("a", Some("docs"), 1).await.unwrap().results.len(),
@@ -6111,8 +6111,8 @@ pub(crate) mod tests {
         assert!(!s.truncated && s.pages_read == 1 && s.found < 100);
         // More on the page than ssoxy keeps of it.
         let sites = Sites::parse(
-            r#"{"sites": [{"id": "s", "name": "S", "kind": "shop",
-                 "url": "https://s.example/?q={query}", "items": {"schema": "Product"}}]}"#,
+            r#"{"entries": [{"id": "s", "name": "S", "kind": "shop",
+                 "url": "https://s.example/?q={query}", "each": {"schema": "Product"}}]}"#,
         )
         .unwrap();
         let html: String = (0..=items::ITEMS_MAX)
@@ -6160,7 +6160,7 @@ pub(crate) mod tests {
     /// One engine, or one store, that needs the user's browser, in a catalog of its own.
     fn only_theirs(kind: &str) -> Web<Fake> {
         let sites = Sites::parse(&format!(
-            r#"{{"sites": [{{"id": "t", "name": "T", "kind": "{kind}", "items": "li",
+            r#"{{"entries": [{{"id": "t", "name": "T", "kind": "{kind}", "each": "li",
                 "url": "https://t.example/s?q={{query}}", "browser": "user"}}]}}"#
         ))
         .unwrap();
@@ -6192,11 +6192,11 @@ pub(crate) mod tests {
     fn two_engines(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
         let engine = |id: &str| {
             format!(
-                r#"{{"id": "{id}", "name": "{id}", "kind": "search", "items": "li",
+                r#"{{"id": "{id}", "name": "{id}", "kind": "search", "each": "li",
                     "url": "https://{id}.example/s?q={{query}}"}}"#
             )
         };
-        let catalog = format!(r#"{{"sites": [{}, {}]}}"#, engine("a"), engine("b"));
+        let catalog = format!(r#"{{"entries": [{}, {}]}}"#, engine("a"), engine("b"));
         let fake = Fake {
             pages: pages.into_iter().collect(),
             ..Fake::default()

@@ -52,9 +52,10 @@ pub struct Hit {
     /// The site's summary of the page, when it shows one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
-    /// Any other field the site's definition reads, such as a date or a price.
-    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
-    pub more: BTreeMap<String, String>,
+    /// Any other field the site's entry reads, such as a date or a price. Nested, so that a field
+    /// an entry names never collides with one ssoxy adds to a result later.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
 }
 
 /// One product as a store's results page shows it.
@@ -71,7 +72,7 @@ pub struct Product {
     /// The price without that discount, by card or in installments, when the store shows one
     /// above `price`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub list_price: Option<f64>,
+    pub card_price: Option<f64>,
     /// Whether it can be bought now, as the store says: schema.org's `OutOfStock`, `InStock`,
     /// or the store's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,7 +82,7 @@ pub struct Product {
     pub currency: Option<String>,
     /// The price before a discount, when the store shows one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub original_price: Option<f64>,
+    pub was_price: Option<f64>,
     /// The store searched (`stores` argument id), such as `mercadolivre`.
     pub store: String,
     /// Who sells it, when the store names a seller or, for Google Shopping, the merchant.
@@ -364,7 +365,7 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
             title,
             url,
             snippet,
-            more: i,
+            fields: i,
         });
     }
     (out, seen.len())
@@ -437,7 +438,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
             .and_then(|t| dom::money(t, how))
             .filter(|p| p.0 > 0.0)
     };
-    let (mut price, mut list) = (money("price"), money("list_price"));
+    let (mut price, mut list) = (money("price"), money("card_price"));
     // `price` is the lower of the two: a definition may read the card price first.
     if list
         .as_ref()
@@ -445,11 +446,11 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
     {
         std::mem::swap(&mut price, &mut list);
     }
-    let list_price = (list.map(|l| l.0)).filter(|l| price.as_ref().is_some_and(|p| *l > p.0));
+    let card_price = (list.map(|l| l.0)).filter(|l| price.as_ref().is_some_and(|p| *l > p.0));
     // A price before a discount is above what the buyer pays by card too.
-    let above = list_price.or(price.as_ref().map(|p| p.0));
-    let original_price =
-        (money("original_price").map(|p| p.0)).filter(|o| above.is_none_or(|a| *o > a));
+    let above = card_price.or(price.as_ref().map(|p| p.0));
+    let was_price =
+        (money("was_price").map(|p| p.0)).filter(|o| above.is_none_or(|a| *o > a));
     // schema.org's own URL for it, as its short name.
     let availability = i.remove("availability").map(|a| {
         (a.trim_start_matches("https://schema.org/"))
@@ -463,11 +464,11 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         title,
         price: price.as_ref().map(|p| p.0),
         no_price,
-        list_price,
+        card_price,
         currency: i
             .remove("currency")
             .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
-        original_price,
+        was_price,
         availability,
         store: store.to_owned(),
         seller: i.remove("seller"),
@@ -716,7 +717,7 @@ mod tests {
             "{}",
             hits[0].url
         );
-        assert_eq!(hits[0].more["site"], "https://crates.io › crates");
+        assert_eq!(hits[0].fields["site"], "https://crates.io › crates");
         let snippet = hits[0].snippet.as_deref().unwrap();
         assert!(snippet.contains("HTML-to-Markdown converter"), "{snippet}");
     }
@@ -789,7 +790,7 @@ mod tests {
         let discounted = &got[2];
         let (now, was) = (
             discounted.price.unwrap(),
-            discounted.original_price.unwrap(),
+            discounted.was_price.unwrap(),
         );
         assert!(now < was, "{now} {was}");
         // An official store's card names the seller after the brand.
@@ -812,8 +813,8 @@ mod tests {
             "https://www.kabum.com.br/produto/621162/ssd-kingston-nv3-1-tb-m-2-2280-pcie-4-0-x4-nvme-leitura-6000-mb-s-gravacao-4000-mb-s-azul-snv3s-1000g"
         );
         // By PIX, and by card in 10 installments.
-        assert_eq!((p.price, p.list_price), (Some(1149.99), Some(1352.93)));
-        assert_eq!(p.original_price, None);
+        assert_eq!((p.price, p.card_price), (Some(1149.99), Some(1352.93)));
+        assert_eq!(p.was_price, None);
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.seller.as_deref(), Some("KaBuM!"));
         assert_eq!(p.brand.as_deref(), Some("Kingston"));
@@ -826,7 +827,7 @@ mod tests {
         // A flash offer: the prices its card shows, under the one struck through.
         let offer = &got[4];
         assert_eq!(
-            (offer.price, offer.list_price, offer.original_price),
+            (offer.price, offer.card_price, offer.was_price),
             (Some(1199.99), Some(1411.75), Some(1529.4))
         );
         // An offer for signed-in shoppers only (its flag set by hand): the product's own prices,
@@ -834,7 +835,7 @@ mod tests {
         // And one for Prime members only (also by hand).
         for own in [&got[3], &got[5]] {
             assert_eq!(
-                (own.price, own.list_price, own.original_price),
+                (own.price, own.card_price, own.was_price),
                 (Some(1399.99), None, None),
                 "{}",
                 own.title
@@ -859,8 +860,8 @@ mod tests {
             "https://www.magazineluiza.com.br/fritadeira-eletrica-air-fryer-oven-12l-gallant-gfe12-super-family-127v/p/gghf849hj5/ep/efso/"
         );
         // By PIX, and by card; its "list" price is the card price, no discount.
-        assert_eq!((ad.price, ad.list_price), (Some(605.0), Some(711.77)));
-        assert_eq!(ad.original_price, None);
+        assert_eq!((ad.price, ad.card_price), (Some(605.0), Some(711.77)));
+        assert_eq!(ad.was_price, None);
         assert_eq!(ad.seller.as_deref(), Some("Webcontinental"));
         assert_eq!(ad.brand.as_deref(), Some("Gallant"));
         assert_eq!((ad.rating, ad.reviews), (Some(4.89), Some(64)));
@@ -869,14 +870,14 @@ mod tests {
         assert_eq!(got[2].seller.as_deref(), Some("Magalu"));
         let sale = &got[1];
         assert_eq!(
-            (sale.price, sale.list_price, sale.original_price),
+            (sale.price, sale.card_price, sale.was_price),
             (Some(511.41), Some(549.9), Some(879.9))
         );
         assert_eq!(got[3].rating, None);
         // One price by PIX and by card alike.
-        assert_eq!((got[4].price, got[4].list_price), (Some(559.19), None));
+        assert_eq!((got[4].price, got[4].card_price), (Some(559.19), None));
         // A best price by Magalu's own card (set by hand) isn't the PIX price.
-        assert_eq!((got[5].price, got[5].list_price), (Some(559.19), None));
+        assert_eq!((got[5].price, got[5].card_price), (Some(559.19), None));
     }
 
     #[test]
@@ -899,20 +900,20 @@ mod tests {
         );
         assert!(it.url.starts_with("https://www.casasbahia.com.br/fritadeira-air-fryer-britania-bfr46pi-46l-analogico-1500w/p/1558876004"), "{}", it.url);
         // Its card shows one price for PIX and card alike.
-        assert_eq!((it.price, it.list_price), (Some(531.0), None));
-        assert_eq!(it.original_price, Some(1065.15));
+        assert_eq!((it.price, it.card_price), (Some(531.0), None));
+        assert_eq!(it.was_price, Some(1065.15));
         assert_eq!(it.installments.as_deref(), Some("6x de R$ 88,50 sem juros"));
         assert_eq!((it.rating, it.reviews), (None, Some(0)));
         assert_eq!(it.currency.as_deref(), Some("BRL"));
         assert!(got[0].sponsored);
         assert_eq!(
-            (got[0].price, got[0].list_price),
+            (got[0].price, got[0].card_price),
             (Some(398.05), Some(419.0))
         );
         let p = &got[1];
         assert!(!p.sponsored);
         assert_eq!(
-            (p.price, p.list_price, p.original_price),
+            (p.price, p.card_price, p.was_price),
             (Some(499.0), Some(567.05), Some(660.45))
         );
         assert_eq!((p.rating, p.reviews), (Some(4.88), Some(894)));
@@ -971,16 +972,16 @@ mod tests {
             "https://www.booking.com/hotel/br/exemplo-flat-vila.pt-br.html"
         );
         assert_eq!(hits[0].snippet.as_deref(), Some("Vila Exemplo, São Paulo"));
-        assert_eq!(hits[0].more["rating"], "8,6");
+        assert_eq!(hits[0].fields["rating"], "8,6");
         // A relative link is made absolute.
         assert_eq!(
             hits[1].url,
             "https://www.booking.com/hotel/br/exemplo-hotel-centro.pt-br.html"
         );
         // A card without a score has no rating.
-        assert!(!hits[2].more.contains_key("rating"), "{hits:#?}");
+        assert!(!hits[2].fields.contains_key("rating"), "{hits:#?}");
         // A score of 10 is not "1.2" from the 1.204 reviews beside it.
-        assert_eq!(hits[3].more["rating"], "10");
+        assert_eq!(hits[3].fields["rating"], "10");
     }
 
     #[test]
@@ -1319,10 +1320,10 @@ mod tests {
         assert!(p.title.starts_with("ADATA Legend 710"), "{}", p.title);
         assert_eq!(p.url, "https://www.amazon.com.br/dp/B09YRY5MDC");
         // "à vista no Pix", with the card price (12 installments) struck through: no sale.
-        assert_eq!((p.price, p.list_price), (Some(1347.5), Some(1418.42)));
-        assert_eq!(p.original_price, None);
-        let pix = got.iter().filter(|p| p.list_price.is_some()).count();
-        let was = got.iter().filter(|p| p.original_price.is_some()).count();
+        assert_eq!((p.price, p.card_price), (Some(1347.5), Some(1418.42)));
+        assert_eq!(p.was_price, None);
+        let pix = got.iter().filter(|p| p.card_price.is_some()).count();
+        let was = got.iter().filter(|p| p.was_price.is_some()).count();
         assert_eq!((pix, was), (11, 0), "{got:#?}");
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.rating, Some(4.7));
@@ -1465,8 +1466,8 @@ mod tests {
     #[test]
     fn schema_org_products_need_no_rules() {
         let sites = Sites::parse(
-            r#"{"sites": [{"id": "s", "name": "S", "kind": "shop",
-                 "url": "https://s.example/?q={query}", "items": {"schema": "Product"}}]}"#,
+            r#"{"entries": [{"id": "s", "name": "S", "kind": "shop",
+                 "url": "https://s.example/?q={query}", "each": {"schema": "Product"}}]}"#,
         )
         .unwrap();
         let html = r#"<script type="application/ld+json">{"@type": "Product", "name": "Kettle",
@@ -1549,15 +1550,15 @@ mod tests {
                     ("title", "T"),
                     ("url", "https://s.example/p"),
                     ("price", price),
-                    ("list_price", list),
-                    ("original_price", was),
+                    ("card_price", list),
+                    ("was_price", was),
                 ]
                 .into_iter()
                 .filter(|(_, v)| !v.is_empty())
                 .map(|(k, v)| (k.into(), v.into())),
             );
             let p = &products(vec![item], "s", Default::default()).0[0];
-            (p.price, p.list_price, p.original_price)
+            (p.price, p.card_price, p.was_price)
         };
         let (pix, card) = (Some(189.99), Some(241.05));
         assert_eq!(prices("R$ 189,99", "R$ 241,05", ""), (pix, card, None));

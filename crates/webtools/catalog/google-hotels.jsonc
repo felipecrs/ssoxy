@@ -1,6 +1,7 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
-  "sites": [
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
     {
       "id": "google_hotels",
       "name": "Google Hotels",
@@ -40,48 +41,48 @@
       // search, so it needs no `"browser": "user"`. A captcha does come at times: the answer
       // reports it as for any site, and nothing moves the page elsewhere. Not with the user's
       // session: www.google.com gives it only to /search.
-      "wait": "a[aria-label^='Preços a partir de']",
+      "ready": "a[aria-label^='Preços a partir de']",
       // The ads on top, then each place. Google's class names change; its links and labels hold.
-      "items": "li[data-entity-key], [data-hveid][jsmodel]:has(> a[data-href^='/entity/'][aria-label])",
+      "each": "li[data-entity-key], [data-hveid][jsmodel]:has(> a[data-href^='/entity/'][aria-label])",
       // What the page priced, from the `ts` of the links it builds (not what the request asked):
       // the check-in and check-out dates, and the adults, which Google leaves out for its default
       // of 2.
       "page": {
-        "checkin": { "select": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "3.2.2.1", "date": true } },
-        "checkout": { "select": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "3.2.2.2", "date": true } },
-        "adults": { "select": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "2.1", "count": true } }
+        "checkin": { "css": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "3.2.2.1", "date": true } },
+        "checkout": { "css": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "3.2.2.2", "date": true } },
+        "adults": { "css": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "2.1", "count": true } }
       },
       "fields": {
         "title": [
-          { "select": "a[data-href^='/entity/'][aria-label]", "attr": "aria-label" },
+          { "css": "a[data-href^='/entity/'][aria-label]", "attr": "aria-label" },
           "a[href*='/aclk'] > div > div > div:first-child"
         ],
         // An ad and a place with the same name are one: the place, where the place is. Places
         // merge by name too, so two places with the same name show as one.
         "id": [
-          { "select": "a[data-href^='/entity/'][aria-label]", "attr": "aria-label" },
+          { "css": "a[data-href^='/entity/'][aria-label]", "attr": "aria-label" },
           "a[href*='/aclk'] > div > div > div:first-child"
         ],
         // A place opens Google's page of it for the trip, with every provider's price. An ad's
         // link is Google's ad click, which names no provider's page (its `adurl` is empty): its
         // place's page on Google instead, for Google's own dates.
         "url": [
-          { "select": "a[data-href^='/entity/']", "attr": "href", "strip_params": ["ved"] },
+          { "css": "a[data-href^='/entity/']", "attr": "href", "strip_params": ["ved"] },
           { "template": "https://www.google.com/travel/hotels/entity/{@data-entity-key}?hl=pt-BR&gl=br&curr=BRL" }
         ],
         // "Preços a partir de R$ 343, …": a night. An ad's price isn't for the trip (R$ 622 for
         // a hotel whose own card said R$ 396 a night), so ads come without one.
-        "price": { "select": "a[aria-label^='Preços a partir de']", "attr": "aria-label" },
-        "total": { "select": "div, span", "leaves": true, "matches": "^(.+) no total$" },
-        "nights": { "select": "div, span", "leaves": true, "matches": "^(\\d+) noites?," },
+        "price": { "css": "a[aria-label^='Preços a partir de']", "attr": "aria-label" },
+        "total": { "css": "div, span", "leaves": true, "matches": "^(.+) no total$" },
+        "nights": { "css": "div, span", "leaves": true, "matches": "^(\\d+) noites?," },
         // Only ads name who sells: "Booking.com", or the hotel itself.
-        "provider": { "select": "img[src*='/travel-hotels/branding/']", "attr": "alt" },
+        "provider": { "css": "img[src*='/travel-hotels/branding/']", "attr": "alt" },
         // " · Hotel 3 estrelas" on an ad.
-        "stars": { "select": "span, div", "matches": "^\\W*Hotel (\\d) estrelas?$" },
+        "stars": { "css": "span, div", "matches": "^\\W*Hotel (\\d) estrelas?$" },
         // "4,5 de 5 estrelas em 6.717 avaliações".
-        "rating": { "select": "[aria-label*=' de 5 estrelas em ']", "attr": "aria-label" },
-        "reviews": { "select": "[aria-label*=' de 5 estrelas em ']", "attr": "aria-label", "matches": " em ([\\d.]+) avalia" },
-        "sponsored": { "select": "a[href*='/aclk']", "attr": "href" }
+        "rating": { "css": "[aria-label*=' de 5 estrelas em ']", "attr": "aria-label" },
+        "reviews": { "css": "[aria-label*=' de 5 estrelas em ']", "attr": "aria-label", "matches": " em ([\\d.]+) avalia" },
+        "sponsored": { "css": "a[href*='/aclk']", "attr": "href" }
       },
       // A place's page lists every provider's offer ("Todas as opções") for the trip: the cheapest
       // price on the results can be one the others are far above (R$ 337 on Agoda against R$ 816
@@ -90,17 +91,17 @@
       // too. The address is in a label ("endereço do hotel: …"), and a rental shows only its
       // neighborhood.
       "place": {
-        "wait": "[data-partner-id]",
-        "items": "[data-partner-id]",
+        "ready": "[data-partner-id]",
+        "each": "[data-partner-id]",
         "fields": {
-          "provider": { "select": "button[aria-label^='Acessar o site de ']", "attr": "aria-label", "matches": "^Acessar o site de (.+)$" },
-          "price": { "select": "a:not(:has(h4)) span", "leaves": true, "matches": "^(R\\$.+)$" },
-          "cancellation": { "select": "a:not(:has(h4))", "matches": "(Cancelamento gratuito[^·,]*)" },
-          "guests": { "select": "a:not(:has(h4))", "matches": "(\\d+) hóspedes?" }
+          "provider": { "css": "button[aria-label^='Acessar o site de ']", "attr": "aria-label", "matches": "^Acessar o site de (.+)$" },
+          "price": { "css": "a:not(:has(h4)) span", "leaves": true, "matches": "^(R\\$.+)$" },
+          "cancellation": { "css": "a:not(:has(h4))", "matches": "(Cancelamento gratuito[^·,]*)" },
+          "guests": { "css": "a:not(:has(h4))", "matches": "(\\d+) hóspedes?" }
         },
         "page": {
-          "address": { "select": "[aria-label^='endereço do hotel: ']", "attr": "aria-label", "matches": "^endereço do hotel: (.+)$" },
-          "neighborhood": { "select": "div", "matches": "^Bairro: (.{1,60})$" }
+          "address": { "css": "[aria-label^='endereço do hotel: ']", "attr": "aria-label", "matches": "^endereço do hotel: (.+)$" },
+          "neighborhood": { "css": "div", "matches": "^Bairro: (.{1,60})$" }
         }
       }
     }

@@ -1,8 +1,9 @@
-// A site definition for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
   // Mercado Livre sends every browser without its session to account-verification.
-  "challenges": { "signin": { "paths": ["account-verification"] } },
-  "sites": [
+  "challenges": { "sign_in": { "paths": ["account-verification"] } },
+  "entries": [
     {
       "id": "mercadolivre",
       "name": "Mercado Livre",
@@ -16,48 +17,48 @@
       // The results come as data in a script, which the page's own scripts then draw. A tab in
       // the background may never draw them, so read the data: it is there once the page loads,
       // with no wait for the cards.
-      "items": {
+      "each": {
         "script": "_n\\.ctx\\.s\\[\"nr\"\\]\\.q\\(",
-        "path": "optimizedResponse.results"
+        "pointer": "/optimizedResponse/results"
       },
       // With nothing or little that matches the query, it lists other products too, on a page
       // of 0 pages (`page_count` 0, `selected_page` 0); real results come on page 1 of some.
       // A product whose title holds every word of the query stays a match.
       "page": {
-        "related": { "path": "optimizedResponse.pagination.page_count", "matches": "^0$" }
+        "related": { "pointer": "/optimizedResponse/pagination/page_count", "matches": "^0$" }
       },
       "fields": {
-        "title": "polycard.components.title.text",
+        "title": "/polycard/components/title/text",
         // The listing's own id: an ad and a result for the same listing are one product.
-        "id": "polycard.metadata.id",
+        "id": "/polycard/metadata/id",
         // An ad's address is its click counter, whose query names the listing: go to the listing.
         // An ad that names it some other way keeps its counter and the query that tells it apart.
         // Any other address comes without its scheme, and without its query.
         "url": [
           {
-            "path": "polycard.metadata.url_params",
+            "pointer": "/polycard/metadata/url_params",
             "matches": "item_id(?:%3[Aa]|:)MLB(\\d+)",
             "prefix": "https://produto.mercadolivre.com.br/MLB-"
           },
           {
-            "template": "https://{polycard.metadata.url}{polycard.metadata.url_params}",
+            "template": "https://{/polycard/metadata/url}{/polycard/metadata/url_params}",
             "matches": "^https://click1\\.mercadolivre\\.com\\.br/"
           },
-          { "template": "https://{polycard.metadata.url}" }
+          { "template": "https://{/polycard/metadata/url}" }
         ],
-        "price": "polycard.components.price.current_price.value",
-        "currency": "polycard.components.price.current_price.currency",
-        "original_price": "polycard.components.price.price_labels.values.price.value",
+        "price": "/polycard/components/price/current_price/value",
+        "currency": "/polycard/components/price/current_price/currency",
+        "was_price": "/polycard/components/price/price_labels/values/price/value",
         // The card's label is the brand. Only an official store's card names the seller as well:
         // "{label} por Loja Exemplo {icon_cockade}".
-        "brand": "polycard.components.seller.values.label.text",
-        "seller": { "path": "polycard.components.seller.text", "matches": " por (.+?) \\{" },
+        "brand": "/polycard/components/seller/values/label/text",
+        "seller": { "pointer": "/polycard/components/seller/text", "matches": " por (.+?) \\{" },
         // "Classificação 4.8 de 5 estrelas. Mais de 500 produtos vendidos."
-        "rating": { "path": "polycard.components.review_compacted.alt_text", "matches": "Classificação ([\\d.]+)" },
-        "sold": { "path": "polycard.components.review_compacted.alt_text", "matches": "Mais de (\\S+) produtos? vendidos?" },
+        "rating": { "pointer": "/polycard/components/review_compacted/alt_text", "matches": "Classificação ([\\d.]+)" },
+        "sold": { "pointer": "/polycard/components/review_compacted/alt_text", "matches": "Mais de (\\S+) produtos? vendidos?" },
         // "{shipping_truck_quiet_icon} Amanhã | Grátis {meli_plus_icon}": the words between icons.
-        "shipping": { "path": "polycard.components.shipping_v2.values.pill.text", "matches": "\\} ([^{}]+?)\\s*(?:\\{|$)" },
-        "sponsored": "polycard.metadata.signal.ads"
+        "shipping": { "pointer": "/polycard/components/shipping_v2/values/pill/text", "matches": "\\} ([^{}]+?)\\s*(?:\\{|$)" },
+        "sponsored": "/polycard/metadata/signal/ads"
       },
       "actions": {
         "activate_coupons": {

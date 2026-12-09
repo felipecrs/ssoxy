@@ -845,7 +845,8 @@ pub fn check_id(id: &str) -> Result<()> {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'));
     if !ok || id.starts_with("ssoxy") {
         bail!(
-            "an id is lowercase letters, digits, `-` and `_`, starting with a letter or a digit, at              most {ID_MAX} characters, and not starting with ssoxy: {id:?} is not"
+            "an id is lowercase letters, digits, `-` and `_`, starting with a letter or a digit, \
+             at most {ID_MAX} characters, and not starting with ssoxy: {id:?} is not"
         );
     }
     Ok(())
