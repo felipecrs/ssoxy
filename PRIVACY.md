@@ -26,8 +26,8 @@ name, directly or through the proxy server your system is configured with.
   (the extension can't see that tab's address, so it closes the tab as soon as that load starts);
   the page's own images, scripts, frames and other requests, as on any visit; and anything from a
   tab kept for you, which has no rule, so you can sign in wherever the site sends you. For a site you haven't allowed the extension
-  answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the start
-  of the tab strip, behind a first tab that says what the group is for. That first tab, and so
+  answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the end
+  of the tab strip, after your own tabs, led by a first tab that says what the group is for. That first tab, and so
   the group, stay after a read; close the tab to remove them, and the next read makes them again.
   A tab kept for you leaves the group. To find that group the extension asks the browser for the
   groups with that name in the tab's window, and skips one you collapsed or shared; it doesn't

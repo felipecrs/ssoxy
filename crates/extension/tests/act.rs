@@ -868,3 +868,51 @@ async fn the_extension_names_the_browser_it_runs_in() {
         })
     );
 }
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_read_leaves_the_users_tabs_where_they_are() {
+    // The ssoxy group sits at the end of the tab strip, so a read adds its tab where tabs open
+    // and the user's tabs never shift: at the start of the strip every one of them moved by a
+    // tab for the length of each read (measured: 7 of 7, in 75 to 100 % of 5 ms samples).
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r#"
+  const win = (await chrome.windows.getAll({ windowTypes: ["normal"] }))[0].id;
+  const idx = async () => Object.fromEntries((await chrome.tabs.query({ windowId: win })).map((t) => [t.id, t.index]));
+  for (let i = 0; i < 4; i++) await chrome.tabs.create({ url: "BASE/page", active: false, windowId: win });
+  await pause(500);
+  const mine = Object.keys(await idx()).map(Number);
+  const base = await idx();
+  const moved = new Set();
+  let stop = false;
+  const sampler = (async () => {
+    while (!stop) {
+      const now = await idx();
+      for (const id of mine) if (now[id] !== base[id]) moved.add(id);
+      await pause(5);
+    }
+  })();
+  const reads = [await readPage("BASE/page", {})];
+  reads.push(...(await Promise.all([1, 2, 3].map(() => readPage("BASE/page", {})))));
+  stop = true;
+  await sampler;
+  const tabs = await chrome.tabs.query({ windowId: win });
+  const group = tabs.filter((t) => t.groupId > 0);
+  return {
+    read: reads.every((r) => r.page?.html?.includes("<main>page</main>")),
+    moved: moved.size,
+    mine: mine.length,
+    groupLast: group.length > 0 && group.every((t, i) => t.index === tabs.length - group.length + i),
+    infoFirst: group[0]?.url.endsWith("/group.html"),
+    leftOver: group.length,
+  };
+"#,
+        )
+        .await;
+    assert_eq!(
+        out,
+        json!({ "read": true, "moved": 0, "mine": out["mine"], "groupLast": true, "infoFirst": true, "leftOver": 1 })
+    );
+}

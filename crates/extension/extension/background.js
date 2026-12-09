@@ -8,7 +8,7 @@
 // hops included, by a declarativeNetRequest rule on the tab that is in place before the page
 // loads (as act.js guards an action's tabs), and the tab is watched: the moment it is on a host
 // outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
-// an "ssoxy" tab group at the start of their window's tab strip, apart from the user's tabs and
+// an "ssoxy" tab group at the end of their window's tab strip, apart from the user's tabs and
 // groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
 // group. With `act`, a host request is a step of an action: act.js.
 const HOST = "io.github.felipecrs.ssoxy";
@@ -192,9 +192,10 @@ async function letGo(id) {
 const GROUP = "ssoxy";
 const INFO = chrome.runtime.getURL("group.html");
 let grouping = Promise.resolve();
-// Puts `tab` in its window's group, made when there is none, with INFO first and the group first
-// in the tab strip, after the pinned tabs (which no group can come before). One tab at a time, so
-// two reads at once don't make two groups. Not collapsed: Chrome freezes the tabs of a collapsed
+// Puts `tab` in its window's group, made when there is none, with INFO first and the group last
+// in the tab strip: a tab opens at the end, so a read adds its tab where it opens, and the user's
+// tabs never shift for it (they would at the start, by a tab for each read). One tab at a time,
+// so two reads at once don't make two groups. Not collapsed: Chrome freezes the tabs of a collapsed
 // group, and a frozen tab can't be read. Only the tab strip shows the group: a tab that can't be
 // grouped is read all the same.
 function group(tab) {
@@ -218,8 +219,7 @@ function group(tab) {
       }
       const first = Math.min(...inGroup.map((t) => t.index));
       if (info.index !== first) await edit(() => chrome.tabs.move(info.id, { index: first }));
-      const pinned = (await chrome.tabs.query({ windowId, pinned: true })).length;
-      await edit(() => chrome.tabGroups.move(id, { index: pinned }));
+      await edit(() => chrome.tabGroups.move(id, { index: -1 }));
     })
     .catch(() => {});
   return grouping;
