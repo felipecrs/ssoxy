@@ -13,6 +13,9 @@
 // group. With `act`, a host request is a step of an action: act.js.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
+// What the binary may rely on this extension to answer, announced in the first message. Raise it
+// when a new kind of request needs an extension that has it (docs/adr/0029-cheap-to-maintain.md).
+const PROTOCOL = 1;
 
 // The browser this extension runs in, as `ssoxy --browser` names it, from its brands
 // (https://developer.mozilla.org/en-US/docs/Web/API/WorkerNavigator/userAgentData): Brave lists
@@ -43,7 +46,7 @@ function connect() {
   // First, so the host listens on this browser's endpoint: one per browser. A port whose host is
   // missing may already be closed, and a throw here would stop the rest of this script.
   try {
-    port.postMessage({ browser: browserId() });
+    port.postMessage({ browser: browserId(), protocol: PROTOCOL });
   } catch {}
   port.onDisconnect.addListener(() => {
     // A host that was serving: no client can drive an action without it.
