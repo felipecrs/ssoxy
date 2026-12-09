@@ -7,6 +7,8 @@
       "id": "mercadolivre",
       "name": "Mercado Livre",
       "kind": "shop",
+      // The sample search `ssoxy web check` runs: at least `min` results with every one of `fields`.
+      "test": { "query": "dps 175v sinalizacao remota", "min": 3, "fields": ["title", "url", "price"] },
       "currency": "BRL",
       // "Mais de 50mil produtos vendidos".
       "units": { "mil": 1000 },

@@ -1,0 +1,73 @@
+//! Every built-in site carries a test case (`test` in its file), and the page saved from the
+//! site (`tests/fixtures`) meets it: the case says what a good answer is, and the fixture is the
+//! last time one was seen. `ssoxy web check` runs the same case against the real site.
+use ssoxy_webtools::case::Verdict;
+use ssoxy_webtools::page::Page;
+use ssoxy_webtools::sites::{Kind, Sites};
+
+/// Each built-in site's saved results page, by id: a site can't join the catalog without one.
+const FIXTURES: &[(&str, &str)] = &[
+    ("google", "google-search.html"),
+    ("bing", "bing.html"),
+    ("duckduckgo", "duckduckgo.html"),
+    ("mercadolivre", "mercadolivre.html"),
+    ("amazon", "amazon.html"),
+    ("aliexpress", "aliexpress.html"),
+    ("kabum", "kabum.html"),
+    ("magalu", "magalu.html"),
+    ("casasbahia", "casasbahia.html"),
+    ("shopee", "shopee.html"),
+    ("google_shopping", "google-shopping.html"),
+    ("comparemania", "comparemania.html"),
+    ("booking", "booking.html"),
+    ("google_hotels", "google-hotels.html"),
+];
+
+#[test]
+fn every_built_in_site_has_a_case_and_a_saved_page() {
+    let sites = Sites::built_in().unwrap();
+    let mut ids: Vec<_> = sites.iter().map(|s| s.id.as_str()).collect();
+    let mut saved: Vec<_> = FIXTURES.iter().map(|(id, _)| *id).collect();
+    ids.sort();
+    saved.sort();
+    assert_eq!(
+        ids, saved,
+        "add a `test` to the site's file and its page to FIXTURES"
+    );
+    for s in sites.iter() {
+        assert!(s.test.is_some(), "`{}` has no `test`", s.id);
+    }
+}
+
+#[test]
+fn each_saved_page_meets_its_sites_case() {
+    let sites = Sites::built_in().unwrap();
+    let mut bad = Vec::new();
+    for (id, file) in FIXTURES {
+        let site = sites.iter().find(|s| s.id == *id).unwrap();
+        let case = site.test.as_ref().unwrap();
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let url = match site.kind {
+            Kind::Stay => site.stay_url(
+                &case.query,
+                &case.trip(ssoxy_webtools::check::today()).unwrap(),
+            ),
+            _ => site.url(&case.query, 1),
+        };
+        let page = Page::from_html(url.unwrap().as_str(), html);
+        let (items, about) = site.read(&page, &case.query).unwrap();
+        let verdict: Verdict = case.judge(site, &items, &about);
+        eprintln!(
+            "{id}: {} results, {} complete (min {}), missing {:?}, page {:?}",
+            verdict.results, verdict.complete, case.min, verdict.missing, verdict.page
+        );
+        if !verdict.good(case) {
+            bad.push(format!("{id}: {:?}", verdict.why_not(case)));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

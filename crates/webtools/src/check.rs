@@ -1,0 +1,685 @@
+//! `ssoxy web check`: what each site's test case found on the real web, how a run reads as text,
+//! JSON and an issue, the file of results the docs publish, and the docs' catalog page
+//! (docs/adr/0034-site-checks.md).
+use crate::failure::{Code, Failure};
+use crate::sites::{BUILT_IN, Kind, Site, Sites};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// How one site's case went, from what the page said and what ssoxy could tell of it. `works`
+/// and `broken` say something about the site's definition; the rest say why nothing could be
+/// learned, and who can change that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// The page loaded and the answer is as good as the case asks.
+    Works,
+    /// The page loaded or failed in a way the definition has to answer for: no results, fields
+    /// missing, a page that never showed its data.
+    Broken,
+    /// The site wants the user signed in (or its cookie-consent page answered), in their browser.
+    SignIn,
+    /// The ssoxy extension isn't allowed on the site's domain: the user allows it in the
+    /// extension's popup.
+    Allow,
+    /// A captcha, a rate limit or an HTTP refusal: the site wouldn't show its page.
+    Blocked,
+    /// ssoxy couldn't reach the browser that loads the pages.
+    Unreachable,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Works => "works",
+            Status::Broken => "broken",
+            Status::SignIn => "sign_in",
+            Status::Allow => "allow",
+            Status::Blocked => "blocked",
+            Status::Unreachable => "unreachable",
+        }
+    }
+
+    /// What the user can do, when it is theirs to do.
+    fn fix(self) -> Option<&'static str> {
+        match self {
+            Status::SignIn => Some("sign in to the site (or answer its page) in your browser"),
+            Status::Allow => Some("allow the site in the ssoxy extension's popup"),
+            Status::Blocked => Some("open the site in your browser, answer what it asks, wait"),
+            Status::Unreachable => Some("start the browser that runs the ssoxy extension"),
+            Status::Works | Status::Broken => None,
+        }
+    }
+}
+
+/// One site's case, run.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Checked {
+    pub site: String,
+    pub name: String,
+    pub kind: Kind,
+    pub host: Option<String>,
+    /// The sample query.
+    pub query: String,
+    pub status: Status,
+    /// What `broken` or the failure was: `no_results`, `no_match`, `missing_fields`,
+    /// `missing_page_fields`, or the code any ssoxy tool gives that failure (`unfinished`,
+    /// `captcha`, `http_status`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// A sentence that names no page or account: what `--report` says.
+    pub why: String,
+    /// The HTTP status, when the failure had one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    /// The results the page listed, when ssoxy read one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results: Option<usize>,
+    /// How many of them have every field the case names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub complete: Option<usize>,
+    /// The fewest the case asks for, and the fields.
+    pub min: usize,
+    pub fields: Vec<String>,
+    /// For each field, how many results lack it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing: BTreeMap<String, usize>,
+    /// The failure's own words, which may quote the page's address: local output only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub took_ms: u64,
+}
+
+impl Checked {
+    /// A result for `site`'s case, before anything is known: `broken`, until set.
+    pub fn new(site: &Site) -> Option<Checked> {
+        let case = site.test.as_ref()?;
+        Some(Checked {
+            site: site.id.clone(),
+            name: site.name.clone(),
+            kind: site.kind,
+            host: site.host(),
+            query: case.query.clone(),
+            status: Status::Broken,
+            code: None,
+            why: String::new(),
+            http_status: None,
+            results: None,
+            complete: None,
+            min: case.min,
+            fields: case.fields.clone(),
+            missing: BTreeMap::new(),
+            detail: None,
+            took_ms: 0,
+        })
+    }
+
+    /// `failure`, which stopped the page from being read, as a status and a sentence.
+    pub fn failed(mut self, failure: &Failure) -> Checked {
+        let (status, why) = match failure.code {
+            Code::SignIn => (
+                Status::SignIn,
+                "the site sent the browser to a sign-in page",
+            ),
+            Code::Consent => (Status::SignIn, "the site asked for cookie consent first"),
+            Code::Captcha => (Status::Blocked, "the site showed a captcha or bot check"),
+            Code::RateLimited => (Status::Blocked, "the site asked ssoxy to slow down"),
+            Code::HttpStatus => (
+                Status::Blocked,
+                "the site refused the request or failed to serve the page",
+            ),
+            Code::BrowserUnreachable if crate::browser::refused_by_extension(failure) => (
+                Status::Allow,
+                "the ssoxy extension is not allowed on the site",
+            ),
+            Code::BrowserUnreachable => (
+                Status::Unreachable,
+                "ssoxy could not reach the browser that loads the pages",
+            ),
+            Code::Unfinished => (
+                Status::Broken,
+                "the page did not show what the definition waits for, or came without the data \
+                 its results are read from",
+            ),
+            Code::Unsupported => (
+                Status::Broken,
+                "the page holds more script than ssoxy reads looking for its results",
+            ),
+            _ => (Status::Broken, "the page could not be read"),
+        };
+        self.status = status;
+        self.why = why.to_owned();
+        self.http_status = failure.status;
+        self.code = serde_json::to_value(failure.code)
+            .ok()
+            .and_then(|c| c.as_str().map(str::to_owned));
+        let user = failure.user.as_deref().map(|u| format!(" {u}"));
+        self.detail = Some(format!("{}{}", failure.message, user.unwrap_or_default()));
+        self
+    }
+
+    /// The line a terminal shows: status, site, what happened.
+    pub fn line(&self) -> String {
+        let what = match (self.status, self.results, self.complete) {
+            (Status::Works, Some(r), Some(c)) => {
+                format!("{r} results, {c} with {}", self.fields.join(", "))
+            }
+            _ => self.why.clone(),
+        };
+        let took = self.took_ms as f64 / 1000.0;
+        format!(
+            "{:<11} {:<14} {what} ({took:.1} s)",
+            self.status.as_str(),
+            self.site
+        )
+    }
+}
+
+/// Where and with what a run went: what a report says of the machine.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Env {
+    pub ssoxy: &'static str,
+    /// `extension`, `cookies` or `capture`.
+    pub method: String,
+    /// The browser that loaded the pages, when ssoxy knows which.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
+    pub os: &'static str,
+}
+
+impl Env {
+    pub fn here(method: &str, browser: Option<String>) -> Env {
+        Env {
+            ssoxy: env!("CARGO_PKG_VERSION"),
+            method: method.to_owned(),
+            browser,
+            os: std::env::consts::OS,
+        }
+    }
+}
+
+/// Every site checked in one run.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Run {
+    #[serde(flatten)]
+    pub env: Env,
+    /// The day of the run, `yyyy-mm-dd`, in UTC.
+    pub checked: String,
+    pub sites: Vec<Checked>,
+    /// How many sites ended in each status.
+    pub counts: BTreeMap<Status, usize>,
+}
+
+/// Today in UTC, `yyyy-mm-dd`.
+pub fn today() -> jiff::civil::Date {
+    (jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now())).date()
+}
+
+impl Run {
+    pub fn new(env: Env, sites: Vec<Checked>) -> Run {
+        let mut counts = BTreeMap::new();
+        for s in &sites {
+            *counts.entry(s.status).or_default() += 1;
+        }
+        Run {
+            env,
+            checked: today().to_string(),
+            sites,
+            counts,
+        }
+    }
+
+    /// 0 when every site works; 1 when one is broken; 3 when none is broken but some could not
+    /// be checked (they need the user: see their status). Not 2, which is a mistyped command's.
+    pub fn exit_code(&self) -> u8 {
+        let has = |s| self.counts.contains_key(&s);
+        match (
+            has(Status::Broken),
+            self.counts.len() == usize::from(has(Status::Works)),
+        ) {
+            (true, _) => 1,
+            (false, true) => 0,
+            (false, false) => 3,
+        }
+    }
+
+    /// The summary line after the sites' own.
+    pub fn summary(&self) -> String {
+        let counts: Vec<_> = (self.counts.iter())
+            .map(|(s, n)| format!("{n} {}", s.as_str()))
+            .collect();
+        format!("{} sites: {}", self.sites.len(), counts.join(", "))
+    }
+
+    /// What the user can do about each site that needs them, one line per kind of status.
+    pub fn todo(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for status in [
+            Status::SignIn,
+            Status::Allow,
+            Status::Blocked,
+            Status::Unreachable,
+        ] {
+            let ids: Vec<_> = (self.sites.iter())
+                .filter(|s| s.status == status)
+                .map(|s| s.site.as_str())
+                .collect();
+            if let (false, Some(fix)) = (ids.is_empty(), status.fix()) {
+                lines.push(format!("{}: {fix}, then check it again.", ids.join(", ")));
+            }
+        }
+        lines
+    }
+
+    /// The body of a GitHub issue for the broken site `id`, in the sections of the "Broken site"
+    /// issue form (`.github/ISSUE_TEMPLATE/broken-site.yml`). It holds the site, the sample
+    /// query, what came back as counts and field names, the versions: nothing the page or the
+    /// user's session held, no address and no account (docs/adr/0034-site-checks.md).
+    pub fn report(&self, id: &str) -> Result<String> {
+        let Some(c) = self.sites.iter().find(|s| s.site == id) else {
+            bail!("`{id}` was not checked");
+        };
+        if c.status != Status::Broken {
+            bail!(
+                "`{id}` is {}: a report is for a site that is broken",
+                c.status.as_str()
+            );
+        }
+        let mut came = format!("Broken: {}.", c.why);
+        if let Some(code) = &c.code {
+            came += &format!(" Code: `{code}`");
+            if let Some(s) = c.http_status {
+                came += &format!(" (HTTP {s})");
+            }
+            came += ".";
+        }
+        if let (Some(r), Some(n)) = (c.results, c.complete) {
+            let fields: Vec<_> = c.fields.iter().map(|f| format!("`{f}`")).collect();
+            came += &format!(
+                "\n\nThe page listed {r} results, {n} with every field ({}); the case asks for \
+                 at least {}.",
+                fields.join(", "),
+                c.min
+            );
+        }
+        let host = c.host.as_deref().unwrap_or("?");
+        let browser = self
+            .env
+            .browser
+            .as_deref()
+            .unwrap_or("the browser that runs the ssoxy extension");
+        let sections = [
+            (
+                REPORT_HEADINGS[0],
+                format!("`{}` ({}, {host})", c.site, c.name),
+            ),
+            (REPORT_HEADINGS[1], c.query.clone()),
+            (REPORT_HEADINGS[2], came),
+            (
+                REPORT_HEADINGS[3],
+                format!(
+                    "{} ({} method, {})",
+                    self.env.ssoxy, self.env.method, self.env.os
+                ),
+            ),
+            (
+                REPORT_HEADINGS[4],
+                format!("{browser}. Add its version, from its About page."),
+            ),
+        ];
+        let body: Vec<_> = sections
+            .iter()
+            .map(|(h, t)| format!("### {h}\n\n{t}"))
+            .collect();
+        Ok(body.join("\n\n") + "\n")
+    }
+}
+
+/// The sections of a report, in the order of the issue form's fields' labels.
+pub const REPORT_HEADINGS: [&str; 5] = ["Site", "Query", "What came back", "ssoxy", "Browser"];
+
+/// The results the docs publish: for each site, how its case last went. Only `works` and `broken`
+/// are kept: the rest say nothing of the definition, and leave the last entry as it was.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Results(pub BTreeMap<String, Last>);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Last {
+    pub status: Status,
+    /// `yyyy-mm-dd`.
+    pub checked: String,
+    pub ssoxy: String,
+}
+
+impl Results {
+    /// The file at `path`, or no results when there is none.
+    pub fn read(path: &Path) -> Result<Results> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text)
+                .with_context(|| format!("{} is not a file of check results", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Results::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// `run`'s `works` and `broken` sites over what the file had.
+    pub fn record(&mut self, run: &Run) {
+        for c in &run.sites {
+            if matches!(c.status, Status::Works | Status::Broken) {
+                self.0.insert(
+                    c.site.clone(),
+                    Last {
+                        status: c.status,
+                        checked: run.checked.clone(),
+                        ssoxy: run.env.ssoxy.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Writes the file: sorted by site, two-space JSON.
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let json = serde_json::to_string_pretty(self)? + "\n";
+        std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))
+    }
+}
+
+/// The docs' catalog page: every built-in site, from its file, with its last results.
+pub fn catalog(results: &Results) -> Result<String> {
+    let mut files: Vec<(&str, Sites)> = Vec::new();
+    for (file, text) in BUILT_IN {
+        files.push((file, Sites::parse(text).with_context(|| file.to_string())?));
+    }
+    let mut page = String::from(
+        "---\ntitle: Site catalog\ndescription: \"The sites ssoxy web ships with, what each is for, \
+         and whether it still works.\"\nsidebar:\n  order: 6\n---\n\n\
+         <!-- Generated from crates/webtools/sites by `SSOXY_WRITE_CATALOG=1 cargo test -p \
+         ssoxy-webtools catalog`: edit the site files, and crates/webtools/sites/status.json \
+         with `ssoxy web check --write-status`, not this page. -->\n\n\
+         These are the sites `ssoxy web` knows without any file of yours. Each has a test case \
+         in its file, which [`ssoxy web check`](/web-tools/check/) runs against the real site \
+         through your own browser. A site marked broken is one whose last check found its page \
+         changed: [file it](https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml), \
+         or fix its file and send a pull request. [Add a site](/web-tools/sites/) of your own \
+         the same way.\n",
+    );
+    let kinds = [
+        (
+            Kind::Search,
+            "Search engines",
+            "`search`, `ssoxy web search`",
+        ),
+        (Kind::Shop, "Stores", "`search_products`, `ssoxy web shop`"),
+        (
+            Kind::Stay,
+            "Places to stay",
+            "`search_stays`, `ssoxy web stay`",
+        ),
+        (
+            Kind::Cashback,
+            "Cashback",
+            "`cashback`, `ssoxy web cashback`",
+        ),
+        (Kind::Site, "Other sites", "`search_site`, `ssoxy web site`"),
+    ];
+    for (kind, heading, tools) in kinds {
+        let rows: Vec<_> = files
+            .iter()
+            .flat_map(|(file, sites)| sites.of(kind).map(move |s| (*file, s)))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        page += &format!(
+            "\n## {heading}\n\nTools: {tools}.\n\n\
+             | Site | Host | By default | Needs sign-in | Status | Last checked |\n\
+             |------|------|------------|---------------|--------|--------------|\n"
+        );
+        for (file, s) in rows {
+            let (status, checked) = match results.0.get(&s.id) {
+                Some(l) => (l.status.as_str(), l.checked.as_str()),
+                None => ("not checked yet", "-"),
+            };
+            let yes = |b| if b { "yes" } else { "no" };
+            page += &format!(
+                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/{file}.jsonc) (`{}`) | {} | {} | {} | {status} | {checked} |\n",
+                s.name,
+                s.id,
+                s.host().unwrap_or_default(),
+                yes(s.default),
+                yes(s.sign_in),
+            );
+        }
+    }
+    Ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(id: &str, status: Status) -> Checked {
+        Checked {
+            site: id.into(),
+            name: id.to_uppercase(),
+            kind: Kind::Shop,
+            host: Some(format!("www.{id}.test")),
+            query: "air fryer".into(),
+            status,
+            code: None,
+            why: "the page loaded and listed no results; at least 3 expected".into(),
+            http_status: None,
+            results: Some(0),
+            complete: Some(0),
+            min: 3,
+            fields: vec!["title".into(), "url".into(), "price".into()],
+            missing: BTreeMap::new(),
+            detail: None,
+            took_ms: 1234,
+        }
+    }
+
+    fn run(sites: Vec<Checked>) -> Run {
+        Run::new(Env::here("extension", Some("Brave".into())), sites)
+    }
+
+    #[test]
+    fn the_exit_code_says_who_has_to_act() {
+        let code = |s: &[Status]| {
+            let sites = s
+                .iter()
+                .enumerate()
+                .map(|(i, s)| checked(&format!("s{i}"), *s));
+            run(sites.collect()).exit_code()
+        };
+        assert_eq!(code(&[Status::Works, Status::Works]), 0);
+        assert_eq!(code(&[]), 0);
+        // Broken is the maintainers' to fix, and outranks what needs the user.
+        assert_eq!(code(&[Status::Works, Status::Broken, Status::SignIn]), 1);
+        assert_eq!(code(&[Status::Works, Status::Allow]), 3);
+        assert_eq!(code(&[Status::Blocked]), 3);
+    }
+
+    #[test]
+    fn a_report_names_the_site_and_nothing_of_the_session() {
+        let mut c = checked("kabum", Status::Broken);
+        c.code = Some("no_results".into());
+        // What the failure quotes: never in a report.
+        c.detail = Some("https://www.kabum.test/login?token=SECRET&user=ana@example.org".into());
+        let report = run(vec![c]).report("kabum").unwrap();
+        assert!(
+            !report.contains("SECRET") && !report.contains("ana@"),
+            "{report}"
+        );
+        for (heading, shown) in REPORT_HEADINGS.iter().zip(report.split("### ").skip(1)) {
+            assert!(shown.starts_with(heading), "{heading}: {shown}");
+        }
+        assert!(
+            report.contains("`kabum` (KABUM, www.kabum.test)"),
+            "{report}"
+        );
+        assert!(report.contains("air fryer"), "{report}");
+        assert!(report.contains("0 results, 0 with every field"), "{report}");
+        assert!(report.contains(&format!("{} (extension method", env!("CARGO_PKG_VERSION"))));
+        assert!(report.contains("Brave. Add its version"), "{report}");
+        // A site that works, or needs the user, has nothing to report; one never checked, neither.
+        let r = run(vec![
+            checked("a", Status::Works),
+            checked("b", Status::SignIn),
+        ]);
+        assert!(r.report("a").unwrap_err().to_string().contains("is works"));
+        assert!(
+            r.report("b")
+                .unwrap_err()
+                .to_string()
+                .contains("is sign_in")
+        );
+        assert!(
+            r.report("c")
+                .unwrap_err()
+                .to_string()
+                .contains("was not checked")
+        );
+    }
+
+    #[test]
+    fn the_results_file_is_kept_sorted_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        // No file yet: no results, as for the first run.
+        assert_eq!(Results::read(&path).unwrap(), Results::default());
+        let mut results = Results::default();
+        results.record(&run(vec![
+            checked("b", Status::Works),
+            checked("a", Status::Broken),
+        ]));
+        results.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.find("\"a\"").unwrap() < text.find("\"b\"").unwrap(),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "}
+"
+            ),
+            "{text}"
+        );
+        assert_eq!(Results::read(&path).unwrap(), results);
+        std::fs::write(&path, "{\"a\": 1}").unwrap();
+        assert!(
+            Results::read(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("not a file of check results")
+        );
+    }
+
+    #[test]
+    fn the_json_of_a_run_keeps_its_shape() {
+        let mut c = checked("kabum", Status::Broken);
+        c.code = Some("no_results".into());
+        let json = serde_json::to_value(run(vec![c, checked("bing", Status::Works)])).unwrap();
+        let keys = |v: &serde_json::Value| -> Vec<String> {
+            let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(
+            keys(&json),
+            [
+                "browser", "checked", "counts", "method", "os", "sites", "ssoxy"
+            ]
+        );
+        assert_eq!(
+            keys(&json["sites"][0]),
+            [
+                "code", "complete", "fields", "host", "kind", "min", "name", "query", "results",
+                "site", "status", "took_ms", "why"
+            ]
+        );
+        assert_eq!(json["sites"][0]["status"], "broken");
+        assert_eq!(json["sites"][0]["kind"], "shop");
+        assert_eq!(
+            json["counts"],
+            serde_json::json!({ "works": 1, "broken": 1 })
+        );
+    }
+
+    #[test]
+    fn the_issue_form_has_the_sections_of_a_report() {
+        let form = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.github/ISSUE_TEMPLATE/broken-site.yml"),
+        )
+        .unwrap();
+        let labels: Vec<_> = form
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("label: "))
+            .collect();
+        // The form's own fields come in the report's order; any after them are the filer's.
+        assert_eq!(
+            labels[..REPORT_HEADINGS.len()],
+            REPORT_HEADINGS,
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn only_works_and_broken_reach_the_results_file() {
+        let mut results = Results::default();
+        results.record(&run(vec![
+            checked("a", Status::Works),
+            checked("b", Status::Broken),
+        ]));
+        let mut later = run(vec![
+            checked("a", Status::Blocked),
+            checked("c", Status::SignIn),
+        ]);
+        later.checked = "2026-12-10".into();
+        results.record(&later);
+        // `a` stays as it was: a captcha says nothing of its definition. `c` never was.
+        let keys: Vec<_> = results.0.keys().collect();
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(results.0["a"].status, Status::Works);
+        assert_ne!(results.0["a"].checked, "2026-12-10");
+        let json = serde_json::to_string(&results).unwrap();
+        assert_eq!(serde_json::from_str::<Results>(&json).unwrap(), results);
+    }
+
+    /// The docs' catalog is every built-in site, with the results file's last results.
+    /// `SSOXY_WRITE_CATALOG=1` writes the page.
+    #[test]
+    fn the_catalog_page_is_up_to_date() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let results = Results::read(&root.join("sites/status.json")).unwrap();
+        let known: Vec<String> = Sites::built_in()
+            .unwrap()
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        for id in results.0.keys() {
+            assert!(
+                known.contains(id),
+                "sites/status.json has `{id}`, which is no built-in site"
+            );
+        }
+        let page = catalog(&results).unwrap();
+        let file = root.join("../../site/src/content/docs/web-tools/catalog.md");
+        if std::env::var_os("SSOXY_WRITE_CATALOG").is_some() {
+            std::fs::write(&file, &page).unwrap();
+        }
+        let committed = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(
+            committed.replace("\r\n", "\n") == page,
+            "site/src/content/docs/web-tools/catalog.md is out of date: run \
+             `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog`"
+        );
+    }
+}

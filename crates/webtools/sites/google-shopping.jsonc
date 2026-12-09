@@ -5,6 +5,8 @@
       "id": "google_shopping",
       "name": "Google Shopping",
       "kind": "shop",
+      // The sample search `ssoxy web check` runs: at least `min` results with every one of `fields`.
+      "test": { "query": "air fryer", "min": 3, "fields": ["title", "url", "price"] },
       // Only its results pages get the session: any other path could forward it elsewhere.
       "session_paths": ["/search"],
       // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".

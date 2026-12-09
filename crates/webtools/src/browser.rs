@@ -713,11 +713,19 @@ fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
         return e;
     };
     let host = url.host_str().unwrap_or_default();
-    let message = format!("the user hasn't allowed {host} in the ssoxy extension");
+    let message = format!("{NOT_ALLOWED}{host} in the ssoxy extension");
     Failure::new(Code::BrowserUnreachable, message)
         .agent("Ask the user (see `user`), or use another source.")
         .user(refused.to_string())
         .into()
+}
+
+/// How [`not_allowed`]'s message starts.
+const NOT_ALLOWED: &str = "the user hasn't allowed ";
+
+/// Whether `failure` is [`not_allowed`]'s: the user hasn't allowed the site in the extension.
+pub(crate) fn refused_by_extension(failure: &Failure) -> bool {
+    failure.code == Code::BrowserUnreachable && failure.message.starts_with(NOT_ALLOWED)
 }
 
 /// `url` with a plain HTTP request: no browser, cookies or scripts. Under the extension, how a
@@ -1796,6 +1804,13 @@ pub(crate) mod tests {
         assert_eq!(f.user.as_deref(), Some(text));
         assert!(!f.message.contains("Open https"), "{f:?}");
         assert!(!f.to_string().contains("  "), "{f}");
+        // `ssoxy web check` tells it from a browser that can't be reached.
+        assert!(refused_by_extension(&f));
+        let down = Failure::new(
+            Code::BrowserUnreachable,
+            "ssoxy can't reach the user's browser",
+        );
+        assert!(!refused_by_extension(&down));
     }
 
     #[tokio::test]

@@ -1,0 +1,59 @@
+---
+title: Site catalog
+description: "The sites ssoxy web ships with, what each is for, and whether it still works."
+sidebar:
+  order: 6
+---
+
+<!-- Generated from crates/webtools/sites by `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog`: edit the site files, and crates/webtools/sites/status.json with `ssoxy web check --write-status`, not this page. -->
+
+These are the sites `ssoxy web` knows without any file of yours. Each has a test case in its file, which [`ssoxy web check`](/web-tools/check/) runs against the real site through your own browser. A site marked broken is one whose last check found its page changed: [file it](https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml), or fix its file and send a pull request. [Add a site](/web-tools/sites/) of your own the same way.
+
+## Search engines
+
+Tools: `search`, `ssoxy web search`.
+
+| Site | Host | By default | Needs sign-in | Status | Last checked |
+|------|------|------------|---------------|--------|--------------|
+| [Google](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/google.jsonc) (`google`) | www.google.com | yes | no | not checked yet | - |
+| [Bing](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/bing.jsonc) (`bing`) | www.bing.com | yes | no | not checked yet | - |
+| [DuckDuckGo](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/duckduckgo.jsonc) (`duckduckgo`) | html.duckduckgo.com | yes | no | not checked yet | - |
+
+## Stores
+
+Tools: `search_products`, `ssoxy web shop`.
+
+| Site | Host | By default | Needs sign-in | Status | Last checked |
+|------|------|------------|---------------|--------|--------------|
+| [Mercado Livre](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/mercadolivre.jsonc) (`mercadolivre`) | lista.mercadolivre.com.br | yes | no | not checked yet | - |
+| [Amazon.com.br](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/amazon.jsonc) (`amazon`) | www.amazon.com.br | yes | no | not checked yet | - |
+| [AliExpress](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/aliexpress.jsonc) (`aliexpress`) | www.aliexpress.com | yes | no | not checked yet | - |
+| [KaBuM!](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/kabum.jsonc) (`kabum`) | www.kabum.com.br | yes | no | not checked yet | - |
+| [Magazine Luiza](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/magalu.jsonc) (`magalu`) | www.magazineluiza.com.br | yes | no | not checked yet | - |
+| [Casas Bahia](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/casasbahia.jsonc) (`casasbahia`) | www.casasbahia.com.br | yes | no | not checked yet | - |
+| [Shopee](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/shopee.jsonc) (`shopee`) | shopee.com.br | no | yes | not checked yet | - |
+| [Google Shopping](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/google-shopping.jsonc) (`google_shopping`) | www.google.com | yes | no | not checked yet | - |
+
+## Places to stay
+
+Tools: `search_stays`, `ssoxy web stay`.
+
+| Site | Host | By default | Needs sign-in | Status | Last checked |
+|------|------|------------|---------------|--------|--------------|
+| [Google Hotels](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/google-hotels.jsonc) (`google_hotels`) | www.google.com | yes | no | not checked yet | - |
+
+## Cashback
+
+Tools: `cashback`, `ssoxy web cashback`.
+
+| Site | Host | By default | Needs sign-in | Status | Last checked |
+|------|------|------------|---------------|--------|--------------|
+| [CompareMania](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/comparemania.jsonc) (`comparemania`) | www.comparemania.com.br | yes | no | not checked yet | - |
+
+## Other sites
+
+Tools: `search_site`, `ssoxy web site`.
+
+| Site | Host | By default | Needs sign-in | Status | Last checked |
+|------|------|------------|---------------|--------|--------------|
+| [Booking.com](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/booking.jsonc) (`booking`) | www.booking.com | yes | no | not checked yet | - |

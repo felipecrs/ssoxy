@@ -5,6 +5,8 @@
       "id": "google_hotels",
       "name": "Google Hotels",
       "kind": "stay",
+      // The sample search `ssoxy web check` runs: at least `min` results with every one of `fields`.
+      "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url", "price"] },
       "currency": "BRL",
       "decimal": ",",
       "units": { "mil": 1000 },

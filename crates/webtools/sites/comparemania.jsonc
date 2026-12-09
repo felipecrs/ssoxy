@@ -5,6 +5,8 @@
       "id": "comparemania",
       "name": "CompareMania",
       "kind": "cashback",
+      // The sample search `ssoxy web check` runs: at least `min` results with every one of `fields`.
+      "test": { "query": "amazon", "min": 2, "fields": ["program", "rate"], "page": ["store"] },
       // Its store pages have no accents: "Pão de Açúcar" is cashback-pao-de-acucar.
       "url": "https://www.comparemania.com.br/cashback-{query:ascii-slug}",
       "wait": "table",

@@ -6,6 +6,8 @@
       "id": "amazon",
       "name": "Amazon.com.br",
       "kind": "shop",
+      // The sample search `ssoxy web check` runs: at least `min` results with every one of `fields`.
+      "test": { "query": "ssd nvme 1tb", "min": 5, "fields": ["title", "url", "price"] },
       // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
       "units": { "mil": 1000 },
       "currency": "BRL",

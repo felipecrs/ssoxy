@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 use url::Url;
 
+mod check;
 mod stays;
 pub use stays::{SiteAnswer, Stayed, trip};
 

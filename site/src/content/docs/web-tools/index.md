@@ -79,3 +79,6 @@ ssoxy web stay "Belo Horizonte" --checkin 2026-12-30 --checkout 2027-01-02 --by-
 ssoxy web cashback "Magazine Luiza"
 ```
 
+When a search comes back empty, `ssoxy web check` runs each site's test case and says which sites
+still work: see [Check that sites work](/web-tools/check/), and the [site catalog](/web-tools/catalog/).
+

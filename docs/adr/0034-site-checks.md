@@ -1,0 +1,76 @@
+# ADR 0034: Check the catalog against the real web
+
+Status: accepted (2026-12-09). Builds on ADR 0017 (web tools), ADR 0025 (one browser loads every
+page) and ADR 0029 (keep it cheap to maintain). Comes from
+[#178](https://github.com/felipecrs/ssoxy/issues/178).
+
+## Context
+
+Every built-in site is a `.jsonc` file, and any of them breaks the day its site changes its page.
+The tests read each site against a page saved from it, which says the definition still reads that
+page, not that the site still serves it. The only record of the last time a site worked was a
+comment such as "measured 2026-12-05". Nobody could tell a broken site from one that was merely
+blocked, signed out or not allowed in the extension without reading logs.
+
+## Decision
+
+**The case lives in the site's file.** A site's `test` holds a sample query, `min` and the `fields`
+a good answer has. It is data, in the format users write, so `ssoxy web add` ships it with the
+site and a user's own site can be checked too, and no code names a site
+(`no_site_in_code.rs`). A test fails when a built-in site has none, or has no page saved in
+`tests/fixtures` for it (`tests/site_cases.rs`), and runs each case against that saved page, so a
+case that its own site's page couldn't meet fails in CI.
+
+**A good answer is `min` complete results, not all of them.** A result is complete when it has
+every field of the case (a `url` is an http(s) address, a price an amount above 0). Run on the 14
+saved pages, 13 give only complete results, and Google Hotels gives 7 results of which 4 are
+complete: its 3 ads come without a price on purpose (an ad's price isn't for the trip). Asking for
+every result to be complete would call that healthy page broken. `min` is under what the saved
+page gave (the saved pages are trimmed), so a healthy site isn't flagged for listing a few fewer.
+
+**`check` loads one page per site, by the path every tool uses.** It calls the same read as
+`search` and `search_products`, so what it reports is what an agent gets, and the policy of #191
+(under `extension` the user's browser loads every page, never a plain or stealth request) holds
+for it wherever it holds for the tools, with no code of its own to keep in step. Sites run one at
+a time, so no host has two requests open, and the browser's existing pause between two pages of
+one host (1.5 s) paces them. It waits for no one to answer a page, and brings nothing to the
+front unless `--show-challenges` says so. The run's time against the real sites isn't measured
+here: that is the owner's first run.
+
+**Six statuses, two that speak for the definition.** `works` and `broken` say something about the
+site's file. `sign_in` (a sign-in or consent page), `allow` (the extension isn't allowed on the
+domain), `blocked` (a captcha, a rate limit, an HTTP refusal) and `unreachable` (the browser)
+say a person has to act, and learned nothing. The exit code follows: 0 all work, 1 a site is broken,
+3 none is broken but some need the user, 70 (ssoxy's own failure code) when `check` can't run. Not
+2, which clap gives a mistyped flag, so a script can tell them apart.
+`--json` keeps those names.
+
+**The results file keeps only `works` and `broken`.** `--write-status` writes `{site: {status,
+checked, ssoxy}}`. A captcha says nothing of a definition, so the site keeps its last entry and
+its date: the catalog shows when it was last seen to work, not the last time someone was blocked.
+
+**A report carries nothing from the session.** `--report` is built from the site's id, name and
+host, the sample query, the status and code, counts and field names, and the versions. It never
+includes a failure's own message: those quote the page's address, which on a sign-in page can carry
+a return address or a token, and a test holds that line. It refuses a site the user
+defined, since the issue form is for the built-in ones. The browser's version isn't known to ssoxy
+under the extension, and the extension answers only what it is asked (changing it waits for a
+store review, ADR 0029), so the report names the browser and asks the filer to add the version.
+
+**Status comes from real machines, not CI.** Stores in Brazil may block GitHub's runners, and ssoxy
+may stop having its own browser (#162). The owner runs `ssoxy web check --write-status`, commits
+`crates/webtools/sites/status.json`, and regenerates the catalog page, which a test keeps in step
+with the site files. A scheduled run for the sites that answer from a runner is left for later.
+
+## Consequences
+
+- A new built-in site needs a `test` and a saved page. The pull requests that add sites before this
+  lands add theirs when they merge it.
+- The catalog says "not checked yet" until the first `--write-status` run.
+- Until #206 lands, the tools still load a page outside a site's `session_paths` by the plain request
+  ADR 0025 allows under `extension`: of the built-in sites, Google Hotels' results page. `check`
+  follows them, and stops doing it when they do.
+- `check` is no proof a site works for everyone: it runs one query, in one browser, signed in or
+  not as the user is.
+- Not done: `ssoxy web new <url>` to draft a definition (#178's idea 4), the extension reporting
+  the browser's version, and a scheduled run.

@@ -4,6 +4,7 @@
 //! config file, whose definitions add to them and replace a built-in one with the same `id`.
 //! https://ssoxy.felipecrs.com/web-tools/sites/ documents the format.
 use crate::browser::{self, Load};
+use crate::case::Case;
 use crate::dom;
 use crate::embedded;
 use crate::items::Hit;
@@ -48,7 +49,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
 pub const MAX_FILE: usize = 256 * 1024;
 
 /// Which tool a site serves.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A web search engine, for `search`.
@@ -164,6 +165,16 @@ pub struct Site {
     /// store it was asked for has no page of that name.
     #[serde(default)]
     pub index: Option<Index>,
+    /// Whether its results need the user signed in to it, in their browser. `ssoxy web check` and
+    /// the docs' catalog say so.
+    #[serde(default)]
+    pub sign_in: bool,
+    /// A sample query and what a good answer to it looks like, for `ssoxy web check`.
+    #[serde(default)]
+    pub test: Option<Case>,
+    /// Defined in the user's own sites folder, not built in.
+    #[serde(skip)]
+    pub custom: bool,
 }
 
 /// A page that lists a site's stores, each a link.
@@ -648,7 +659,9 @@ impl Sites {
         for path in files {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
-            sites.add(Sites::parse(&text).with_context(|| path.display().to_string())?);
+            let mut theirs = Sites::parse(&text).with_context(|| path.display().to_string())?;
+            theirs.0.iter_mut().for_each(|s| s.custom = true);
+            sites.add(theirs);
         }
         Ok(sites)
     }
@@ -902,6 +915,11 @@ impl Sites {
             .join(", ")
     }
 
+    /// Every site, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &Site> {
+        self.0.iter()
+    }
+
     pub fn of(&self, kind: Kind) -> impl Iterator<Item = &Site> {
         self.0.iter().filter(move |s| s.kind == kind)
     }
@@ -1119,6 +1137,9 @@ impl Site {
                 };
                 checked().with_context(|| format!("field `{name}`"))?;
             }
+        }
+        if let Some(case) = &self.test {
+            case.check(self).context("test")?;
         }
         Ok(())
     }
@@ -1372,7 +1393,7 @@ fn schema_item(v: &Value, fields: &[(&str, &[&str])]) -> Item {
 }
 
 /// Where a schema.org Product keeps each field of a product.
-const PRODUCT: &[(&str, &[&str])] = &[
+pub(crate) const PRODUCT: &[(&str, &[&str])] = &[
     ("title", &["name"]),
     ("url", &["url", "offers.url", "@id"]),
     (
@@ -1394,7 +1415,7 @@ const PRODUCT: &[(&str, &[&str])] = &[
 ];
 
 /// Where any other schema.org item keeps a search result's fields.
-const ARTICLE: &[(&str, &[&str])] = &[
+pub(crate) const ARTICLE: &[(&str, &[&str])] = &[
     ("title", &["name", "headline"]),
     ("url", &["url", "@id"]),
     ("snippet", &["description"]),
