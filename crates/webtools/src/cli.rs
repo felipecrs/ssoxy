@@ -104,8 +104,8 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Search one website with its own search: a domain or URL, or a site defined in
-    /// ssoxy's sites folder.
+    /// Search one website with its own search: a domain or URL, or the id of a site with a
+    /// definition, such as `booking` (built in) or one in ssoxy's sites folder.
     Site {
         site: String,
         query: String,
