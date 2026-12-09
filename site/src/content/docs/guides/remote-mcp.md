@@ -79,9 +79,8 @@ sign in again. Hosts stay signed in when `serve` restarts.
 on the same side of WSL as `serve`: ssoxy refuses a connection from the other side.
 
 MCPProxy can connect to `serve` ([A remote server over HTTP](/guides/mcpproxy/#a-remote-server-over-http)),
-and will start it too once
-[smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136) is
-released.
+but can't start it for you yet
+([smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136)).
 <!-- TODO: say "MCPProxy can start `serve` for you" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
 
 See [ADR 0014](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0014-serve-over-http.md).

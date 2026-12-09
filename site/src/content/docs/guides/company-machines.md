@@ -5,11 +5,14 @@ sidebar:
   order: 7
 ---
 
-A company laptop adds rules ssoxy has to live with: no administrator rights, browser policies,
-security software, application control and a corporate proxy. Each section below says which ssoxy
-method still works and what to ask IT for, with the setting ready to paste. When a browser policy is
-the problem, `ssoxy install` and `ssoxy run` with the extension method also name the policy and the change
-IT would make.
+A company laptop adds rules: no administrator rights, browser policies, security software,
+application control and a corporate proxy.
+
+Each section below says which method still works and what to ask IT for. The settings are ready to
+paste.
+
+When a browser policy is the problem, `ssoxy install` and `ssoxy run` name the policy and the
+change IT would make.
 
 | | [Windows](#windows) | [macOS](#macos) | [Linux](#linux) |
 |---|---|---|---|
@@ -21,7 +24,7 @@ IT would make.
 | [Proxy](#proxies-and-tls-inspection) | The variables, or the manual proxy in Settings | The variables, or the proxy in System Settings | The variables |
 | Company CA for TLS inspection | The Windows certificate store | The System keychain | The CA bundle |
 
-ssoxy doesn't support [Firefox](#firefox) yet.
+[Firefox](#firefox) works with the cookies method only.
 
 ## No administrator rights
 
@@ -249,10 +252,10 @@ The capture method needs DevTools too, so `DeveloperToolsAvailability` = `2` sto
 [variables](https://support.google.com/chrome/a/answer/9866158)). On macOS, ssoxy follows it to
 place the extension's host manifest.
 
-Two things don't follow it yet:
+Two things don't follow it:
 
 - The cookies method: its cookie library looks only in the default folders.
-  <!-- TODO: link the rookie-cookies issue once it is filed (upstream issue drafted, to be filed by the owner). -->
+  <!-- TODO: remove this limit once https://github.com/teng-lin/rookie-cookies/issues/93 is fixed and released. -->
 - The policy beats `--user-data-dir`, so the headless browser `ssoxy web` starts to check the
   policies, and its own browser, open the managed profile instead of their throwaway ones, as Chrome 158 did on a macOS 26.7 runner.
 
@@ -285,13 +288,13 @@ tests (e2e-windows-vm.yml). On 5 December 2026:
   and behaviour monitoring on), Defender found nothing after a scan and seven capture runs of
   `ssoxy.exe`.
 
-Before the methods became one binary, the cookies method's own builds went through the same VM
-(signatures 1.463.581.0 from 2 December 2026, cloud protection on, sample submission off):
+The cookies method also went through the same VM on its own (signatures 1.463.581.0 from
+2 December 2026, cloud protection on, sample submission off):
 
 | Build of the cookies method | Copied to disk | On-demand scan | Reading a v20 cookie from a closed Chrome | Detections after 2 minutes |
 |---|---|---|---|---|
 | Release | Kept | No threat | Fails, naming App-Bound Encryption | None |
-| With the `app-bound` feature, which ssoxy dropped in [ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md) | Kept | No threat | Reads it | None |
+| With the `appbound` feature, which ssoxy leaves out of its builds, see [ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md) | Kept | No threat | Reads it | None |
 
 That doesn't cover block at first sight, which needs sample submission and which most companies
 turn on
@@ -331,7 +334,7 @@ software signed with a Developer ID and notarized by Apple under its default Gat
 it checks a file the first time it opens it while the file carries the `com.apple.quarantine`
 attribute ([Apple](https://help.apple.com/xcode/mac/current/en.lproj/dev1cc22a95c.html)).
 
-Measured on a hosted macOS 26.7 runner with the v0.5.0 release:
+Measured on a hosted macOS 26.7 runner with a release archive:
 
 | How the binary got there | `com.apple.quarantine` |
 |---|---|
@@ -375,7 +378,7 @@ payload set
 
 No method needs Full Disk Access. It covers other apps' data, such as Mail, Messages and Safari
 ([Apple](https://support.apple.com/guide/mac-help/change-privacy-security-settings-on-mac-mchl211c911f/mac)),
-and ssoxy reads only the profile folders of Chromium browsers in `~/Library/Application Support`.
+and ssoxy reads only the profile folders of the browsers it supports in `~/Library/Application Support`.
 
 ### Keychain
 
@@ -515,7 +518,7 @@ What ssoxy doesn't do:
   proxy's address and the hosts that skip it, or read them from the script, and set `HTTPS_PROXY`
   and `NO_PROXY`.
 - A `CONNECT` through `{proxy}` to a host other than the site
-  ([docs/scrapers.md](/guides/scrapers/)). ssoxy dials those hosts directly, past the company proxy, so
+  ([Scrapers](/guides/scrapers/)). ssoxy dials those hosts directly, past the company proxy, so
   they fail with `502` where only the proxy reaches the internet. A command that needs them reaches
   them in a run without `{proxy}`.
 - NTLM or Kerberos sign-in to the proxy. A proxy that wants a user name and password in plain
@@ -536,5 +539,6 @@ with `SSL_CERT_FILE` alone.
 
 ## Firefox
 
-ssoxy reads Chromium browsers only. Firefox support is in the works, and this page will cover its
-policies (`policies.json`) when it lands.
+The cookies method reads Firefox's cookie store. The extension and capture methods need a
+Chromium-based browser. ssoxy doesn't read Firefox's policy file (`policies.json`).
+[Supported browsers](/reference/browsers/#firefox) says what to expect from Firefox.

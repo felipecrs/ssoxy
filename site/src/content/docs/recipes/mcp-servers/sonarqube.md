@@ -40,7 +40,7 @@ for the JAR, which runs without it, and [Install the tools ssoxy runs](/guides/i
 - The tools act as you. Add `"-e", "SONARQUBE_READ_ONLY=true"` before the image name to keep only
   the tools that read.
 
-Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium),
+Tested on 2026-12-02 on Linux (Chromium),
 SonarQube Community Build 26.11 with its own login, and sonarqube-mcp 1.33.0:
 `search_my_sonarqube_projects`, `search_sonar_issues_in_projects` and
 `change_sonar_issue_status`.

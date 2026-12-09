@@ -36,7 +36,7 @@ so you need no access token:
 - The tests below used the cookies method (`--method cookies --browser chromium`). The configs
   above use the extension method, the default, which was not tested with TeamCity.
 
-Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium) and
+Tested on 2026-12-02 on Linux (Chromium) and
 TeamCity 2026.2.3 with its own login and a user without admin rights: `teamcity_rest_get` for
 projects and the build queue, and `teamcity_rest_post` to queue a build.
 
@@ -87,8 +87,7 @@ Then use this configuration:
 - The project is no longer maintained (November 2026), and its README points to JetBrains' CLI and
   the built-in server.
 
-Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium), TeamCity
+Tested on 2026-12-02 on Linux (Chromium), TeamCity
 2026.2.3 with the built-in server turned off and a user without admin rights, and teamcity-mcp
 2.16.1: `list_projects`, `trigger_build` and `list_queued_builds`, then a logout and a login in the
-browser while the server kept running. With ssoxy 0.4.1, `trigger_build` failed with TeamCity's
-`403`.
+browser while the server kept running.

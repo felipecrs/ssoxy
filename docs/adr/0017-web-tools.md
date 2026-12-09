@@ -1,9 +1,6 @@
 # ADR 0017: Web tools for agents load pages in a real browser and don't hide that it is automated
 
-Status: proposed (2026-12-04). Which browser loads a page, the dedicated profile, `--devtools` and
-`login` are replaced by ADR 0025 (2026-12-05): two backends picked by the config, with no fallback.
-Its decision not to hide the automation is superseded by
-[ADR 0026](0026-own-browser-looks-regular.md) (2026-12-05).
+Status: accepted (2026-12-04). Partly superseded by ADR 0025 (2026-12-05): the dedicated profile, `--devtools` and `login` are replaced by two backends picked by the config, with no fallback. Partly superseded by [ADR 0026](0026-own-browser-looks-regular.md) (2026-12-05): ssoxy's own browser hides the marks of automation.
 
 ## Context
 
@@ -207,7 +204,7 @@ Shopping could sit next to Google). Acting for the user, such as claiming a free
 on cashback, is another kind: declarative steps (go to, wait, click, fill), an MCP tool with
 `destructiveHint`, and the user's confirmation through elicitation before each run. It goes in
 the same catalog files, parsed by `kind`, without reshaping the kinds above; its design is the
-agent-actions work (ADR 0019, in progress).
+agent-actions work (ADR 0022).
 
 **The user answers a page that needs them, in the tab that showed it.** A captcha, sign-in or
 consent page that ends a request is a tool error, and also a line on stderr and a desktop

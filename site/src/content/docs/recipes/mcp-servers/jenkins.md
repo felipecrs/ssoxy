@@ -40,11 +40,10 @@ mise's Python backend needs uv or pipx, and `uv` in the command installs it.
 - Jenkins forgets every session when it restarts. If your login page has "Keep me signed in",
   tick it: the remember-me cookie survives a restart.
 
-Tested on 2026-12-02 with ssoxy 0.3.0 on Linux (Chromium), Jenkins 2.580.3 with its own user
+Tested on 2026-12-02 on Linux (Chromium), Jenkins 2.580.3 with its own user
 database, and mcp-jenkins 3.6.0: `get_all_items`, `build_item` (also after restarting Jenkins
-under a running server) and `get_all_queue_items`. Tested again with a development build after
-0.4.1 and mcp-jenkins 3.6.0: `build_item`, a Jenkins restart, `build_item` and
-`get_all_queue_items` in one server.
+under a running server) and `get_all_queue_items`. Tested again with mcp-jenkins 3.6.0:
+`build_item`, a Jenkins restart, `build_item` and `get_all_queue_items` in one server.
 
 ## The MCP Server plugin
 
@@ -69,5 +68,5 @@ cookies. So ssoxy gets a crumb from `/crumbIssuer/api/json` with your session af
 refusal, and sends it with every later message (see [CSRF tokens](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#csrf-tokens)).
 Jenkins logs one "No valid crumb" warning per session for that first refusal.
 
-Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium), Jenkins
+Tested on 2026-12-02 on Linux (Chromium), Jenkins
 2.580.3 and MCP Server plugin 0.231: `getJobs`, `triggerBuild` and `getBuild`.

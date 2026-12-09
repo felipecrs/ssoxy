@@ -1,7 +1,6 @@
 # ADR 0002: Get cookies from the running browser through a companion extension
 
-Status: proposed (2026-11-28), then merged. It has shipped as the `ssoxy-extension` method since
-v0.1.0.
+Status: accepted (2026-11-28). Amended by ADR 0025 (2026-12-05), where it became `--method extension` of the one `ssoxy` binary; by ADR 0027 (2026-12-05), which made it the default on every OS; and by ADR 0028 (2026-12-05), which gives each browser its own endpoint. It shipped in v0.1.0.
 
 ## Context
 

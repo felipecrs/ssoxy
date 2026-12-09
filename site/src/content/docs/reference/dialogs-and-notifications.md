@@ -34,8 +34,8 @@ sign in:
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run the capture method unattended. They are off when `CI` is set, unless you pass
 `--ask always`, and where no dialog can show: no desktop session, or Linux without `zenity` or
-`kdialog`. ssoxy then does what it did before: a notification, and for the capture method a
-5-second heads-up before it takes the keyboard.
+`kdialog`. ssoxy then sends a notification, and for the capture method a 5-second heads-up before it takes
+the keyboard.
 
 Windows shows a task dialog, macOS an alert through `osascript`, and Linux `zenity` or `kdialog`.
 They work with no terminal, as under an MCP host that runs in the background. See

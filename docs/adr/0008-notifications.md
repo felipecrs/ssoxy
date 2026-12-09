@@ -1,8 +1,6 @@
 # ADR 0008: Tell the user through desktop notifications
 
-Status: proposed (2026-12-01), then merged. It has shipped since v0.3.0. ADR 0011 asks in a
-dialog where this ADR only warns: before a takeover and when the user must sign in. Its
-notifications remain the fallback where no dialog can show.
+Status: accepted (2026-12-01). Amended by ADR 0011 (2026-12-02): a dialog asks before a takeover and guides a sign-in, and notifications are the fallback where no dialog can show. It shipped in v0.3.0.
 
 ## Context
 

@@ -1,6 +1,6 @@
 # ADR 0001: Run as a wrapper per command, not as a background service
 
-Status: accepted (2026-11-27)
+Status: accepted (2026-11-27). Amended by ADR 0002 (2026-11-28), whose native messaging host lives as long as the browser, and by ADR 0014 (2026-12-03), whose `serve` runs until stopped.
 
 ## Context
 
