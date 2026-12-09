@@ -1,0 +1,35 @@
+{
+  "name": "mcp-grafana",
+  "kind": "mcp-server",
+  "app": "Grafana",
+  "status": "tested",
+  "summary": "Grafana's own MCP server: searches dashboards, queries datasources and writes annotations.",
+  "project": "https://github.com/grafana/mcp-grafana",
+  "install": "mise use -g github:grafana/mcp-grafana",
+  "ssoxy": [
+    "run",
+    "https://grafana.example.org",
+    "--mcp",
+    "--env",
+    "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
+    "--env",
+    "GRAFANA_URL={url}",
+    "--",
+    "mcp-grafana"
+  ],
+  "tested": {
+    "version": "2.4.0",
+    "date": "2026-12-02",
+    "setup": "Grafana 13.3.2 in the SSO lab, cookies method, Chromium on Linux. The service-account variant: mcp-grafana 2.5.0."
+  },
+  "notes": [
+    "For a Grafana you log in to through single sign-on, behind an identity-aware proxy such as Google IAP or with its own SSO login.",
+    "You need no service account: ssoxy puts its per-run token in GRAFANA_SERVICE_ACCOUNT_TOKEN, and the tools act with your Grafana role.",
+    "For a Grafana under a sub path, give the URL you open it at as the site and add the path after {url}: GRAFANA_URL={url}/grafana."
+  ],
+  "limits": [
+    "The command uses the extension method, the default, which was not tested with Grafana.",
+    "Grafana rotates its session token every 10 minutes. ssoxy rotates it too, and with no Grafana tab open the browser may need to log in again after 10 to 20 minutes of use."
+  ],
+  "page": "/recipes/mcp-servers/grafana/"
+}

@@ -50,8 +50,15 @@ build, test and release details for everyone.
   (`/guides/cli-shims/`). Contributor docs stay in `docs/` and the root Markdown files.
 - The install page lists only the ways to install that work today. `packaging/README.md` says what
   to add there when winget goes live.
-- Recipes and examples start tools with `mise x`, never `npx` or `uvx`: on Windows ssoxy starts
-  only `.exe` files by name.
+- Examples call a tool by its own name and assume it is installed: no `mise x`, `npx` or `uvx`
+  (ADR 0035: on Windows ssoxy starts `.exe`, `.cmd` and `.bat` files by name). A recipe says once
+  how to install the tool globally, with mise suggested (`mise use -g github:grafana/mcp-grafana`,
+  `@version` to pin) and a link to the project's own instructions. How a tool gets onto the `PATH`
+  that ssoxy and MCP hosts see is explained once, in `guides/install-tools.md`: link it, don't
+  repeat it.
+- A tool tried through ssoxy is one file in `site/src/content/tools/`; the catalog page is built
+  from those files and `pnpm build` fails on a missing field. Claim a tool is tested only when you
+  ran it, and say with which version, on what date, and with which method.
 - When you change behavior, update the page that describes it in the same pull request. The CLI
   reference updates from the code's doc comments.
 - Leave `version` in `crates/extension/extension/manifest.json` at `0.0.1`: a release gives the

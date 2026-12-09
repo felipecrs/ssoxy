@@ -29,6 +29,7 @@ export default defineConfig({
         { label: 'Start here', items: [{ autogenerate: { directory: 'getting-started' } }] },
         { label: 'Guides', items: [{ autogenerate: { directory: 'guides' } }] },
         { label: 'Web tools for agents', items: [{ autogenerate: { directory: 'web-tools' } }] },
+        { label: 'Tested tools', link: '/tools/' },
         {
           label: 'Recipes',
           items: [

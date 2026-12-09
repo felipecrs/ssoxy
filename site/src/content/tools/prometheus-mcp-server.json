@@ -1,0 +1,32 @@
+{
+  "name": "prometheus-mcp-server",
+  "kind": "mcp-server",
+  "app": "Prometheus",
+  "status": "tested",
+  "summary": "Runs PromQL queries, for a Prometheus behind a login proxy such as oauth2-proxy.",
+  "project": "https://github.com/pab1it0/prometheus-mcp-server",
+  "install": "mise use -g uv pypi:prometheus-mcp-server",
+  "ssoxy": [
+    "run",
+    "https://prometheus.example.org",
+    "--mcp",
+    "--env",
+    "PROMETHEUS_TOKEN={token}",
+    "--env",
+    "PROMETHEUS_URL={url}",
+    "--env",
+    "PROMETHEUS_DISABLE_LINKS=true",
+    "--",
+    "prometheus-mcp-server"
+  ],
+  "tested": {
+    "version": "1.6.2",
+    "date": "2026-12-02",
+    "ssoxy": "0.3.0",
+    "setup": "Linux (Chromium), Prometheus 3.16.0 behind oauth2-proxy 7.15.6 with Dex: execute_query, list_metrics and get_targets, also from Claude Code."
+  },
+  "notes": [
+    "PROMETHEUS_DISABLE_LINKS=true drops the Prometheus UI links from query results: the server builds them from PROMETHEUS_URL, which holds ssoxy's local URL."
+  ],
+  "page": "/recipes/mcp-servers/prometheus/"
+}

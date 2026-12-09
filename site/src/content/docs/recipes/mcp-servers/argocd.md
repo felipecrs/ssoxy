@@ -9,6 +9,17 @@ accounts only, and API tokens belong to accounts an admin sets up
 ([Argo CD API docs](https://argo-cd.readthedocs.io/en/stable/developer-guide/api-docs/)). ssoxy gives
 `argocd-mcp` the session you already have in the Argo CD web UI instead.
 
+## Install
+
+Install it once, globally, and add `@0.9.0` to pin the version tested. The [project](https://github.com/argoproj-labs/mcp-for-argocd) has
+its own install instructions, and [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH` your MCP host needs:
+
+```sh
+mise use -g node npm:argocd-mcp
+```
+
+A Node.js server needs Node.js to run, which `node` in the command installs.
+
 ## MCP host configuration
 
 ```json
@@ -18,8 +29,7 @@ accounts only, and API tokens belong to accounts an admin sets up
       "command": "ssoxy",
       "args": [
         "run", "https://argocd.example.com", "--mcp",
-        "--env", "ARGOCD_API_TOKEN={token}", "--env", "ARGOCD_BASE_URL={url}", "--",
-        "mise", "x", "npm:argocd-mcp", "--", "argocd-mcp", "stdio"
+        "--env", "ARGOCD_API_TOKEN={token}", "--env", "ARGOCD_BASE_URL={url}", "--", "argocd-mcp", "stdio"
       ]
     }
   }
@@ -49,8 +59,7 @@ token, so it takes ssoxy as its HTTP proxy instead, and its own token stays in t
         "run", "https://argocd.example.com", "--mcp",
         "--env", "HTTP_PROXY={proxy}", "--env", "NO_PROXY=", "--env", "no_proxy=",
         "--env", "NODE_USE_ENV_PROXY=1",
-        "--env", "ARGOCD_BASE_URL=http://ssoxy.invalid", "--",
-        "mise", "x", "npm:argocd-mcp", "--", "argocd-mcp", "stdio"
+        "--env", "ARGOCD_BASE_URL=http://ssoxy.invalid", "--", "argocd-mcp", "stdio"
       ],
       "env": { "ARGOCD_API_TOKEN": "<your Argo CD API token>" }
     }
