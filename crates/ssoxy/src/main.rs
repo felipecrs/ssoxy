@@ -316,15 +316,7 @@ fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::Ex
         let text = e.render().to_string();
         let message = text.trim_start_matches("error: ");
         // Its first paragraph: what is wrong. The usage that follows is for stderr.
-        let message = message
-            .split(
-                "
-
-",
-            )
-            .next()
-            .unwrap_or(message)
-            .trim();
+        let message = message.split("\n\n").next().unwrap_or(message).trim();
         let error = serde_json::json!({ "code": "invalid_input", "message": message });
         output::emit_error(Json { json: true }, &error, &[]);
     }
