@@ -1,5 +1,5 @@
 //! Site behaviour stays data (AGENTS.md, ADR 0029): the code that ships names no built-in site.
-//! A quirk of one site is a field in its file under `sites/`, in a format users can write too.
+//! A quirk of one site is a field in its file under `catalog/`, in a format users can write too.
 //!
 //! This reads the Rust source of every crate (`crates/*/src`) and the extension's JavaScript,
 //! minus comments, `#[cfg(test)]` items and test-only files (`tests.rs`, anything under `tests/`,
@@ -30,13 +30,13 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     ("capture/src/", "google", "Chrome's install folder"),
     ("ui/src/", "google", "Chrome's window name"),
-    // TODO: remove once the site format can say how compare-prices treats a site's offers (its
+    // TODO: remove once the site format can say how compare_prices treats a site's offers (its
     // steps 3 and 4: an offer whose link opens the aggregator's page keeps its listed price, and
     // is looked up for cashback by its seller, not by a store id): #TBD
     (
         "webtools/src/mcp/prompts.rs",
         "google",
-        "compare-prices' steps tell the agent how to treat Google Shopping offers",
+        "compare_prices' steps tell the agent how to treat Google Shopping offers",
     ),
 ];
 
@@ -97,7 +97,7 @@ fn shipped_code_names_no_built_in_site() {
     assert!(
         found.is_empty(),
         "code names a built-in site. Put what is special about it in its file under \
-         crates/webtools/sites/, or, if the code must name it, in ALLOWED (docs/adr/0029):\n{}",
+         crates/webtools/catalog/, or, if the code must name it, in ALLOWED (docs/adr/0029):\n{}",
         found.join("\n")
     );
 }

@@ -1,0 +1,42 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "booking",
+      "name": "Booking.com",
+      "kind": "site",
+      "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url"] },
+      // Booking.com has no OpenSearch link, so `search_site` can't find its search on its own.
+      // It answers an automated browser with an AWS WAF challenge (HTTP 202, no results; measured
+      // 2026-12-09 with a headless browser), and hides prices from one it spots: the user's
+      // browser, through the extension, gets the page. Its session loads the page too.
+      "browser": "user",
+      // The search box's own address: a place or a property's name. Without dates it lists
+      // properties, not prices: `search_stays` prices a trip.
+      "url": "https://www.booking.com/searchresults.pt-br.html?ss={query}",
+      // 25 properties a page, turned by `offset`.
+      "paging": { "param": "offset", "first": 0, "step": 25 },
+      // Its cards keep their `data-testid` while the class names change at each release.
+      "ready": "[data-testid='property-card']",
+      "each": "[data-testid='property-card']",
+      "fields": {
+        "title": "[data-testid='title']",
+        // Without the tracking parameters and the session id the link carries.
+        "url": { "css": "a[data-testid='title-link']", "attr": "href", "strip_query": true },
+        "snippet": "[data-testid='address']",
+        // The score's own text: "8,4", or "10". The element it sits in goes on with a label and
+        // the review count ("Muito bom 1.056 avaliações"), whose numbers aren't the score.
+        "rating": [
+          { "css": "[data-testid='review-score'] > div[aria-hidden='true']", "matches": "^(\\d{1,2}(?:[.,]\\d)?)$" },
+          { "css": "[data-testid='review-score']", "words": true, "matches": "^(\\d{1,2}(?:[.,]\\d)?) " }
+        ]
+      }
+    }
+  ],
+  "challenges": {
+    // Its CAPTCHA page, not the silent challenge the browser answers on its own: AWS WAF's
+    // CAPTCHA script names its object `AwsWafCaptcha`.
+    "captcha": { "html": ["AwsWafCaptcha"] }
+  }
+}

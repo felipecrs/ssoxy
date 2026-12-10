@@ -11,7 +11,7 @@ design better. Say so in the pull request.
 ssoxy has one maintainer, so upkeep should cost as little code as possible
 ([ADR 0029](docs/adr/0029-cheap-to-maintain.md)):
 
-- Before adding code, check whether it can be a field in a site file (`crates/webtools/sites/`) or
+- Before adding code, check whether it can be a field in a site file (`crates/webtools/catalog/`) or
   the config file. A site that changes its page is an edit to its `.jsonc` file, shipped in the next
   normal release. A test fails when shipped code names a built-in site.
 - Prefer removing to adding. A flag, option or code path with a better replacement, or used by
@@ -55,13 +55,14 @@ e2e, the benchmarks, a manual try) is `cargo build -p ssoxy --features test-hook
 ssoxy writes is in one data folder that `SSOXY_HOME` moves, so a test points it at a temporary
 folder.
 
-Three files are generated from the code or the site files, and a test fails when one is stale:
+Four files are generated from the code or the site files, and a test fails when one is stale:
 
 | File | Regenerate with |
 |------|-----------------|
 | `schema/config.schema.json` | `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema` |
+| `schema/catalog-entry.schema.json` | `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema` |
 | `site/src/content/docs/reference/cli.mdx` | `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference` |
-| `site/src/content/docs/web-tools/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
+| `site/src/content/docs/web/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
 
 ## Sites
 
@@ -69,7 +70,7 @@ Every built-in site has a `test` in its file (a sample query, and the fields a g
 a page saved from the site in `crates/webtools/tests/fixtures`, listed in
 `crates/webtools/tests/site_cases.rs`. A test checks that the saved page meets the case. With
 the site in your own browser, `ssoxy web catalog check <entry>` runs the case for real; add
-`--write-status crates/webtools/sites/status.json` to record how it went, and regenerate the
+`--write-status crates/webtools/catalog/status.json` to record how it went, and regenerate the
 catalog page (above). CI never runs `check`: it needs a real browser and stores turn away its
 runners ([ADR 0034](docs/adr/0034-site-checks.md)).
 

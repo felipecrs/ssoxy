@@ -186,15 +186,14 @@ pub(crate) fn address(url: &Url, max: usize) -> String {
 }
 
 /// How pages that need the user look: hosts, paths, HTML and titles that mark a captcha, a
-/// sign-in or a consent page. Data, from the catalog's `challenges` (https://ssoxy.felipecrs.com/web-tools/sites/#pages-that-need-you): a shared
+/// sign-in or a consent page. Data, from the catalog's `challenges` (https://ssoxy.felipecrs.com/web/sites/#pages-that-need-you): a shared
 /// list in `challenges.jsonc`, and each site file's own.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct Marks {
     #[serde(default)]
     pub captcha: Mark,
     #[serde(default)]
-    pub signin: Mark,
+    pub sign_in: Mark,
     #[serde(default)]
     pub consent: Mark,
     /// A page the site shows only to its subscribers, in place of the content.
@@ -204,8 +203,7 @@ pub struct Marks {
 
 /// One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its
 /// HTML, or of its title (lowercase).
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct Mark {
     #[serde(default)]
     pub hosts: Vec<String>,
@@ -344,7 +342,7 @@ impl Marks {
     /// Adds another file's marks to these.
     pub fn add(&mut self, other: Marks) {
         self.captcha.add(other.captcha);
-        self.signin.add(other.signin);
+        self.sign_in.add(other.sign_in);
         self.consent.add(other.consent);
         self.subscription.add(other.subscription);
     }
@@ -354,7 +352,7 @@ impl Marks {
     pub fn summary(&self) -> Vec<String> {
         let kinds = [
             ("captcha", &self.captcha),
-            ("sign-in", &self.signin),
+            ("sign_in", &self.sign_in),
             ("consent", &self.consent),
             ("subscribers-only", &self.subscription),
         ];
@@ -380,7 +378,7 @@ impl Marks {
     pub fn check_marks(&self) -> anyhow::Result<()> {
         for m in [
             &self.captcha,
-            &self.signin,
+            &self.sign_in,
             &self.consent,
             &self.subscription,
         ] {
@@ -396,7 +394,7 @@ impl Marks {
 
     /// Every HTML marker, of captchas, sign-ins and consent pages alike.
     pub fn html(&self) -> Vec<String> {
-        [&self.captcha.html, &self.signin.html, &self.consent.html]
+        [&self.captcha.html, &self.sign_in.html, &self.consent.html]
             .into_iter()
             .flatten()
             .cloned()
@@ -406,7 +404,7 @@ impl Marks {
     /// The paths that mark a page that will never show the content: no need to wait for it.
     /// Matched as [`at_path`] does.
     pub fn stops(&self) -> Vec<String> {
-        [&self.captcha.paths, &self.signin.paths]
+        [&self.captcha.paths, &self.sign_in.paths]
             .into_iter()
             .flatten()
             .cloned()
@@ -446,7 +444,7 @@ impl Marks {
         if self.consent.host(page).is_some() {
             return Err(Refusal::Consent { site, url });
         }
-        if self.signin.host(page).is_some() {
+        if self.sign_in.host(page).is_some() {
             return Err(Refusal::SignIn { site, url });
         }
         let path = page.url.path().to_ascii_lowercase();
@@ -457,7 +455,7 @@ impl Marks {
         if self.subscription.path(&path).is_some() || self.subscription.body(page, &title) {
             return Err(Refusal::Subscription { site, url });
         }
-        if self.signin.path(&path).is_some() || self.signin.body(page, &title) {
+        if self.sign_in.path(&path).is_some() || self.sign_in.body(page, &title) {
             return Err(Refusal::SignIn { site, url });
         }
         if let Some(p) = self.captcha.path(&path) {

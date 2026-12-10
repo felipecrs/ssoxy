@@ -22,6 +22,8 @@ A Node.js server needs Node.js to run, which `node` in the command installs.
 
 ## MCP host configuration
 
+Allow the site once, so ssoxy may use your session there: `ssoxy allow add argocd.example.com` ([why](/guides/connect-a-tool/)). Then add the server to your MCP host:
+
 ```json
 {
   "mcpServers": {

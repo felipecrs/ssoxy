@@ -43,6 +43,10 @@ enum Command {
     /// search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host.
     #[command(subcommand)]
     Web(ssoxy_webtools::cli::Command),
+    /// The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `request`,
+    /// `cookies` and `web` read your session only for a host that is in it, with every method.
+    #[command(subcommand)]
+    Allow(ssoxy_core::allow::Cmd),
     /// Check that ssoxy works, and say in plain words what is missing: which browsers have its
     /// native messaging host, whether the extension is connected in each, and which of your
     /// sites it may read. With --browser, also register the host for that browser and add the
@@ -87,6 +91,7 @@ impl Cli {
             Command::Shim(
                 ssoxy_core::shim::Cmd::List { json } | ssoxy_core::shim::Cmd::Sync { json, .. },
             ) => *json,
+            Command::Allow(ssoxy_core::allow::Cmd::List { json }) => *json,
             Command::Schema(s) => s.json,
             _ => Json::default(),
         }
@@ -172,7 +177,7 @@ struct CaptureMore {
     capture_url: Option<Url>,
     /// Seconds to wait for each step of the capture (default: 30).
     #[arg(long)]
-    timeout: Option<u64>,
+    capture_timeout: Option<u64>,
 }
 
 /// The flags of `run` and `mcp` that pick and drive the method.
@@ -323,6 +328,7 @@ fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::Ex
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(RunCmd { run, method }) => {
+            allowed(&run.target, &run.seed_cookie)?;
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
@@ -338,6 +344,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }) => {
             // The page that guides the host's sign-in replaces the dialogs, and nothing here may
             // take the screen.
+            allowed(mcp.site()?, &[])?;
             let source = method_source_no_screen(&method, mcp.site()?, "mcp --port")?;
             let serve = ssoxy_core::serve::ServeArgs {
                 url: mcp.site()?.clone(),
@@ -356,10 +363,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 method.more.capture_url.get_or_insert(origin);
             }
             let run = mcp.into_run()?;
+            allowed(&run.target, &run.seed_cookie)?;
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Cookies(cmd) => {
+            allowed(&cmd.site, &[])?;
             let source = cmd.source;
             fits(&source, &[])?;
             match source.method() {
@@ -376,11 +385,13 @@ fn dispatch(cli: Cli) -> Result<u8> {
             Ok(0)
         }
         Command::Request(RequestCmd { request, source }) => {
+            allowed(&request.url, &request.seed_cookie)?;
             let source = self::source(&source, &request.url, "request")?;
             let run = request.into_run()?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
+        Command::Allow(cmd) => ssoxy_core::allow::command(cmd),
         Command::Setup(SetupCmd { setup: args }) => {
             let (sites, wanted) = configured_sites();
             setup(args, &sites, wanted)
@@ -400,6 +411,15 @@ fn dispatch(cli: Cli) -> Result<u8> {
             output::emit(cmd.json, true, &data, &[], &schema::text(&schema));
             Ok(0)
         }
+    }
+}
+
+/// Refuses a site that isn't in `allow`, whatever the method: ssoxy reads no session for it
+/// (ADR 0040). Not when the session is the test hook's seeded cookies: no browser's.
+fn allowed(target: &Url, seeded: &[String]) -> Result<()> {
+    match seeded.is_empty() {
+        true => ssoxy_core::allow::Allow::load()?.check(target),
+        false => Ok(()),
     }
 }
 
@@ -487,7 +507,7 @@ fn method_source(
         CaptureOptions {
             browser,
             capture_url,
-            timeout: m.more.timeout.unwrap_or(30),
+            timeout: m.more.capture_timeout.unwrap_or(30),
             launch: m.capture.launch,
             user_data_dir: m.more.user_data_dir,
         },
@@ -502,7 +522,7 @@ fn capture_flags(m: &MethodArgs) -> [(&'static str, bool); 5] {
         ("launch", m.capture.launch),
         ("user-data-dir", m.more.user_data_dir.is_some()),
         ("capture-url", m.more.capture_url.is_some()),
-        ("timeout", m.more.timeout.is_some()),
+        ("capture-timeout", m.more.capture_timeout.is_some()),
     ]
 }
 
@@ -688,7 +708,8 @@ mod tests {
         );
     }
 
-    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form.
+    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form (but
+    /// `request`'s, which are curl's).
     #[test]
     fn a_site_can_hold_every_flag() {
         ssoxy_core::settings::check_cli(&Cli::command());
@@ -757,10 +778,10 @@ mod tests {
                     "cookies",
                     "--browser",
                     "chrome",
-                    "--timeout",
+                    "--capture-timeout",
                     "5",
                 ],
-                "--timeout",
+                "--capture-timeout",
             ),
             (
                 &[&capture[..], &["--attach", "--profile", "P"]].concat(),

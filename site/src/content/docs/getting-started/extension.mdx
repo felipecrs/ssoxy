@@ -47,7 +47,14 @@ extension once per browser profile.
    piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
    domain too; the popup lists them.
 
-4. Run your command. `extension` is the default method, so it needs no `--method`:
+4. Tell ssoxy once that the site may use your session, so it never reads a site's cookies without
+   your say (`allow` in your [config file](/reference/configuration/#allowed-sites)):
+
+   ```sh
+   ssoxy allow add app.example.org
+   ```
+
+5. Run your command. `extension` is the default method, so it needs no `--method`:
 
    ```sh
    ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'

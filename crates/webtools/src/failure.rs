@@ -50,7 +50,7 @@ impl std::fmt::Display for Noted {
 
 impl std::error::Error for Noted {}
 
-/// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web-tools/errors/>.
+/// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web/errors/>.
 pub use ssoxy_core::code::{Code, Reason};
 
 impl Failure {
@@ -157,7 +157,8 @@ impl Failure {
                     .or_else(|| {
                         let usage = cause.downcast_ref::<ssoxy_core::output::Usage>()?;
                         Some(Failure::new(Code::InvalidInput, usage.0.clone()))
-                    }),
+                    })
+                    .or_else(|| not_allowed(cause)),
             };
             if let Some(mut f) = found {
                 if !context.is_empty() {
@@ -189,6 +190,36 @@ impl Failure {
             code: f.code.exit_code(),
         }
     }
+}
+
+/// `cause` as a failure when it is a refusal of a site the user hasn't allowed: by ssoxy's own
+/// `allow` list or by the extension (ADR 0040). It is `site_not_allowed`, which is the user's to
+/// fix, so a command exits 1 for it, as for a sign-in.
+fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
+    if let Some(n) = cause.downcast_ref::<ssoxy_core::allow::NotAllowed>() {
+        let host = &n.host;
+        let message = format!(
+            "{host} is not in `allow` in {}, so ssoxy won't use your session there",
+            n.file.display()
+        );
+        return Some(
+            Failure::new(Code::SiteNotAllowed, message)
+                .host(host)
+                .agent("Ask the user (see `user`); don't change ssoxy's config yourself. Or use another source.")
+                .user(format!(
+                    "should ssoxy use your browser session for {host}? If so, run `ssoxy allow add {host}`"
+                )),
+        );
+    }
+    let n = cause.downcast_ref::<ssoxy_extension::NotAllowed>()?;
+    Some(
+        Failure::new(
+            Code::SiteNotAllowed,
+            "the user hasn't allowed the site in the ssoxy extension",
+        )
+        .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
+        .user(n.0.clone()),
+    )
 }
 
 /// How `agent` points at `user` in the structured answer, which plain text says in place.
@@ -382,6 +413,40 @@ mod tests {
             text.ends_with("in your own browser. Then call again, or use another source."),
             "{text}"
         );
+    }
+
+    /// A site the user hasn't allowed, by `allow` or by the extension, is `site_not_allowed`, which
+    /// is the user's to fix: a command exits 1 (ADR 0038), whatever it says around the refusal.
+    #[test]
+    fn a_site_the_user_has_not_allowed_is_site_not_allowed_and_exits_1() {
+        let ours = ssoxy_core::allow::NotAllowed {
+            host: "app.test".into(),
+            file: "config.jsonc".into(),
+        };
+        let e = anyhow::Error::from(ours).context("reading the session");
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::SiteNotAllowed);
+        assert_eq!(f.host.as_deref(), Some("app.test"));
+        assert!(
+            f.user
+                .as_deref()
+                .unwrap()
+                .contains("ssoxy allow add app.test")
+        );
+        let report = Failure::report(&e);
+        assert_eq!(report.code, 1);
+        assert!(
+            report.text.contains("ssoxy allow add app.test"),
+            "{}",
+            report.text
+        );
+        assert_eq!(report.error["code"], "site_not_allowed");
+
+        let theirs = ssoxy_extension::NotAllowed("click Allow in the extension".into());
+        let f = Failure::of(&anyhow::Error::from(theirs));
+        assert_eq!(f.code, Code::SiteNotAllowed);
+        assert_eq!(f.user.as_deref(), Some("click Allow in the extension"));
+        assert_eq!(f.code.exit_code(), 1);
     }
 
     #[test]

@@ -21,6 +21,7 @@ Commands:
   cookies    Print the names (never values) of the cookies ssoxy would send to SITE
   request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in
   web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
+  allow      The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `request`, `cookies` and `web` read your session only for a host that is in it, with every method
   setup      Check that ssoxy works, and say in plain words what is missing: which browsers have its native messaging host, whether the extension is connected in each, and which of your sites it may read. With --browser, also register the host for that browser and add the extension to it: from its store once the extension is listed there, else written for you to load unpacked. Run it once per browser, and again after an upgrade
   uninstall  Remove a browser's native messaging host registration and the entry that adds the extension from its store, and the extension's unpacked files once no browser is registered
   shim       Answer to another name, such as `teamcity`, and run that command through ssoxy when started under it. See `shim add --help`
@@ -132,7 +133,7 @@ The capture method:
       --capture-url <CAPTURE_URL>
           The page whose request is copied (default: the site; for `mcp`, the server's origin). Its cookies are the ones replayed, so pick a page under the path your session cookie is scoped to. Must be on the site's origin
 
-      --timeout <TIMEOUT>
+      --capture-timeout <CAPTURE_TIMEOUT>
           Seconds to wait for each step of the capture (default: 30)
 ```
 
@@ -213,7 +214,7 @@ The capture method:
       --capture-url <CAPTURE_URL>
           The page whose request is copied (default: the site; for `mcp`, the server's origin). Its cookies are the ones replayed, so pick a page under the path your session cookie is scoped to. Must be on the site's origin
 
-      --timeout <TIMEOUT>
+      --capture-timeout <CAPTURE_TIMEOUT>
           Seconds to wait for each step of the capture (default: 30)
 ```
 
@@ -915,8 +916,8 @@ Usage: ssoxy web catalog <COMMAND>
 
 Commands:
   list   List the entries: the built-in ones and yours, with what each searches and where it comes from
-  add    Add an entry file to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
-  check  Run each entry's test case for real, in your own browser, and say which entries work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per entry, one entry at a time, and only the way the config picks: never another. Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/
+  add    Add an entry file to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web/sites/ for the format
+  check  Run each entry's test case for real, in your own browser, and say which entries work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per entry, one entry at a time, and only the way the config picks: never another. Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web/check/
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -942,7 +943,7 @@ Options:
 ### `ssoxy web catalog add`
 
 ```text
-Add an entry file to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
+Add an entry file to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web/sites/ for the format
 
 Usage: ssoxy web catalog add [OPTIONS] <FILE>
 
@@ -955,7 +956,7 @@ Options:
           Replace a file of the same name in the catalog
 
       --yes
-          Add it without asking: its entries get your signed-in session on the hosts it lists
+          Add it without asking: its entries load the hosts they list, and its actions can act on them, once you confirm a run. Your session only goes to a host in `allow`
 
       --json
           Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
@@ -967,7 +968,7 @@ Options:
 ### `ssoxy web catalog check`
 
 ```text
-Run each entry's test case for real, in your own browser, and say which entries work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per entry, one entry at a time, and only the way the config picks: never another. Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/
+Run each entry's test case for real, in your own browser, and say which entries work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per entry, one entry at a time, and only the way the config picks: never another. Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web/check/
 
 Usage: ssoxy web catalog check [OPTIONS] [ENTRIES]...
 
@@ -1181,6 +1182,71 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## `ssoxy allow`
+
+```text
+The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `request`, `cookies` and `web` read your session only for a host that is in it, with every method
+
+Usage: ssoxy allow <COMMAND>
+
+Commands:
+  add     Allow hosts to use your session, in `allow` in the config file, which keeps its comments and layout. A host is `www.example.com`, or `*.example.com` for a domain and its subdomains; a URL gives its host, and a site's name in the config file gives its URL's. `*` (every host) is never added by a command: write it in the file yourself
+  remove  Take hosts out of `allow`, written as `add` takes them (capitals are fine). A host that isn't there is an error: it exits 1, after taking out the others
+  list    Print the hosts in `allow`, one per line
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+### `ssoxy allow add`
+
+```text
+Allow hosts to use your session, in `allow` in the config file, which keeps its comments and layout. A host is `www.example.com`, or `*.example.com` for a domain and its subdomains; a URL gives its host, and a site's name in the config file gives its URL's. `*` (every host) is never added by a command: write it in the file yourself
+
+Usage: ssoxy allow add <HOST>...
+
+Arguments:
+  <HOST>...
+          
+
+Options:
+  -h, --help
+          Print help
+```
+
+### `ssoxy allow remove`
+
+```text
+Take hosts out of `allow`, written as `add` takes them (capitals are fine). A host that isn't there is an error: it exits 1, after taking out the others
+
+Usage: ssoxy allow remove <HOST>...
+
+Arguments:
+  <HOST>...
+          
+
+Options:
+  -h, --help
+          Print help
+```
+
+### `ssoxy allow list`
+
+```text
+Print the hosts in `allow`, one per line
+
+Usage: ssoxy allow list [OPTIONS]
+
+Options:
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
+  -h, --help
+          Print help
 ```
 
 ## `ssoxy setup`

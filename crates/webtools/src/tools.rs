@@ -278,7 +278,7 @@ pub trait Ask: Send + Sync {
     /// Shows the user `text` about a page that needs them, in a tab ssoxy brought to the front;
     /// whether they agreed to answer it.
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
-    /// Asks the user whether `host`'s pages may load with their session (`webtools.allow`), as
+    /// Asks the user whether `host`'s pages may load with their session (`allow`), as
     /// `text` explains. Only the user answers this: never an argument the agent passed.
     fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
         let _ = text;
@@ -291,12 +291,12 @@ pub trait Ask: Send + Sync {
 pub enum Allow {
     /// For this tool call.
     Once,
-    /// Written into `webtools.allow` in the config file.
+    /// Written into `allow` in the config file.
     Always,
     No,
 }
 
-/// Saves a host into `webtools.allow` in the config file: [`Web::saving_allow`].
+/// Saves a host into `allow` in the config file: [`Web::saving_allow`].
 pub type SaveAllow = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
 /// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
@@ -343,7 +343,7 @@ impl<B: Browse> Drop for ForgetOnDrop<B> {
 }
 
 /// The user just let a host load with their session: for this tool call alone (`once`), or for
-/// the run, with the host in `webtools.allow`.
+/// the run, with the host in `allow`.
 #[derive(Debug)]
 struct Granted {
     host: String,
@@ -400,8 +400,10 @@ pub struct Web<B> {
     sites: Sites,
     /// The catalog's marks of pages that need the user.
     marks: Arc<Marks>,
-    /// Hosts whose pages may load with the user's session: the catalog's, and the config's
-    /// `webtools.allow`, those the user added while this runs included.
+    /// Hosts whose pages may load with the user's session: the config's `allow`, those the user
+    /// added while this runs included, and, in the user's own browser, the catalog's too. In
+    /// ssoxy's own browser a catalog entry's `session` hosts are not here: copying the user's
+    /// cookies needs the host in `allow`, whatever an entry claims (ADR 0040).
     session: Mutex<Scope>,
     /// Writes a host the user always allows into the config file.
     save_allow: Option<SaveAllow>,
@@ -676,11 +678,17 @@ impl<B: Browse> Drop for Release<'_, B> {
 }
 
 impl<B: Browse> Web<B> {
-    /// The tools over `browser`, reading `sites`. `allow` adds hosts whose pages may load with
-    /// the user's session to those of the catalog.
+    /// The tools over `browser`, reading `sites`. `allow` is the hosts whose pages may load with
+    /// the user's session; in the user's own browser, the catalog's hosts may too.
     pub fn new(browser: Arc<B>, sites: Sites, allow: &[String]) -> Self {
         let browser_via = browser.via();
-        let session = Scope::new(sites.hosts().chain(allow.iter().cloned()));
+        let session = match browser_via {
+            // Copies the user's cookies into ssoxy's browser: the user's list alone says whose.
+            Via::Own => Scope::new(allow.iter().cloned()),
+            // Loads in the user's browser, behind the extension's own permission for the site
+            // (ADR 0040, "Accepted"): the catalog's hosts only say where a tab may roam.
+            Via::User => Scope::new(sites.hosts().chain(allow.iter().cloned())),
+        };
         Web {
             browser,
             marks: Arc::new(sites.marks().clone()),
@@ -1064,9 +1072,9 @@ impl<B: Browse> Web<B> {
             true => self.sites.backend(host),
             false => backend,
         };
-        // A host outside the catalog and `webtools.allow` never gets the user's session copied
-        // into ssoxy's browser, whose tab for it has a browser context of its own, without their
-        // cookies. Under the extension it loads in the user's browser like any page, if they
+        // A host outside `allow` never gets the user's session copied into ssoxy's browser, whose
+        // tab for it has a browser context of its own, without their cookies, a catalog host
+        // included. Under the extension it loads in the user's browser like any page, if they
         // allowed it there (ADR 0030), in a tab that stays on its own site. Nor does a catalog
         // host's page outside its `session_paths` get a copy. An action's own origins (`own`) get
         // the session on any path: they are scoped by the action, not by its site's search pages.
@@ -1079,8 +1087,8 @@ impl<B: Browse> Web<B> {
                 None => session,
             }
         });
-        let catalog = scope.allows(host);
-        let isolated = redirect || !catalog || !session_path;
+        let permitted = scope.allows(host);
+        let isolated = redirect || !permitted || !session_path;
         let via = self.browser.via();
         let scope = match (via, isolated) {
             (Via::User, true) => Scope::site(url),
@@ -1205,7 +1213,7 @@ impl<B: Browse> Web<B> {
             }
             self.tell_user(url, &e);
             return Err(self
-                .refused(e, host, isolated, catalog, walled, waited, acting)
+                .refused(e, host, isolated, permitted, walled, waited, acting)
                 .await);
         }
     }
@@ -1219,7 +1227,7 @@ impl<B: Browse> Web<B> {
         e: Refusal,
         host: &str,
         isolated: bool,
-        catalog: bool,
+        permitted: bool,
         walled: Walled,
         waited: Option<String>,
         acting: bool,
@@ -1255,11 +1263,11 @@ impl<B: Browse> Web<B> {
             return f.into();
         }
         // Under the extension the page loaded in the user's browser with whatever session it has
-        // there: nothing for ssoxy to switch to, and `webtools.allow` changes nothing.
+        // there: nothing for ssoxy to switch to, and `allow` changes nothing.
         if walled != Walled::No || !isolated || !switches(&e) || self.browser.via() == Via::User {
             return f.into();
         }
-        if catalog {
+        if permitted {
             f.message += &format!(
                 " This {host} page loads without the user's session on purpose: it is a \
                  redirect or a page outside the site's own search, which could forward the \
@@ -1271,10 +1279,16 @@ impl<B: Browse> Web<B> {
             }
             return f.into();
         }
-        f.message += &format!(
-            " {host} is not a site in ssoxy's catalog, so it loads in a private browser \
-             context, without the user's session."
-        );
+        f.message += &match Scope::new(self.sites.hosts()).allows(host) {
+            true => format!(
+                " {host} is in ssoxy's catalog but not in `allow`, so it loads in a private \
+                 browser context, without the user's session."
+            ),
+            false => format!(
+                " {host} is not in `allow`, so it loads in a private browser context, \
+                 without the user's session."
+            ),
+        };
         // Only where the user's session could change the answer: a sign-in or consent page, a
         // 401, or a bot check, which a browser with its session usually passes. A bare 403 from
         // an API host stays one with their session.
@@ -1303,9 +1317,15 @@ impl<B: Browse> Web<B> {
         f.user = session_helps.then(|| {
             format!(
                 "should ssoxy load {host} with your browser session? If so, add it to \
-                 `webtools.allow` in ssoxy's config file."
+                 `allow` in ssoxy's config file (`ssoxy allow add {host}`), which also lets \
+                 `ssoxy run`, `mcp`, `request` and `cookies` read your cookies for it."
             )
         });
+        // The page needs the user's session and the user's list doesn't have the host: that is
+        // what to fix first, and then to sign in if they aren't (the next call says so).
+        if matches!(e, Refusal::SignIn { .. } | Refusal::Consent { .. }) {
+            f.code = Code::SiteNotAllowed;
+        }
         if session_helps {
             f.agent = Some(
                 "Ask the user (see `user`); don't change ssoxy's config yourself. Or use another \
@@ -1333,12 +1353,15 @@ impl<B: Browse> Web<B> {
             )));
         }
         let always = match self.save_allow.is_some() {
-            true => "Always writes it into `webtools.allow` in ssoxy's config file. ",
-            false => "",
+            true => format!(
+                "Always writes it into `allow` in ssoxy's config file, which also lets \
+                 `ssoxy run`, `mcp`, `request` and `cookies` read your cookies for {host}. "
+            ),
+            false => String::new(),
         };
         let text = format!(
             "{host} showed {} to ssoxy, which loads it without your session because it is \
-             not in ssoxy's site catalog. Let {host} load with your signed-in session, in your \
+             not in `allow`. Let {host} load with your signed-in session, in your \
              browser or with your cookies copied into ssoxy's browser? {always}Say no unless you \
              trust {host} with your session.",
             refused.map_or("a sign-in page", Refusal::what)
@@ -1371,9 +1394,7 @@ impl<B: Browse> Web<B> {
                         Err(granted(false))
                     }
                     Err(e) => {
-                        note(format!(
-                            "ssoxy could not add {host} to `webtools.allow`: {e:#}"
-                        ));
+                        note(format!("ssoxy could not add {host} to `allow`: {e:#}"));
                         Err(granted(true))
                     }
                 }
@@ -1969,7 +1990,7 @@ impl<B: Browse> Web<B> {
             .agent(format!("Call `search` with `site:{host}` in the query."))
             .user(format!(
                 "to search {host} with its own search box, describe it as a `site` in ssoxy's \
-                 sites folder (https://ssoxy.felipecrs.com/web-tools/sites/)."
+                 sites folder (https://ssoxy.felipecrs.com/web/sites/)."
             ))
         })?;
         // The page fetches it: a browser tab would download the file, and Wikipedia, for one,
@@ -2390,11 +2411,11 @@ thread_local! {
     static TRACED: std::cell::RefCell<Vec<String>> = Default::default();
 }
 
-/// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
-/// asked for, as ssoxy judged it, for debugging (https://ssoxy.felipecrs.com/web-tools/errors/). `<time>-<n>-<host>.html` holds
+/// With `SSOXY_WEB_DUMP` set to a folder: each page that ends refused or without what was
+/// asked for, as ssoxy judged it, for debugging (https://ssoxy.felipecrs.com/web/errors/). `<time>-<n>-<host>.html` holds
 /// its HTML and `.json` the rest. Set but empty is unset: not the working folder.
 fn dump(page: &Page, via: Via, found: bool, verdict: &Result<(), Refusal>) {
-    if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP").filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var_os("SSOXY_WEB_DUMP").filter(|d| !d.is_empty()) {
         dump_to(std::path::Path::new(&dir), page, via, found, verdict);
     }
 }
@@ -2638,10 +2659,10 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(price) = p.price {
             let cur = net(p.currency.as_deref().unwrap_or(""));
             let mut f = format!("{cur} {price:.2}");
-            if let Some(list) = p.list_price {
+            if let Some(list) = p.card_price {
                 f += &format!(" (list {list:.2})");
             }
-            if let Some(was) = p.original_price {
+            if let Some(was) = p.was_price {
                 f += &format!(" (was {was:.2})");
             }
             facts.insert(0, f.trim().to_owned());
@@ -2949,7 +2970,7 @@ pub(crate) mod tests {
                 title: "T".into(),
                 url: "https://s.test/h".into(),
                 snippet: None,
-                more: [("date".to_owned(), long.clone())].into(),
+                fields: [("date".to_owned(), long.clone())].into(),
             }],
             results_first: 1,
             results_total: 1,
@@ -2972,11 +2993,11 @@ pub(crate) mod tests {
         let json = netted(&got).unwrap();
         let cut = crate::page::cut(&long, NET);
         assert_eq!(json["content"], long);
-        assert_eq!(json["results"][0]["date"], cut);
+        assert_eq!(json["results"][0]["fields"]["date"], cut);
         assert_eq!(json["products"][0]["seller"], cut);
         // Everything else as it was.
         let mut whole = serde_json::to_value(&got).unwrap();
-        whole["results"][0]["date"] = cut.clone().into();
+        whole["results"][0]["fields"]["date"] = cut.clone().into();
         whole["products"][0]["seller"] = cut.into();
         assert_eq!(json, whole);
         // The Markdown keeps the page's text whole too.
@@ -3375,10 +3396,18 @@ pub(crate) mod tests {
 
     const OFF: &str = "the ssoxy extension is not connected in Chrome";
 
+    /// The tools over the built-in catalog, whose hosts the user has put in `allow`, as most
+    /// tests need.
     fn web_with(via: Via, fake: Fake) -> Web<Fake> {
+        let sites = Sites::built_in().unwrap();
+        let allow: Vec<String> = sites.hosts().collect();
+        web_allowing(via, fake, sites, &allow)
+    }
+
+    fn web_allowing(via: Via, fake: Fake, sites: Sites, allow: &[String]) -> Web<Fake> {
         let fake = Fake { via, ..fake };
         // No wait for a check to pass by itself: the tests answer a page when they say so.
-        Web::new(Arc::new(fake), Sites::built_in().unwrap(), &[]).with_grace(Duration::ZERO)
+        Web::new(Arc::new(fake), sites, allow).with_grace(Duration::ZERO)
     }
 
     /// ssoxy's own browser.
@@ -3457,9 +3486,9 @@ pub(crate) mod tests {
                 r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
             ),
         )]);
-        let docs = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#;
+        let docs = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}, "snippet": "p"}}]}"#;
         w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "alpha", 1).await.unwrap();
         golden_answer("web_website", &got);
@@ -3887,7 +3916,7 @@ pub(crate) mod tests {
         let visit = w.visit_as(&url, Load::default(), Backend::Auto, &read, Some(own), None);
         let got = ASK.scope(user.clone() as Arc<dyn Ask>, visit).await;
         let e = format!("{:#}", got.err().unwrap());
-        assert!(e.contains("not a site in ssoxy's catalog"), "{e}");
+        assert!(e.contains("is not in `allow`"), "{e}");
         assert!(lock(&user.asked).is_empty());
         assert!(!lock(&w.session).allows("intranet.example"));
     }
@@ -3967,7 +3996,12 @@ pub(crate) mod tests {
             "{asked:?}"
         );
         assert!(
-            asked[0].contains("Always writes it into `webtools.allow`"),
+            asked[0].contains("Always writes it into `allow`"),
+            "{asked:?}"
+        );
+        // `allow` is the one list: the user hears that it also opens the host to the commands.
+        assert!(
+            asked[0].contains("`ssoxy run`, `mcp`, `request` and `cookies` read your cookies"),
             "{asked:?}"
         );
         assert!(lock(&saved).is_empty());
@@ -4152,10 +4186,10 @@ pub(crate) mod tests {
             ),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "wait": "li", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "wait": "li", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let got = w.search_site("docs", "r", 2).await.unwrap();
@@ -5082,8 +5116,8 @@ pub(crate) mod tests {
             store: "kabum".into(),
             url: "https://s.test/p".into(),
             price: Some(1149.99),
-            list_price: Some(1352.93),
-            original_price: Some(1499.0),
+            card_price: Some(1352.93),
+            was_price: Some(1499.0),
             currency: Some("BRL".into()),
             ..Product::default()
         };
@@ -5325,8 +5359,118 @@ pub(crate) mod tests {
         assert!(loads(&w).is_empty());
     }
 
+    /// An action's list and plan read before the user says yes: in ssoxy's own browser they copy
+    /// the user's session for a host only when `allow` names it, whatever the recipe's catalog
+    /// entry claims (ADR 0040). The confirmed run is the user's yes for its own sites, as
+    /// `in_ssoxys_own_browser_a_sign_in_copies_the_session_and_runs_again` has it.
     #[tokio::test]
-    async fn only_the_catalogs_sites_load_with_the_users_session() {
+    async fn an_actions_list_and_plan_copy_the_session_only_for_a_host_in_allow() {
+        let entry = r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://free.shop.test"],
+            "signed_out": "a.login",
+            "list": {"page": {"url": "https://free.shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
+            "steps": [{"goto": "https://free.shop.test/{id}"}, {"expect": {"shown": "p"}}]}}}]}"##;
+        let page = |html: &str| Page::from_html("https://free.shop.test/", html);
+        let new = |via, allow: &[String]| {
+            let fake = Fake {
+                pages: [("free.shop.test", page(r#"<a class="login">Sign in</a>"#))].into(),
+                seeded: [(
+                    "free.shop.test",
+                    page(r#"<ul><li><a href="/free-game">Free game</a></li></ul>"#),
+                )]
+                .into(),
+                ..Fake::default()
+            };
+            let sites = Sites::parse(entry).unwrap();
+            web_allowing(via, fake, sites, allow).with_cookies(Arc::new(Session))
+        };
+        let none = std::collections::BTreeMap::new();
+
+        // `allow` empty, ssoxy's own browser: the list loads in a private context, signed out,
+        // and the user's cookies are not read; the answer says what lets it.
+        let w = new(Via::Own, &[]);
+        let got = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(got.actions[0].signed_in, Some(false));
+        assert!(got.actions[0].items.as_ref().unwrap().is_empty());
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert_eq!(*lock(&w.browser.isolated), ["free.shop.test"]);
+        let notice = got.warnings.join(" ");
+        assert!(
+            notice.contains("ssoxy allow add free.shop.test"),
+            "{notice}"
+        );
+        // The plan reads the list too, before any yes: nothing copied either.
+        let w = new(Via::Own, &[]);
+        let _ = w.plan_action("shop", "claim", &none, &[]).await;
+        assert_eq!(*lock(&w.browser.cookies), 0);
+
+        // In `allow`: the list loads with the session, copied at the sign-in page.
+        let w = new(Via::Own, &["free.shop.test".to_owned()]);
+        let got = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(got.actions[0].items.as_ref().unwrap().len(), 1);
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        assert!(lock(&w.browser.isolated).is_empty());
+
+        // The user's own browser: the extension's permission for the site decides, not `allow`.
+        let w = new(Via::User, &[]);
+        let _ = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert!(lock(&w.browser.isolated).is_empty());
+    }
+
+    /// A catalog entry says which hosts it uses; only the user's `allow` says whose session ssoxy
+    /// copies (ADR 0040), so an entry, built-in or one an agent added, can't widen it.
+    #[tokio::test]
+    async fn a_catalog_entrys_session_hosts_need_allow_to_copy_the_session() {
+        let entry = r#"{"entries": [{"id": "claim", "name": "Claim", "kind": "site",
+            "url": "https://claim.example/?q={query}", "each": "li",
+            "session": ["claim.example", "*.claim.example"], "fields": {"title": "a"}}],
+            "challenges": {"sign_in": {"paths": ["/login"]}}}"#;
+        let wall = || Page::from_html("https://claim.example/login?next=x", "<p>Sign in</p>");
+        let fake = |via| Fake {
+            via,
+            pages: [("claim.example", wall())].into(),
+            seeded: [("claim.example", wall())].into(),
+            ..Fake::default()
+        };
+        let fetch = |w: Web<Fake>| async move {
+            let got = w
+                .fetch("https://claim.example/", Extract::Auto, 0, 100)
+                .await;
+            let (code, text) = match got {
+                Ok(_) => (None, String::new()),
+                Err(e) => (Some(Failure::of(&e).code), format!("{e:#}")),
+            };
+            (code, text, w)
+        };
+        let new = |via, allow: &[String]| {
+            let sites = Sites::parse(entry).unwrap();
+            web_allowing(via, fake(via), sites, allow).with_cookies(Arc::new(Session))
+        };
+
+        // ssoxy's own browser, `allow` empty: the claim copies nothing and the page loads
+        // without the session, in a context of its own.
+        let (code, e, w) = fetch(new(Via::Own, &[])).await;
+        assert_eq!(code, Some(Code::SiteNotAllowed), "{e}");
+        assert!(e.contains("in ssoxy's catalog but not in `allow`"), "{e}");
+        assert!(e.contains("ssoxy allow add claim.example"), "{e}");
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert_eq!(*lock(&w.browser.isolated), ["claim.example"]);
+
+        // In `allow`, it copies the session.
+        let (_, _, w) = fetch(new(Via::Own, &["claim.example".to_owned()])).await;
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        assert!(lock(&w.browser.isolated).is_empty());
+
+        // The user's own browser, whose extension asks the user itself (ADR 0040, "Accepted"):
+        // the claim stays where a tab may roam, and `allow` is not read.
+        let (_, _, w) = fetch(new(Via::User, &[])).await;
+        assert!(lock(&w.browser.isolated).is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_hosts_in_allow_load_with_the_users_session() {
         let page = || Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
         let fake = || Fake {
             pages: [("intranet.example", page())].into(),
@@ -5363,7 +5507,7 @@ pub(crate) mod tests {
         assert_eq!(*lock(&w.browser.cookies), 1);
         assert!(lock(&w.browser.isolated).is_empty());
         // Under the extension, the user's browser loads it too (ADR 0030), in a tab that stays on
-        // the host's own site, and nothing asks about `webtools.allow`.
+        // the host's own site, and nothing asks about `allow`.
         let w = web_with(Via::User, fake()).attended(true);
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let e = format!("{:#}", e.await.err().unwrap());
@@ -5371,7 +5515,7 @@ pub(crate) mod tests {
             e.contains("sign in to intranet.example in your own browser"),
             "{e}"
         );
-        assert!(!e.contains("webtools.allow"), "{e}");
+        assert!(!e.contains("allow"), "{e}");
         assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::User)]);
         assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
         assert_eq!(
@@ -5438,14 +5582,15 @@ pub(crate) mod tests {
         w.fetch(&deep, Extract::Auto, 0, 100).await.unwrap();
         assert_eq!(lock(&w.browser.isolated).last().unwrap(), "www.google.com");
         // A site without `session_paths`: only the redirect check holds it.
-        let site = r#"{"sites": [{"id": "t", "name": "T", "kind": "search", "items": "li",
+        let site = r#"{"entries": [{"id": "t", "name": "T", "kind": "search", "each": "li",
             "url": "https://www.t.example/s?q={query}", "redirects": ["/r"],
-            "fields": {"url": {"select": "a", "attr": "href", "unwrap": "to"}}}]}"#;
+            "fields": {"url": {"css": "a", "attr": "href", "unwrap": "to"}}}]}"#;
         let fake = Fake {
             pages: [("www.t.example", page("about:blank"))].into(),
             ..Fake::default()
         };
-        let t = Web::new(Arc::new(fake), Sites::parse(site).unwrap(), &[]);
+        let allow = ["www.t.example".to_owned()];
+        let t = Web::new(Arc::new(fake), Sites::parse(site).unwrap(), &allow);
         let mut deep = "https://www.t.example/private".to_owned();
         for _ in 0..5 {
             let inner: String = url::form_urlencoded::byte_serialize(deep.as_bytes()).collect();
@@ -5481,7 +5626,7 @@ pub(crate) mod tests {
             assert_eq!(*lock(&w.browser.isolated), ["www.google.com"], "{path}");
         }
         // Turned away, the hint says why it loads without the session, not to ask for
-        // `webtools.allow`.
+        // `allow`.
         let fake = Fake {
             pages: [("www.google.com", sorry())].into(),
             ..Fake::default()
@@ -5634,9 +5779,9 @@ pub(crate) mod tests {
                 r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
             ),
         )]);
-        let docs = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#;
+        let docs = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}, "snippet": "p"}}]}"#;
         w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "alpha", 1).await.unwrap();
         assert_eq!(got.results.len(), 2);
@@ -5788,10 +5933,10 @@ pub(crate) mod tests {
             ("https://docs.test/search?q=r&p=3", listing_of(3, 0)),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         w
@@ -5860,10 +6005,10 @@ pub(crate) mod tests {
             ("https://docs.test/search?q=r&p=2", page("Text two")),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}&p=1", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}&p=1", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         // The definition finds no results on its first page: that's its end.
@@ -5890,10 +6035,10 @@ pub(crate) mod tests {
             ("other.test", Page::from_html("about:blank", "<p>Other</p>")),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let site_loads = |w: &Web<Fake>| loads(w).iter().filter(|(h, _)| h == "docs.test").count();
@@ -6094,13 +6239,13 @@ pub(crate) mod tests {
             ),
         )]);
         w.sites = Sites::parse(
-            r#"{"sites": [
+            r#"{"entries": [
             {"id": "links", "name": "Links", "kind": "site",
-             "url": "https://docs.test/search?q={query}", "items": "li",
-             "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}},
+             "url": "https://docs.test/search?q={query}", "each": "li",
+             "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}},
             {"id": "bolds", "name": "Bolds", "kind": "site",
-             "url": "https://docs.test/search?q={query}", "items": "li",
-             "fields": {"title": "b", "url": {"select": "a", "attr": "href"}}}]}"#,
+             "url": "https://docs.test/search?q={query}", "each": "li",
+             "fields": {"title": "b", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let links = w.search_site("links", "r", 1).await.unwrap();
@@ -6169,9 +6314,9 @@ pub(crate) mod tests {
             "docs.test",
             Page::from_html("about:blank", "<li><a href=/a>A</a></li>"),
         )]);
-        let engine = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "search",
-            "url": "https://docs.test/search?q={query}", "items": "li",
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#;
+        let engine = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "search",
+            "url": "https://docs.test/search?q={query}", "each": "li",
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#;
         w.sites = Sites::parse(engine).unwrap();
         assert_eq!(
             w.search("a", Some("docs"), 1).await.unwrap().results.len(),
@@ -6305,7 +6450,11 @@ pub(crate) mod tests {
         let e = w.fetch("https://api.example/items", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(403)));
-        assert!(!f.to_string().contains("webtools.allow"), "{f}");
+        // No advice to allow it: their session wouldn't change the answer.
+        assert!(
+            f.user.is_none() && !f.to_string().contains("ssoxy allow"),
+            "{f:?}"
+        );
         // A sign-in page: the user's session could get past it.
         let page = Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
         let fake = Fake {
@@ -6315,8 +6464,9 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
-        assert_eq!(f.code, Code::NeedsUser);
-        assert!(f.user.unwrap().contains("`webtools.allow`"));
+        // What to fix first: the host isn't in the user's list. Signing in comes after.
+        assert_eq!(f.code, Code::SiteNotAllowed);
+        assert!(f.user.unwrap().contains("`allow`"));
         // A bot check: a browser with the user's session usually passes it.
         let page = Page {
             title: "Just a moment...".into(),
@@ -6336,10 +6486,7 @@ pub(crate) mod tests {
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!(f.code, Code::NeedsUser);
         assert!(
-            f.user
-                .as_deref()
-                .unwrap_or_default()
-                .contains("`webtools.allow`"),
+            f.user.as_deref().unwrap_or_default().contains("`allow`"),
             "{f:?}"
         );
         assert!(!f.agent.unwrap().contains("engine"));
@@ -6361,8 +6508,8 @@ pub(crate) mod tests {
         assert!(!s.more && s.pages_read == 1 && s.products_total < 100);
         // More on the page than ssoxy keeps of it.
         let sites = Sites::parse(
-            r#"{"sites": [{"id": "s", "name": "S", "kind": "shop",
-                 "url": "https://s.example/?q={query}", "items": {"schema": "Product"}}]}"#,
+            r#"{"entries": [{"id": "s", "name": "S", "kind": "shop",
+                 "url": "https://s.example/?q={query}", "each": {"schema": "Product"}}]}"#,
         )
         .unwrap();
         let html: String = (0..=items::ITEMS_MAX)
@@ -6410,7 +6557,7 @@ pub(crate) mod tests {
     /// One engine, or one store, that needs the user's browser, in a catalog of its own.
     fn only_theirs(kind: &str) -> Web<Fake> {
         let sites = Sites::parse(&format!(
-            r#"{{"sites": [{{"id": "t", "name": "T", "kind": "{kind}", "items": "li",
+            r#"{{"entries": [{{"id": "t", "name": "T", "kind": "{kind}", "each": "li",
                 "url": "https://t.example/s?q={{query}}", "browser": "user"}}]}}"#
         ))
         .unwrap();
@@ -6442,11 +6589,11 @@ pub(crate) mod tests {
     fn two_engines(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
         let engine = |id: &str| {
             format!(
-                r#"{{"id": "{id}", "name": "{id}", "kind": "search", "items": "li",
+                r#"{{"id": "{id}", "name": "{id}", "kind": "search", "each": "li",
                     "url": "https://{id}.example/s?q={{query}}"}}"#
             )
         };
-        let catalog = format!(r#"{{"sites": [{}, {}]}}"#, engine("a"), engine("b"));
+        let catalog = format!(r#"{{"entries": [{}, {}]}}"#, engine("a"), engine("b"));
         let fake = Fake {
             pages: pages.into_iter().collect(),
             ..Fake::default()

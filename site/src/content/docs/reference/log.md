@@ -15,7 +15,7 @@ event. Today there is one event.
 
 ## `action`
 
-What [an action](/web-tools/actions/) did on a site for you: a line before each page load or click
+What [an action](/web/actions/) did on a site for you: a line before each page load or click
 (`outcome: "acting"`), and one for each item it ran on, whatever came of it (`done`, `needs_user`
 or `failed`). The daily limit of an action counts these lines, so deleting them gives it back.
 

@@ -1,6 +1,6 @@
 # ADR 0019: Agents act in the user's signed-in session through recipes, and the user confirms each action
 
-Status: accepted (2026-12-04). [ADR 0038](0038-one-output-contract.md) (2026-12-09) renames the outcome `needs_you` to `needs_user`, ends `--show-challenges` (a check is waited for wherever somebody can be asked) and moves the audit log into the one local log ([ADR 0042](0042-one-local-log.md)).
+Status: accepted (2026-12-04). [ADR 0038](0038-one-output-contract.md) (2026-12-09) renames the outcome `needs_you` to `needs_user`, ends `--show-challenges` (a check is waited for wherever somebody can be asked) and moves the audit log into the one local log ([ADR 0042](0042-one-local-log.md)). Its recipe vocabulary and its `sites` folder are changed by [ADR 0039](0039-catalog-format-and-naming-rules.md) (2026-12-09): one vocabulary for entries and recipes (`css`, `ready`, `each`, JSON Pointer), and the folder is `catalog/`.
 
 ## Context
 

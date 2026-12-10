@@ -1,9 +1,9 @@
-//! Sites as data: where a query goes and how to read the answer, in JSONC, so anyone can add a
-//! site without writing Rust. A catalog of one file per site: the built-in ones
-//! (`crates/webtools/sites/`, compiled in), then the user's, in the `sites` folder next to ssoxy's
-//! config file, whose definitions add to them and replace a built-in one with the same `id`.
-//! https://ssoxy.felipecrs.com/web-tools/sites/ documents the format. A site can also have
-//! actions (ADR 0019), next to its search or alone.
+//! The catalog: where a query goes and how to read the answer, as data in JSONC, so anyone can add a
+//! site without writing Rust. One file per site, each holding `entries`: the built-in ones
+//! (`crates/webtools/catalog/`, compiled in), then the user's, in the `catalog` folder next to
+//! ssoxy's config file, whose entries add to them and replace a built-in one with the same `id`.
+//! https://ssoxy.felipecrs.com/web/sites/ documents the format (docs/adr/0039). An entry can also
+//! have actions (ADR 0019), next to its search or alone.
 use crate::browser::{self, Load};
 use crate::case::Case;
 use crate::dom;
@@ -15,44 +15,55 @@ use crate::schema;
 use anyhow::{Context, Result, anyhow, bail};
 use dom_query::{Document, Matcher, NodeRef, Selection};
 use regex_automata::meta::{self, Regex};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use url::Url;
 
+/// The schema editors check a catalog file against (ADR 0039), published with the docs from
+/// `schema/catalog-entry.schema.json`.
+pub const SCHEMA_URL: &str = "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json";
+
 /// The sites `ssoxy web` ships with, by file name, in the order searches try them.
 pub const BUILT_IN: &[(&str, &str)] = &[
-    ("challenges", include_str!("../sites/challenges.jsonc")),
-    ("google", include_str!("../sites/google.jsonc")),
-    ("bing", include_str!("../sites/bing.jsonc")),
-    ("duckduckgo", include_str!("../sites/duckduckgo.jsonc")),
-    ("mercadolivre", include_str!("../sites/mercadolivre.jsonc")),
-    ("amazon", include_str!("../sites/amazon.jsonc")),
-    ("aliexpress", include_str!("../sites/aliexpress.jsonc")),
-    ("kabum", include_str!("../sites/kabum.jsonc")),
-    ("magalu", include_str!("../sites/magalu.jsonc")),
-    ("casasbahia", include_str!("../sites/casasbahia.jsonc")),
-    ("shopee", include_str!("../sites/shopee.jsonc")),
+    ("challenges", include_str!("../catalog/challenges.jsonc")),
+    ("google", include_str!("../catalog/google.jsonc")),
+    ("bing", include_str!("../catalog/bing.jsonc")),
+    ("duckduckgo", include_str!("../catalog/duckduckgo.jsonc")),
+    (
+        "mercadolivre",
+        include_str!("../catalog/mercadolivre.jsonc"),
+    ),
+    ("amazon", include_str!("../catalog/amazon.jsonc")),
+    ("aliexpress", include_str!("../catalog/aliexpress.jsonc")),
+    ("kabum", include_str!("../catalog/kabum.jsonc")),
+    ("magalu", include_str!("../catalog/magalu.jsonc")),
+    ("casasbahia", include_str!("../catalog/casasbahia.jsonc")),
+    ("shopee", include_str!("../catalog/shopee.jsonc")),
     (
         "google-shopping",
-        include_str!("../sites/google-shopping.jsonc"),
+        include_str!("../catalog/google-shopping.jsonc"),
     ),
-    ("comparemania", include_str!("../sites/comparemania.jsonc")),
-    ("booking", include_str!("../sites/booking.jsonc")),
+    (
+        "comparemania",
+        include_str!("../catalog/comparemania.jsonc"),
+    ),
+    ("booking", include_str!("../catalog/booking.jsonc")),
     (
         "google-flights",
-        include_str!("../sites/google-flights.jsonc"),
+        include_str!("../catalog/google-flights.jsonc"),
     ),
     (
         "google-hotels",
-        include_str!("../sites/google-hotels.jsonc"),
+        include_str!("../catalog/google-hotels.jsonc"),
     ),
-    ("epic", include_str!("../sites/epic.jsonc")),
-    ("gog", include_str!("../sites/gog.jsonc")),
-    ("indiegala", include_str!("../sites/indiegala.jsonc")),
-    ("luna", include_str!("../sites/luna.jsonc")),
-    ("meliuz", include_str!("../sites/meliuz.jsonc")),
+    ("epic", include_str!("../catalog/epic.jsonc")),
+    ("gog", include_str!("../catalog/gog.jsonc")),
+    ("indiegala", include_str!("../catalog/indiegala.jsonc")),
+    ("luna", include_str!("../catalog/luna.jsonc")),
+    ("meliuz", include_str!("../catalog/meliuz.jsonc")),
 ];
 
 /// The largest site file `add` takes: a definition is a few kilobytes.
@@ -81,7 +92,7 @@ pub enum Kind {
 }
 
 /// Which browser loads a site's pages (ADR 0017).
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     /// The browser ssoxy's config picks: the user's, through the extension, or ssoxy's own.
@@ -91,10 +102,12 @@ pub enum Backend {
     User,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One entry of the catalog.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Site {
-    /// What the tools' `engine`, `stores` and `site` arguments call it.
+    /// What the tools' `engine`, `stores` and `site` arguments call it. The id rule is the config
+    /// file's for a site's name ([`ssoxy_core::settings::check_id`]).
     pub id: String,
     /// The name people know it by.
     pub name: String,
@@ -102,7 +115,7 @@ pub struct Site {
     #[serde(default)]
     pub kind: Option<Kind>,
     /// The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in
-    /// lowercase, joined by dashes; `{query:ascii-slug}` the same without accents. A `stay`'s
+    /// lowercase, joined by dashes; `{query:ascii_slug}` the same without accents. A `stay`'s
     /// also has the trip's [`Trip`] placeholders.
     #[serde(default)]
     pub url: Option<String>,
@@ -111,14 +124,15 @@ pub struct Site {
     pub paging: Option<Paging>,
     /// A CSS selector that matches once the results are in.
     #[serde(default)]
-    pub wait: Option<String>,
+    pub ready: Option<String>,
     /// Screens to scroll down before reading, for pages that load more as they scroll.
     #[serde(default)]
     pub scroll: u8,
-    /// Each result: a CSS selector, or `{"schema": "Product"}` for schema.org items. None for a
-    /// site that only has actions.
+    /// Each result: a CSS selector, `{"schema": "Product"}` for schema.org items, or
+    /// `{"script": pattern, "pointer": "/path/to/the/array"}` for the data a script holds. None
+    /// for a site that only has actions.
     #[serde(default)]
-    pub items: Option<Items>,
+    pub each: Option<Items>,
     /// How to read each field of a result. Fields left out take the kind's defaults for
     /// schema.org items.
     #[serde(default)]
@@ -211,22 +225,22 @@ pub struct Site {
 }
 
 /// A page that lists a site's stores, each a link.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Index {
     /// The page.
     pub url: String,
     /// A CSS selector that matches once the list is on the page.
     #[serde(default)]
-    pub wait: Option<String>,
+    pub ready: Option<String>,
     /// A CSS selector for each store's link: its text is the store's name, its `href` its page.
-    pub items: String,
+    pub each: String,
 }
 
 impl Index {
     pub fn load(&self) -> Load {
         Load {
-            ready: self.wait.clone(),
+            ready: self.ready.clone(),
             ..Load::default()
         }
     }
@@ -234,7 +248,7 @@ impl Index {
     /// The stores `page` lists, each as a `title` and a `url`.
     pub fn read(&self, page: &Page) -> Vec<Item> {
         let doc = Document::from(page.html.as_str());
-        let Some(links) = doc.try_select(&self.items) else {
+        let Some(links) = doc.try_select(&self.each) else {
             return Vec::new();
         };
         let item = |n: &NodeRef| {
@@ -249,8 +263,8 @@ impl Index {
 }
 
 /// A site's product pages: where they are, and how to read their product.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct ProductPage {
     /// Path segments that mark a product page, anywhere in its path: `/dp` is in
     /// `/Disjuntor-Elgin/dp/B0B2K9M1G4`.
@@ -264,14 +278,14 @@ pub struct ProductPage {
 
 /// A `stay` site's page of one place, which a result's `url` opens: the offers of the booking
 /// sites for the trip, and what the page says of the place.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct PlacePage {
     /// A CSS selector that matches once the offers are in.
     #[serde(default)]
-    pub wait: Option<String>,
+    pub ready: Option<String>,
     /// Each offer: a CSS selector.
-    pub items: String,
+    pub each: String,
     /// How to read each field of an offer: `provider`, `price` (a night), `cancellation`,
     /// `guests`.
     #[serde(default)]
@@ -285,8 +299,8 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Paging {
     pub param: String,
     /// Its value on the first page.
@@ -411,10 +425,11 @@ impl Journey {
 pub enum Items {
     Css(String),
     Schema(String),
-    /// The entries at `path` in the data one of the page's scripts holds, found by `script`.
+    /// The entries at the JSON Pointer `pointer` in the data one of the page's scripts holds,
+    /// found by `script`.
     Script {
         script: Regex,
-        path: String,
+        pointer: String,
     },
 }
 
@@ -425,36 +440,63 @@ impl Items {
     }
 }
 
+impl JsonSchema for Items {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Items".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, or `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON).",
+            "anyOf": [
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": { "schema": { "type": "string" } },
+                    "required": ["schema"]
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "script": { "type": "string" },
+                        "pointer": { "type": "string", "minLength": 1 }
+                    },
+                    "required": ["script", "pointer"]
+                }
+            ]
+        })
+    }
+}
+
 impl<'de> Deserialize<'de> for Items {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Object {
             schema: Option<String>,
             script: Option<String>,
-            path: Option<String>,
+            pointer: Option<String>,
         }
         use serde::de::Error;
         Ok(match Value::deserialize(d)? {
             Value::String(css) => Items::Css(css),
-            v => match serde_json::from_value::<Object>(v).map_err(D::Error::custom)? {
+            v => match lenient::<Object>(v, "`each`").map_err(D::Error::custom)? {
                 Object {
                     schema: Some(ty),
                     script: None,
-                    path: None,
+                    pointer: None,
                 } => Items::Schema(ty),
                 Object {
                     schema: None,
                     script: Some(re),
-                    path: Some(path),
-                } if !path.is_empty() => Items::Script {
+                    pointer: Some(pointer),
+                } if !pointer.is_empty() => Items::Script {
                     script: counted(&re).map_err(D::Error::custom)?,
-                    path,
+                    pointer,
                 },
                 _ => {
                     return Err(D::Error::custom(
-                        "`items` is a CSS selector, {\"schema\": type} or {\"script\": pattern, \
-                         \"path\": to the array}",
+                        "`each` is a CSS selector, {\"schema\": type} or {\"script\": pattern, \
+                         \"pointer\": to the array}",
                     ));
                 }
             },
@@ -466,15 +508,38 @@ impl<'de> Deserialize<'de> for Items {
 #[derive(Debug, Default)]
 pub struct Rules(Vec<Rule>);
 
+impl JsonSchema for Rules {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Rules".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let rule = generator.subschema_for::<Rule>();
+        json_schema!({
+            "description": "How to read a value: one rule, or a list of them, of which the first that finds a value wins. A rule that is a string is a JSON Pointer when it starts with `/` (or is empty), else a CSS selector.",
+            "anyOf": [
+                { "type": "string" },
+                rule,
+                { "type": "array", "items": { "anyOf": [{ "type": "string" }, rule] } }
+            ]
+        })
+    }
+}
+
 impl<'de> Deserialize<'de> for Rules {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         fn one(v: Value) -> Result<Rule, serde_json::Error> {
             match v {
-                Value::String(s) => Ok(Rule {
-                    select: Some(s),
+                // A JSON Pointer starts with `/`, which no CSS selector does.
+                Value::String(s) if s.is_empty() || s.starts_with('/') => Ok(Rule {
+                    pointer: Some(s),
                     ..Rule::default()
                 }),
-                v => serde_json::from_value(v),
+                Value::String(s) => Ok(Rule {
+                    css: Some(s),
+                    ..Rule::default()
+                }),
+                v => lenient(v, "a field's rule"),
             }
         }
         let rules = match Value::deserialize(d)? {
@@ -485,14 +550,15 @@ impl<'de> Deserialize<'de> for Rules {
     }
 }
 
-/// How to read one value. A plain string is `select` on elements, `path` on JSON items.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// How to read one value. A plain string is `css` on elements, `pointer` on JSON items: a pointer
+/// starts with `/`, which no selector does.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Rule {
     /// A CSS selector under the result; `.` or none is the result itself. Every match is tried,
     /// in order, until one gives a value.
-    select: Option<String>,
-    /// First move up to the nearest ancestor that matches this selector, then `select`.
+    css: Option<String>,
+    /// First move up to the nearest ancestor that matches this selector, then `css`.
     closest: Option<String>,
     /// Read this attribute instead of the text.
     attr: Option<String>,
@@ -505,16 +571,20 @@ pub struct Rule {
     /// A regular expression the value must match. When it has a group, the first group's text is
     /// the value; else the whole value is.
     #[serde(default, deserialize_with = "regex")]
+    #[schemars(with = "Option<String>")]
     matches: Option<Regex>,
     /// Build the value: `{@name}` is an attribute, `{query}` the query URL-encoded, and any other
-    /// `{...}` the text of a CSS selector (a path on JSON items). Nothing when one is missing.
+    /// `{...}` the text of a CSS selector (a JSON Pointer on JSON items, `{/offers/price}`).
+    /// Nothing when one is missing.
     template: Option<String>,
-    /// A path into a JSON item: `offers.price`, `images[0]`. A step into an array takes its
-    /// first element.
-    path: Option<String>,
+    /// A JSON Pointer (RFC 6901) into a JSON item: `/offers/price`, `/images/0`. A key on an
+    /// array takes its first element that has it, as schema.org's `offers` may be one offer or a
+    /// list.
+    pointer: Option<String>,
     /// URLs: the link is the site's own redirect, which carries its target in a query
     /// parameter (or the first of these that has one): use the target.
     #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "unwraps")]
     unwrap: Vec<Unwrap>,
     /// URLs: drop the query, which only tracks the click.
     #[serde(default)]
@@ -547,10 +617,39 @@ enum Decode {
     Base64,
 }
 
+impl JsonSchema for Unwrap {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Unwrap".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Where a redirect link carries its target: the query parameter `param`, whose value is the URL, or with `decode`, the URL encoded, after `skip` characters. A bare string is `param`.",
+            "anyOf": [
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": {
+                        "param": { "type": "string" },
+                        "decode": { "enum": ["base64"], "description": "base64url, padded or not." },
+                        "skip": { "type": "integer", "minimum": 0 }
+                    },
+                    "required": ["param"]
+                }
+            ]
+        })
+    }
+}
+
+/// `unwrap` takes one [`Unwrap`] or a list of them.
+fn unwraps(generator: &mut SchemaGenerator) -> Schema {
+    let one = generator.subschema_for::<Unwrap>();
+    json_schema!({ "anyOf": [one, { "type": "array", "items": one }] })
+}
+
 impl<'de> Deserialize<'de> for Unwrap {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Full {
             param: String,
             decode: Option<Decode>,
@@ -613,6 +712,88 @@ const DFA_SIZE: usize = 256 << 10;
 thread_local! {
     /// The `matches` compiled so far for the file [`Sites::parse`] reads.
     static COMPILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The unknown keys the file's own readers ([`lenient`]) skipped, for [`Sites::warnings`].
+    static UNKNOWN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `v` read as a `T` that a reader of its own handles, which the file's keys-check can't see into:
+/// each key `T` doesn't know is noted in [`UNKNOWN`] as inside `what`, and skipped.
+pub(crate) fn lenient<T: serde::de::DeserializeOwned>(
+    v: Value,
+    what: &str,
+) -> Result<T, serde_json::Error> {
+    serde_ignored::deserialize(v, |path| {
+        let note = format!(
+            "unknown key `{}` in {what}, skipped{}",
+            key_path(&path),
+            renamed(&path)
+        );
+        UNKNOWN.with_borrow_mut(|all| all.push(note));
+    })
+}
+
+/// The result fields an earlier version named, and what they are now (ADR 0039).
+const RENAMED_FIELDS: &[(&str, &str)] = &[
+    ("list_price", "card_price"),
+    ("original_price", "was_price"),
+];
+
+/// The URL placeholder an earlier version took, and what it is now.
+const RENAMED_PLACEHOLDER: (&str, &str) = ("{query:ascii-slug}", "{query:ascii_slug}");
+
+impl Site {
+    /// What this entry still names as an earlier version did: not a key, so nothing skips it, but
+    /// a result field that is no longer read as a price, or a placeholder left as it is in a URL.
+    fn old_names(&self) -> Vec<String> {
+        let id = &self.id;
+        let maps = [
+            Some(&self.fields),
+            Some(&self.page),
+            self.place.as_ref().map(|p| &p.fields),
+            self.place.as_ref().map(|p| &p.page),
+            self.product.as_ref().map(|p| &p.fields),
+        ];
+        let mut found = Vec::new();
+        for field in maps.into_iter().flatten().flat_map(BTreeMap::keys) {
+            if let Some((_, new)) = RENAMED_FIELDS.iter().find(|(old, _)| old == field) {
+                found.push(format!("entry `{id}`: the field `{field}` is `{new}` now"));
+            }
+        }
+        let urls = [self.url.as_ref(), self.round_trip_url.as_ref()];
+        let urls = urls.into_iter().flatten().chain(self.stores.values());
+        let (old, new) = RENAMED_PLACEHOLDER;
+        if urls.into_iter().any(|u| u.contains(old)) {
+            found.push(format!("entry `{id}`: `{old}` is `{new}` now"));
+        }
+        found
+    }
+}
+
+/// The keys an earlier version read, and what they are now (ADR 0039): a skipped key that is one
+/// says so, since an entry that lost its `select` would read the whole result as the value.
+const RENAMED: &[(&str, &str)] = &[
+    ("sites", "entries"),
+    ("items", "each"),
+    ("select", "css"),
+    ("wait", "ready"),
+    ("path", "pointer"),
+    ("signin", "sign_in"),
+];
+
+/// ` (it is `css` now)` for a skipped key an earlier version read, else nothing.
+fn renamed(path: &serde_ignored::Path) -> String {
+    let path = key_path(path);
+    let key = path.rsplit('.').next().unwrap_or_default();
+    match RENAMED.iter().find(|(old, _)| *old == key) {
+        Some((_, new)) => format!(" (it is `{new}` now)"),
+        None => String::new(),
+    }
+}
+
+/// Where a skipped key is, as `entries.0.test.trip`: serde_ignored writes an optional value's
+/// place as `?`, which says nothing.
+fn key_path(path: &serde_ignored::Path) -> String {
+    path.to_string().replace(".?", "")
 }
 
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Error> {
@@ -620,13 +801,13 @@ fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Err
     counted(&s).map(Some).map_err(serde::de::Error::custom)
 }
 
-/// [`compile`], counted toward the file's [`REGEXES`]: an `items` `script` is one too.
+/// [`compile`], counted toward the file's [`REGEXES`]: an `each` `script` is one too.
 fn counted(s: &str) -> Result<Regex, String> {
     let n = COMPILED.get() + 1;
     COMPILED.set(n);
     if n > REGEXES {
         return Err(format!(
-            "a site file holds at most {REGEXES} `matches` and `items` `script` patterns"
+            "a site file holds at most {REGEXES} `matches` and `each` `script` patterns"
         ));
     }
     compile(s)
@@ -673,13 +854,17 @@ pub type Item = BTreeMap<String, String>;
 /// Every site, built-in and the user's, in order: the user's replace built-ins in place. And
 /// the marks of pages that need the user, from every file.
 #[derive(Debug, Default)]
-pub struct Sites(Vec<Site>, Marks);
+pub struct Sites(Vec<Site>, Marks, Vec<String>);
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A catalog file: its entries, and the marks of pages that need the user.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, title = "ssoxy catalog file", extend("$id" = SCHEMA_URL))]
 struct File {
+    /// The schema editors check the file against: not read.
+    #[serde(rename = "$schema", default)]
+    _schema: Option<String>,
     #[serde(default)]
-    sites: Vec<Site>,
+    entries: Vec<Site>,
     #[serde(default)]
     challenges: Option<Marks>,
 }
@@ -734,6 +919,17 @@ impl Sites {
             Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
         };
         files.sort();
+        // Where user files were before the catalog had its own folder: not read now, and not moved.
+        let old = dir.with_file_name("sites");
+        if old.is_dir() {
+            let note = format!(
+                "{} is not read now: put its files in {} (their `sites` key is `entries`)",
+                old.display(),
+                dir.display()
+            );
+            eprintln!("ssoxy: {note}");
+            sites.2.push(note);
+        }
         for path in files {
             // One bad file leaves out its own sites, not the catalog.
             let stem = path
@@ -753,6 +949,9 @@ impl Sites {
                 .and_then(|text| Sites::parse(&text).with_context(|| path.display().to_string()));
             match read {
                 Ok(mut theirs) => {
+                    for warning in theirs.warnings() {
+                        eprintln!("ssoxy: {}: {warning}", path.display());
+                    }
                     for s in &mut theirs.0 {
                         s.source = Some(path.clone());
                     }
@@ -915,7 +1114,11 @@ impl Sites {
     /// The sites and marks of a site file. Its errors quote the file, so they show its control
     /// and format characters escaped: `add` prints them before asking.
     pub fn parse(text: &str) -> Result<Sites> {
-        Sites::parse_raw(text).map_err(|e| anyhow!("{}", shown(&format!("{e:#}"))))
+        let mut sites =
+            Sites::parse_raw(text).map_err(|e| anyhow!("{}", shown(&format!("{e:#}"))))?;
+        // A skipped key's name is the file's own text too.
+        sites.2.iter_mut().for_each(|w| *w = shown(w));
+        Ok(sites)
     }
 
     fn parse_raw(text: &str) -> Result<Sites> {
@@ -933,36 +1136,58 @@ impl Sites {
             allow_non_finite_numbers: false,
             allow_extended_string_escapes: false,
         };
-        let file: Option<File> =
+        UNKNOWN.with_borrow_mut(Vec::clear);
+        let value: Option<Value> =
             jsonc_parser::parse_to_serde_value(text, &opts).map_err(|e| anyhow!("{e}"))?;
+        // A key this version doesn't know is skipped with a warning, not refused: a file written
+        // for a newer ssoxy may hold keys it added. The schema still flags a typo in an editor.
+        let mut skipped = Vec::new();
+        let file: Option<File> = match value {
+            Some(v) => Some(
+                serde_ignored::deserialize(v, |path| {
+                    skipped.push(format!(
+                        "unknown key `{}`, skipped{}",
+                        key_path(&path),
+                        renamed(&path)
+                    ))
+                })
+                .map_err(|e| anyhow!("{e}"))?,
+            ),
+            None => None,
+        };
+        skipped.extend(UNKNOWN.with_borrow_mut(std::mem::take));
         let (sites, marks) = file
-            .map(|f| (f.sites, f.challenges.unwrap_or_default()))
+            .map(|f| (f.entries, f.challenges.unwrap_or_default()))
             .unwrap_or_default();
         marks.check_marks()?;
         for s in &sites {
-            // Checked first: the errors below name the site by it, and it names files.
-            let id_char =
-                |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c);
-            // Like `name`, it goes into every tool description that lists the site.
-            if s.id.len() > NAME_MAX {
-                bail!(
-                    "a site's `id` is at most {NAME_MAX} characters, not {}",
-                    s.id.len()
-                );
+            // Checked first: the errors below name the entry by it, and it names files. Like
+            // `name`, it goes into every tool description that lists the entry.
+            ssoxy_core::settings::check_id(&s.id).context("an entry's `id`")?;
+            if let Err(e) = s.check().with_context(|| format!("entry `{}`", s.id)) {
+                // An entry that still has a key an earlier version read fails for want of what
+                // that key was, and the skipped key says so.
+                let old: Vec<&str> = (skipped.iter().map(String::as_str))
+                    .filter(|w| w.contains("(it is `"))
+                    .collect();
+                match old.is_empty() {
+                    true => return Err(e),
+                    false => bail!("{e:#}; {}", old.join("; ")),
+                }
             }
-            if s.id.is_empty() || !s.id.chars().all(id_char) {
-                bail!(
-                    "a site's `id` is lowercase ASCII letters, digits, `_` and `-`, not {:?}",
-                    s.id
-                );
-            }
-            s.check().with_context(|| format!("site `{}`", s.id))?;
         }
-        Ok(Sites(sites, marks))
+        skipped.extend(sites.iter().flat_map(Site::old_names));
+        Ok(Sites(sites, marks, skipped))
+    }
+
+    /// What reading the file skipped: each key this version doesn't know, and where it is.
+    pub fn warnings(&self) -> &[String] {
+        &self.2
     }
 
     fn add(&mut self, theirs: Sites) {
         self.1.add(theirs.1);
+        self.2.extend(theirs.2);
         for s in theirs.0 {
             match self.0.iter_mut().find(|o| o.id == s.id) {
                 Some(o) => *o = s,
@@ -1169,7 +1394,7 @@ impl Site {
                 bail!("`dates` writes a date with `yyyy`, `mm` and `dd`, such as \"dd/mm/yyyy\"");
             }
         }
-        match (self.kind, &self.url, &self.items) {
+        match (self.kind, &self.url, &self.each) {
             (Some(kind), Some(template), Some(_)) => {
                 let url = match kind {
                     Kind::Stay => {
@@ -1244,8 +1469,8 @@ impl Site {
             }
             // A site with only actions: the checks below still hold for it.
             (None, None, None) if !self.actions.is_empty() => {}
-            (None, None, None) => bail!("give `kind`, `url` and `items`, or `actions`"),
-            _ => bail!("`kind`, `url` and `items` go together"),
+            (None, None, None) => bail!("give `kind`, `url` and `each`, or `actions`"),
+            _ => bail!("`kind`, `url` and `each` go together"),
         }
         // ZWNJ and ZWJ spell Persian and Indic names and emoji, and VS15 and VS16 pick text or
         // emoji style (`☕️`, `1️⃣`); each says one bit, which the length cap keeps small.
@@ -1308,8 +1533,8 @@ impl Site {
                 .map(|_| ())
                 .map_err(|e| anyhow!("{s:?}: {e:?}"))
         };
-        if let Some(w) = &self.wait {
-            css(w).context("wait")?;
+        if let Some(w) = &self.ready {
+            css(w).context("ready")?;
         }
         if let Some(index) = &self.index {
             if self.kind != Some(Kind::Cashback) {
@@ -1320,18 +1545,18 @@ impl Site {
             if !matches!(url.scheme(), "http" | "https") {
                 bail!("`index.url` must be http or https");
             }
-            if let Some(w) = &index.wait {
-                css(w).context("index.wait")?;
+            if let Some(w) = &index.ready {
+                css(w).context("index.ready")?;
             }
-            css(&index.items).context("index.items")?;
+            css(&index.each).context("index.each")?;
         }
-        if let Some(Items::Css(s)) = &self.items {
-            css(s).context("items")?;
+        if let Some(Items::Css(s)) = &self.each {
+            css(s).context("each")?;
         }
         if let Some(place) = &self.place {
-            css(&place.items).context("place.items")?;
-            if let Some(w) = &place.wait {
-                css(w).context("place.wait")?;
+            css(&place.each).context("place.each")?;
+            if let Some(w) = &place.ready {
+                css(w).context("place.ready")?;
             }
         }
         if let Some(product) = &self.product {
@@ -1345,14 +1570,14 @@ impl Site {
         // Result fields read elements when the results are elements, else JSON paths. Page
         // fields read the data the results come from, when they come from a script's data, else
         // the page's elements; product page fields always read its elements.
-        let element = matches!(self.items, Some(Items::Css(_)));
+        let element = matches!(self.each, Some(Items::Css(_)));
         let fields = self.fields.iter().map(|f| (f, element));
         let product = self
             .product
             .iter()
             .flat_map(|p| &p.fields)
             .map(|f| (f, true));
-        let page = !matches!(self.items, Some(Items::Script { .. }));
+        let page = !matches!(self.each, Some(Items::Script { .. }));
         let places = (self.place.iter()).flat_map(|p| p.fields.iter().chain(&p.page));
         let on_pages = (self.page.iter().map(|f| (f, page)))
             .chain(product)
@@ -1363,14 +1588,48 @@ impl Site {
                     if let Some(c) = &r.closest {
                         css(c)?;
                     }
+                    // What reads elements and what reads JSON don't mix: a `css` on JSON items, or
+                    // a `pointer` on elements, would read nothing.
+                    if element && r.pointer.is_some() {
+                        bail!(
+                            "`pointer` reads JSON data, and these results are elements: use `css`"
+                        );
+                    }
+                    if !element
+                        && [
+                            r.css.is_some(),
+                            r.closest.is_some(),
+                            r.attr.is_some(),
+                            r.words,
+                            r.leaves,
+                        ]
+                        .contains(&true)
+                    {
+                        bail!(
+                            "`css`, `closest`, `attr`, `words` and `leaves` read elements, and \
+                             these results are JSON data: use `pointer`"
+                        );
+                    }
+                    if let Some(p) = r
+                        .pointer
+                        .as_deref()
+                        .filter(|p| !p.is_empty() && !p.starts_with('/'))
+                    {
+                        bail!(
+                            "`pointer` {p:?} is a JSON Pointer: it starts with `/`, as in \"/offers/price\""
+                        );
+                    }
                     for key in r.template.iter().flat_map(|t| keys(t)) {
                         match key {
                             Some(k) if element && k != "query" && !k.starts_with('@') => css(k)?,
+                            Some(k) if !element && k != "query" && !k.starts_with('/') => bail!(
+                                "`template` key {{{k}}} is a JSON Pointer on JSON data: it starts with `/`"
+                            ),
                             Some(_) => {}
                             None => bail!("`template` has a `{{` without its `}}`"),
                         }
                     }
-                    if let Some(s) = r.select.as_deref().filter(|s| element && *s != ".") {
+                    if let Some(s) = r.css.as_deref().filter(|s| element && *s != ".") {
                         css(s)?;
                     }
                     if r.unwrap.iter().any(|u| u.param.is_empty()) {
@@ -1406,7 +1665,7 @@ impl Site {
     /// How this site writes its prices and counts. Results read from JSON write numbers as
     /// JSON does, whatever the site shows: `261.81`.
     pub fn style(&self) -> dom::Style<'_> {
-        self.style_of(self.items.as_ref().is_some_and(Items::json))
+        self.style_of(self.each.as_ref().is_some_and(Items::json))
     }
 
     /// How its pages write money: results read from JSON write numbers as JSON does.
@@ -1474,7 +1733,7 @@ impl Site {
     fn filled(&self, template: &str, query: &str, page: u32) -> Result<Url> {
         let filled = template
             .replace("{query:slug}", &slug(query, false))
-            .replace("{query:ascii-slug}", &slug(query, true))
+            .replace("{query:ascii_slug}", &slug(query, true))
             .replace("{query}", &encode(query));
         let mut url = Url::parse(&filled).with_context(|| format!("`url` {filled:?}"))?;
         if let Some(p) = &self.paging
@@ -1488,13 +1747,13 @@ impl Site {
 
     pub fn load(&self) -> Load {
         Load {
-            ready: self.wait.clone(),
+            ready: self.ready.clone(),
             scroll: self.scroll,
             ..Load::default()
         }
     }
 
-    /// The results on `page`, and the page's own fields. An error when an `items` `script` gives
+    /// The results on `page`, and the page's own fields. An error when an `each` `script` gives
     /// no list, which is not an empty result.
     pub fn read(&self, page: &Page, query: &str) -> Result<(Vec<Item>, Item), embedded::Unread> {
         let doc = Document::from(page.html.as_str());
@@ -1503,8 +1762,8 @@ impl Site {
             caches: Default::default(),
         };
         let root = doc.root();
-        let data = match &self.items {
-            Some(Items::Script { script, path }) => Some(embedded::data(&doc, script, path)?),
+        let data = match &self.each {
+            Some(Items::Script { script, pointer }) => Some(embedded::data(&doc, script, pointer)?),
             _ => None,
         };
         // Page fields read the data the results come from, when they come from data.
@@ -1518,7 +1777,7 @@ impl Site {
             })
             .collect();
         // Field by field, so each rule's search cache serves every result before the next.
-        let mut items: Vec<Item> = match &self.items {
+        let mut items: Vec<Item> = match &self.each {
             None => Vec::new(),
             Some(Items::Css(sel)) => {
                 let nodes = (doc.try_select(sel)).map_or_else(Vec::new, |s| s.nodes().to_vec());
@@ -1533,10 +1792,10 @@ impl Site {
                 items
             }
             Some(Items::Schema(_) | Items::Script { .. }) => {
-                let (objects, defaults): (_, &[(&str, &[&str])]) = match &self.items {
-                    Some(Items::Script { path, .. }) => {
+                let (objects, defaults): (_, &[(&str, &[&str])]) = match &self.each {
+                    Some(Items::Script { pointer, .. }) => {
                         let data = data.as_ref().expect("read above");
-                        let list = lookup(data, path).and_then(Value::as_array);
+                        let list = lookup(data, pointer).and_then(Value::as_array);
                         (list.cloned().unwrap_or_default(), &[])
                     }
                     Some(Items::Schema(ty)) => (
@@ -1602,7 +1861,7 @@ impl Site {
         let about: Item = (def.page.iter())
             .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
             .collect();
-        let nodes = (doc.try_select(&def.items)).map_or_else(Vec::new, |s| s.nodes().to_vec());
+        let nodes = (doc.try_select(&def.each)).map_or_else(Vec::new, |s| s.nodes().to_vec());
         let mut offers = vec![Item::new(); nodes.len()];
         for (k, r) in &def.fields {
             for (offer, n) in offers.iter_mut().zip(&nodes) {
@@ -1669,33 +1928,36 @@ fn schema_item(v: &Value, fields: &[(&str, &[&str])]) -> Item {
         .collect()
 }
 
-/// Where a schema.org Product keeps each field of a product.
+/// Where a schema.org Product keeps each field of a product, as JSON Pointers.
 pub(crate) const PRODUCT: &[(&str, &[&str])] = &[
-    ("title", &["name"]),
-    ("url", &["url", "offers.url", "@id"]),
+    ("title", &["/name"]),
+    ("url", &["/url", "/offers/url", "/@id"]),
     (
         "price",
         &[
-            "offers.price",
-            "offers.lowPrice",
-            "offers.priceSpecification.price",
+            "/offers/price",
+            "/offers/lowPrice",
+            "/offers/priceSpecification/price",
         ],
     ),
-    ("currency", &["offers.priceCurrency"]),
-    ("availability", &["offers.availability"]),
-    ("rating", &["aggregateRating.ratingValue"]),
+    ("currency", &["/offers/priceCurrency"]),
+    ("availability", &["/offers/availability"]),
+    ("rating", &["/aggregateRating/ratingValue"]),
     (
         "reviews",
-        &["aggregateRating.reviewCount", "aggregateRating.ratingCount"],
+        &[
+            "/aggregateRating/reviewCount",
+            "/aggregateRating/ratingCount",
+        ],
     ),
-    ("seller", &["offers.seller.name"]),
+    ("seller", &["/offers/seller/name"]),
 ];
 
 /// Where any other schema.org item keeps a search result's fields.
 pub(crate) const ARTICLE: &[(&str, &[&str])] = &[
-    ("title", &["name", "headline"]),
-    ("url", &["url", "@id"]),
-    ("snippet", &["description"]),
+    ("title", &["/name", "/headline"]),
+    ("url", &["/url", "/@id"]),
+    ("snippet", &["/description"]),
 ];
 
 struct Ctx<'a> {
@@ -1728,7 +1990,7 @@ impl Rule {
             Some(c) => dom::closest(node, c)?,
             None => *node,
         };
-        let found: Vec<NodeRef> = match self.select.as_deref() {
+        let found: Vec<NodeRef> = match self.css.as_deref() {
             None | Some(".") => vec![base],
             Some(sel) => Selection::from(base).try_select(sel)?.nodes().to_vec(),
         };
@@ -1750,7 +2012,7 @@ impl Rule {
     }
 
     fn on_json(&self, v: &Value, ctx: &Ctx) -> Option<String> {
-        let raw = match (&self.template, self.path.as_ref().or(self.select.as_ref())) {
+        let raw = match (&self.template, &self.pointer) {
             (Some(t), _) => fill(t, ctx, |k| text(lookup(v, k)?))?,
             (None, Some(p)) => text(lookup(v, p)?)?,
             (None, None) => text(v)?,
@@ -1835,24 +2097,23 @@ fn fill(template: &str, ctx: &Ctx, get: impl Fn(&str) -> Option<String>) -> Opti
     Some(out)
 }
 
-/// The value at `path` in `v`: dotted keys and `[n]` indices. A key on an array looks in its
-/// first element that has it, as schema.org's `offers` may be one offer or a list.
-pub fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+/// The value at the JSON Pointer `pointer` (RFC 6901) in `v`: `/offers/price`, `/images/0`, and the
+/// whole of `v` for `""`. One extension: a key on an array looks in its first element that has it,
+/// as schema.org's `offers` may be one offer or a list.
+pub fn lookup<'a>(v: &'a Value, pointer: &str) -> Option<&'a Value> {
     let mut at = v;
-    for step in path.split('.').filter(|s| !s.is_empty()) {
-        let (key, indices) = match step.find('[') {
-            Some(i) => (&step[..i], &step[i..]),
-            None => (step, ""),
+    if pointer.is_empty() {
+        return Some(at);
+    }
+    for token in pointer.strip_prefix('/')?.split('/') {
+        let key = token.replace("~1", "/").replace("~0", "~");
+        at = match at {
+            Value::Array(all) => match key.parse::<usize>() {
+                Ok(i) => all.get(i)?,
+                Err(_) => all.iter().find_map(|e| e.get(key.as_str()))?,
+            },
+            v => v.get(key.as_str())?,
         };
-        if !key.is_empty() {
-            at = match at {
-                Value::Array(all) => all.iter().find_map(|e| e.get(key))?,
-                v => v.get(key)?,
-            };
-        }
-        for idx in indices.split('[').filter(|s| !s.is_empty()) {
-            at = at.get(idx.trim_end_matches(']').parse::<usize>().ok()?)?;
-        }
     }
     Some(at)
 }
@@ -2056,7 +2317,7 @@ mod tests {
     use super::*;
 
     fn site(json: &str) -> Site {
-        let mut s = Sites::parse(&format!("{{\"sites\": [{json}]}}")).unwrap();
+        let mut s = Sites::parse(&format!("{{\"entries\": [{json}]}}")).unwrap();
         s.0.remove(0)
     }
 
@@ -2089,7 +2350,7 @@ mod tests {
                 title: title.into(),
                 url: format!("https://x.test/cashback-{}", slug(title, true)),
                 snippet: None,
-                more: Default::default(),
+                fields: Default::default(),
             })
             .into();
         let at = |name: &str| named(&list, name).map(|h| h.title.as_str());
@@ -2113,7 +2374,7 @@ mod tests {
                 title: title.into(),
                 url: String::new(),
                 snippet: None,
-                more: Default::default(),
+                fields: Default::default(),
             })
             .into();
         let close = |name: &str| closest(&list, name, 3);
@@ -2158,7 +2419,7 @@ mod tests {
     #[test]
     fn what_the_user_reads_is_one_short_plain_line() {
         let file = |name: &str, title: &str, effect: &str| {
-            let v = serde_json::json!({"sites": [{"id": "shop", "name": name, "actions": {"save": {
+            let v = serde_json::json!({"entries": [{"id": "shop", "name": name, "actions": {"save": {
                 "title": title, "effect": effect, "origins": ["https://shop.test"],
                 "steps": [{"goto": "https://shop.test/"}, {"expect": {"shown": "p"}}]}}}]});
             Sites::parse(&v.to_string())
@@ -2229,7 +2490,7 @@ mod tests {
             a.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            let v = serde_json::json!({"sites": [{"id": "shop", "name": "Shop",
+            let v = serde_json::json!({"entries": [{"id": "shop", "name": "Shop",
                 "actions": {"save": a}}]});
             Sites::parse(&v.to_string())
                 .map(|_| ())
@@ -2288,7 +2549,7 @@ mod tests {
     fn an_action_id_is_a_plain_name() {
         let file = |id: &str| {
             Sites::parse(&format!(
-                r#"{{"sites": [{{"id": "shop", "name": "Shop", "actions": {{{id}: {{
+                r#"{{"entries": [{{"id": "shop", "name": "Shop", "actions": {{{id}: {{
                 "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
                 "steps": [{{"goto": "https://shop.test/"}}, {{"expect": {{"shown": "p"}}}}]}}}}}}]}}"#
             ))
@@ -2306,17 +2567,17 @@ mod tests {
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("empty mark"), "{e:#}");
-        let s = Sites::parse(r#"{"challenges": {"signin": {"paths": ["/entrar"]}}}"#).unwrap();
-        assert_eq!(s.marks().summary(), [r#"sign-in: paths ["/entrar"]"#]);
+        let s = Sites::parse(r#"{"challenges": {"sign_in": {"paths": ["/entrar"]}}}"#).unwrap();
+        assert_eq!(s.marks().summary(), [r#"sign_in: paths ["/entrar"]"#]);
     }
 
     #[test]
     fn a_replacement_names_what_it_drops() {
         let bing = |extra: &str| {
             Sites::parse(&format!(
-                r#"{{"sites": [{{"id": "bing", "name": "Bing", "kind": "search", "items": "li",
+                r#"{{"entries": [{{"id": "bing", "name": "Bing", "kind": "search", "each": "li",
                     "url": "https://www.bing.com/search?q={{query}}"{extra},
-                    "fields": {{"url": {{"select": "a", "attr": "href"}}}}}}]}}"#
+                    "fields": {{"url": {{"css": "a", "attr": "href"}}}}}}]}}"#
             ))
             .unwrap()
             .replacing()
@@ -2329,7 +2590,7 @@ mod tests {
         );
         // A replaced site's actions go with it.
         let gog = Sites::parse(
-            r#"{"sites": [{"id": "gog", "name": "GOG", "kind": "search", "items": "li",
+            r#"{"entries": [{"id": "gog", "name": "GOG", "kind": "search", "each": "li",
                 "url": "https://www.gog.com/en/games?query={query}"}]}"#,
         )
         .unwrap()
@@ -2341,10 +2602,10 @@ mod tests {
     fn session_paths_hold_per_host() {
         let file = |maps: &str| {
             Sites::parse(&format!(
-                r#"{{"sites": [
-                    {{"id": "g", "name": "G", "kind": "search", "items": "li",
+                r#"{{"entries": [
+                    {{"id": "g", "name": "G", "kind": "search", "each": "li",
                       "url": "https://www.google.com/search?q={{query}}", "session_paths": ["/search"]}},
-                    {{"id": "maps", "name": "Maps", "kind": "site", "items": "li",
+                    {{"id": "maps", "name": "Maps", "kind": "site", "each": "li",
                       "url": "https://www.google.com/maps/search/{{query}}"{maps}}}]}}"#
             ))
             .unwrap()
@@ -2369,13 +2630,13 @@ mod tests {
     fn with_matches(count: usize, matches: &str) -> String {
         let site = |i| {
             format!(
-                r#"{{"id": "s{i}", "name": "S", "kind": "search", "items": "li",
+                r#"{{"id": "s{i}", "name": "S", "kind": "search", "each": "li",
                     "url": "https://s{i}.example/?q={{query}}",
-                    "fields": {{"title": {{"select": "a", "matches": {matches:?}}}}}}}"#
+                    "fields": {{"title": {{"css": "a", "matches": {matches:?}}}}}}}"#
             )
         };
         let sites: Vec<String> = (0..count).map(site).collect();
-        format!(r#"{{"sites": [{}]}}"#, sites.join(","))
+        format!(r#"{{"entries": [{}]}}"#, sites.join(","))
     }
 
     #[test]
@@ -2408,8 +2669,8 @@ mod tests {
     fn a_name_keeps_the_joiners_its_script_needs() {
         let named = |name: &str| {
             Sites::parse(&format!(
-                r#"{{"sites": [{{"id": "t", "name": "{name}", "kind": "search",
-                    "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
+                r#"{{"entries": [{{"id": "t", "name": "{name}", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "each": "li"}}]}}"#
             ))
         };
         // Persian with ZWNJ, emoji with ZWJ and VS16, text style with VS15, and the longest name.
@@ -2427,8 +2688,8 @@ mod tests {
         named(&"T".repeat(NAME_MAX)).unwrap();
         // So is the longest id.
         Sites::parse(&format!(
-            r#"{{"sites": [{{"id": "{}", "name": "T", "kind": "search",
-                "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#,
+            r#"{{"entries": [{{"id": "{}", "name": "T", "kind": "search",
+                "url": "https://www.t.example/s?q={{query}}", "each": "li"}}]}}"#,
             "t".repeat(NAME_MAX)
         ))
         .unwrap();
@@ -2487,19 +2748,14 @@ mod tests {
         // override, a screen clear, and a clipboard write (OSC 52).
         for (file, says) in [
             (
-                r#"{"sites": [{"id": "t", "name": "T", "kind": "\u001b[31mse\u202earch",
-                    "url": "https://t.example/s?q={query}", "items": "li"}]}"#,
+                r#"{"entries": [{"id": "t", "name": "T", "kind": "\u001b[31mse\u202earch",
+                    "url": "https://t.example/s?q={query}", "each": "li"}]}"#,
                 "unknown variant",
             ),
             (
-                r#"{"sites": [{"id": "t", "name": "T", "kind": "search", "\u001b[2Jx": 1,
-                    "url": "https://t.example/s?q={query}", "items": "li"}]}"#,
-                "unknown field",
-            ),
-            (
-                r#"{"sites": [{"id": "t", "name": "T", "kind": "search",
-                    "url": "https://t.example/s?q={query}", "items": "li",
-                    "fields": {"title": {"select": "a",
+                r#"{"entries": [{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://t.example/s?q={query}", "each": "li",
+                    "fields": {"title": {"css": "a",
                         "matches": "(\u001b]52;c;aGk=\u0007"}}}]}"#,
                 "regex",
             ),
@@ -2517,8 +2773,8 @@ mod tests {
         let erase = r"\u001b[1A\u001b[2K\r  www.zzz.example";
         let with = |field: &str| {
             Sites::parse(&format!(
-                r#"{{"sites": [{{"id": "t", "name": "T", "kind": "search",
-                    "url": "https://www.t.example/s?q={{query}}", "items": "li", {field}}}]}}"#
+                r#"{{"entries": [{{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "each": "li", {field}}}]}}"#
             ))
         };
         for field in [
@@ -2536,23 +2792,15 @@ mod tests {
         }
         let named = |id: &str, name: &str| {
             Sites::parse(&format!(
-                r#"{{"sites": [{{"id": "{id}", "name": "{name}", "kind": "search",
-                    "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
+                r#"{{"entries": [{{"id": "{id}", "name": "{name}", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "each": "li"}}]}}"#
             ))
         };
         for (id, name, says) in [
-            (
-                format!("t{erase}"),
-                "T".to_owned(),
-                "a site's `id` is lowercase",
-            ),
-            (
-                r"t\u202egnp.exe".into(),
-                "T".into(),
-                "a site's `id` is lowercase",
-            ),
-            ("Bing".into(), "T".into(), "a site's `id` is lowercase"),
-            ("".into(), "T".into(), "a site's `id` is lowercase"),
+            (format!("t{erase}"), "T".to_owned(), "an id is lowercase"),
+            (r"t\u202egnp.exe".into(), "T".into(), "an id is lowercase"),
+            ("Bing".into(), "T".into(), "an id is lowercase"),
+            ("".into(), "T".into(), "an id is lowercase"),
             (
                 "t".into(),
                 format!("T{erase}"),
@@ -2612,7 +2860,7 @@ mod tests {
             (
                 "t".repeat(NAME_MAX + 1),
                 "T".into(),
-                "`id` is at most 64 characters",
+                "at most 64 characters, and not starting with ssoxy",
             ),
         ] {
             let e = format!("{:#}", named(&id, &name).err().unwrap());
@@ -2647,8 +2895,8 @@ mod tests {
     fn session_names_hosts_or_domains() {
         let with = |session: &str| {
             Sites::parse(&format!(
-                r#"{{"sites": [{{"id": "t", "name": "T", "kind": "search",
-                    "url": "https://www.t.example/s?q={{query}}", "items": "li",
+                r#"{{"entries": [{{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "each": "li",
                     "session": {session}}}]}}"#
             ))
         };
@@ -2672,7 +2920,7 @@ mod tests {
             r#"["WWW.T.example"]"#,
         ] {
             let e = format!("{:#}", with(bad).err().unwrap());
-            assert!(e.starts_with("site `t`: session: "), "{bad}: {e}");
+            assert!(e.starts_with("entry `t`: session: "), "{bad}: {e}");
         }
         // Without it, the results page's host.
         let s = with("[]").unwrap();
@@ -2683,7 +2931,7 @@ mod tests {
     fn a_stay_url_writes_the_dates_as_asked() {
         let site = |url: &str| {
             let json = format!(
-                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "stay", "url": "{url}", "items": "li"}}]}}"#
+                r#"{{"entries": [{{"id": "s", "name": "S", "kind": "stay", "url": "{url}", "each": "li"}}]}}"#
             );
             Sites::parse(&json)
         };
@@ -2717,7 +2965,7 @@ mod tests {
     fn a_stay_keeps_its_trip_in_a_protobuf_parameter() {
         let site = |extra: &str, url: &str| {
             let json = format!(
-                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "stay", "url": "{url}", "items": "li"{extra}}}]}}"#
+                r#"{{"entries": [{{"id": "s", "name": "S", "kind": "stay", "url": "{url}", "each": "li"{extra}}}]}}"#
             );
             Sites::parse(&json).map_err(|e| format!("{e:#}"))
         };
@@ -2773,7 +3021,7 @@ mod tests {
         let e = format!(
             "{:#}",
             Sites::parse(&format!(
-                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "shop", "url": "https://s.example/?q={{query}}", "items": "li"{message}}}]}}"#
+                r#"{{"entries": [{{"id": "s", "name": "S", "kind": "shop", "url": "https://s.example/?q={{query}}", "each": "li"{message}}}]}}"#
             ))
             .unwrap_err()
         );
@@ -2789,27 +3037,27 @@ mod tests {
                 "https://s.example/?q={query}"
             };
             let json = format!(
-                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "{kind}", "url": "{url}", "items": "li"{extra}}}]}}"#
+                r#"{{"entries": [{{"id": "s", "name": "S", "kind": "{kind}", "url": "{url}", "each": "li"{extra}}}]}}"#
             );
             Sites::parse(&json)
                 .map(|_| ())
                 .map_err(|e| format!("{e:#}"))
         };
-        let place = r#", "place": {"items": "div[data-p]", "fields": {"price": "span"}}"#;
+        let place = r#", "place": {"each": "div[data-p]", "fields": {"price": "span"}}"#;
         assert_eq!(site(place, "stay"), Ok(()));
         let e = site(place, "shop").unwrap_err();
         assert!(e.contains("`place` is for a `stay`"), "{e}");
-        let e = site(r#", "place": {"items": "div[["}"#, "stay").unwrap_err();
-        assert!(e.contains("place.items"), "{e}");
-        let e = site(r#", "place": {"items": "div", "wait": "[["}"#, "stay").unwrap_err();
-        assert!(e.contains("place.wait"), "{e}");
+        let e = site(r#", "place": {"each": "div[["}"#, "stay").unwrap_err();
+        assert!(e.contains("place.each"), "{e}");
+        let e = site(r#", "place": {"each": "div", "ready": "[["}"#, "stay").unwrap_err();
+        assert!(e.contains("place.ready"), "{e}");
         let e = site(
-            r#", "place": {"items": "div", "fields": {"price": "[["}}"#,
+            r#", "place": {"each": "div", "fields": {"price": "[["}}"#,
             "stay",
         )
         .unwrap_err();
         assert!(e.contains("field `price`"), "{e}");
-        let bad = r#"{"select": "a", "attr": "href", "protobuf": {"param": "ts", "path": "a"}}"#;
+        let bad = r#"{"css": "a", "attr": "href", "protobuf": {"param": "ts", "path": "a"}}"#;
         let e = site(&format!(r#", "page": {{"checkin": {bad}}}"#), "stay").unwrap_err();
         assert!(
             e.contains("field `checkin`") && e.contains("joined by dots"),
@@ -2821,7 +3069,7 @@ mod tests {
     fn adults_is_for_a_stay_whose_url_cant_say() {
         let site = |kind: &str, url: &str, adults: &str| {
             let json = format!(
-                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "{kind}", "url": "{url}", "items": "li", "adults": {adults}}}]}}"#
+                r#"{{"entries": [{{"id": "s", "name": "S", "kind": "{kind}", "url": "{url}", "each": "li", "adults": {adults}}}]}}"#
             );
             Sites::parse(&json)
                 .map(|_| ())
@@ -2844,7 +3092,7 @@ mod tests {
     fn a_flight_site_says_what_its_addresses_lack() {
         let site = |extra: &str| {
             let json = format!(
-                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "flight", "items": "li", {extra}}}]}}"#
+                r#"{{"entries": [{{"id": "s", "name": "S", "kind": "flight", "each": "li", {extra}}}]}}"#
             );
             Sites::parse(&json)
                 .map(|_| ())
@@ -2869,7 +3117,7 @@ mod tests {
         let e = site(&format!(r#"{one_way}, "dates": "dd/mm/yyyy""#)).unwrap_err();
         assert!(e.contains("`dates` is for a `promo`"), "{e}");
         let s = Sites::parse(&format!(
-            r#"{{"sites": [{{"id": "s", "name": "S", "kind": "flight", "items": "li", {one_way},
+            r#"{{"entries": [{{"id": "s", "name": "S", "kind": "flight", "each": "li", {one_way},
             "round_trip_url": "https://s.example/{{from}}/{{to}}/{{depart}}/{{return:dd.mm}}"}}]}}"#
         ))
         .unwrap();
@@ -2900,6 +3148,55 @@ mod tests {
         );
         assert_eq!(read_date("31/02/2026", "dd/mm/yyyy"), None);
         assert_eq!(read_date("06/12", "dd/mm/yyyy"), None);
+    }
+
+    /// The schema editors use for catalog files is the one these types make.
+    /// `SSOXY_WRITE_SCHEMA=1` writes it.
+    #[test]
+    fn the_catalog_schema_file_is_up_to_date() {
+        use schemars::transform::{RecursiveTransform, Transform};
+        // As the config's: a description as one paragraph, and no `writeOnly`.
+        fn tidy(schema: &mut schemars::Schema) {
+            if let Some(obj) = schema.as_object_mut() {
+                obj.remove("writeOnly");
+                if let Some(Value::String(text)) = obj.get_mut("description") {
+                    *text = text
+                        .replace("\n\n", "\u{0}")
+                        .replace('\n', " ")
+                        .replace('\u{0}', "\n\n");
+                }
+            }
+        }
+        let mut schema = schemars::generate::SchemaSettings::draft07()
+            .into_generator()
+            .into_root_schema_for::<File>();
+        RecursiveTransform(tidy).transform(&mut schema);
+        let mut schema = serde_json::to_value(&schema).unwrap();
+        schema.sort_all_objects();
+        let json = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/catalog-entry.schema.json");
+        if std::env::var_os("SSOXY_WRITE_SCHEMA").is_some() {
+            std::fs::write(&file, &json).unwrap();
+        }
+        let committed = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(
+            committed.replace("\r\n", "\n") == json,
+            "schema/catalog-entry.schema.json is out of date: run `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema`"
+        );
+    }
+
+    /// Every built-in file names the schema, and none holds a key its own loader would skip.
+    #[test]
+    fn the_built_in_files_name_the_schema_and_warn_of_nothing() {
+        for (name, text) in BUILT_IN {
+            let v: Option<Value> =
+                jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
+            let v = v.unwrap();
+            assert_eq!(v["$schema"], SCHEMA_URL, "{name} starts with `$schema`");
+            let warnings = Sites::parse(text).unwrap().warnings().to_vec();
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        }
     }
 
     #[test]
@@ -2941,9 +3238,9 @@ mod tests {
             Sites::parse(
                 r#"{
                   // Theirs.
-                  "sites": [
-                    {"id": "bing", "name": "Mine", "kind": "search", "url": "https://b.example/?q={query}", "items": "li"},
-                    {"id": "docs", "name": "Docs", "kind": "site", "url": "https://d.example/s/{query:slug}", "items": "li",},
+                  "entries": [
+                    {"id": "bing", "name": "Mine", "kind": "search", "url": "https://b.example/?q={query}", "each": "li"},
+                    {"id": "docs", "name": "Docs", "kind": "site", "url": "https://d.example/s/{query:slug}", "each": "li",},
                   ],
                 }"#,
             )
@@ -2963,8 +3260,8 @@ mod tests {
     fn sites_are_added_to_the_catalog_from_a_file() {
         let dir = std::env::temp_dir().join(format!("ssoxy-webtools-sites-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let text = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-                      "url": "https://d.example/s?q={query}", "items": "li"}]}"#;
+        let text = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+                      "url": "https://d.example/s?q={query}", "each": "li"}]}"#;
         let url = "https://raw.example/catalog/My%20Docs.jsonc?raw=1";
         let (path, sites) = Sites::install(text, url, &dir, false, |_| Ok(())).unwrap();
         assert_eq!(path, dir.join("my-20docs.jsonc"));
@@ -2975,7 +3272,9 @@ mod tests {
         assert!(Sites::install(text, url, &dir, false, |_| Ok(())).is_err());
         assert!(Sites::install(text, url, &dir, true, |_| Ok(())).is_ok());
         // Nothing is saved that would not load.
-        assert!(Sites::install("{\"sites\": [{}]}", "bad.jsonc", &dir, false, |_| Ok(())).is_err());
+        assert!(
+            Sites::install("{\"entries\": [{}]}", "bad.jsonc", &dir, false, |_| Ok(())).is_err()
+        );
         assert!(!dir.join("bad.jsonc").exists());
         let (bing, _) =
             Sites::install(BUILT_IN[1].1, "C:\\x\\bing.jsonc", &dir, false, |_| Ok(())).unwrap();
@@ -3002,7 +3301,7 @@ mod tests {
             assert!(!hosts.iter().any(|x| x == h), "{h}");
         }
         // A file that doesn't parse leaves out its sites, not the catalog.
-        std::fs::write(dir.join("broken.jsonc"), "{\"sites\": [{\"id\": \"x\"}]}").unwrap();
+        std::fs::write(dir.join("broken.jsonc"), "{\"entries\": [{\"id\": \"x\"}]}").unwrap();
         let loaded = Sites::load(&dir).unwrap();
         assert!(loaded.get(Kind::Site, "docs").is_ok());
         let gog = loaded.with_actions().find(|s| s.id == "gog").unwrap();
@@ -3030,45 +3329,136 @@ mod tests {
         for id in ["../../evil", "GOG", "a b", ""] {
             let bad = gog_with(&format!("\"id\": {id:?}"));
             let e = format!("{:#}", Sites::parse(&bad).unwrap_err());
-            assert!(e.contains("a site's `id` is lowercase"), "{id}: {e}");
+            assert!(e.contains("an id is lowercase"), "{id}: {e}");
+        }
+    }
+
+    /// What an earlier version named that is not a key warns too, and the old folder is said to
+    /// be unread, without a migration.
+    #[test]
+    fn old_names_that_are_not_keys_warn_and_name_the_new_one() {
+        let entry = |fields: &str, url: &str| {
+            format!(
+                r#"{{"entries": [{{"id": "t", "name": "T", "kind": "shop", "currency": "BRL",
+                    "url": "{url}", "each": "li", "fields": {{{fields}}}}}]}}"#
+            )
+        };
+        let warnings = |text: String| Sites::parse(&text).unwrap().warnings().to_vec();
+        let old = entry(
+            r#""title": "a", "list_price": "b", "original_price": "c""#,
+            "https://t.example/{query:ascii-slug}",
+        );
+        assert_eq!(
+            warnings(old),
+            [
+                "entry `t`: the field `list_price` is `card_price` now",
+                "entry `t`: the field `original_price` is `was_price` now",
+                "entry `t`: `{query:ascii-slug}` is `{query:ascii_slug}` now",
+            ]
+        );
+        let new = entry(
+            r#""title": "a", "card_price": "b", "was_price": "c""#,
+            "https://t.example/{query:ascii_slug}",
+        );
+        assert!(warnings(new).is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = dir.path().join("catalog");
+        assert!(Sites::load(&catalog).unwrap().warnings().is_empty());
+        std::fs::create_dir(dir.path().join("sites")).unwrap();
+        let w = Sites::load(&catalog).unwrap().warnings().to_vec();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("is not read now") && w[0].contains("`entries`"),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_is_skipped_with_a_warning_that_is_safe_to_show() {
+        let file = |extra: &str, rule: &str| {
+            format!(
+                r#"{{"entries": [{{"id": "t", "name": "T", "kind": "search", {extra}
+                    "url": "https://t.example/s?q={{query}}", "each": "li",
+                    "fields": {{"title": {rule}}}}}]}}"#
+            )
+        };
+        let warnings = |text: String| Sites::parse(&text).unwrap().warnings().to_vec();
+        // In the entry, in a field's rule, in an `each` object and in a file's top level.
+        assert!(warnings(file("", r#"{"css": "a"}"#)).is_empty());
+        let w = warnings(file(r#""sorting": 1,"#, r#"{"css": "a"}"#));
+        assert_eq!(w, ["unknown key `entries.0.sorting`, skipped"]);
+        let w = warnings(file("", r#"{"css": "a", "selct": "h2"}"#));
+        assert_eq!(w, ["unknown key `selct` in a field's rule, skipped"]);
+        let w = warnings(r#"{"entries": [], "extras": []}"#.to_owned());
+        assert_eq!(w, ["unknown key `extras`, skipped"]);
+        // A key name with a terminal escape is shown escaped.
+        let w = warnings(file(r#""\u001b[2Jx": 1,"#, r#"{"css": "a"}"#));
+        assert!(
+            w[0].contains(r"\u{1b}[2Jx") && crate::browser::tests::shown_safely(&w[0]),
+            "{w:?}"
+        );
+        // The key an earlier version used is skipped too, and the rule it was in is read without it.
+        let old = file("", r#"{"select": "a"}"#);
+        assert_eq!(
+            warnings(old),
+            ["unknown key `select` in a field's rule, skipped (it is `css` now)"]
+        );
+        // Each key an earlier version read says what it is now, wherever it was.
+        for (text, says) in [
+            (r#"{"sites": []}"#, "`sites`, skipped (it is `entries` now)"),
+            (
+                r#"{"entries": [{"id": "t", "name": "T", "kind": "search", "url": "https://t.example/?q={query}", "items": "li", "fields": {"title": "a"}}]}"#,
+                "`entries.0.items`, skipped (it is `each` now)",
+            ),
+            (
+                r#"{"entries": [{"id": "t", "name": "T", "kind": "search", "url": "https://t.example/?q={query}", "wait": "li", "each": "li", "fields": {"title": "a"}}]}"#,
+                "`entries.0.wait`, skipped (it is `ready` now)",
+            ),
+            (
+                r#"{"challenges": {"signin": {}}}"#,
+                "`challenges.signin`, skipped (it is `sign_in` now)",
+            ),
+        ] {
+            let got = Sites::parse(text);
+            let all = match got {
+                Ok(s) => s.warnings().join("; "),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(all.contains(says), "{text}: {all}");
         }
     }
 
     #[test]
     fn mistakes_are_caught_on_load() {
         let bad = |json: &str| {
-            let e = Sites::parse(&format!("{{\"sites\": [{json}]}}")).unwrap_err();
+            let e = Sites::parse(&format!("{{\"entries\": [{json}]}}")).unwrap_err();
             format!("{e:#}")
         };
         let base =
             r#""id": "x", "name": "X", "kind": "shop", "url": "https://x.example/?q={query}""#;
-        assert!(bad(&format!(r#"{{{base}, "items": "li[", "fields": {{}}}}"#)).contains("items"));
+        assert!(bad(&format!(r#"{{{base}, "each": "li[", "fields": {{}}}}"#)).contains("each"));
+
         assert!(
-            bad(&format!(
-                r#"{{{base}, "items": "li", "fields": {{"title": {{"selct": "h2"}}}}}}"#
-            ))
-            .contains("unknown field `selct`")
-        );
-        assert!(
-            bad(r#"{"id": "x", "name": "X", "kind": "shop", "url": "ftp://x", "items": "a"}"#)
+            bad(r#"{"id": "x", "name": "X", "kind": "shop", "url": "ftp://x", "each": "a"}"#)
                 .contains("http")
         );
         // A selector inside a template's braces.
         let e = bad(&format!(
-            r##"{{{base}, "items": "li", "fields": {{"id": {{"template": "#{{div[}}"}}}}}}"##
+            r##"{{{base}, "each": "li", "fields": {{"id": {{"template": "#{{div[}}"}}}}}}"##
         ));
         assert!(e.contains("field `id`") && e.contains("div["), "{e}");
         let e = bad(&format!(
-            r##"{{{base}, "items": "li", "fields": {{"id": {{"template": "#{{h2"}}}}}}"##
+            r##"{{{base}, "each": "li", "fields": {{"id": {{"template": "#{{h2"}}}}}}"##
         ));
         assert!(e.contains("without its"), "{e}");
         // A page field reads elements even when the results come from schema.org data.
         let e = bad(&format!(
-            r#"{{{base}, "items": {{"schema": "Product"}}, "page": {{"heading": "h1["}}}}"#
+            r#"{{{base}, "each": {{"schema": "Product"}}, "page": {{"heading": "h1["}}}}"#
         ));
         assert!(e.contains("field `heading`") && e.contains("h1["), "{e}");
         let e = bad(&format!(
-            r#"{{{base}, "items": "li", "paging": {{"param": "p", "step": 0}}}}"#
+            r#"{{{base}, "each": "li", "paging": {{"param": "p", "step": 0}}}}"#
         ));
         assert!(e.contains("`paging.step` must be more than 0"), "{e}");
     }
@@ -3077,15 +3467,15 @@ mod tests {
     fn rules_read_elements() {
         let s = site(
             r##"{"id": "t", "name": "T", "kind": "site", "url": "https://t.example/?q={query}",
-                "items": ".r",
+                "each": ".r",
                 "fields": {
                   "title": "h2",
-                  "url": {"select": "a", "attr": "href", "unwrap": "u"},
-                  "snippet": [{"select": "p.none"}, {"select": "span", "leaves": true, "matches": "^Note: (.+)"}],
+                  "url": {"css": "a", "attr": "href", "unwrap": "u"},
+                  "snippet": [{"css": "p.none"}, {"css": "span", "leaves": true, "matches": "^Note: (.+)"}],
                   "id": {"template": "#{@data-id}-{query}"},
-                  "section": {"closest": "section", "select": "h1"}
+                  "section": {"closest": "section", "css": "h1"}
                 },
-                "page": {"heading": {"select": "h1", "matches": " for (.+)$"}}}"##,
+                "page": {"heading": {"css": "h1", "matches": " for (.+)$"}}}"##,
         );
         let html = r#"<section><h1>Results for cats</h1>
             <div class="r" data-id="7"><h2>One</h2><a href="/l?u=https%3A%2F%2Fone.example%2F">x</a>
@@ -3128,7 +3518,7 @@ mod tests {
     fn urls_fill_the_query_and_page() {
         let s = site(
             r#"{"id": "t", "name": "T", "kind": "search", "url": "https://t.example/s/{query:slug}?q={query}",
-                "paging": {"param": "first", "first": 1}, "items": "li"}"#,
+                "paging": {"param": "first", "first": 1}, "each": "li"}"#,
         );
         assert_eq!(
             s.url("Café & Pão", 1).unwrap().as_str(),

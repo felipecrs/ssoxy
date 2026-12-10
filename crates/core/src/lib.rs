@@ -42,6 +42,7 @@ pub fn eprint_line(line: String) {
     std::eprint!("{line}");
 }
 
+pub mod allow;
 pub mod ask;
 pub mod bridge;
 pub mod browser;

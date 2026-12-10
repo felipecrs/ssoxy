@@ -65,7 +65,7 @@ pub enum Via {
 }
 
 /// The hosts whose pages may load with the user's session, in their browser or with their
-/// cookies copied into ssoxy's browser: the catalog's sites and the config's `webtools.allow`.
+/// cookies copied into ssoxy's browser: the catalog's sites and the config's `allow`.
 /// Each is a host (`www.example.com`), a domain with its subdomains (`*.example.com`), or `*`
 /// for every host.
 #[derive(Clone, Debug, Default)]
@@ -101,102 +101,7 @@ impl Scope {
     }
 }
 
-/// Whether `host` is the host `pattern` names: itself, `*.domain` for the domain and its
-/// subdomains, or `*`.
-pub fn matches(pattern: &str, host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    pattern == "*"
-        || pattern == host
-        || pattern
-            .strip_prefix("*.")
-            .is_some_and(|d| host == d || host.ends_with(&format!(".{d}")))
-}
-
-/// The longest host pattern: a DNS name is at most 253 characters, plus `*.`.
-const PATTERN_MAX: usize = 255;
-
-/// Refuses a host pattern that never matches or matches too much. An exact host is written as a
-/// URL writes it (`www.example.com`, `localhost`, `127.0.0.1`, `[::1]`); `*.example.com` is a
-/// domain and its subdomains, never an IP address or a public suffix (`*.com.br`). An error
-/// shows the entry only escaped, and suggests only what passes.
-pub fn check_pattern(p: &str) -> Result<()> {
-    // Before any parsing: an entry no host can be as long as.
-    if p.len() > PATTERN_MAX {
-        bail!(
-            "a host pattern of {} bytes is longer than any host (at most {PATTERN_MAX})",
-            p.len()
-        );
-    }
-    if let Some((host, port)) = p.rsplit_once(':')
-        && !port.is_empty()
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && pattern(host).is_ok()
-    {
-        bail!("{p:?} has a port: drop it, as in `{host}`");
-    }
-    // As cookie domains are written: never matches a host.
-    if let Some(rest) = p.strip_prefix('.') {
-        let wildcard = format!("*.{rest}");
-        if pattern(&wildcard).is_ok() {
-            bail!("{p:?} is not a host: write `{wildcard}` for the domain and its subdomains");
-        }
-    }
-    pattern(p)
-}
-
-/// [`check_pattern`] without the hints for a port or a leading dot, so it never calls itself.
-fn pattern(p: &str) -> Result<()> {
-    let not_host = || {
-        anyhow!(
-            "{p:?} is not a host (`www.example.com`) or a domain and its subdomains \
-             (`*.example.com`)"
-        )
-    };
-    // `*` belongs only at the start, and every label holds something.
-    let labels_ok = |d: &str| !d.contains('*') && !d.split('.').any(str::is_empty);
-    if let Some(rest) = p.strip_prefix("*.") {
-        let Ok(host) = url::Host::parse(rest) else {
-            return Err(not_host());
-        };
-        let url::Host::Domain(domain) = host else {
-            bail!("{p:?} puts a wildcard on an IP address: name the address itself");
-        };
-        if !labels_ok(&domain) {
-            return Err(not_host());
-        }
-        // A public suffix is everyone's sites, not one; checked before the spelling, so the
-        // spelling's suggestion passes.
-        if psl::suffix_str(&domain) == Some(&domain) {
-            bail!("{p:?} is a public suffix: name the site's own domain");
-        }
-        if domain != rest {
-            bail!("{p:?} is not written as a URL writes it: write `*.{domain}`");
-        }
-        return Ok(());
-    }
-    let Ok(host) = url::Host::parse(p) else {
-        return Err(not_host());
-    };
-    if let url::Host::Domain(domain) = &host
-        && !labels_ok(domain)
-    {
-        return Err(not_host());
-    }
-    let written = host.to_string();
-    if written != p {
-        bail!("{p:?} is not written as a URL writes it: write `{written}`");
-    }
-    Ok(())
-}
-
-/// Refuses a config's `webtools.allow` with a pattern [`check_pattern`] refuses; `*` is every
-/// host.
-pub fn check_allow(allow: &[String]) -> Result<()> {
-    for p in allow.iter().filter(|p| *p != "*") {
-        check_pattern(p).context("webtools.allow")?;
-    }
-    Ok(())
-}
+pub use ssoxy_core::allow::{check_allow, check_pattern, matches};
 
 /// How to load a page and tell that it has its content.
 #[derive(Clone, Debug, Default)]
@@ -215,7 +120,7 @@ pub struct Load {
     /// The marks of pages that need the user. Their paths also end the wait for content.
     pub marks: Arc<Marks>,
     /// The page's host may not see the user's session (it is no catalog site and not in
-    /// `webtools.allow`). In ssoxy's own browser it loads in a browser context of its own, with no
+    /// `allow`). In ssoxy's own browser it loads in a browser context of its own, with no
     /// cookies or storage, closed with the tab, and is never held. Under the extension it loads in
     /// the user's browser like any other page, and `scope` is its own site.
     pub isolated: bool,
@@ -743,7 +648,7 @@ fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
     Failure::new(Code::SiteNotAllowed, message)
         .host(host)
         .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
-        .user(refused.to_string())
+        .user(refused.0.clone())
         .into()
 }
 
@@ -2050,7 +1955,7 @@ pub(crate) mod tests {
         ] {
             check_pattern(ok).unwrap();
         }
-        // `webtools.allow` and `session` alike, with what the error says.
+        // `allow` and `session` alike, with what the error says.
         for (bad, says) in [
             ("::1", "is not a host"),
             ("example.com:8080", "drop it, as in `example.com`"),
@@ -2112,7 +2017,7 @@ pub(crate) mod tests {
         let e = allow(&["intranet.example.org", "*.com.br"]).unwrap_err();
         assert_eq!(
             format!("{e:#}"),
-            "webtools.allow: \"*.com.br\" is a public suffix: name the site's own domain"
+            "allow: \"*.com.br\" is a public suffix: name the site's own domain"
         );
     }
 

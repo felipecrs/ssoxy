@@ -188,14 +188,15 @@ pub enum CatalogCommand {
         json: Json,
     },
     /// Add an entry file to your catalog, from a file or an https URL, after checking it. See
-    /// https://ssoxy.felipecrs.com/web-tools/sites/ for the format.
+    /// https://ssoxy.felipecrs.com/web/sites/ for the format.
     Add {
         /// A path, or an https URL such as a file's raw link on GitHub.
         file: String,
         /// Replace a file of the same name in the catalog.
         #[arg(long)]
         force: bool,
-        /// Add it without asking: its entries get your signed-in session on the hosts it lists.
+        /// Add it without asking: its entries load the hosts they list, and its actions can act on
+        /// them, once you confirm a run. Your session only goes to a host in `allow`.
         #[arg(long)]
         yes: bool,
         #[command(flatten)]
@@ -207,7 +208,7 @@ pub enum CatalogCommand {
     /// Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a
     /// sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130
     /// Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a
-    /// script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/.
+    /// script files an issue only after a 0. See https://ssoxy.felipecrs.com/web/check/.
     Check {
         /// The entries to check, by id. Without any, every entry that has a test case.
         entries: Vec<String>,
@@ -346,33 +347,10 @@ fn dispatch(command: Command) -> Result<u8> {
     done
 }
 
-/// Adds `host` to `webtools.allow` in the config file, which keeps its comments and layout.
+/// Adds `host` to `allow` in the config file, which keeps its comments and layout.
 fn save_allow(host: &str) -> Result<()> {
-    use jsonc_parser::cst::CstInputValue;
-    let paths = Paths::get()?;
-    let _lock = paths.lock()?;
-    ssoxy_core::settings::update(
-        &paths.config,
-        |top| {
-            let allow = top
-                .object_value_or_set("webtools")
-                .array_value_or_set("allow");
-            let has = (allow.elements().iter()).any(|e| {
-                e.to_serde_value()
-                    .and_then(|v| v.as_str().map(|v| v == host))
-                    == Some(true)
-            });
-            if !has {
-                allow.append(CstInputValue::String(host.to_owned()));
-            }
-            Ok(())
-        },
-        |config| {
-            let allow = config.webtools.as_ref().map(|w| w.allow.as_slice());
-            crate::browser::check_allow(allow.unwrap_or_default())
-        },
-    )?;
-    Ok(())
+    let _lock = Paths::get()?.lock()?;
+    ssoxy_core::allow::save(&[host.to_owned()], &[]).map(|_| ())
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
@@ -621,7 +599,7 @@ fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
         };
         if site.test.is_none() {
             ssoxy_core::bail_usage!(
-                "`{id}` has no `test` in its definition: see https://ssoxy.felipecrs.com/web-tools/sites/"
+                "`{id}` has no `test` in its definition: see https://ssoxy.felipecrs.com/web/sites/"
             );
         }
         if !chosen.iter().any(|s: &&Site| s.id == site.id) {
@@ -868,9 +846,9 @@ fn acting() -> Result<Acting> {
     Ok(Acting::new(ssoxy_core::log::path(&Paths::get()?)))
 }
 
-/// The user's own site files: the `sites` folder next to ssoxy's config file.
+/// The user's own catalog: the `catalog` folder next to ssoxy's config file.
 fn catalog(paths: &Paths) -> std::path::PathBuf {
-    paths.config.with_file_name("sites")
+    paths.config.with_file_name("catalog")
 }
 
 /// What `web catalog add` answers (`data`).
@@ -970,8 +948,9 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
             .collect();
         if !hosts.is_empty() {
             eprintln!(
-                "{source} loads these hosts with your signed-in session, in your browser or \
-                 with cookies copied from it:\n  {}",
+                "{source} loads these hosts, with your signed-in session in your browser if you \
+                 allowed the site in the extension, and with cookies copied from it only for a \
+                 host in your `allow` list:\n  {}",
                 hosts.join("\n  ")
             );
         }
@@ -986,9 +965,11 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
             };
             eprintln!(
                 "{whose} act for you on these hosts, with your session, each run once you \
-                 confirm it. Their lists load them without asking you, and what a list picks \
-                 from a page goes back to your agent; in ssoxy's own browser profile, your \
-                 cookies for them are copied there first. The actions aren't built in to ssoxy, \
+                 confirm it. Their lists load them without asking you, in your browser if you \
+                 allowed the site in the extension, and in ssoxy's own browser with your \
+                 cookies only for a host in your `allow` list; what a list picks from a page \
+                 goes back to your agent. A run you confirm copies your cookies for them into \
+                 ssoxy's own browser when it meets a sign-in. The actions aren't built in to ssoxy, \
                  so nobody reviewed them: one can click any button on these hosts, including \
                  ones that pay with a saved card:\n  {}",
                 acts.join("\n  ")
@@ -996,6 +977,9 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
         }
         for line in sites.replacing() {
             eprintln!("It {line}.");
+        }
+        for line in sites.warnings() {
+            eprintln!("It has {line}.");
         }
         let marks = sites.marks().summary();
         if !marks.is_empty() {
@@ -1051,8 +1035,8 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
             || ssoxy_core::notify::is_on()
     };
     let config = Config::load(&paths.config)?;
-    let settings = config.webtools.clone().unwrap_or_default();
-    crate::browser::check_allow(&settings.allow)?;
+    config.warn();
+    crate::browser::check_allow(&config.allow)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
     let method = config.method.map_or_else(Method::default, |m| m.0);
     // Only ssoxy's own browser needs one installed: the extension's loads the pages, so `kind`
@@ -1080,14 +1064,14 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         }
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
-    let browser = Browser::new(kind, settings.lang, via);
+    let browser = Browser::new(kind, config.lang.clone(), via);
     if via == Via::User {
         browser.act_through(Arc::new(crate::act::extension::NativeHost));
     }
     let web = Web::new(
         browser.clone(),
         Sites::load(&catalog(&paths))?,
-        &settings.allow,
+        &config.allow,
     )
     .attended(attended)
     .saving_allow(Arc::new(save_allow));
@@ -1342,8 +1326,8 @@ mod tests {
         let e = ids(&["gog"]).unwrap_err().to_string();
         assert!(e.starts_with("`gog` has no `test`"), "{e}");
         let mine = Sites::parse(
-            r#"{"sites": [{"id": "mine", "name": "Mine", "kind": "site",
-                "url": "https://mine.test/?q={query}", "items": "li", "fields": {"title": "a"}}]}"#,
+            r#"{"entries": [{"id": "mine", "name": "Mine", "kind": "site",
+                "url": "https://mine.test/?q={query}", "each": "li", "fields": {"title": "a"}}]}"#,
         )
         .unwrap();
         assert!(chosen(&mine, &[]).unwrap().is_empty());

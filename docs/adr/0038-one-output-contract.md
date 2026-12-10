@@ -48,7 +48,7 @@ else there:
   stderr. Nothing turns JSON on by itself: a pipe is not a request.
 - It covers `web search|fetch|products|stays|flights|promos|website|cashback`, `web catalog
   list|add|check`, `web actions list|notify|run`, `cookies`, `setup`, `uninstall`, `mcp config`,
-  `shim list|sync` and `schema`. `run`, `mcp` and `web mcp` print their own output or the
+  `shim list|sync`, `allow list` and `schema`. `run`, `mcp` and `web mcp` print their own output or the
   child's, and `shim add|remove` print a line.
 - `request` is `curl` for a site: its stdout is the site's answer as it sent it, and its `--json`
   is curl's (a JSON body to send), so it has no envelope and the flag doesn't choose one. Its own
@@ -99,7 +99,7 @@ collide with the child's codes under `run`.
 - `agent` and `user` stay (what the agent does, what to ask the person). A `fix` field was
   considered and not added: `agent` already is that.
 - Every ssoxy error, usage errors included, ends as this object; the exit code follows from its
-  `code` (`needs_user` and `declined` 1, `invalid_input` 2, the rest 70).
+  `code` (`needs_user`, `declined` and `site_not_allowed` 1, `invalid_input` 2, the rest 70).
 
 ### A check is the user's, and ssoxy looks for no other way (#180)
 

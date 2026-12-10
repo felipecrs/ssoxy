@@ -1,7 +1,7 @@
 # ADR 0030: Under the extension, every page loads in the user's browser
 
 Status: accepted (2026-12-09). Supersedes the plain request of ADR 0025's "Webtools backends" for
-pages outside the catalog. Limits ADR 0026 to the methods that use ssoxy's own browser.
+pages outside the catalog. Limits ADR 0026 to the methods that use ssoxy's own browser. Its `webtools.allow` is the top-level `allow` of [ADR 0040](0040-one-allow-list.md) (2026-12-09), which `ssoxy web` with the extension does not read: the extension's permission stays the only check there.
 
 ## Context
 

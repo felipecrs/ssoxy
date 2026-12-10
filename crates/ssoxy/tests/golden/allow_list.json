@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "data": {
+    "file": "/home/user/.config/ssoxy/config.jsonc",
+    "allow": [
+      "app.example.org",
+      "*.example.com"
+    ]
+  },
+  "warnings": []
+}

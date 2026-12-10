@@ -487,7 +487,7 @@ jobs:
           # folders, and how the test starts them; and how the extension names its browser.
           pick store '^(crates/extension/(src/(store|install|win)|tests/(store|brands))\.rs$|crates/extension/extension/background\.js$|crates/core/src/(browser|policy)\.rs$|crates/cdp/|Cargo\.lock$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
           # The docs site, which a master push also deploys.
-          pick site '^(site/|\.github/workflows/site\.yml$)' <<< "$changed"
+          pick site '^(site/|schema/|\.github/workflows/site\.yml$)' <<< "$changed"
 
   e2e-windows-vm:
     needs: changes
@@ -933,7 +933,7 @@ jobs:
           # characters at most): docs/web-store.md's test instructions, for Edge and this release.
           notes="Release notes: $RELEASE
 
-          The extension needs the ssoxy program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy setup --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
+          The extension needs the ssoxy program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy setup --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Run \`ssoxy allow add en.wikipedia.org\`, which lets ssoxy use your sign-in there. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
           operation=$(start -H 'Content-Type: application/json' -d "$(jq -n --arg notes "$notes" '{notes: $notes}')" "$api")
           finish "$api/operations/${operation##*/}" "The submission"
 

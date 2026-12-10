@@ -167,8 +167,8 @@ mod tests {
     async fn only_a_site_with_a_case_can_be_checked() {
         let w = web(vec![]);
         let mine = Sites::parse(
-            r#"{"sites": [{"id": "mine", "name": "Mine", "kind": "site",
-                "url": "https://mine.test/?q={query}", "items": "li", "fields": {"title": "a"}}]}"#,
+            r#"{"entries": [{"id": "mine", "name": "Mine", "kind": "site",
+                "url": "https://mine.test/?q={query}", "each": "li", "fields": {"title": "a"}}]}"#,
         )
         .unwrap();
         let e = w.check(mine.iter().next().unwrap()).await.unwrap_err();

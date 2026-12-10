@@ -28,7 +28,7 @@ export default defineConfig({
         { label: 'Why ssoxy', items: [{ autogenerate: { directory: 'why' } }] },
         { label: 'Start here', items: [{ autogenerate: { directory: 'getting-started' } }] },
         { label: 'Guides', items: [{ autogenerate: { directory: 'guides' } }] },
-        { label: 'Web tools for agents', items: [{ autogenerate: { directory: 'web-tools' } }] },
+        { label: 'Web tools for agents', items: [{ autogenerate: { directory: 'web' } }] },
         { label: 'Tested tools', link: '/tools/' },
         {
           label: 'Recipes',

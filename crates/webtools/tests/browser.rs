@@ -260,7 +260,7 @@ async fn the_session_stays_on_its_hosts() {
     // A redirect path the site lists loads without the session from the first request, so not
     // even the session's host sees its cookie on it.
     let lab_site = format!(
-        r#"{{"sites": [{{"id": "lab", "name": "Lab", "kind": "site", "items": "li",
+        r#"{{"entries": [{{"id": "lab", "name": "Lab", "kind": "site", "each": "li",
             "url": "http://127.0.0.1:{}/echo?q={{query}}", "redirects": ["/redir"]}}]}}"#,
         lab.port
     );

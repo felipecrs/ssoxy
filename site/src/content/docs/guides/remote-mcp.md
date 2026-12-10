@@ -24,6 +24,10 @@ to Claude Code, VS Code, Cursor or Claude Desktop.
 
 ## On stdio: ssoxy mcp
 
+Both forms read your session only for a site in your [`allow` list](/reference/configuration/#allowed-sites):
+add the server's site once with `ssoxy allow add app.example.org`, or the host's first start fails
+with `site_not_allowed` and says so.
+
 `mcp` gives the host a local server on stdio that sends every message on to the remote one, with
 your session attached:
 

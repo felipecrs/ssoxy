@@ -10,10 +10,12 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 
 ```jsonc
 {
-  "$schema": "https://raw.githubusercontent.com/felipecrs/ssoxy/master/schema/config.schema.json",
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/config.json",
   // Defaults for every site.
   "method": "cookies",
   "browser": "brave",
+  // The sites that may use your session, with every method.
+  "allow": ["app.example.org", "teamcity.example.org"],
   "sites": {
     // ssoxy mcp app, in an MCP host's config
     "app": {
@@ -46,18 +48,63 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   tool's own token out of the file, which may end up in a public repository; the tool still reads it
   from its config or your environment.
 - `method` is `--method`: how ssoxy reads the site's session. Some keys are for one method only:
-  `profile` for `cookies`, and `attach`, `launch` and the other capture flags for `capture`. A site
-  that has one its method doesn't take is an error; one at the top of the file applies only to the
-  sites whose method takes it. The same goes for a `browser` the extension doesn't run in, such as
-  `firefox`, at the top of the file.
+  `profile` for `cookies`, and `capture` for the capture method, an object that holds `attach`,
+  `launch`, `url`, `timeout` and `user-data-dir`, the flags `--attach`, `--launch`, `--capture-url`,
+  `--capture-timeout` and `--user-data-dir`. A site that has one its method doesn't take is an
+  error; one at the top of the file applies only to the sites whose method takes it. The same goes
+  for a `browser` the extension doesn't run in, such as `firefox`, at the top of the file.
+- A setting that turns something off is written the positive way: `"xhr-header": false` is
+  `--no-xhr-header` (no `X-Requested-With: XMLHttpRequest` on upstream requests), and
+  `"rewrite": false` is `--no-rewrite`.
 - `command` is what `run <site>` runs when no `--` follows, by default the site's name. Its program
   is a name on `PATH`, a full path, or a path under `~/`. ssoxy refuses another relative path, which
   would run a different program in each directory you call it from.
-- `webtools` holds `ssoxy web`'s settings: see
-  [Which browser loads the pages](/web-tools/browsers/).
+- `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
+- `lang` is the language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR`: see
+  [Which browser loads the pages](/web/browsers/).
+- Config keys are written in kebab-case, because they are flags (`login-url`). Everything else
+  ssoxy reads or writes in JSON, [catalog](/web/sites/) entries, recipes, the placeholders in them,
+  tool arguments and outputs, ids of actions and prompts, is snake_case.
 
-The [JSON schema](https://github.com/felipecrs/ssoxy/blob/master/schema/config.schema.json) lists
-every key with its description.
+The [JSON schema](https://ssoxy.felipecrs.com/schema/v0/config.json) lists every key with its
+description. `v0` is the schema's generation: a file keeps validating against the keys it was
+written for.
+
+## Allowed sites
+
+`allow` is the one answer to "may this site use my session". `run`, `mcp`, `request` and `cookies`
+read it, whichever method reads the session, and `ssoxy web` reads it for the pages it loads in its
+own browser, so a site works the same everywhere or fails the same way:
+
+```jsonc
+"allow": ["grafana.example.org", "*.example.com"]
+```
+
+- A host is written as a URL writes it: `www.example.com`, or `*.example.com` for the domain and its
+  subdomains. A port, capital letters, a trailing dot, or a wildcard on an IP address or a public
+  suffix (`*.com`) is refused, and the error says the right form. `"*"` allows every host: write it
+  in the file yourself, since no command adds it, and `ssoxy allow list` says so when it is there.
+- `cookies` and `capture` read a site's cookies, or copy its session, only when its host is in the
+  list. `extension` needs the host in the list too, and the extension's own permission for the site,
+  which the browser grants from a click in the extension's popup. A site that isn't in the list
+  fails with `site_not_allowed`, and the message says which one is missing.
+- `ssoxy allow add <host>...` adds hosts and keeps your comments and layout; `ssoxy allow remove`
+  takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them (`--json` for the file and the list as data). A
+  URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`
+  writes the list too, which also lets `ssoxy run`, `mcp`, `request` and `cookies` read that host's cookies.
+- `ssoxy web` with the extension loads every page in your browser behind the extension's own
+  permission for the site ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)),
+  so `allow` doesn't gate it: that permission is a gate only you can open, so it is the one check
+  there ([ADR 0040](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0040-one-allow-list.md);
+  whether it should also require `allow` is open as [#225](https://github.com/felipecrs/ssoxy/issues/225)).
+- In ssoxy's own browser, a [catalog](/web/sites/) entry's `session` names the hosts the entry
+  uses, by default the host of its `url`, and `session_paths` limits them to some paths. That never
+  gives it your session: ssoxy copies your cookies for a host only when it is in `allow`, however an
+  entry, built-in or yours, names it. Until you allow it, its pages load without your session. An
+  [action](/web/actions/)'s `origins` are the same kind of claim: its list reads your session only
+  for a host in `allow`, and the run you confirm copies it for its own sites, for that run.
+- `allow` is read when a command starts: a running `run` or `mcp` keeps the session it began with
+  until it restarts.
 
 ## Precedence
 
@@ -69,12 +116,19 @@ defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
 
 It is JSON with comments and trailing commas. Editors check it against the schema `$schema` names.
 ssoxy stops at a wrong value and says where, and skips a key it doesn't know with a warning (a quiet
-shim keeps it to itself): on another machine, a newer ssoxy may have added it.
+shim keeps it to itself): on another machine, a newer ssoxy may have added it. When the key is one
+an earlier version had, the warning says what it is now: `webtools.allow` is `allow`,
+`webtools.lang` is `lang`, a site's `no-xhr-header` is `"xhr-header": false`, `no-rewrite` is
+`"rewrite": false`, and `attach`, `launch`, `user-data-dir`, `capture-url` and `timeout` are in
+`capture`.
+
+JSONC stays the format, rather than YAML: see [ADR 0041](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0041-config-stays-jsonc.md).
 
 ## In your dotfiles
 
-The file can be a link into your dotfiles repository. ssoxy writes it only for `shim add` and
-`shim remove`, changes only the member they add or remove, keeps your comments and layout, and
+The file can be a link into your dotfiles repository. ssoxy writes it only for `shim add`,
+`shim remove`, `allow add`, `allow remove` and **Always allow**, changes only the member they add
+or remove, keeps your comments and layout, and
 writes through the link. A link to nothing, such as a repository you haven't cloned yet, stops ssoxy
 with an error instead of passing for an empty file. Nothing in it is tied to one machine;
 `shim sync` makes the shims on a new one.
@@ -122,5 +176,5 @@ write before it does, pass it `--dry-run`: `setup`, `uninstall` and `shim sync` 
 | `SSOXY_QUIET` | `0` makes a shim say when it reads your session and how many cookies it sends. |
 | `SSOXY_BROWSER_PATH` | The browser's executable, for a browser installed where ssoxy doesn't look. |
 | `SSOXY_SHIM_BYPASS` | `1` runs a shimmed tool without ssoxy. |
-| `SSOXY_WEBTOOLS_DUMP` | A folder where `ssoxy web` writes each refused page, for debugging ([When a site says no](/web-tools/errors/)). |
+| `SSOXY_WEB_DUMP` | A folder where `ssoxy web` writes each refused page, for debugging ([When a site says no](/web/errors/)). |
 | `CI` | When set, dialogs and notifications are off unless `--ask always` or `--notify always`. |

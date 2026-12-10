@@ -11,6 +11,8 @@ The server runs as a Docker image, which `docker run --pull=always` fetches at e
 there is nothing to install but Docker. See the [project](https://github.com/SonarSource/sonarqube-mcp-server)
 for the JAR, which runs without it, and [Install the tools ssoxy runs](/guides/install-tools/) for the `PATH` your MCP host needs to find `docker`.
 
+Allow the site once, so ssoxy may use your session there: `ssoxy allow add sonarqube.example.org` ([why](/guides/connect-a-tool/)). Then add the server to your MCP host:
+
 ```json
 {
   "mcpServers": {

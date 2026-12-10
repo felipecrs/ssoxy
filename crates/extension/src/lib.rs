@@ -150,8 +150,15 @@ pub fn load_for(target: &Url) -> Result<Found> {
     let reply: Reply = match said {
         Said::Answer(reply) => serde_json::from_value(reply)
             .context("the ssoxy native host sent a malformed answer")?,
-        // The extension is too old to answer, or can't be served: no policy is the cause.
+        // The extension is too old to answer, or can't be served: no browser policy is the cause.
         Said::Error { code: c, text } if c == code::PROTOCOL_MISMATCH || c == code::UNSUPPORTED => {
+            return Err(refusal(&c, text, "read the cookies", browser));
+        }
+        // The user hasn't allowed the site in the extension, unless a browser policy keeps the
+        // extension from the site at all: then the policy is what to tell them.
+        Said::Error { code: c, text }
+            if c == code::SITE_NOT_ALLOWED && policy_blocks(host).is_none() =>
+        {
             return Err(refusal(&c, text, "read the cookies", browser));
         }
         Said::Error { text, .. } => match policy_blocks(host) {
@@ -427,9 +434,9 @@ fn refusal(code: &str, text: String, what: &str, browser: Option<HostBrowser>) -
     }
 }
 
-/// [`read_page`]'s and [`act`]'s error for a site the user hasn't allowed in the extension
-/// (`site_not_allowed`): the extension's own text, which names what to click (the site, or a
-/// parent domain).
+/// [`read_page`]'s, [`act`]'s and [`load_for`]'s error for a site the user hasn't allowed in the
+/// extension: the extension's own text, which names what to click (the site, or a parent domain).
+/// ssoxy's commands report it as `site_not_allowed`, the user's to fix (ADR 0038).
 #[derive(Debug)]
 pub struct NotAllowed(pub String);
 
@@ -1366,6 +1373,7 @@ mod tests {
             None,
         );
         assert!(e.is::<NotAllowed>(), "{e:#}");
+        assert_eq!(e.to_string(), "allow it");
         let e = refusal(code::TAB_GONE, "gone".to_owned(), "act", None);
         let failed = e.downcast_ref::<ExtensionFailed>().unwrap();
         assert_eq!(
