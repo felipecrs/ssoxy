@@ -23,8 +23,8 @@ pub enum Status {
     Broken,
     /// The site wants the user signed in (or its cookie-consent page answered), in their browser.
     SignIn,
-    /// The ssoxy extension isn't allowed on the site's domain: the user allows it in the
-    /// extension's popup.
+    /// The user hasn't allowed the site: in the ssoxy extension's popup, or, where ssoxy's own
+    /// browser loads the pages, in ssoxy's `allow` list. The site's `why` says which.
     Allow,
     /// A captcha, a rate limit or an HTTP refusal: the site wouldn't show its page.
     Blocked,
@@ -48,7 +48,8 @@ impl Status {
     fn fix(self) -> Option<&'static str> {
         match self {
             Status::SignIn => Some("sign in to the site (or answer its page) in your browser"),
-            Status::Allow => Some("allow the site in the ssoxy extension's popup"),
+            // Which part is missing differs by site: each one's `why` says it (`Run::todo`).
+            Status::Allow => None,
             Status::Blocked => Some("open the site in your browser, answer what it asks, wait"),
             Status::Unreachable => Some(
                 "start the browser that runs the ssoxy extension, check your connection, or try again later",
@@ -163,10 +164,8 @@ impl Checked {
                     "the site answered with an HTTP error, not its results page",
                 ),
             },
-            Code::SiteNotAllowed => (
-                Status::Allow,
-                "the ssoxy extension is not allowed on the site",
-            ),
+            // Its `why` is the step to take, said below from the host.
+            Code::SiteNotAllowed => (Status::Allow, ""),
             Code::ExtensionNotConnected => (
                 Status::Unreachable,
                 "ssoxy could not reach the ssoxy extension in the browser that loads the pages",
@@ -204,11 +203,30 @@ impl Checked {
             _ => (Status::Broken, "the page could not be read"),
         };
         self.status = status;
-        self.why = why.to_owned();
+        self.why = match failure.code {
+            Code::SiteNotAllowed => self.allow_step(failure),
+            _ => why.to_owned(),
+        };
         self.http_status = failure.status;
         self.code = Some(failure.code.as_str().to_owned());
         self.reason = failure.reason;
         self
+    }
+
+    /// What the user allows, and where, for a site that isn't allowed: a fixed sentence from the
+    /// failure's host alone, like every `why`. The method decides where, as the list is not read
+    /// under the extension: its popup, or ssoxy's `allow` list under the cookies and capture
+    /// methods, where ssoxy's own browser loads the pages.
+    fn allow_step(&self, failure: &Failure) -> String {
+        let host = failure.host.as_deref().or(self.host.as_deref());
+        let host = host.unwrap_or("the site");
+        match failure.via.as_ref().map(|via| via.method.as_str()) {
+            Some("extension") => format!("allow {host} in the ssoxy extension's popup"),
+            Some(_) => format!("run `ssoxy allow add {host}`"),
+            None => format!(
+                "allow {host} in the ssoxy extension's popup, or run `ssoxy allow add {host}`"
+            ),
+        }
     }
 
     /// The line a terminal shows: status, site, what happened.
@@ -313,6 +331,12 @@ impl Run {
             Status::Blocked,
             Status::Unreachable,
         ] {
+            // What to allow differs by site: each says it in its own line.
+            if status == Status::Allow {
+                for s in self.sites.iter().filter(|s| s.status == status) {
+                    lines.push(format!("{}: {}, then check it again.", s.site, s.why));
+                }
+            }
             let ids: Vec<_> = (self.sites.iter())
                 .filter(|s| s.status == status)
                 .map(|s| s.site.as_str())
@@ -796,6 +820,7 @@ mod tests {
             Code::Unfinished,
             Code::Other,
             Code::HttpStatus,
+            Code::SiteNotAllowed,
         ] {
             let got = checked("kabum", Status::Broken).failed(&failure(code));
             let run = run(vec![got.clone()]);
@@ -810,6 +835,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A site that isn't allowed says what to allow and where, as a fixed sentence from the host:
+    /// the extension's popup under the extension method, ssoxy's `allow` list under the others.
+    /// Nothing the failure said reaches it, and the to-do line repeats it, short and once.
+    #[test]
+    fn a_site_that_is_not_allowed_says_what_to_allow_and_where() {
+        let quoted = "https://one.test/login?token=SECRET";
+        let site = |id: &str, method: Option<&str>| {
+            let mut failure = Failure::new(Code::SiteNotAllowed, quoted).host(format!("{id}.test"));
+            failure.user = Some(format!("sign in at {quoted}"));
+            failure.via = method.map(|method| {
+                Box::new(crate::tools::Loaded {
+                    method: method.into(),
+                    browser: None,
+                })
+            });
+            checked(id, Status::Broken).failed(&failure)
+        };
+        let extension = site("one", Some("extension"));
+        let cookies = site("two", Some("cookies"));
+        let capture = site("three", Some("capture"));
+        let unsaid = site("four", None);
+        for got in [&extension, &cookies, &capture, &unsaid] {
+            assert_eq!(
+                (got.status, got.code.as_deref()),
+                (Status::Allow, Some("site_not_allowed"))
+            );
+            assert!(!got.why.contains("SECRET") && !got.why.contains("sign in"));
+        }
+        assert_eq!(
+            extension.why,
+            "allow one.test in the ssoxy extension's popup"
+        );
+        assert_eq!(cookies.why, "run `ssoxy allow add two.test`");
+        assert_eq!(capture.why, "run `ssoxy allow add three.test`");
+        // With no method it names both, and with no host it falls back to the site's own.
+        assert!(
+            unsaid
+                .why
+                .contains("popup, or run `ssoxy allow add four.test`")
+        );
+        let mut hostless = Failure::new(Code::SiteNotAllowed, "x");
+        hostless.via = Some(Box::new(crate::tools::Loaded {
+            method: "cookies".into(),
+            browser: None,
+        }));
+        let got = checked("five", Status::Broken).failed(&hostless);
+        assert_eq!(got.why, "run `ssoxy allow add www.five.test`");
+        // Each site's line in what is left to do is that sentence, once.
+        let todo = run(vec![extension, cookies]).todo();
+        assert_eq!(
+            todo,
+            [
+                "one: allow one.test in the ssoxy extension's popup, then check it again.",
+                "two: run `ssoxy allow add two.test`, then check it again.",
+            ]
+        );
     }
 
     #[test]
