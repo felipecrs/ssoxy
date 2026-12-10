@@ -62,6 +62,11 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
 - `lang` is the language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR`: see
   [Which browser loads the pages](/web/browsers/).
+- `points-value` says what 1,000 points or miles of each program are worth in reais, as Brazil
+  quotes them, by the program's name as the cashback site writes it: `{"Livelo": 35, "Smiles": 18}`.
+  `ssoxy web` counts a points offer at that value when it prices results after cashback: see
+  [Prices after cashback](/web/#prices-after-cashback). A program not listed counts for nothing,
+  and a value of 0 or less is an error.
 - Config keys are written in kebab-case, because they are flags (`login-url`). Everything else
   ssoxy reads or writes in JSON, [catalog](/web/sites/) entries, recipes, the placeholders in them,
   tool arguments and outputs, ids of actions and prompts, is snake_case.

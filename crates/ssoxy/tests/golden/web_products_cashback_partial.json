@@ -1,0 +1,64 @@
+{
+  "ok": false,
+  "data": {
+    "products": [
+      {
+        "title": "Kit 3 Dps Compact 175v 20ka 0,8kv Azul Embrastec",
+        "price": 92.0,
+        "currency": "BRL",
+        "store": "mercadolivre",
+        "brand": "EMBRASTEC",
+        "url": "https://www.mercadolivre.com.br/kit-3-dps-compact-175v-20ka-08kv-azul-embrastec/up/MLBU5251944165",
+        "shipping": "Grátis"
+      },
+      {
+        "title": "Kit 7x Protetor Surto Anti Raio Dps Clamper Front 175v 20ka",
+        "price": 261.81,
+        "currency": "BRL",
+        "store": "mercadolivre",
+        "brand": "CLAMPER",
+        "url": "https://produto.mercadolivre.com.br/MLB-3656361935",
+        "rating": 5.0,
+        "sold": 500,
+        "shipping": "Grátis",
+        "sponsored": true
+      }
+    ],
+    "stores": [
+      {
+        "store": "mercadolivre",
+        "url": "https://lista.mercadolivre.com.br/ssd",
+        "products_total": 4,
+        "more": true,
+        "pages_read": 1
+      }
+    ],
+    "skipped": [
+      {
+        "site": "comparemania",
+        "error": {
+          "code": "http_status",
+          "host": "www.comparemania.com.br",
+          "message": "https://www.comparemania.com.br/cashback-mercado-livre failed on the site's side (HTTP 500)",
+          "status": 500,
+          "retry_after_s": 60,
+          "agent": "Try again in 60 seconds, or use another source.",
+          "via": {
+            "method": "cookies",
+            "browser": "chrome"
+          }
+        }
+      }
+    ],
+    "via": {
+      "method": "cookies",
+      "browser": "chrome"
+    },
+    "warnings": [
+      "No cashback for mercadolivre: the cashback site's lookup failed, see `skipped`."
+    ]
+  },
+  "warnings": [
+    "No cashback for mercadolivre: the cashback site's lookup failed, see `skipped`."
+  ]
+}
