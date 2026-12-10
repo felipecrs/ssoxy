@@ -72,6 +72,26 @@ once a month and never automerges it (`renovate.json`): in that PR run
 entries together if Renovate didn't. The licence of the list is MPL-2.0, and `deny.toml` has the
 exception for `ssoxy-extension`.
 
+## Dependency updates
+
+A release is held for three days before it can reach the repository, so a compromised or yanked
+version has time to be caught. Renovate (`renovate.json`) works on Monday mornings (UTC) and
+waits by the release date its source gives:
+
+| Dependency | Release date from | Waits three days |
+|------------|-------------------|------------------|
+| npm packages | the npm registry; `site/pnpm-workspace.yaml` makes pnpm refuse younger ones too | yes |
+| crates | crates.io; `.cargo/config.toml` makes cargo refuse younger ones too | yes |
+| GitHub Actions | the tag's date on GitHub | yes |
+| mise tools (node, rust, zig, cargo-zigbuild, mr-boxington) | nodejs.org, static.rust-lang.org, GitHub | yes |
+| Docker Hub images and digests | the date a tag was last pushed | yes |
+| Quay images (Argo CD, oauth2-proxy) | none: Renovate reads only tag names from Quay | no |
+| git dependencies | none | no, and none exist: `deny.toml` refuses git crates |
+
+Renovate holds an update that has no date for ever, so a rule names a source that gives one and a
+source without one gets its own rule with the reason. Add a rule when you add a dependency from a
+new source. Vulnerability fixes skip the wait.
+
 ## Sites
 
 Every built-in site has a `test` in its file (a sample query, and the fields a good answer has) and
