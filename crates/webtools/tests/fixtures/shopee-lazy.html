@@ -1,13 +1,12 @@
 <!DOCTYPE html>
 <html lang="pt-BR" class="roboto"><head>
-<!-- Synthetic, written to pin how Shopee's search page reads while it draws its results lazily.
-     Measured 2026-12-10 on the live page of a signed-in browser: 59 cards of the class
-     `shopee-search-item-result__item` (also `data-sqe="item"`), 30 of them with a product link
-     (`-i.<shop>.<item>`) whose text reads "-52% Title R$ 23,99 8mil+ vendidos" (discount, title,
-     price, units sold), and 29 empty placeholders Shopee draws when they scroll into view. Which
-     cards were drawn is not known, so the placeholders here sit between the drawn ones. The
-     element inside the link that holds the title (`data-sqe="name"` or an `img` alt) was not
-     recorded either: this one has the alt text only. The names and numbers are made up. -->
+<!-- Synthetic. Shopee's search page as a background tab reads it (2026-12-10, signed in): 59
+     cards of the class `shopee-search-item-result__item` (also `data-sqe="item"`), of which only
+     the first few are drawn, with a product link (`-i.<shop>.<item>`), and the rest are empty
+     placeholders, drawn when they scroll into view, which a hidden tab never does. The live
+     page drew ~10 at load, with 3 to 4 holding a link when read; the cards read at load had no
+     `vendidos` text. Which element holds the title (`data-sqe="name"` or an `img` alt) was not
+     recorded: this one has the alt text only. The names and numbers are made up. -->
 <title>Shopee Brasil | Ofertas incríveis. Melhores preços do mercado</title>
 </head>
 <body>
@@ -20,11 +19,10 @@
         <div class="badge"><span>-52%</span></div>
         <div class="title">Carregador Exemplo 1 Super Rápido USB Tipo C</div>
         <div class="price"><span>R$</span><span>20,99</span></div>
-        <div class="sold">8mil+ vendidos</div>
+        
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-2-i.100001.2000001?sp_atk=x1">
       <div class="card">
@@ -32,11 +30,10 @@
         
         <div class="title">Carregador Exemplo 2 Super Rápido USB Tipo C</div>
         <div class="price"><span>R$</span><span>21,99</span></div>
-        <div class="sold">500+ vendidos</div>
+        
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-3-i.100002.2000002?sp_atk=x2">
       <div class="card">
@@ -44,11 +41,10 @@
         <div class="badge"><span>-10%</span></div>
         <div class="title">Carregador Exemplo 3 Super Rápido USB Tipo C</div>
         <div class="price"><span>R$</span><span>22,99</span></div>
-        <div class="sold">1,2mil vendidos</div>
+        
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-4-i.100003.2000003?sp_atk=x3">
       <div class="card">
@@ -60,7 +56,6 @@
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-5-i.100004.2000004?sp_atk=x4">
       <div class="card">
@@ -68,11 +63,10 @@
         
         <div class="title">Carregador Exemplo 5 Super Rápido USB Tipo C</div>
         <div class="price"><span>R$</span><span>24,99</span></div>
-        <div class="sold">20 vendidos</div>
+        
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-6-i.100005.2000005?sp_atk=x5">
       <div class="card">
@@ -80,11 +74,10 @@
         <div class="badge"><span>-52%</span></div>
         <div class="title">Carregador Exemplo 6 Super Rápido USB Tipo C</div>
         <div class="price"><span>R$</span><span>25,99</span></div>
-        <div class="sold">8mil+ vendidos</div>
+        
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-7-i.100006.2000006?sp_atk=x6">
       <div class="card">
@@ -92,11 +85,10 @@
         
         <div class="title">Carregador Exemplo 7 Super Rápido USB Tipo C</div>
         <div class="price"><span>R$</span><span>26,99</span></div>
-        <div class="sold">500+ vendidos</div>
+        
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-8-i.100007.2000007?sp_atk=x7">
       <div class="card">
@@ -104,11 +96,10 @@
         <div class="badge"><span>-10%</span></div>
         <div class="title">Carregador Exemplo 8 Super Rápido USB Tipo C</div>
         <div class="price"><span>R$</span><span>27,99</span></div>
-        <div class="sold">1,2mil vendidos</div>
+        
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-9-i.100008.2000008?sp_atk=x8">
       <div class="card">
@@ -120,7 +111,6 @@
       </div>
     </a>
   </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
     <a data-sqe="link" href="/Carregador-Exemplo-10-i.100009.2000009?sp_atk=x9">
       <div class="card">
@@ -128,250 +118,59 @@
         
         <div class="title">Carregador Exemplo 10 Super Rápido USB Tipo C</div>
         <div class="price"><span>R$</span><span>29,99</span></div>
-        <div class="sold">20 vendidos</div>
-      </div>
-    </a>
-  </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-11-i.100010.2000010?sp_atk=x10">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img10" alt="Carregador Exemplo 11 Super Rápido USB Tipo C"></div>
-        <div class="badge"><span>-52%</span></div>
-        <div class="title">Carregador Exemplo 11 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>30,99</span></div>
-        <div class="sold">8mil+ vendidos</div>
-      </div>
-    </a>
-  </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-12-i.100011.2000011?sp_atk=x11">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img11" alt="Carregador Exemplo 12 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 12 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>31,99</span></div>
-        <div class="sold">500+ vendidos</div>
-      </div>
-    </a>
-  </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-13-i.100012.2000012?sp_atk=x12">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img12" alt="Carregador Exemplo 13 Super Rápido USB Tipo C"></div>
-        <div class="badge"><span>-10%</span></div>
-        <div class="title">Carregador Exemplo 13 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>32,99</span></div>
-        <div class="sold">1,2mil vendidos</div>
-      </div>
-    </a>
-  </li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-14-i.100013.2000013?sp_atk=x13">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img13" alt="Carregador Exemplo 14 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 14 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>33,99</span></div>
         
       </div>
     </a>
   </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-15-i.100014.2000014?sp_atk=x14">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img14" alt="Carregador Exemplo 15 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 15 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>34,99</span></div>
-        <div class="sold">20 vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-16-i.100015.2000015?sp_atk=x15">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img15" alt="Carregador Exemplo 16 Super Rápido USB Tipo C"></div>
-        <div class="badge"><span>-52%</span></div>
-        <div class="title">Carregador Exemplo 16 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>35,99</span></div>
-        <div class="sold">8mil+ vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-17-i.100016.2000016?sp_atk=x16">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img16" alt="Carregador Exemplo 17 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 17 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>36,99</span></div>
-        <div class="sold">500+ vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-18-i.100017.2000017?sp_atk=x17">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img17" alt="Carregador Exemplo 18 Super Rápido USB Tipo C"></div>
-        <div class="badge"><span>-10%</span></div>
-        <div class="title">Carregador Exemplo 18 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>37,99</span></div>
-        <div class="sold">1,2mil vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-19-i.100018.2000018?sp_atk=x18">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img18" alt="Carregador Exemplo 19 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 19 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>38,99</span></div>
-        
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-20-i.100019.2000019?sp_atk=x19">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img19" alt="Carregador Exemplo 20 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 20 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>39,99</span></div>
-        <div class="sold">20 vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-21-i.100020.2000020?sp_atk=x20">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img20" alt="Carregador Exemplo 21 Super Rápido USB Tipo C"></div>
-        <div class="badge"><span>-52%</span></div>
-        <div class="title">Carregador Exemplo 21 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>40,99</span></div>
-        <div class="sold">8mil+ vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-22-i.100021.2000021?sp_atk=x21">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img21" alt="Carregador Exemplo 22 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 22 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>41,99</span></div>
-        <div class="sold">500+ vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-23-i.100022.2000022?sp_atk=x22">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img22" alt="Carregador Exemplo 23 Super Rápido USB Tipo C"></div>
-        <div class="badge"><span>-10%</span></div>
-        <div class="title">Carregador Exemplo 23 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>42,99</span></div>
-        <div class="sold">1,2mil vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-24-i.100023.2000023?sp_atk=x23">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img23" alt="Carregador Exemplo 24 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 24 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>43,99</span></div>
-        
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-25-i.100024.2000024?sp_atk=x24">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img24" alt="Carregador Exemplo 25 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 25 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>44,99</span></div>
-        <div class="sold">20 vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-26-i.100025.2000025?sp_atk=x25">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img25" alt="Carregador Exemplo 26 Super Rápido USB Tipo C"></div>
-        <div class="badge"><span>-52%</span></div>
-        <div class="title">Carregador Exemplo 26 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>45,99</span></div>
-        <div class="sold">8mil+ vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-27-i.100026.2000026?sp_atk=x26">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img26" alt="Carregador Exemplo 27 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 27 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>46,99</span></div>
-        <div class="sold">500+ vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-28-i.100027.2000027?sp_atk=x27">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img27" alt="Carregador Exemplo 28 Super Rápido USB Tipo C"></div>
-        <div class="badge"><span>-10%</span></div>
-        <div class="title">Carregador Exemplo 28 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>47,99</span></div>
-        <div class="sold">1,2mil vendidos</div>
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-29-i.100028.2000028?sp_atk=x28">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img28" alt="Carregador Exemplo 29 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 29 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>48,99</span></div>
-        
-      </div>
-    </a>
-  </li>
   <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
-  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item">
-    <a data-sqe="link" href="/Carregador-Exemplo-30-i.100029.2000029?sp_atk=x29">
-      <div class="card">
-        <div class="image"><img src="https://down-br.img.susercontent.com/file/img29" alt="Carregador Exemplo 30 Super Rápido USB Tipo C"></div>
-        
-        <div class="title">Carregador Exemplo 30 Super Rápido USB Tipo C</div>
-        <div class="price"><span>R$</span><span>49,99</span></div>
-        <div class="sold">20 vendidos</div>
-      </div>
-    </a>
-  </li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
+  <li class="col-xs-2-4 shopee-search-item-result__item" data-sqe="item"></li>
 </ul>
 </div>
 </body>

@@ -4,14 +4,17 @@
 // (`/verify/traffic/error`) or a sign-in page. Both come back as the user-needed flow: the tool
 // says the page needs the user, and ssoxy never solves the check or hides that its browser is
 // automated. Measured 2026-12-05: two searches in the owner's own browser, signed out of
-// Shopee, both ended on the bot check. Measured 2026-12-10 in a browser signed in to Shopee, with
-// the extension: a results page has 59 cards (`.shopee-search-item-result__item`, also
-// `[data-sqe='item']`), of which 30 hold a product link (`-i.<shop>.<item>`) and 29 are empty
-// placeholders, which Shopee draws as they scroll into view. A first read, with `ready` on the
-// first product link, got 3 products. The link's text reads "-52% Title R$ 23,99 8mil+ vendidos".
-// Not measured: which cards are the drawn ones, whether a tab in the background draws more as
-// the extension scrolls it, and which element holds the title (`data-sqe='name'` or the image's
-// alt text, whichever is there).
+// Shopee, both ended on the bot check.
+//
+// Measured 2026-12-10 in a browser signed in to Shopee, with the extension: a search returns only
+// the first few results (3 to 4). The extension reads in a background tab. Shopee draws the first
+// ~10 of 59 result cards at load (3 to 4 of them with a product link `-i.<shop>.<item>` when the
+// page is read), and the rest only when they scroll into view, which a hidden tab never does.
+// Waiting for 20 drawn cards (a `ready` chain) only added ~15 s, and scrolling can't draw them.
+// The cards read at load have no sold count: no `vendidos` text. A card drawn after a scroll
+// reads like "-52% Title R$ 23,99 8mil+ vendidos" (seen on the visible page; whether the count
+// only appears after the scroll is not known). Title and price read right live.
+// Fixing the count needs a read in a visible tab (an issue of its own).
 {
   "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
   "entries": [
@@ -34,14 +37,8 @@
       "url": "https://shopee.com.br/search?keyword={query}",
       // Zero-based: `page=1` is the second page.
       "paging": { "param": "page", "first": 0, "step": 1 },
-      // 20 cards with a product link, wherever they sit among the empty ones: `ready` is the
-      // card with the link, 20 times, each after the one before (`~`), so it matches the 20th.
-      // The first link alone ended a read with 3 products (2026-12-10).
-      // Fewer than 20 drawn (a search with few results) never matches: the read then ends when
-      // the page's text stops changing, a few seconds later. The scroll follows `ready`, and may
-      // draw the rest.
-      "ready": ".shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.']) ~ .shopee-search-item-result__item:has(a[href*='-i.'])",
-      "scroll": 3,
+      // The first product link: all a hidden tab ever draws (see the top).
+      "ready": "a[href*='-i.']",
       // The card, or its link when the card is only that. The outer one comes first, and a
       // product both match is one.
       "each": ".shopee-search-item-result__item, [data-sqe='item'], a[href*='-i.']",

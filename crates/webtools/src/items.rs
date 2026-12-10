@@ -961,43 +961,23 @@ mod tests {
     }
 
     #[test]
-    fn shopee_lazy_cards() {
-        // Shopee draws its cards as they scroll into view: 30 with a link among 29 empty ones
-        // (synthetic, shaped as the live page of 2026-12-10 was).
-        let sites = Sites::built_in().unwrap();
-        let site = sites.get(Kind::Shop, "shopee").unwrap();
-        let html = std::fs::read_to_string(format!(
-            "{}/tests/fixtures/shopee-lazy.html",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
-        // `ready` waits for 20 drawn cards: 30 are there, and 19 are not enough.
-        let ready = site.ready.as_deref().unwrap();
-        let doc = dom_query::Document::from(html.as_str());
-        assert_eq!(doc.select(ready).length(), 11, "the 20th to 30th card");
-        let few = html.replacen("-i.1000", "-x.1000", 11);
-        assert_eq!(
-            dom_query::Document::from(few.as_str())
-                .select(ready)
-                .length(),
-            0
-        );
-        // The cards read, the placeholders not.
+    fn shopee_reads_only_the_cards_it_drew() {
+        // A background tab reads Shopee before it draws most of its cards: 10 with a link among
+        // 49 empty ones here (synthetic, shaped as the live page of 2026-12-10 was). Only the
+        // drawn cards are results; the empty ones are skipped.
         let got = shop(
             "shopee",
             "shopee-lazy.html",
             "https://shopee.com.br/search?keyword=carregador",
             "carregador",
         );
-        assert_eq!(got.len(), 30, "{got:#?}");
+        assert_eq!(got.len(), 10, "{got:#?}");
         assert_eq!(got[0].title, "Carregador Exemplo 1 Super Rápido USB Tipo C");
         assert_eq!(got[0].price, Some(20.99));
-        assert_eq!(got[0].sold, Some(8000));
-        assert_eq!(got[2].sold, Some(1200));
-        assert_eq!(got[3].sold, None);
+        assert_eq!(got[0].sold, None);
         assert_eq!(
-            got[29].url,
-            "https://shopee.com.br/Carregador-Exemplo-30-i.100029.2000029"
+            got[9].url,
+            "https://shopee.com.br/Carregador-Exemplo-10-i.100009.2000009"
         );
     }
 
