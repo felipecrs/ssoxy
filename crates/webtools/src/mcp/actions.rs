@@ -694,7 +694,6 @@ mod tests {
     #[tokio::test]
     async fn the_log_says_unknown_of_an_unknown_site_or_tool() {
         let v = ProtocolVersion::V_2025_11_25;
-        let shop = web("meliuz-magazine-luiza.html", Via::User);
         for typed in [
             "https://x.example/p?token=SECRET and a very long tail that goes on and on",
             "x.example/p?token=SECRET",
