@@ -169,17 +169,21 @@ Earlier that day, with a development build of ssoxy on Windows 11:
   files ssoxy writes, in an end-to-end run with the real `ssoxy` binary against a fake site.
 - Notion's docs and redirects above, read with `curl` and web search, with no account.
   `POST https://mcp.notion.com/mcp` with no login answers `401`, with an OAuth challenge.
-- notion-private-mcp 0.2.0, read before anything ran it: its one network call is a `fetch` to the
+- notion-private-mcp 0.2.0, read before anything ran it (no install scripts; its two dependencies are `@modelcontextprotocol/sdk` and `zod`): its one network call is a `fetch` to the
   base URL, and its one file read is a Markdown file you name.
 
-Not tested: `notion-private-mcp` never ran through ssoxy, so the placeholder `NOTION_TOKEN_V2`
-and the proxy variables are the guides' recipe applied to it, and unverified. The test replayed
-its requests with `curl` instead, because it is a third-party package. The official open-source
-server and `ntn` never ran either: they need a token that a guest can't create, and the API they
-call answered `401` above. Writing to a page, searching, a database, a guest of another workspace,
-and any system other than Windows 11 with Brave were not tried. `token_v2` is among the cookies
-ssoxy sent to `app.notion.com`; whether it is set on that host alone or on `notion.com` is
-second-hand: [CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md) say
+On 2026-12-10, with a development build of ssoxy on Windows 11 and Brave, signed in to a regular
+(not guest) account, `notion-private-mcp` 0.2.0 ran through ssoxy with the configuration above
+(`ssoxy run ... --mcp`, `node` on its `server.js`), driven over stdio by a small script. It listed its
+eleven tools, and `get_page` on Notion's default "Getting Started" page returned the page's ID, its title
+and `"source": "private_api"`. ssoxy sent 14 of the browser's cookies, `token_v2` among
+them, to `app.notion.com`. No write tool was called.
+
+Not tested: the official open-source server and `ntn`, which need a token that a guest can't create
+and call an API that answered `401` above. Writing to a page, searching, a database, a guest of
+another workspace with this server, and any system other than Windows 11 with Brave were not tried.
+`token_v2` is among the cookies ssoxy sent to `app.notion.com`; whether it is set on that host alone
+or on `notion.com` is second-hand: [CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md) say
 the web app takes it from `app.notion.com`.
 
 ## Live check for a guest account
