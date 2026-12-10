@@ -164,10 +164,8 @@ impl Checked {
                     "the site answered with an HTTP error, not its results page",
                 ),
             },
-            Code::SiteNotAllowed => (
-                Status::Allow,
-                "the user has not allowed the site, in the ssoxy extension or in ssoxy's `allow` list",
-            ),
+            // Its `why` is the step to take, said below from the host.
+            Code::SiteNotAllowed => (Status::Allow, ""),
             Code::ExtensionNotConnected => (
                 Status::Unreachable,
                 "ssoxy could not reach the ssoxy extension in the browser that loads the pages",
@@ -205,16 +203,30 @@ impl Checked {
             _ => (Status::Broken, "the page could not be read"),
         };
         self.status = status;
-        // A site that isn't allowed says which part is missing, the extension's permission or
-        // ssoxy's own `allow` list, and what to do about it, in its own `user` hint.
-        self.why = match (failure.code, failure.user.as_deref()) {
-            (Code::SiteNotAllowed, Some(user)) => user.to_owned(),
+        self.why = match failure.code {
+            Code::SiteNotAllowed => self.allow_step(failure),
             _ => why.to_owned(),
         };
         self.http_status = failure.status;
         self.code = Some(failure.code.as_str().to_owned());
         self.reason = failure.reason;
         self
+    }
+
+    /// What the user allows, and where, for a site that isn't allowed: a fixed sentence from the
+    /// failure's host alone, like every `why`. The method decides where, as the list is not read
+    /// under the extension: its popup, or ssoxy's `allow` list under the cookies and capture
+    /// methods, where ssoxy's own browser loads the pages.
+    fn allow_step(&self, failure: &Failure) -> String {
+        let host = failure.host.as_deref().or(self.host.as_deref());
+        let host = host.unwrap_or("the site");
+        match failure.via.as_ref().map(|via| via.method.as_str()) {
+            Some("extension") => format!("allow {host} in the ssoxy extension's popup"),
+            Some(_) => format!("run `ssoxy allow add {host}`"),
+            None => format!(
+                "allow {host} in the ssoxy extension's popup, or run `ssoxy allow add {host}`"
+            ),
+        }
     }
 
     /// The line a terminal shows: status, site, what happened.
@@ -319,12 +331,10 @@ impl Run {
             Status::Blocked,
             Status::Unreachable,
         ] {
-            // What is missing differs by site (the extension's permission or ssoxy's `allow`
-            // list): each says it in its own line.
+            // What to allow differs by site: each says it in its own line.
             if status == Status::Allow {
                 for s in self.sites.iter().filter(|s| s.status == status) {
-                    let what = s.why.trim_end_matches('.');
-                    lines.push(format!("{}: {what}, then check it again.", s.site));
+                    lines.push(format!("{}: {}, then check it again.", s.site, s.why));
                 }
             }
             let ids: Vec<_> = (self.sites.iter())
@@ -810,6 +820,7 @@ mod tests {
             Code::Unfinished,
             Code::Other,
             Code::HttpStatus,
+            Code::SiteNotAllowed,
         ] {
             let got = checked("kabum", Status::Broken).failed(&failure(code));
             let run = run(vec![got.clone()]);
@@ -826,48 +837,61 @@ mod tests {
         }
     }
 
-    /// A site that isn't allowed says which part is missing, from its failure's own hint: the
-    /// extension's permission, or ssoxy's `allow` list under the cookies and capture methods.
+    /// A site that isn't allowed says what to allow and where, as a fixed sentence from the host:
+    /// the extension's popup under the extension method, ssoxy's `allow` list under the others.
+    /// Nothing the failure said reaches it, and the to-do line repeats it, short and once.
     #[test]
-    fn a_site_that_is_not_allowed_says_which_part_is_missing() {
-        let site = |id: &str, user: Option<&str>| {
-            let mut failure = Failure::new(Code::SiteNotAllowed, "x");
-            failure.user = user.map(str::to_owned);
+    fn a_site_that_is_not_allowed_says_what_to_allow_and_where() {
+        let quoted = "https://one.test/login?token=SECRET";
+        let site = |id: &str, method: Option<&str>| {
+            let mut failure = Failure::new(Code::SiteNotAllowed, quoted).host(format!("{id}.test"));
+            failure.user = Some(format!("sign in at {quoted}"));
+            failure.via = method.map(|method| {
+                Box::new(crate::tools::Loaded {
+                    method: method.into(),
+                    browser: None,
+                })
+            });
             checked(id, Status::Broken).failed(&failure)
         };
-        let extension = site(
-            "one",
-            Some("click the ssoxy extension icon on one.test and Allow"),
-        );
-        let list = site(
-            "two",
-            Some("run `ssoxy allow add two.test`, then call again"),
-        );
-        let unsaid = site("three", None);
-        for got in [&extension, &list, &unsaid] {
+        let extension = site("one", Some("extension"));
+        let cookies = site("two", Some("cookies"));
+        let capture = site("three", Some("capture"));
+        let unsaid = site("four", None);
+        for got in [&extension, &cookies, &capture, &unsaid] {
             assert_eq!(
                 (got.status, got.code.as_deref()),
                 (Status::Allow, Some("site_not_allowed"))
             );
+            assert!(!got.why.contains("SECRET") && !got.why.contains("sign in"));
         }
-        assert!(extension.why.contains("extension icon") && !extension.why.contains("allow add"));
-        assert!(list.why.contains("ssoxy allow add two.test") && !list.why.contains("extension"));
-        // With no hint it names both parts, and never only the extension.
-        assert!(unsaid.why.contains("`allow` list"), "{}", unsaid.why);
-        // Each site's line in what is left to do says its own part.
-        let todo = run(vec![extension, list]).todo();
-        assert_eq!(todo.len(), 2, "{todo:?}");
-        assert!(
-            todo[0].starts_with("one: click the ssoxy extension icon"),
-            "{todo:?}"
+        assert_eq!(
+            extension.why,
+            "allow one.test in the ssoxy extension's popup"
         );
+        assert_eq!(cookies.why, "run `ssoxy allow add two.test`");
+        assert_eq!(capture.why, "run `ssoxy allow add three.test`");
+        // With no method it names both, and with no host it falls back to the site's own.
         assert!(
-            todo[1].starts_with("two: run `ssoxy allow add two.test`"),
-            "{todo:?}"
+            unsaid
+                .why
+                .contains("popup, or run `ssoxy allow add four.test`")
         );
-        assert!(
-            todo.iter().all(|l| l.ends_with("then check it again.")),
-            "{todo:?}"
+        let mut hostless = Failure::new(Code::SiteNotAllowed, "x");
+        hostless.via = Some(Box::new(crate::tools::Loaded {
+            method: "cookies".into(),
+            browser: None,
+        }));
+        let got = checked("five", Status::Broken).failed(&hostless);
+        assert_eq!(got.why, "run `ssoxy allow add www.five.test`");
+        // Each site's line in what is left to do is that sentence, once.
+        let todo = run(vec![extension, cookies]).todo();
+        assert_eq!(
+            todo,
+            [
+                "one: allow one.test in the ssoxy extension's popup, then check it again.",
+                "two: run `ssoxy allow add two.test`, then check it again.",
+            ]
         );
     }
 
