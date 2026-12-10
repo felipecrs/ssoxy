@@ -16,6 +16,7 @@ pub mod page;
 pub mod proto;
 mod schema;
 pub mod sites;
+pub mod skills;
 pub mod tools;
 
 /// `text` with its control characters but line breaks and tabs escaped, for the terminal: page

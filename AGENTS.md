@@ -12,7 +12,8 @@ build, test and release details for everyone.
   `schema/catalog-entry.schema.json` (the docs build publishes both at `/schema/v0/`),
   `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
   for the site's CLI reference, `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` for the
-  site catalog page.
+  site catalog page, `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills` for the copies of the docs pages in
+  `skills/ssoxy-connect/references/` (`skills/` is what `ssoxy web mcp` serves as a skill).
 - The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails
   on a broken internal link.
 
