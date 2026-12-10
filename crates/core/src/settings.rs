@@ -55,13 +55,20 @@ pub struct Config {
     #[serde(rename = "$schema", default, skip_serializing)]
     pub schema: Option<String>,
     /// How ssoxy reads your session for the sites without a `method` of their own, and for
-    /// `web`: `extension` when not set.
+    /// `ssoxy web` unless `web` names another: `extension` when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
     /// The browser for every site that doesn't name its own: the one `cookies` reads and `capture`
-    /// drives, and the one whose extension `extension` asks when it runs in more than one.
+    /// drives, and the one whose extension `extension` asks when it runs in more than one. Also
+    /// the one for `ssoxy web` unless `web` names another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
+    /// The `method` and `browser` of `ssoxy web`, apart from the sites: `{"method": "extension",
+    /// "browser": "brave"}` loads web pages in Brave through the extension while `run`, `mcp`
+    /// and the shims keep the top-level values. A key left out takes the top-level one.
+    /// `--method` and `--browser` on a `web` command override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<Web>,
     /// Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through
     /// signing in. `auto` turns them off when `CI` is set or no dialog can show. `SSOXY_ASK`
     /// overrides it.
@@ -127,6 +134,19 @@ pub struct Config {
     /// The keys skipped reading it, each with where it is, for [`Config::warn`].
     #[serde(skip)]
     warnings: Vec<String>,
+}
+
+/// `ssoxy web`'s own `method` and `browser` (ADR 0050).
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct Web {
+    /// How `ssoxy web` loads pages; see the top-level `method`. Default: the top-level one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<Choice<Method>>,
+    /// The browser `ssoxy web` uses; see the top-level `browser`. Default: the top-level one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<Choice<Browser>>,
 }
 
 /// What the agent plugin's hook steers to ssoxy: the host's own page fetch and web search.
@@ -686,15 +706,28 @@ impl Config {
         found.map(|(n, s)| (n.as_str(), s))
     }
 
-    /// Whether the extension has anything to do for this config: some site uses it, or there are
-    /// no sites and the top-level `method` is it (or none, which is the default).
+    /// The method `ssoxy web` loads pages with: `web`'s `method`, else the top-level one, else the
+    /// default. A `--method` flag overrides it.
+    pub fn web_method(&self) -> Method {
+        let own = self.web.as_ref().and_then(|w| w.method);
+        own.or(self.method).map_or_else(Method::default, |m| m.0)
+    }
+
+    /// The browser `ssoxy web` names: `web`'s `browser`, else the top-level one. A `--browser` flag
+    /// overrides it.
+    pub fn web_browser(&self) -> Option<Browser> {
+        let own = self.web.as_ref().and_then(|w| w.browser);
+        own.or(self.browser).map(|b| b.0)
+    }
+
+    /// Whether the extension has anything to do for this config: `ssoxy web` uses it, or some site
+    /// does.
     pub fn uses_extension(&self) -> bool {
-        if self.sites.is_empty() {
-            return self.method.is_none_or(|m| m.0 == Method::Extension);
-        }
-        self.sites
-            .values()
-            .any(|site| Method::of(self, site) == Method::Extension)
+        self.web_method() == Method::Extension
+            || self
+                .sites
+                .values()
+                .any(|site| Method::of(self, site) == Method::Extension)
     }
 
     /// The sites that read the session through the extension, by name and URL: those whose own
@@ -1672,6 +1705,7 @@ fn resolve(path: &Path) -> Result<Resolved> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::BrowserKind;
 
     const EDITED: &str = "// My ssoxy config, linked from dotfiles.\n{\n    \"$schema\": \"x\",\n    // Brave at home.\n    \"browser\": \"brave\",\n    \"sites\": {\n        // TeamCity at work.\n        \"teamcity\": {\n            \"url\": \"https://tc.example.org\", // the cloud one\n            \"env\": {\"TEAMCITY_URL\": \"{url}\"},\n        },\n    },\n}\n";
 
@@ -2467,11 +2501,93 @@ mod tests {
         let uses = |text: &str| Config::parse(text).unwrap().uses_extension();
         assert!(uses(mixed) && uses(top) && uses("{}"));
         assert!(!uses(r#"{"method": "cookies"}"#));
+        // `ssoxy web` is the default method's: sites on other methods leave the extension to it.
         let cookies = r#"{"sites": {
             "a": {"url": "https://a.test", "method": "cookies"},
             "b": {"url": "https://b.test", "method": "capture", "browser": "chrome"}
         }}"#;
-        assert!(!uses(cookies));
+        assert!(uses(cookies));
+        let on_cookies = r#"{"method": "cookies", "sites": {
+            "a": {"url": "https://a.test"},
+            "b": {"url": "https://b.test", "method": "capture", "browser": "chrome"}
+        }}"#;
+        assert!(!uses(on_cookies));
+        // `web` on the extension needs it while every site is on another method, and `web` on
+        // another method does not while the sites are on the extension's.
+        let web_only = on_cookies.replacen('{', r#"{"web": {"method": "extension"}, "#, 1);
+        assert!(uses(&web_only));
+        assert!(!uses(
+            r#"{"web": {"method": "cookies"}, "method": "cookies"}"#
+        ));
+        assert!(!uses(
+            r#"{"method": "extension", "web": {"method": "cookies"}}"#
+        ));
+        let sites_only = r#"{"web": {"method": "cookies"}, "sites": {
+            "e": {"url": "https://a.test", "method": "extension"}}}"#;
+        assert!(uses(sites_only));
+    }
+
+    /// `web` has its own `method` and `browser` for `ssoxy web`, each falling back to the top-level
+    /// one, and the sites never read them.
+    #[test]
+    fn web_takes_its_method_and_browser_from_its_object_else_the_top() {
+        let of = |text: &str| Config::parse(text).unwrap();
+        let none = of("{}");
+        assert_eq!(
+            (none.web_method(), none.web_browser()),
+            (Method::Extension, None)
+        );
+        let top = of(r#"{"method": "cookies", "browser": "chrome"}"#);
+        assert_eq!(top.web_method(), Method::Cookies);
+        assert_eq!(
+            top.web_browser(),
+            Some(Browser::Chromium(BrowserKind::Chrome))
+        );
+        // The issue's case: the extension in Brave for `web`, the cookie store in Chrome elsewhere.
+        let split = of(r#"{"method": "cookies", "browser": "chrome",
+            "web": {"method": "extension", "browser": "brave"},
+            "sites": {"a": {"url": "https://a.test"}}}"#);
+        assert_eq!(split.web_method(), Method::Extension);
+        assert_eq!(
+            split.web_browser(),
+            Some(Browser::Chromium(BrowserKind::Brave))
+        );
+        assert_eq!(Method::of(&split, &split.sites["a"]), Method::Cookies);
+        // A key `web` leaves out is the top's.
+        let half = of(r#"{"method": "cookies", "browser": "edge", "web": {"browser": "brave"}}"#);
+        assert_eq!(half.web_method(), Method::Cookies);
+        assert_eq!(
+            half.web_browser(),
+            Some(Browser::Chromium(BrowserKind::Brave))
+        );
+        let other = of(r#"{"browser": "edge", "web": {"method": "capture"}}"#);
+        assert_eq!(other.web_method(), Method::Capture);
+        assert_eq!(
+            other.web_browser(),
+            Some(Browser::Chromium(BrowserKind::Edge))
+        );
+    }
+
+    /// `web` is no flag of `run` or `mcp`: a site never takes its keys, and a typo in it is
+    /// reported like any other key.
+    #[test]
+    fn the_web_object_is_not_a_setting_of_the_sites_and_its_typos_are_skipped() {
+        let config = Config::parse(
+            r#"{"web": {"method": "extension", "broswer": "brave"}, "sites": {"a": {"url": "https://a.test"}}}"#,
+        )
+        .unwrap();
+        let got = expand("ssoxy", &cli(), strings(&["ssoxy", "run", "a"]), &config).unwrap();
+        assert!(
+            got.iter().all(|a| a != "--web" && a != "--method"),
+            "{got:?}"
+        );
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(
+            config.warnings[0].starts_with("unknown key `web.broswer`"),
+            "{:?}",
+            config.warnings
+        );
+        assert!(Config::parse(r#"{"web": {"method": "nope"}}"#).is_err());
     }
 
     #[cfg(feature = "schema")]

@@ -188,7 +188,14 @@ It writes the host manifest here:
 |---|---|---|---|
 | Chrome | `C:\Program Files\ssoxy\chrome\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts` | `/Library/Google/Chrome/NativeMessagingHosts` | `/etc/opt/chrome/native-messaging-hosts` |
 | Edge | `C:\Program Files\ssoxy\edge\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts` | `/Library/Microsoft/Edge/NativeMessagingHosts` | `/etc/opt/edge/native-messaging-hosts` |
-| Chromium, Brave | `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Chromium\NativeMessagingHosts` | `/Library/Application Support/Chromium/NativeMessagingHosts` | `/etc/chromium/native-messaging-hosts`, which the Chromium snap reads too |
+| Chromium | `C:\Program Files\ssoxy\chromium\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Chromium\NativeMessagingHosts` | `/Library/Application Support/Chromium/NativeMessagingHosts` | `/etc/chromium/native-messaging-hosts`, which the Chromium snap reads too |
+| Brave | `C:\Program Files\ssoxy\brave\NativeMessagingHosts`, and the same Chromium key | Chrome's: `/Library/Google/Chrome/NativeMessagingHosts` | Chrome's: `/etc/opt/chrome/native-messaging-hosts` |
+
+Brave reads Chrome's machine-wide folder on macOS and Linux because brave-core overrides Chromium's
+`DIR_NATIVE_MESSAGING` there
+([`PreSandboxStartup`](https://github.com/brave/brave-core/blob/18ab535/app/brave_main_delegate.cc#L142-L164)),
+so `--system` for Brave and for Chrome write the same file. On Windows it keeps Chromium's key
+(checked with Brave 158).
 
 Install ssoxy itself somewhere every user can read and no user can write, such as
 `C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it

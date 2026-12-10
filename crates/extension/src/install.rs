@@ -221,6 +221,27 @@ impl Changes {
     }
 }
 
+/// The operating system whose folders a browser reads hosts from, as a value so a test can ask for
+/// another one's.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Os {
+    Windows,
+    Mac,
+    Linux,
+}
+
+impl Os {
+    pub(crate) const fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::Mac
+        } else {
+            Self::Linux
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum HostBrowser {
     Chrome,
@@ -257,8 +278,9 @@ impl HostBrowser {
 
     /// The manifest file. On macOS and Linux it goes in the directory the browser looks in: the
     /// `NativeMessagingHosts` directory of its user data directory, which the `UserDataDir` policy
-    /// can move, or its machine-wide directory. On Windows it can go anywhere, so under ssoxy's own
-    /// data folder (`SSOXY_HOME`), with the registry pointing at it, or in Program Files for
+    /// can move, or its machine-wide directory. Brave looks in Chrome's instead, see
+    /// [`user_hosts_dir`](Self::user_hosts_dir). On Windows it can go anywhere, so under ssoxy's
+    /// own data folder (`SSOXY_HOME`), with the registry pointing at it, or in Program Files for
     /// `--system`, which only administrators can change.
     fn manifest_path(self, system: bool) -> Result<PathBuf> {
         let file = format!("{HOST_NAME}.json");
@@ -267,15 +289,60 @@ impl HostBrowser {
         }
         #[cfg(unix)]
         {
-            let dir = default_user_data_dir(self.kind())
-                .context("could not find this user's home directory")?;
-            Ok(dir.join("NativeMessagingHosts").join(file))
+            let own = default_user_data_dir(self.kind());
+            let dir = self.user_hosts_dir(Os::current(), dirs::data_dir(), own);
+            Ok(dir
+                .context("could not find this user's home directory")?
+                .join(file))
         }
         #[cfg(windows)]
         Ok(Paths::data_dir()?
             .join("hosts")
             .join(self.name())
             .join(file))
+    }
+
+    /// The directory a browser reads one user's hosts from on macOS and Linux: `own`, the
+    /// `NativeMessagingHosts` folder in its user data directory. Not Brave's on macOS: brave-core's
+    /// `PreSandboxStartup` points it at `app_data`'s `Google/Chrome/NativeMessagingHosts`, where
+    /// Chrome looks too ([source](https://github.com/brave/brave-core/blob/18ab535/app/brave_main_delegate.cc#L142-L164),
+    /// upstream [brave-browser#5272](https://github.com/brave/brave-browser/issues/5272)). Brave on
+    /// Linux gets the same code but its own data directory, `~/.config/BraveSoftware/Brave-Browser`.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn user_hosts_dir(
+        self,
+        os: Os,
+        app_data: Option<PathBuf>,
+        own: Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        let dir = match (os, self) {
+            (Os::Mac, Self::Brave) => app_data?.join("Google").join("Chrome"),
+            _ => own?,
+        };
+        Some(dir.join("NativeMessagingHosts"))
+    }
+
+    /// The other browsers that read the same manifest file as this one.
+    pub(crate) fn sharing(self, system: bool) -> Vec<Self> {
+        let path = self.manifest_path(system).ok();
+        let all = Self::value_variants().iter().copied();
+        all.filter(|b| *b != self && path.is_some() && b.manifest_path(system).ok() == path)
+            .collect()
+    }
+
+    /// Why the host's manifest is in Chrome's folder, when it is that of a browser other than
+    /// Chrome: Brave reads Chrome's folders on macOS (the user's and the machine's) and Linux
+    /// (the machine's), where it would not look in its own.
+    pub(crate) fn reads_chromes(self, os: Os, system: bool) -> Option<&'static str> {
+        match (self, os, system) {
+            (Self::Brave, Os::Mac, _) => {
+                Some("Brave reads native messaging hosts from Chrome's folder on macOS")
+            }
+            (Self::Brave, Os::Linux, true) => Some(
+                "Brave reads machine-wide native messaging hosts from Chrome's folder on Linux",
+            ),
+            _ => None,
+        }
     }
 
     /// The browser's Flathub app ID, and its profile folder in the app's config.
@@ -343,10 +410,10 @@ impl HostBrowser {
             .collect()
     }
 
-    /// Where the browser looks for hosts installed for every user. Brave shares Chromium's: Brave
-    /// does not override Chromium's `DIR_NATIVE_MESSAGING`
-    /// ([brave-core](https://github.com/brave/brave-core/blob/master/chromium_src/chrome/common/chrome_paths.cc)),
-    /// as it shares Chromium's registry key on Windows.
+    /// Where the browser looks for hosts installed for every user. Brave on macOS and Linux
+    /// looks where Chrome does: brave-core overrides Chromium's `DIR_NATIVE_MESSAGING` with
+    /// Chrome's directory (see [`user_hosts_dir`](Self::user_hosts_dir)). On Windows it shares
+    /// Chromium's registry key.
     fn system_dir(self) -> Result<PathBuf> {
         if cfg!(windows) {
             let [program_files, _] = ssoxy_core::browser::program_files();
@@ -356,17 +423,19 @@ impl HostBrowser {
                 .join(self.name())
                 .join("NativeMessagingHosts"));
         }
-        let dir = match (cfg!(target_os = "macos"), self) {
-            (true, Self::Chrome) => "/Library/Google/Chrome/NativeMessagingHosts",
+        Ok(self.unix_system_dir(Os::current()).into())
+    }
+
+    /// [`system_dir`](Self::system_dir) on macOS and Linux.
+    fn unix_system_dir(self, os: Os) -> &'static str {
+        match (os == Os::Mac, self) {
+            (true, Self::Chrome | Self::Brave) => "/Library/Google/Chrome/NativeMessagingHosts",
             (true, Self::Edge) => "/Library/Microsoft/Edge/NativeMessagingHosts",
-            (true, Self::Brave | Self::Chromium) => {
-                "/Library/Application Support/Chromium/NativeMessagingHosts"
-            }
-            (false, Self::Chrome) => "/etc/opt/chrome/native-messaging-hosts",
+            (true, Self::Chromium) => "/Library/Application Support/Chromium/NativeMessagingHosts",
+            (false, Self::Chrome | Self::Brave) => "/etc/opt/chrome/native-messaging-hosts",
             (false, Self::Edge) => "/etc/opt/edge/native-messaging-hosts",
-            (false, Self::Brave | Self::Chromium) => "/etc/chromium/native-messaging-hosts",
-        };
-        Ok(dir.into())
+            (false, Self::Chromium) => "/etc/chromium/native-messaging-hosts",
+        }
     }
 
     #[cfg(windows)]
@@ -597,6 +666,17 @@ pub(crate) fn register(
     changes
         .write(&path, &manifest, args.system)
         .map_err(|e| needs_admin(e, args.system))?;
+    if let Some(why) = args.browser.reads_chromes(Os::current(), args.system) {
+        let others = args.browser.sharing(args.system);
+        let also = others.first().map_or(String::new(), |o| {
+            format!(", where {} looks too", o.kind().name())
+        });
+        say!(
+            notes,
+            "{why} (brave-core's PreSandboxStartup), so the host's manifest is {}{also}.",
+            path.display()
+        );
+    }
     #[cfg(target_os = "linux")]
     let flatpak = (!args.system)
         .then(|| args.browser.flatpak_manifest())
@@ -959,16 +1039,13 @@ fn say_unregistered(
         "Removed the ssoxy native messaging host for {}{whose}.",
         args.browser.name()
     );
-    let other = match args.browser {
-        HostBrowser::Brave => Some(HostBrowser::Chromium),
-        HostBrowser::Chromium => Some(HostBrowser::Brave),
-        _ => None,
-    };
-    if let Some(other) = other.filter(|_| args.system && !cfg!(windows)) {
+    for other in args.browser.sharing(args.system) {
+        let sudo = if args.system { "sudo " } else { "" };
+        let system = if args.system { "--system " } else { "" };
         say!(
             notes,
             "{0} reads that same file, so {0} no longer finds the host either. If {0} still needs \
-             it, run `sudo ssoxy setup --system --browser {1}`.",
+             it, run `{sudo}ssoxy setup {system}--browser {1}`.",
             other.kind().name(),
             other.name()
         );
@@ -1015,6 +1092,117 @@ fn say_unregistered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// brave-core points Brave's user hosts folder at Chrome's on macOS, and its machine-wide one at
+    /// Chrome's on macOS and Linux; on Linux its user folder is in its own data directory
+    /// (brave-core `app/brave_main_delegate.cc`, `PreSandboxStartup`). Every other browser reads
+    /// its own.
+    #[test]
+    fn brave_reads_chromes_hosts_folders_where_brave_core_says() {
+        let home = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\me"
+        } else {
+            "/home/me"
+        });
+        let app_data = home.join("Library/Application Support");
+        let data = |b: BrowserKind| -> PathBuf {
+            let mac = |rel: &str| app_data.join(rel);
+            match b {
+                BrowserKind::Chrome => mac("Google/Chrome"),
+                BrowserKind::Brave => mac("BraveSoftware/Brave-Browser"),
+                _ => mac("Other"),
+            }
+        };
+        let user =
+            |b: HostBrowser, os| b.user_hosts_dir(os, Some(app_data.clone()), Some(data(b.kind())));
+        let hosts = |dir: PathBuf| Some(dir.join("NativeMessagingHosts"));
+        // macOS: Brave's folder is Chrome's; the folder of Brave's own data directory isn't read.
+        assert_eq!(
+            user(HostBrowser::Brave, Os::Mac),
+            hosts(app_data.join("Google/Chrome"))
+        );
+        assert_eq!(
+            user(HostBrowser::Chrome, Os::Mac),
+            hosts(data(BrowserKind::Chrome))
+        );
+        // Linux: the folder is in the browser's own data directory, Brave's too.
+        assert_eq!(
+            user(HostBrowser::Brave, Os::Linux),
+            hosts(data(BrowserKind::Brave))
+        );
+        // Without Chrome's data directory on macOS, or its own anywhere, there's no folder.
+        assert_eq!(HostBrowser::Brave.user_hosts_dir(Os::Mac, None, None), None);
+        assert_eq!(
+            HostBrowser::Brave.user_hosts_dir(Os::Linux, Some(app_data), None),
+            None
+        );
+        // The machine-wide folders.
+        for (os, brave, chrome) in [
+            (
+                Os::Mac,
+                "/Library/Google/Chrome/NativeMessagingHosts",
+                "/Library/Google/Chrome/NativeMessagingHosts",
+            ),
+            (
+                Os::Linux,
+                "/etc/opt/chrome/native-messaging-hosts",
+                "/etc/opt/chrome/native-messaging-hosts",
+            ),
+        ] {
+            assert_eq!(HostBrowser::Brave.unix_system_dir(os), brave);
+            assert_eq!(HostBrowser::Chrome.unix_system_dir(os), chrome);
+        }
+        assert_eq!(
+            HostBrowser::Chromium.unix_system_dir(Os::Linux),
+            "/etc/chromium/native-messaging-hosts"
+        );
+        assert_eq!(
+            HostBrowser::Chromium.unix_system_dir(Os::Mac),
+            "/Library/Application Support/Chromium/NativeMessagingHosts"
+        );
+        assert_eq!(
+            HostBrowser::Edge.unix_system_dir(Os::Mac),
+            "/Library/Microsoft/Edge/NativeMessagingHosts"
+        );
+        // `setup` says why for Brave where it reads Chrome's, and says nothing else.
+        let says = |b: HostBrowser, os, system| b.reads_chromes(os, system).is_some();
+        assert!(
+            says(HostBrowser::Brave, Os::Mac, false) && says(HostBrowser::Brave, Os::Mac, true)
+        );
+        assert!(says(HostBrowser::Brave, Os::Linux, true));
+        assert!(!says(HostBrowser::Brave, Os::Linux, false));
+        assert!(
+            !says(HostBrowser::Brave, Os::Windows, false)
+                && !says(HostBrowser::Brave, Os::Windows, true)
+        );
+        assert!(
+            !says(HostBrowser::Chrome, Os::Mac, false)
+                && !says(HostBrowser::Chromium, Os::Linux, true)
+        );
+    }
+
+    /// The browsers that read one manifest file are the ones `uninstall` warns about: on Linux
+    /// that is Brave and Chrome machine-wide, and no longer Brave and Chromium.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn brave_and_chrome_share_the_machine_wide_file_on_linux() {
+        assert_eq!(HostBrowser::Brave.sharing(true), [HostBrowser::Chrome]);
+        assert_eq!(HostBrowser::Chrome.sharing(true), [HostBrowser::Brave]);
+        assert!(HostBrowser::Chromium.sharing(true).is_empty());
+        assert!(HostBrowser::Brave.sharing(false).is_empty());
+    }
+
+    /// Windows gives each browser its own manifest, so none shares a file.
+    #[cfg(windows)]
+    #[test]
+    fn no_browser_shares_a_manifest_file_on_windows() {
+        for b in HostBrowser::value_variants() {
+            assert!(
+                b.sharing(false).is_empty() && b.sharing(true).is_empty(),
+                "{b:?}"
+            );
+        }
+    }
 
     /// The release build stamps the version over this exact line (`ci.yaml`, build job).
     #[test]
@@ -1168,12 +1356,16 @@ mod tests {
                 path(HostBrowser::Chrome),
                 Path::new("/Library/Google/Chrome/NativeMessagingHosts").join(&file)
             );
+            assert_eq!(path(HostBrowser::Brave), path(HostBrowser::Chrome));
         } else {
             assert_eq!(
                 path(HostBrowser::Edge),
                 Path::new("/etc/opt/edge/native-messaging-hosts").join(&file)
             );
-            assert_eq!(path(HostBrowser::Brave), path(HostBrowser::Chromium));
+            // brave-core overrides the machine-wide folder with Chrome's, so Brave shares Chrome's
+            // file, not Chromium's.
+            assert_eq!(path(HostBrowser::Brave), path(HostBrowser::Chrome));
+            assert_ne!(path(HostBrowser::Brave), path(HostBrowser::Chromium));
         }
     }
 
