@@ -95,7 +95,8 @@ Missing:
 
 When nothing is missing it says `Everything works.` and, if the first step is still open, what to
 do next: allow your first site (`run`, `mcp`, `request` and `cookies` refuse every host until
-one is in `allow`), or try a command. With `--json`, `data.missing` and `data.next` hold the same
+one is in `allow`), try a command, or, if `ssoxy web` uses the extension and the log shows you never
+ran it, try `ssoxy web fetch`. It says nothing more once you have. With `--json`, `data.missing` and `data.next` hold the same
 sentences, so a script or an agent reads the same answer. A config file that can't be read is
 missing too, with the parser's message. `ssoxy` in a terminal shows the same check on the
 dashboard's Health tab.

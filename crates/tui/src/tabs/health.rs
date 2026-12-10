@@ -79,10 +79,11 @@ pub fn quick(env: &Env, sites: &sites::Data, events: &[Event], unreadable: usize
     }
     if sites.error.is_none() {
         if sites.allow.is_empty() {
+            // What to do first is `ssoxy setup`'s `Next:`, shown below: one text for it.
             out.push(check(
-                Status::Warn,
+                Status::Info,
                 "Allow list",
-                "No host is allowed, so every command fails with site_not_allowed. Sites: `a` allows one.",
+                "No host is allowed yet: the check below says what to do first. Sites: `a` allows one.",
             ));
         } else if sites.allow.iter().any(|a| a == "*") {
             out.push(check(
@@ -407,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn a_config_that_does_not_parse_is_bad_news_and_an_empty_allow_list_a_warning() {
+    fn a_config_that_does_not_parse_is_bad_news_and_an_empty_allow_list_points_at_setup() {
         let (_d, a) = app_with("{ \"allow\": [", "");
         let c = a
             .snap
@@ -423,7 +424,8 @@ mod tests {
             .iter()
             .find(|c| c.name == "Allow list")
             .unwrap();
-        assert_eq!(c.status, Status::Warn);
+        assert_eq!(c.status, Status::Info);
+        assert!(c.detail.contains("the check below says"), "{}", c.detail);
     }
 
     #[test]

@@ -202,6 +202,8 @@ pub(crate) struct Facts {
     pub unchecked: Vec<String>,
     /// How many hosts `allow` in the config file names, or why the file can't be read.
     pub allow: Result<usize, String>,
+    /// Whether the log has a `web` command or an MCP tool call: the user has used `ssoxy web`.
+    pub web_used: bool,
 }
 
 /// Asks what there is to ask: the registrations on disk, each host, and the extension about each
@@ -245,7 +247,7 @@ fn gather(sites: &[(String, Url)], wanted: bool, web: Option<Option<HostBrowser>
     let listed = ssoxy_core::allow::Allow::load();
     let allow = match &listed {
         Ok(list) => Ok(list.count()),
-        Err(e) => Err(format!("{e:#}")),
+        Err(e) => Err(config_problem(e)),
     };
     for (name, url) in sites {
         let name = name.clone();
@@ -267,7 +269,27 @@ fn gather(sites: &[(String, Url)], wanted: bool, web: Option<Option<HostBrowser>
         sites: checked,
         unchecked,
         allow,
+        web_used: web_used(),
     }
+}
+
+/// Why the config file can't be read, for `missing`. The parser quotes the value it refused, and an
+/// address in it may carry a password.
+fn config_problem(e: &anyhow::Error) -> String {
+    ssoxy_core::log::redact_urls(&format!("{e:#}"))
+}
+
+/// Whether the local log says the user ran `ssoxy web`, or an MCP host called its tools.
+fn web_used() -> bool {
+    let Ok(paths) = ssoxy_core::settings::Paths::get() else {
+        return false;
+    };
+    let filter = ssoxy_core::log::view::Filter {
+        events: vec!["web".into(), "tool".into()],
+        limit: 1,
+        ..Default::default()
+    };
+    ssoxy_core::log::view::read(&ssoxy_core::log::path(&paths), &filter).entries_total > 0
 }
 
 /// Whether the extension in any of `connected` may read `url`.
@@ -495,16 +517,18 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
         let first = "Walk-through: https://ssoxy.felipecrs.com/getting-started/first-run/";
         match facts.allow {
             Ok(0) => next.push(format!(
-                "Allow your first site: sign in to it in your browser, then `ssoxy allow add \
-                 <host>`. `run`, `mcp`, `request` and `cookies` refuse every host until one is in \
-                 `allow`. {first}"
+                "Allow your first site: sign in to it in your browser, click the ssoxy icon in the \
+                 toolbar and allow it (the extension method), then run `ssoxy allow add <host>`. \
+                 `run`, `mcp`, `request` and `cookies` refuse every host until one is in `allow`. \
+                 {first}"
             )),
             Ok(_) if facts.sites.is_empty() && facts.unchecked.is_empty() => next.push(format!(
                 "Try a site you allowed: `ssoxy run https://<host> -- <command>`. {first}"
             )),
             _ => {}
         }
-        if facts.web.is_some() {
+        // Once the user has run it, the log says so and it is no next step.
+        if facts.web.is_some() && !facts.web_used {
             next.push(
                 "`ssoxy web fetch <url>` loads a page through the extension; the first time for \
                  a site, allow it in the extension's popup."
@@ -621,6 +645,7 @@ mod tests {
             sites,
             unchecked: Vec::new(),
             allow: Ok(1),
+            web_used: false,
         }
     }
 
@@ -696,6 +721,37 @@ mod tests {
             next.last().unwrap().starts_with("`ssoxy web fetch <url>`"),
             "{next:?}"
         );
+        // Not once the log says it ran: a healthy setup of a user of `web` has nothing next.
+        f.web_used = true;
+        f.sites = vec![("grafana".to_owned(), Allowed::Yes(HostBrowser::Chrome, 3))];
+        let (text, missing, next) = report(&f, false);
+        assert!(
+            missing.is_empty() && next.is_empty(),
+            "{missing:?} {next:?}"
+        );
+        assert!(!text.contains("Next:"), "{text}");
+    }
+
+    /// The parser quotes the value it refused, and an address in it may hold a password.
+    #[test]
+    fn the_config_error_in_missing_keeps_no_password_of_an_address() {
+        let file = std::env::temp_dir().join(format!("ssoxy-setup-{}.jsonc", std::process::id()));
+        std::fs::write(
+            &file,
+            r#"{"sites": {"a": {"url": "https://a.test", "login-url": "https://me:hunter2@"}}}"#,
+        )
+        .unwrap();
+        let e = ssoxy_core::settings::Config::load(&file).unwrap_err();
+        let _ = std::fs::remove_file(&file);
+        assert!(
+            format!("{e:#}").contains("hunter2"),
+            "the parser no longer quotes: {e:#}"
+        );
+        let mut f = facts(vec![connected_chrome()], vec![]);
+        f.allow = Err(config_problem(&e));
+        let (text, missing, _) = report(&f, false);
+        assert!(missing[0].contains("is not a URL"), "{missing:?}");
+        assert!(!text.contains("hunter2"), "{text}");
     }
 
     #[test]
