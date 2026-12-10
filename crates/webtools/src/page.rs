@@ -70,6 +70,8 @@ pub enum Refusal {
     Denied { site: String, status: u16 },
     /// The site has to be signed in to.
     SignIn { site: String, url: String },
+    /// The page is for the site's subscribers only, and the user's account isn't one.
+    Subscription { site: String, url: String },
     /// Read with nothing found, and without what its site waits for (`wait`), or without the
     /// data its results come from (no `wait`): the page hadn't finished, or shows something
     /// else. Never an empty result.
@@ -101,6 +103,7 @@ impl Refusal {
             | Refusal::RateLimited { site }
             | Refusal::Denied { site, .. }
             | Refusal::SignIn { site, .. }
+            | Refusal::Subscription { site, .. }
             | Refusal::Unfinished { site, .. }
             | Refusal::TooLong { site, .. } => site,
         }
@@ -112,6 +115,7 @@ impl Refusal {
             Refusal::Challenge { .. } => "a captcha or bot check",
             Refusal::Consent { .. } => "a cookie-consent page",
             Refusal::SignIn { .. } => "a sign-in page",
+            Refusal::Subscription { .. } => "a page for subscribers only",
             Refusal::RateLimited { .. } => "a rate limit",
             Refusal::Denied { .. } => "a refusal",
             Refusal::Unfinished { .. } => "a page that didn't finish loading",
@@ -126,6 +130,7 @@ impl Refusal {
             | Refusal::Consent { url, .. }
             | Refusal::SignIn { url, .. } => Url::parse(url).ok(),
             Refusal::RateLimited { .. }
+            | Refusal::Subscription { .. }
             | Refusal::Denied { .. }
             | Refusal::Unfinished { .. }
             | Refusal::TooLong { .. } => None,
@@ -181,23 +186,24 @@ pub(crate) fn address(url: &Url, max: usize) -> String {
 }
 
 /// How pages that need the user look: hosts, paths, HTML and titles that mark a captcha, a
-/// sign-in or a consent page. Data, from the catalog's `challenges` (https://ssoxy.felipecrs.com/web-tools/sites/#pages-that-need-you): a shared
+/// sign-in or a consent page. Data, from the catalog's `challenges` (https://ssoxy.felipecrs.com/web/sites/#pages-that-need-you): a shared
 /// list in `challenges.jsonc`, and each site file's own.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct Marks {
     #[serde(default)]
     pub captcha: Mark,
     #[serde(default)]
-    pub signin: Mark,
+    pub sign_in: Mark,
     #[serde(default)]
     pub consent: Mark,
+    /// A page the site shows only to its subscribers, in place of the content.
+    #[serde(default)]
+    pub subscription: Mark,
 }
 
 /// One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its
 /// HTML, or of its title (lowercase).
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct Mark {
     #[serde(default)]
     pub hosts: Vec<String>,
@@ -336,8 +342,9 @@ impl Marks {
     /// Adds another file's marks to these.
     pub fn add(&mut self, other: Marks) {
         self.captcha.add(other.captcha);
-        self.signin.add(other.signin);
+        self.sign_in.add(other.sign_in);
         self.consent.add(other.consent);
+        self.subscription.add(other.subscription);
     }
 
     /// Each kind of page with its marks, one line each, for a person to read; empty kinds left
@@ -345,8 +352,9 @@ impl Marks {
     pub fn summary(&self) -> Vec<String> {
         let kinds = [
             ("captcha", &self.captcha),
-            ("sign-in", &self.signin),
+            ("sign_in", &self.sign_in),
             ("consent", &self.consent),
+            ("subscribers-only", &self.subscription),
         ];
         kinds
             .into_iter()
@@ -368,7 +376,12 @@ impl Marks {
 
     /// An empty mark matches every page: refused.
     pub fn check_marks(&self) -> anyhow::Result<()> {
-        for m in [&self.captcha, &self.signin, &self.consent] {
+        for m in [
+            &self.captcha,
+            &self.sign_in,
+            &self.consent,
+            &self.subscription,
+        ] {
             if [&m.hosts, &m.paths, &m.html, &m.titles]
                 .iter()
                 .any(|v| v.iter().any(|s| s.trim().is_empty()))
@@ -381,7 +394,7 @@ impl Marks {
 
     /// Every HTML marker, of captchas, sign-ins and consent pages alike.
     pub fn html(&self) -> Vec<String> {
-        [&self.captcha.html, &self.signin.html, &self.consent.html]
+        [&self.captcha.html, &self.sign_in.html, &self.consent.html]
             .into_iter()
             .flatten()
             .cloned()
@@ -391,7 +404,7 @@ impl Marks {
     /// The paths that mark a page that will never show the content: no need to wait for it.
     /// Matched as [`at_path`] does.
     pub fn stops(&self) -> Vec<String> {
-        [&self.captcha.paths, &self.signin.paths]
+        [&self.captcha.paths, &self.sign_in.paths]
             .into_iter()
             .flatten()
             .cloned()
@@ -431,16 +444,19 @@ impl Marks {
         if self.consent.host(page).is_some() {
             return Err(Refusal::Consent { site, url });
         }
-        if self.signin.host(page).is_some() {
+        if self.sign_in.host(page).is_some() {
             return Err(Refusal::SignIn { site, url });
-        }
-        if has_content {
-            return Ok(());
         }
         let path = page.url.path().to_ascii_lowercase();
         let title = page.title.to_lowercase();
-        if self.signin.path(&path).is_some() || self.signin.body(page, &title) {
+        if has_content {
+            return Ok(());
+        }
+        if self.sign_in.path(&path).is_some() || self.sign_in.body(page, &title) {
             return Err(Refusal::SignIn { site, url });
+        }
+        if self.subscription.path(&path).is_some() || self.subscription.body(page, &title) {
+            return Err(Refusal::Subscription { site, url });
         }
         if let Some(p) = self.captcha.path(&path) {
             let by = format!("path {p:?}");
@@ -694,6 +710,71 @@ mod tests {
             Err(Refusal::RateLimited {
                 site: "shop.test".into()
             })
+        );
+    }
+
+    #[test]
+    fn a_page_for_subscribers_says_so_unless_it_has_the_content() {
+        // CompareMania's flights in points, to a visitor without the plan.
+        let html = "<main><h1>Passagens com pontos</h1><p>Somente assinantes podem visualizar \
+                    as passagens.</p><p>Nenhum registro encontrado</p></main>";
+        let locked = page("https://www.comparemania.com.br/passagem-com-pontos", html);
+        // The results asked for, with one locked widget beside them, are still the results.
+        assert_eq!(check(&locked, true), Ok(()));
+        let e = check(&locked, false).unwrap_err();
+        assert!(matches!(e, Refusal::Subscription { .. }), "{e:?}");
+        assert_eq!(e.page(), None);
+        let f = crate::failure::Failure::from(&e);
+        assert_eq!(f.code, crate::failure::Code::NeedsUser);
+        assert!(f.user.unwrap().contains("comparemania.com.br's paid plan"));
+        // A sign-in page that also carries the subscriber notice asks for the sign-in first.
+        let html =
+            "<main><h1>Entrar</h1><p>Somente assinantes podem visualizar as passagens.</p></main>";
+        let login = page("https://www.comparemania.com.br/login", html);
+        let e = check(&login, false).unwrap_err();
+        assert!(matches!(e, Refusal::SignIn { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn anubis_and_other_checks_are_bot_checks() {
+        let by = |p: &Page| match check(p, false) {
+            Err(Refusal::Challenge { by, .. }) => by,
+            other => panic!("{other:?}"),
+        };
+        let html = include_str!("../tests/fixtures/anubis-challenge.html");
+        let mut anubis = page("https://bugs.example.org/show_bug.cgi?id=1", html);
+        anubis.title = "Making sure you're not a bot!".into();
+        assert_eq!(by(&anubis), "title \"making sure you're not a bot\"");
+        // Anubis translates its title: its challenge element is the same in every language.
+        anubis.title = "Verificando que você não é um robô!".into();
+        assert_eq!(
+            by(&anubis),
+            "HTML \"id=\\\"anubis_challenge\\\"\" beside 194 characters of main or article text"
+        );
+        // And what it serves, which a page that already passed it may still be at.
+        let api = page(
+            "https://x.example/.within.website/x/cmd/anubis/api/check",
+            "",
+        );
+        assert_eq!(by(&api), "path \"/.within.website\"");
+        let waf = include_str!("../tests/fixtures/awswaf-challenge.html");
+        let waf = page("https://shop.example/hotel", waf);
+        assert_eq!(
+            by(&waf),
+            "HTML \"window.gokuProps\" beside 0 characters of main or article text"
+        );
+        let mut imperva = page("https://shop.example/", "<p>Pardon Our Interruption</p>");
+        imperva.title = "Pardon Our Interruption".into();
+        assert!(matches!(
+            check(&imperva, false),
+            Err(Refusal::Challenge { .. })
+        ));
+        // A page with its content that is about Anubis, or carries its script, is the page.
+        let article =
+            "<main><p>How Anubis protects a site: its challenge is a proof of work.</p></main>";
+        assert_eq!(
+            check(&page("https://blog.example/anubis", article), true),
+            Ok(())
         );
     }
 

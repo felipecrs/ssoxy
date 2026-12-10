@@ -7,7 +7,7 @@ live in `crates/ssoxy/tests` and run in the normal suite; this harness is for th
 a real desktop, and for [the SSO lab](#the-sso-lab), which runs real MCP servers through
 ssoxy's cookies method against real apps behind single sign-on. One test with its crate stays out
 of the normal suite: `crates/extension/tests/store.rs` has Chrome, Edge, Brave and Chromium add a
-public extension from their stores, as `ssoxy install` does, and remove it again. It
+public extension from their stores, as `ssoxy setup` does, and remove it again. It
 changes what the user's own browsers add, so it runs only in CI, in the e2e-store workflow on
 Linux, macOS and Windows runners: weekly, and from ci.yaml for pull requests and master pushes that
 change the store code.
@@ -18,6 +18,12 @@ launches Chrome and injects keys, so it steals keyboard focus and needs an inter
 hosted runner ([below](#macos)), or a Wayland desktop in a container on Linux
 ([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
+
+The tests drive the binary with hooks a shipped one doesn't have: `--seed-cookie` (a cookie in place
+of a browser's), the `probe` client and `SSOXY_ENDPOINT`. They are behind the `test-hooks` cargo
+feature, which `cargo test` turns on for the `ssoxy` package and every build that runs the binary
+passes (`cargo build -p ssoxy --features test-hooks`). A release build leaves them out, so
+`ssoxy run --help` lists no flag that skips the browser.
 
 Each task pulls the images it needs before it builds or starts anything: those its Dockerfiles name
 in `FROM` and `COPY --from` for the stage it builds, the SSO lab's services and dockur's. It skips
@@ -195,7 +201,7 @@ Chrome processes.
 Accessibility for your terminal and expect to lose the keyboard and mouse for a few minutes:
 
 ```sh
-cargo build -p ssoxy
+cargo build -p ssoxy --features test-hooks
 CI=1 SSOXY_BIN="$PWD/target/debug/ssoxy" cargo test -p ssoxy-e2e
 ```
 
@@ -234,7 +240,7 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   image is ours. Its entrypoint starts a system bus and the session; GNOME Shell asks logind for the
   session only when `/run/systemd/seats` exists, which the systemd package leaves behind with no
   logind running, so the entrypoint removes it.
-- `e2e/linux/kde.Dockerfile` is linuxserver.io's webtop (`ubuntu-kde`), as the owner suggested:
+- `e2e/linux/kde.Dockerfile` is linuxserver.io's webtop (`ubuntu-kde`):
   Plasma 6.6 with KWin on Wayland and xdg-desktop-portal-kde. Its own entrypoint starts the desktop.
   The cases drive the image's Chromium 156, xtradeb's build (`SSOXY_E2E_BROWSER=chromium`), because
   Google Chrome 158 aborts at start on that Plasma: its Qt 6 shim cannot load Qt 6.10's Wayland
@@ -301,7 +307,7 @@ Chromium reads, and in the certificate database of Firefox's profile. Every serv
 | `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`). It fetches Dex's keys over HTTPS and checks them against the lab CA, which `lab-ca` copies out of Caddy's data for it |
 | `grafana` | Grafana with its own SSO login, under the sub path `/grafana`: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
-| `client` | Chromium, Firefox ESR, `ssoxy`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP (Firefox over WebDriver BiDi) and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
+| `client` | Chromium, Firefox ESR, `ssoxy`, `mcp-grafana` 2.5.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP (Firefox over WebDriver BiDi) and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
 
 ### The IAP stand-in
 

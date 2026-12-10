@@ -35,7 +35,7 @@ impl Host {
             .args(["--seed-cookie", cookie])
             .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
             .env("SSOXY_ASK", "never") // nor dialogs
-            .env("SSOXY_STATE_DIR", state.path())
+            .env("SSOXY_HOME", state.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

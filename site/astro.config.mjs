@@ -18,13 +18,18 @@ export default defineConfig({
         'Run CLIs, MCP servers and scrapers with the session you are already signed in to in your browser.',
       favicon: '/favicon.svg',
       logo: { src: './public/favicon.svg' },
-      social: [{ icon: 'github', label: 'GitHub', href: repo }],
+      social: [
+        { icon: 'github', label: 'GitHub', href: repo },
+        { icon: 'heart', label: 'Sponsor', href: 'https://github.com/sponsors/felipecrs' },
+      ],
       editLink: { baseUrl: `${repo}/edit/master/site/` },
       lastUpdated: true,
       sidebar: [
+        { label: 'Why ssoxy', items: [{ autogenerate: { directory: 'why' } }] },
         { label: 'Start here', items: [{ autogenerate: { directory: 'getting-started' } }] },
         { label: 'Guides', items: [{ autogenerate: { directory: 'guides' } }] },
-        { label: 'Web tools for agents', items: [{ autogenerate: { directory: 'web-tools' } }] },
+        { label: 'Web tools for agents', items: [{ autogenerate: { directory: 'web' } }] },
+        { label: 'Tested tools', link: '/tools/' },
         {
           label: 'Recipes',
           items: [

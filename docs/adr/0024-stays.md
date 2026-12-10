@@ -1,6 +1,6 @@
 # ADR 0024: Hotels are a `stay` kind, with the trip's dates in the site's URL
 
-Status: proposed (2026-12-05)
+Status: accepted (2026-12-05).
 
 ## Context
 
@@ -48,7 +48,7 @@ names its providers after "Ver preços", on Google's page of it.
 
 - Encode Google's `ts`. It carries the dates reliably, but it is a Google protobuf: code for one
   site in core, which the catalog's rule against per-site code forbids, and it carries no guests
-  either.
+  either. (ADR 0032 does it as data in the site file, and it does carry the guests.)
 - Hotels as `shop` sites in `search_products`. Its products have no dates, no total and no class,
   and a store needs none of them. Two tools keep each schema small, which every agent reads on
   every turn.
@@ -61,7 +61,7 @@ names its providers after "Ver preços", on Google's page of it.
 - An ad alone links to Google's page of the hotel for Google's own dates, not the trip's.
 - Google Hotels answers an automated browser with a captcha at times. The answer reports it as
   for any site, with no places; nothing moves the page to the user's browser.
-- A `compare-hotels` prompt, like `compare-prices`, is left for later. It needs the tool to have
+- A `compare-hotels` prompt, like `compare_prices`, is left for later. It needs the tool to have
   more than one lodging site worth comparing (Booking.com answered ssoxy's profile with a check
   passed off as a page, per the owner's feedback), and a step that opens a place's page for its
   providers' prices, which `fetch` can't read as data yet.

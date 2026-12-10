@@ -2,23 +2,30 @@
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
 use crate::browser::{Browser, Via};
+use crate::check::{Checked, Results, Run};
+use crate::failure::{Code, Failure};
 use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::mcp::{self, Server};
 use crate::printable;
-use crate::sites::{MAX_FILE, Sites};
-use crate::tools::{Sort, Web, netted, netted_error};
-use anyhow::{Context, Result, bail};
+use crate::sites::{MAX_FILE, Site, Sites};
+use crate::tools::actions::{Acting, Actions, Ran, ask_in_dialog};
+use crate::tools::{Answer, Sort, Web, netted, netted_lines};
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
+use ssoxy_core::ask::Ask;
 use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
 use ssoxy_core::cookie::{CookieSource, Found};
 use ssoxy_core::notify::Notify;
+use ssoxy_core::output::Json;
 use ssoxy_core::settings::{Config, Method, Paths};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use url::Url;
 
-/// `ssoxy web`'s subcommands.
+/// `ssoxy web`'s subcommands. Each search is the MCP tool `search_<name>` and takes the tool's
+/// arguments as flags (ADR 0037).
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Serve the tools on stdio, for any MCP host.
@@ -26,8 +33,8 @@ pub enum Command {
     /// Search the web.
     Search {
         query: String,
-        /// An engine's id in the site catalog. Without it, the first default engine that
-        /// answers.
+        /// An engine's id in the catalog (`ssoxy web catalog list`). Without it, the first default
+        /// engine that answers.
         #[arg(long)]
         engine: Option<String>,
         /// The results page, from 1.
@@ -52,26 +59,31 @@ pub enum Command {
         out: Out,
     },
     /// Search stores for a product.
-    Shop {
+    Products {
         query: String,
-        /// A store to search, by its id in the site catalog. Repeatable. Without it, the default
+        /// A store to search, by its id in the catalog. Repeatable. Without it, the default
         /// stores.
-        #[arg(long = "store")]
-        stores: Vec<String>,
-        /// Sort by price, cheapest first, instead of each store's own order.
-        #[arg(long)]
-        by_price: bool,
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        /// The order of the products: each store's own, or the cheapest first.
+        #[arg(long, value_enum, default_value_t)]
+        sort: Sort,
         /// The most products from each store.
         #[arg(long, default_value_t = mcp::PER_STORE)]
-        per_store: usize,
-        /// Also print each product's seller, brand, units sold, shipping and installments.
+        per_source: usize,
+        /// How much of each product to print.
+        #[arg(long, value_enum, default_value_t)]
+        detail: Detail,
+        /// Price each result after the best cashback or points program pays back at its store,
+        /// from the cashback site: one more page load per seller, at most 6. `--sort price` then
+        /// sorts by that price.
         #[arg(long)]
-        full: bool,
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
     /// Search hotels and other places to stay for a trip's dates.
-    Stay {
+    Stays {
         /// Where: a city, a neighborhood or a landmark.
         place: String,
         /// The first night, as yyyy-mm-dd.
@@ -84,41 +96,72 @@ pub enum Command {
         /// for its own number, and says so when you name another.
         #[arg(long)]
         adults: Option<u8>,
-        /// A lodging site to search, by its id in the site catalog. Repeatable. Without it, the
-        /// default ones.
-        #[arg(long = "site")]
-        sites: Vec<String>,
-        /// Sort by the price of a night, cheapest first, instead of each site's own order.
-        #[arg(long)]
-        by_price: bool,
-        /// The most places from each site.
+        /// A lodging search to use, by its id in the catalog. Repeatable. Without it, the default
+        /// ones.
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        /// The order of the places: each source's own, or the cheapest night first.
+        #[arg(long, value_enum, default_value_t)]
+        sort: Sort,
+        /// The most places from each source.
         #[arg(long, default_value_t = mcp::PER_SITE)]
-        per_site: usize,
+        per_source: usize,
+        /// How many places, from the first, to open on their own page for their address and
+        /// every provider's offer: one more page load each. 0 for none.
+        #[arg(long, default_value_t = mcp::OFFERS)]
+        offers: usize,
+        /// Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read,
+        /// from the cashback site: one more page load per seller, at most 6. The places keep
+        /// their order.
+        #[arg(long)]
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
-    /// Search one website with its own search: a domain or URL, or a site defined in
-    /// ssoxy's sites folder.
-    Site {
-        site: String,
-        query: String,
-        /// Ten results per page, from 1.
-        #[arg(long, default_value_t = 1)]
-        page: u32,
+    /// Search flights between two airports on a date, one way or with a return.
+    Flights {
+        /// The airport you leave from, by its IATA code (CNF).
+        from: String,
+        /// The airport you fly to, by its IATA code (GRU).
+        to: String,
+        /// The day you leave, as yyyy-mm-dd.
+        #[arg(long)]
+        depart: String,
+        /// The day you fly back, as yyyy-mm-dd. Without it, one way.
+        #[arg(long = "return")]
+        ret: Option<String>,
+        /// How many adults, 1 to 20 (1 without it). A site whose address can't take it prices
+        /// for its own number, and says so when you name another.
+        #[arg(long)]
+        adults: Option<u8>,
+        /// A flight search to use, by its id in the catalog. Repeatable. Without it, the default
+        /// ones.
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        /// The order of the flights: each source's own, or the cheapest first.
+        #[arg(long, value_enum, default_value_t)]
+        sort: Sort,
+        /// The most flights from each source.
+        #[arg(long, default_value_t = mcp::PER_SITE)]
+        per_source: usize,
+        /// Price each result after the best cashback or points program pays back at who sells it (the airline when the site names no one else),
+        /// from the cashback site: one more page load per seller, at most 6. `--sort price` then
+        /// sorts by that price.
+        #[arg(long)]
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
-    /// Add a site definition to your catalog, from a file or an https URL, after checking it.
-    /// See https://ssoxy.felipecrs.com/web-tools/sites/ for the format.
-    Add {
-        /// A path, or an https URL such as a file's raw link on GitHub.
-        source: String,
-        /// Replace a file of the same name in the catalog.
-        #[arg(long)]
-        force: bool,
-        /// Add it without asking: its sites get your signed-in session on the hosts it lists.
-        #[arg(long)]
-        yes: bool,
+    /// Points promotions that still run, such as a bonus for moving points to an airline.
+    Promos {
+        /// Only those that name this program or bank (Smiles, Livelo).
+        program: Option<String>,
+        /// A promotions page to read, by its id in the catalog. Repeatable. Without it, the
+        /// default ones.
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        #[command(flatten)]
+        out: Out,
     },
     /// What cashback sites and points programs pay at a store.
     Cashback {
@@ -126,6 +169,120 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Search one website with its own search: a domain or URL, or the id of a catalog entry that
+    /// defines its search, such as `booking` (built in) or one you added.
+    Website {
+        website: String,
+        query: String,
+        /// Ten results per page, from 1.
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// The catalog: the entries that tell `ssoxy web` how to search a store, a lodging site or a
+    /// flight search, and what to do on a site.
+    Catalog {
+        #[command(subcommand)]
+        command: CatalogCommand,
+    },
+    /// Act for yourself on a site, as an agent would through `list_actions` and `run_action`:
+    /// claim a free game, turn on cashback at a store.
+    Actions {
+        #[command(subcommand)]
+        command: ActionsCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CatalogCommand {
+    /// List the entries: the built-in ones and yours, with what each searches and where it comes
+    /// from.
+    List {
+        #[command(flatten)]
+        json: Json,
+    },
+    /// Add an entry file to your catalog, from a file or an https URL, after checking it. See
+    /// https://ssoxy.felipecrs.com/web/sites/ for the format.
+    Add {
+        /// A path, or an https URL such as a file's raw link on GitHub.
+        file: String,
+        /// Replace a file of the same name in the catalog.
+        #[arg(long)]
+        force: bool,
+        /// Add it without asking: its entries load the hosts they list, and its actions can act on
+        /// them, once you confirm a run. Your session only goes to a host in `allow`.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        json: Json,
+    },
+    /// Run each entry's test case for real, in your own browser, and say which entries work, which
+    /// are broken and which need you. Try it first when a search comes back empty. It loads one
+    /// page per entry, one entry at a time, and only the way the config picks: never another.
+    /// Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a
+    /// sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130
+    /// Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a
+    /// script files an issue only after a 0. See https://ssoxy.felipecrs.com/web/check/.
+    Check {
+        /// The entries to check, by id. Without any, every entry that has a test case.
+        entries: Vec<String>,
+        /// Print a GitHub issue body for the one broken entry named, with nothing from your
+        /// session in it, to file as a "Broken site" issue.
+        #[arg(long, requires = "entries", conflicts_with = "json")]
+        report: bool,
+        /// Record the entries that work and the ones that are broken, with today's date, in this
+        /// JSON file, keeping what it holds of the others. The docs' catalog page is made from
+        /// it.
+        #[arg(long, value_name = "FILE")]
+        write_status: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        out: Out,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ActionsCommand {
+    /// Every entry's actions, or what an entry's actions could be done to now.
+    List {
+        /// A catalog entry with actions, such as gog or meliuz. Without it, every action, and no
+        /// page loads.
+        entry: Option<String>,
+        /// Only this action of the entry.
+        action: Option<String>,
+        /// A value for one of the action's params, as NAME=VALUE. Repeatable.
+        #[arg(long = "param", value_parser = param)]
+        params: Vec<(String, String)>,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Read every action that needs no params, and notify about what is new since the last run.
+    /// Changes nothing: run it from cron or Task Scheduler, then act with `actions run`.
+    Notify {
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Run an action after you confirm it here, or in ssoxy's dialog when this is no terminal.
+    Run {
+        /// The catalog entry that has the action.
+        entry: String,
+        action: String,
+        /// A value for one of the action's params, as NAME=VALUE. Repeatable.
+        #[arg(long = "param", value_parser = param)]
+        params: Vec<(String, String)>,
+        /// The id of an item to act on, from `actions list`. Repeatable. Without it, every item
+        /// that is open now.
+        #[arg(long = "item")]
+        items: Vec<String>,
+        #[command(flatten)]
+        out: Out,
+    },
+}
+
+fn param(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| format!("`{s}` is not NAME=VALUE"))
 }
 
 #[derive(Args, Debug)]
@@ -136,24 +293,26 @@ pub struct BrowserArgs {
     /// runs the extension: this one, or the config file's, when it runs in more than one.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
-    /// When a captcha, sign-in or consent page stops a page in your own browser, bring its tab
-    /// to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never
-    /// answers one. Off: it only tells you, unless an MCP host asks you first.
-    #[arg(long, env = "SSOXY_SHOW_CHALLENGES")]
-    show_challenges: bool,
     /// Desktop notifications, such as the one saying a page needs you. `auto` turns them off when
     /// `CI` is set.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     notify: Notify,
+    /// Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns
+    /// them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be
+    /// asked to answer a captcha, a sign-in or a consent page that stops a page in your own
+    /// browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site
+    /// and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never
+    /// looks for another way.
+    #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
+    ask: Ask,
 }
 
 #[derive(Args, Debug)]
 pub struct Out {
     #[command(flatten)]
     browser: BrowserArgs,
-    /// Print the answer as JSON, as the MCP tool's `structuredContent`.
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    json: Json,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -162,10 +321,74 @@ pub enum ExtractArg {
     Page,
 }
 
-/// Runs `command` and returns the exit code. Its error quotes pages and site files, escaped for the
-/// terminal.
+impl Command {
+    /// Its words as `ssoxy` is typed, such as `web search`: what the local log calls it.
+    pub fn words(&self) -> &'static str {
+        match self {
+            Command::Mcp(_) => "web mcp",
+            Command::Search { .. } => "web search",
+            Command::Fetch { .. } => "web fetch",
+            Command::Products { .. } => "web products",
+            Command::Stays { .. } => "web stays",
+            Command::Flights { .. } => "web flights",
+            Command::Promos { .. } => "web promos",
+            Command::Website { .. } => "web website",
+            Command::Cashback { .. } => "web cashback",
+            Command::Catalog { command } => match command {
+                CatalogCommand::List { .. } => "web catalog list",
+                CatalogCommand::Add { .. } => "web catalog add",
+                CatalogCommand::Check { .. } => "web catalog check",
+            },
+            Command::Actions { command } => match command {
+                ActionsCommand::List { .. } => "web actions list",
+                ActionsCommand::Notify { .. } => "web actions notify",
+                ActionsCommand::Run { .. } => "web actions run",
+            },
+        }
+    }
+
+    /// The host of the one page the command is asked to load, for the local log: none for a
+    /// search, which loads the engine's.
+    pub fn host(&self) -> Option<String> {
+        let address = match self {
+            Command::Fetch { url, .. } => url,
+            // A domain or URL, or the id of a catalog entry, which names no host.
+            Command::Website { website, .. } if website.contains(['.', ':']) => website,
+            _ => return None,
+        };
+        let url = Url::parse(address).or_else(|_| Url::parse(&format!("https://{address}")));
+        url.ok()?.host_str().map(str::to_owned)
+    }
+
+    /// Whether the command prints `--json`'s envelope.
+    pub fn json(&self) -> Json {
+        match self {
+            Command::Mcp(_) => Json::default(),
+            Command::Catalog { command } => match command {
+                CatalogCommand::List { json } | CatalogCommand::Add { json, .. } => *json,
+                CatalogCommand::Check { out, .. } => out.json,
+            },
+            Command::Search { out, .. }
+            | Command::Fetch { out, .. }
+            | Command::Products { out, .. }
+            | Command::Stays { out, .. }
+            | Command::Flights { out, .. }
+            | Command::Promos { out, .. }
+            | Command::Website { out, .. }
+            | Command::Cashback { out, .. } => out.json,
+            Command::Actions { command } => match command {
+                ActionsCommand::List { out, .. }
+                | ActionsCommand::Notify { out }
+                | ActionsCommand::Run { out, .. } => out.json,
+            },
+        }
+    }
+}
+
+/// Runs `command` and returns the exit code. An error is [`Failure::report`]ed by the caller,
+/// which quotes pages and site files, escaped for the terminal.
 pub fn run(command: Command) -> Result<u8> {
-    dispatch(command).map_err(|e| anyhow::anyhow!("{}", printable(&netted_error(&e))))
+    dispatch(command)
 }
 
 fn dispatch(command: Command) -> Result<u8> {
@@ -177,50 +400,68 @@ fn dispatch(command: Command) -> Result<u8> {
     done
 }
 
-/// Adds `host` to `webtools.allow` in the config file, which keeps its comments and layout.
+/// Adds `host` to `allow` in the config file, which keeps its comments and layout.
 fn save_allow(host: &str) -> Result<()> {
-    use jsonc_parser::cst::CstInputValue;
     let paths = Paths::get()?;
     let _lock = paths.lock()?;
-    ssoxy_core::settings::update(
-        &paths.config,
-        |top| {
-            let allow = top
-                .object_value_or_set("webtools")
-                .array_value_or_set("allow");
-            let has = (allow.elements().iter()).any(|e| {
-                e.to_serde_value()
-                    .and_then(|v| v.as_str().map(|v| v == host))
-                    == Some(true)
-            });
-            if !has {
-                allow.append(CstInputValue::String(host.to_owned()));
-            }
-            Ok(())
-        },
-        |config| {
-            let allow = config.webtools.as_ref().map(|w| w.allow.as_slice());
-            crate::browser::check_allow(allow.unwrap_or_default())
-        },
-    )?;
-    Ok(())
+    let began = std::time::Instant::now();
+    let at = jiff::Timestamp::now();
+    let saved = ssoxy_core::allow::save(&[host.to_owned()], &[]);
+    // The local log says who allowed what, as `ssoxy allow add` does.
+    let error = saved.is_err().then_some("other");
+    let exit = error.map_or(0, |_| ssoxy_core::code::EXIT_FAILED);
+    let line = ssoxy_core::log::Command {
+        at,
+        command: "allow add",
+        host: None,
+        hosts: vec![host.to_owned()],
+        outcome: ssoxy_core::log::Outcome::of(exit, error),
+        error,
+        exit,
+        duration_ms: began.elapsed().as_millis() as u64,
+    };
+    if let Err(e) = line.write(&ssoxy_core::log::path(&paths)) {
+        ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+    }
+    saved.map(|_| ())
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
-    if let Command::Add { source, force, yes } = &command {
-        return add(source, *force, *yes).await;
+    if let Command::Catalog { command } = &command {
+        match command {
+            CatalogCommand::List { json } => return list(*json),
+            CatalogCommand::Add {
+                file,
+                force,
+                yes,
+                json,
+            } => return add(file, *force, *yes, *json).await,
+            // Loads pages: it goes on to the browser below.
+            CatalogCommand::Check { .. } => {}
+        }
     }
     let args = match &command {
         Command::Mcp(b) => b,
         Command::Search { out, .. }
         | Command::Fetch { out, .. }
-        | Command::Shop { out, .. }
-        | Command::Stay { out, .. }
-        | Command::Site { out, .. }
-        | Command::Cashback { out, .. } => &out.browser,
-        Command::Add { .. } => unreachable!("handled above"),
+        | Command::Products { out, .. }
+        | Command::Stays { out, .. }
+        | Command::Flights { out, .. }
+        | Command::Promos { out, .. }
+        | Command::Website { out, .. }
+        | Command::Cashback { out, .. }
+        | Command::Catalog {
+            command: CatalogCommand::Check { out, .. },
+        } => &out.browser,
+        Command::Actions { command } => match command {
+            ActionsCommand::List { out, .. }
+            | ActionsCommand::Notify { out }
+            | ActionsCommand::Run { out, .. } => &out.browser,
+        },
+        Command::Catalog { .. } => unreachable!("handled above"),
     };
     let (web, browser) = web(args)?;
+    let json = command.json();
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
     // deletes the profile it left (`browser::sweep`).
     let done = tokio::select! {
@@ -228,6 +469,12 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         code = stopped() => {
             // A question still open, such as a capture's for the screen, closes as Not now.
             ssoxy_core::ask::close();
+            // Under `--json` stdout still gets its one object, with the code the signal gives.
+            let error = serde_json::json!({
+                "code": Code::Other,
+                "message": "stopped before it was done, by Ctrl-C or a termination signal",
+            });
+            ssoxy_core::output::emit_error(json, &error, &[]);
             Ok(code)
         }
     };
@@ -276,7 +523,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
         Command::Mcp(_) => {
             // The host keeps stderr as the server's log: say how each page went there.
             (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
-            let server = Server::new(web);
+            let server = Server::new(web, acting()?);
             server
                 .serve(rmcp::transport::stdio())
                 .await
@@ -292,7 +539,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
-            print(&out, &got, got.markdown())
+            answer(&out, &got)
         }
         Command::Fetch {
             url,
@@ -306,82 +553,436 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 ExtractArg::Page => Extract::Page,
             };
             let got = web.fetch(&url, extract, start_index, max_length).await?;
-            print(&out, &got, got.markdown())
+            answer(&out, &got)
         }
-        Command::Shop {
+        Command::Products {
             query,
-            stores,
-            by_price,
-            per_store,
-            full,
+            sources,
+            sort,
+            per_source,
+            detail,
+            cashback,
             out,
         } => {
-            let sort = if by_price {
-                Sort::Price
-            } else {
-                Sort::Relevance
-            };
-            let got = web
-                .shop(&query, &stores, sort, per_store.max(1))
-                .await?
-                .at(if full { Detail::Full } else { Detail::Brief });
-            let code = print(&out, &got, got.markdown())?;
-            Ok(if got.failed() { 1 } else { code })
+            let got =
+                (web.shop_at(&query, &sources, sort, per_source.max(1), cashback, detail)).await?;
+            answer(&out, &got)
         }
-        Command::Stay {
+        Command::Stays {
             place,
             checkin,
             checkout,
             adults,
-            sites,
-            by_price,
-            per_site,
+            sources,
+            sort,
+            per_source,
+            offers,
+            cashback,
             out,
         } => {
-            let sort = if by_price {
-                Sort::Price
-            } else {
-                Sort::Relevance
-            };
             let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
-            let got = web
+            let mut got = web
                 .stays(
                     &place,
                     &trip,
                     adults.is_some(),
-                    &sites,
+                    &sources,
                     sort,
-                    per_site.max(1),
+                    per_source.max(1),
+                    offers,
                 )
                 .await?;
-            let code = print(&out, &got, got.markdown())?;
-            Ok(if got.failed() { 1 } else { code })
+            if cashback {
+                web.stays_cashback(&mut got).await;
+            }
+            answer(&out, &got)
         }
-        Command::Site {
-            site,
+        Command::Flights {
+            from,
+            to,
+            depart,
+            ret,
+            adults,
+            sources,
+            sort,
+            per_source,
+            cashback,
+            out,
+        } => {
+            let journey =
+                crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
+            let mut got = (web.flights(
+                &journey,
+                adults.is_some(),
+                &sources,
+                sort,
+                per_source.max(1),
+            ))
+            .await?;
+            if cashback {
+                web.flights_cashback(&mut got, sort).await;
+            }
+            answer(&out, &got)
+        }
+        Command::Promos {
+            program,
+            sources,
+            out,
+        } => {
+            let got = web.promos(program.as_deref(), &sources).await?;
+            answer(&out, &got)
+        }
+        Command::Website {
+            website,
             query,
             page,
             out,
         } => {
-            let got = web.search_site(&site, &query, page.max(1)).await?;
-            print(&out, &got, got.markdown())
+            let got = web.search_site(&website, &query, page.max(1)).await?;
+            answer(&out, &got)
         }
         Command::Cashback { store, out } => {
             let got = web.cashback(&store).await?;
-            print(&out, &got, got.markdown())
+            answer(&out, &got)
         }
-        Command::Add { .. } => unreachable!("handled before"),
+        Command::Catalog {
+            command:
+                CatalogCommand::Check {
+                    entries,
+                    report,
+                    write_status,
+                    out,
+                },
+        } => {
+            // Nobody is asked to answer a page here: an entry that needs the user is its result.
+            let web = web.attended(false);
+            check(&web, &entries, report, write_status.as_deref(), &out).await
+        }
+        Command::Actions { command } => actions(command, web).await,
+        Command::Catalog { .. } => unreachable!("handled before"),
     }
 }
 
-/// The user's own site files: the `sites` folder next to ssoxy's config file.
-fn catalog(paths: &Paths) -> std::path::PathBuf {
-    paths.config.with_file_name("sites")
+/// The catalog entries `ids` name, or every entry with a test case, as `check` takes them.
+fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
+    if ids.is_empty() {
+        return Ok(sites.iter().filter(|s| s.test.is_some()).collect());
+    }
+    let mut chosen = Vec::new();
+    for id in ids {
+        let Some(site) = sites.iter().find(|s| s.id == *id) else {
+            let known: Vec<_> = (sites.iter())
+                .filter(|s| s.test.is_some())
+                .map(|s| s.id.as_str())
+                .collect();
+            ssoxy_core::bail_usage!("no catalog entry `{id}`: use {}", known.join(", "));
+        };
+        if site.test.is_none() {
+            ssoxy_core::bail_usage!(
+                "`{id}` has no `test` in its definition: see https://ssoxy.felipecrs.com/web/sites/"
+            );
+        }
+        if !chosen.iter().any(|s: &&Site| s.id == site.id) {
+            chosen.push(site);
+        }
+    }
+    Ok(chosen)
 }
 
-/// Saves the site file at `source`, a path or an https URL, in the user's catalog, once the
-/// user has seen which hosts its sites load with their session and said yes (or passed `yes`).
-async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
+/// `ssoxy web catalog check`: each chosen entry's case, one at a time, then how the run went as
+/// `--json`, `--report` or text asks.
+async fn check(
+    web: &Web<Browser>,
+    ids: &[String],
+    report: bool,
+    write_status: Option<&std::path::Path>,
+    out: &Out,
+) -> Result<u8> {
+    let chosen = chosen(web.sites(), ids)?;
+    if report && let Some(own) = chosen.iter().find(|s| s.source.is_some()) {
+        ssoxy_core::bail_usage!(
+            "`{}` is defined in your own catalog folder: a report is for the built-in entries. \
+             Fix your file, or remove it to check the built-in one",
+            own.id
+        );
+    }
+    if report && chosen.len() != 1 {
+        ssoxy_core::bail_usage!(
+            "--report takes one entry: `ssoxy web catalog check <entry> --report`"
+        );
+    }
+    if let Some(failure) = web.browser_problem().await {
+        return Err(failure.into());
+    }
+    let (mut done, text) = (Vec::<Checked>::new(), !out.json.json && !report);
+    for site in chosen {
+        let got = web.check(site).await?;
+        if text {
+            println!("{}", printable(&got.line()));
+        }
+        done.push(got);
+    }
+    let run = Run::new(web.env().await, done);
+    if let Some(path) = write_status {
+        let mut results = Results::read(path)?;
+        results.record(&run);
+        results.write(path)?;
+    }
+    if report {
+        let id = run.sites[0].site.as_str();
+        let reported = run.reported(id)?;
+        if reported.stdout.is_empty() {
+            eprintln!("{}", printable(&reported.stderr));
+            return Ok(reported.code);
+        }
+        print!("{}", printable(&reported.stdout));
+        eprintln!(
+            "File it at https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml, \
+             or save the report with `ssoxy web catalog check {id} --report > report.md` and run `gh \
+             issue create --repo felipecrs/ssoxy --title \"Broken site: {id}\" --body-file \
+             report.md`."
+        );
+        return Ok(reported.code);
+    } else if out.json.json {
+        show(out, run.exit_code() == 0, &run, "", &[]);
+    } else {
+        println!("{}", run.summary());
+        for line in run.todo() {
+            println!("{}", printable(&line));
+        }
+    }
+    Ok(run.exit_code())
+}
+
+async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
+    match command {
+        ActionsCommand::List {
+            entry,
+            action,
+            params,
+            out,
+        } => {
+            let got = match entry {
+                None => web.catalog(None)?,
+                Some(entry) => {
+                    let params = params.into_iter().collect();
+                    web.list_actions(&entry, action.as_deref(), &params).await?
+                }
+            };
+            show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
+            Ok(u8::from(got.partial()))
+        }
+        ActionsCommand::Notify { out } => {
+            let (mut all, mut notes) = (Vec::new(), Vec::new());
+            for a in web.catalog(None)?.actions {
+                if a.params.is_empty() {
+                    let got = web
+                        .list_actions(&a.site, Some(&a.action), &BTreeMap::new())
+                        .await?;
+                    all.extend(got.actions);
+                    notes.extend(got.warnings);
+                }
+            }
+            let got = Actions {
+                actions: all,
+                warnings: notes,
+            };
+            tell_new(&got);
+            show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
+            Ok(u8::from(got.partial()))
+        }
+        ActionsCommand::Run {
+            entry,
+            action,
+            params,
+            items,
+            out,
+        } => {
+            let params = params.into_iter().collect();
+            let plan = web.plan_action(&entry, &action, &params, &items).await?;
+            let Some(confirmed) = confirm_here(&plan).await? else {
+                let f = Failure::new(Code::Declined, "you didn't confirm, so nothing was done");
+                return Err(f.into());
+            };
+            // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
+            let stop = &crate::actions::CancellationToken::new();
+            let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
+            show(
+                &out,
+                ran.exit_code() == 0,
+                &ran,
+                &outcomes(&ran),
+                &ran.warnings,
+            );
+            Ok(ran.exit_code())
+        }
+    }
+}
+
+/// Asks in the terminal when there is one, else in ssoxy's dialog. `None` when the user said no;
+/// an error when nothing can ask.
+async fn confirm_here(
+    plan: &crate::actions::confirm::Plan,
+) -> Result<Option<crate::actions::log::Confirmed>> {
+    use crate::actions::log::Confirmed;
+    use std::io::{BufRead, IsTerminal, Write};
+    // Only a person at a terminal answers here: piped input could be an agent's.
+    if std::io::stdin().is_terminal() {
+        let (heading, text) = crate::actions::confirm::dialog(plan);
+        let shown = printable(&format!("{heading}\n\n{text}"));
+        eprint!("{shown}\n\nType yes to go ahead: ");
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        return Ok((line.trim().eq_ignore_ascii_case("yes")).then_some(Confirmed::Terminal));
+    }
+    match ask_in_dialog(plan).await {
+        Some(yes) => Ok(yes.then_some(Confirmed::Dialog)),
+        None => Err(Failure::new(
+            Code::Declined,
+            "no terminal and no dialog to confirm in, so nothing was done: run this in a \
+             terminal, or turn dialogs on (--ask always)",
+        )
+        .into()),
+    }
+}
+
+/// Notifies about open items that weren't open at the last check.
+fn tell_new(got: &Actions) {
+    let Ok(paths) = Paths::get() else { return };
+    let path = paths.data.join("actions-seen.json");
+    let seen: std::collections::BTreeSet<String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let mut now = std::collections::BTreeSet::new();
+    let mut new = Vec::new();
+    for a in &got.actions {
+        for i in a.items.iter().flatten().filter(|i| i.is_open()) {
+            let key = format!("{}/{}/{}", a.site, a.action, i.id);
+            if !seen.contains(&key) {
+                new.push(format!("{} ({})", i.title, a.site));
+            }
+            now.insert(key);
+        }
+    }
+    if !new.is_empty() {
+        ssoxy_core::notify::tell(
+            "can act for you",
+            &format!(
+                "new: {}. Ask your agent, or run `ssoxy web actions list`.",
+                new.join(", ")
+            ),
+        );
+    }
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+        .and_then(|()| std::fs::write(&path, serde_json::to_string(&now).unwrap_or_default()));
+}
+
+fn listed(got: &Actions) -> String {
+    let mut out = String::new();
+    for a in &got.actions {
+        out += &format!("## {} {}: {}\n{}\n", a.site, a.action, a.title, a.effect);
+        for (k, p) in &a.params {
+            out += &format!("- param `{k}`: {}\n", p.title);
+        }
+        if let Some(e) = &a.error {
+            out += &format!("- error: {e}\n");
+        }
+        if a.signed_in == Some(false) {
+            out += "- you are not signed in there\n";
+        }
+        for i in a.items.iter().flatten() {
+            let until = i
+                .until
+                .as_deref()
+                .map(|u| format!(", until {u}"))
+                .unwrap_or_default();
+            out += &format!("- [{}] {} (`{}`{until})\n", i.state, i.title, i.id);
+        }
+        out.push('\n');
+    }
+    netted_lines(&out)
+}
+
+fn outcomes(ran: &Ran) -> String {
+    use crate::actions::run::Outcome;
+    let out = ran
+        .results
+        .iter()
+        .map(|r| match &r.outcome {
+            Outcome::Done { detail } => format!("- {}: done ({detail})", r.title),
+            Outcome::NeedsUser { why, page, .. } => {
+                format!("- {}: needs you: {why} ({page})", r.title)
+            }
+            Outcome::Failed { why } => format!("- {}: failed: {why}", r.title),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    netted_lines(&out)
+}
+
+/// The plans, pace and audit log of this process; the log is `log.jsonl` in ssoxy's data folder.
+fn acting() -> Result<Acting> {
+    Ok(Acting::new(ssoxy_core::log::path(&Paths::get()?)))
+}
+
+/// The user's own catalog: the `catalog` folder next to ssoxy's config file.
+pub(crate) fn catalog(paths: &Paths) -> std::path::PathBuf {
+    paths.config.with_file_name("catalog")
+}
+
+/// What `web catalog add` answers (`data`).
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct Added {
+    /// The file it saved.
+    pub path: String,
+    /// The entries it defines.
+    pub sites: Vec<AddedSite>,
+}
+
+/// One entry of [`Added`].
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct AddedSite {
+    pub id: String,
+    pub name: String,
+    /// What it is for: a search engine, a store, a place to stay, or `actions`.
+    pub kind: String,
+}
+
+/// What `web catalog list` answers (`data`).
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct Listed {
+    /// The built-in entries, then the user's.
+    pub entries: Vec<ListedEntry>,
+}
+
+/// One entry of [`Listed`].
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct ListedEntry {
+    pub id: String,
+    pub name: String,
+    /// What it is for: a search engine, a store, a place to stay, or `actions`.
+    pub kind: String,
+    /// The file of the user's catalog it comes from, none for a built-in entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+/// Prints the catalog's entries: the built-in ones, then the user's.
+fn list(json: Json) -> Result<u8> {
+    let sites = Sites::load(&catalog(&Paths::get()?))?;
+    let got = Listed {
+        entries: sites.entries(),
+    };
+    let data = serde_json::to_value(&got)?;
+    ssoxy_core::output::emit(json, true, &data, &[], &printable(&sites.listing()));
+    Ok(0)
+}
+
+/// Saves the entry file at `source`, a path or an https URL, in the user's catalog, once the
+/// user has seen which hosts its entries load with their session and said yes (or passed `yes`).
+async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
     let text = if let Some(url) = source.strip_prefix("https://") {
         let url = format!("https://{url}");
         let mut r = ssoxy_core::upstream::http_client()
@@ -413,7 +1014,7 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
         }
         String::from_utf8(body).with_context(|| format!("{url} is not UTF-8 text"))?
     } else if source.contains("://") {
-        bail!("{source}: give an https URL or a path");
+        ssoxy_core::bail_usage!("{source}: give an https URL or a path");
     } else {
         std::fs::read_to_string(source).with_context(|| format!("reading {source}"))?
     };
@@ -426,13 +1027,40 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
                 false => format!("{host}, only under {}", paths.join(", ")),
             })
             .collect();
-        eprintln!(
-            "{source} loads these hosts with your signed-in session, in your browser or with \
-             cookies copied from it:\n  {}",
-            hosts.join("\n  ")
-        );
+        if !hosts.is_empty() {
+            eprintln!(
+                "{source} loads these hosts, with your signed-in session in your browser if you \
+                 allowed the site in the extension, and with cookies copied from it only for a \
+                 host in your `allow` list:\n  {}",
+                hosts.join("\n  ")
+            );
+        }
+        let mut acts: Vec<String> = sites.action_hosts().collect();
+        acts.sort();
+        acts.dedup();
+        if !acts.is_empty() {
+            // Named here when no session hosts named it above.
+            let whose = match hosts.is_empty() {
+                true => format!("The actions in {source}"),
+                false => "Its actions".to_owned(),
+            };
+            eprintln!(
+                "{whose} act for you on these hosts, with your session, each run once you \
+                 confirm it. Their lists load them without asking you, in your browser if you \
+                 allowed the site in the extension, and in ssoxy's own browser with your \
+                 cookies only for a host in your `allow` list; what a list picks from a page \
+                 goes back to your agent. A run you confirm copies your cookies for them into \
+                 ssoxy's own browser when it meets a sign-in. The actions aren't built in to ssoxy, \
+                 so nobody reviewed them: one can click any button on these hosts, including \
+                 ones that pay with a saved card:\n  {}",
+                acts.join("\n  ")
+            );
+        }
         for line in sites.replacing() {
             eprintln!("It {line}.");
+        }
+        for line in sites.warnings() {
+            eprintln!("It has {line}.");
         }
         let marks = sites.marks().summary();
         if !marks.is_empty() {
@@ -446,27 +1074,50 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
             return Ok(());
         }
         use std::io::IsTerminal as _;
+        let declined = |why: &str| Err(Failure::new(Code::Declined, why).into());
         if !std::io::stdin().is_terminal() {
-            bail!("not added: pass --yes to add it without a terminal to ask in");
+            return declined("not added: pass --yes to add it without a terminal to ask in");
         }
         eprint!("Add it? [y/N] ");
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         match answer.trim().to_lowercase().as_str() {
             "y" | "yes" => Ok(()),
-            _ => bail!("not added"),
+            _ => declined("not added: you didn't say yes"),
         }
     })?;
-    println!("Saved {}:\n{}", path.display(), sites.summary());
+    let data = Added {
+        path: path.display().to_string(),
+        sites: (sites.listed().into_iter())
+            .map(|(id, name, kind)| AddedSite {
+                id,
+                name,
+                kind: kind.to_owned(),
+            })
+            .collect(),
+    };
+    let data = netted(&data)?;
+    let text = format!("Saved {}:\n{}", path.display(), sites.summary());
+    ssoxy_core::output::emit(json, true, &data, &[], &printable(&text));
     Ok(0)
 }
 
 fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::notify::init(b.notify);
+    ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
+    // Somebody can answer a page that needs them when what ssoxy says reaches them: a line on a
+    // terminal's stderr, a dialog, or a desktop notification (`--ask never`, `--notify never` and
+    // `CI` turn those off). Else the call stops with `needs_user` at once, as the ADR says.
+    let attended = {
+        use std::io::IsTerminal as _;
+        std::io::stderr().is_terminal()
+            || ssoxy_core::ask::available()
+            || ssoxy_core::notify::is_on()
+    };
     let config = Config::load(&paths.config)?;
-    let settings = config.webtools.clone().unwrap_or_default();
-    crate::browser::check_allow(&settings.allow)?;
+    config.warn();
+    crate::browser::check_allow(&config.allow)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
     let method = config.method.map_or_else(Method::default, |m| m.0);
     // Only ssoxy's own browser needs one installed: the extension's loads the pages, so `kind`
@@ -494,17 +1145,26 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         }
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
-    let browser = Browser::new(kind, settings.lang, via);
+    let browser = Browser::new(kind, config.lang.clone(), via);
+    if via == Via::User {
+        browser.act_through(Arc::new(crate::act::extension::NativeHost));
+    }
     let web = Web::new(
         browser.clone(),
         Sites::load(&catalog(&paths))?,
-        &settings.allow,
+        &config.allow,
     )
-    .showing_challenges(b.show_challenges)
-    .saving_allow(Arc::new(save_allow));
+    .attended(attended)
+    .saving_allow(Arc::new(save_allow))
+    .with_points_value(config.points_value.clone());
     let web = match cookies {
         Some(source) => web.with_cookies(source),
         None => web,
+    };
+    let web = match method {
+        Method::Capture => web.with_method("capture"),
+        Method::Cookies => web.with_method("cookies"),
+        Method::Extension => web.with_method("extension"),
     };
     Ok((web, browser))
 }
@@ -537,32 +1197,35 @@ impl CookieSource for Capture {
     }
 }
 
-/// `got` as `--json` asks: its JSON as [`netted`] cuts it, else `markdown`, which cuts each of
-/// its fields the same way.
-fn print(out: &Out, got: &impl serde::Serialize, markdown: String) -> Result<u8> {
-    if out.json {
-        let json = serde_json::to_string_pretty(&netted(got)?)?;
-        println!("{}", json_printable(&json));
-    } else {
-        println!("{}", printable(&markdown));
-    }
-    Ok(0)
+/// `got` as `--json` asks (ADR 0038): the envelope with its JSON as [`netted`] cuts it, else
+/// `markdown` on stdout, which cuts each of its fields the same way, and the `warnings` on
+/// stderr. `ok` is whether the command did all of its job: it exits 0.
+fn show(out: &Out, ok: bool, got: &impl serde::Serialize, markdown: &str, warnings: &[String]) {
+    // A page's words can reach a warning: cut and escaped like the rest.
+    let warnings: Vec<String> = warnings
+        .iter()
+        .map(|w| printable(&netted_lines(w)))
+        .collect();
+    let data = netted(got).unwrap_or_default();
+    ssoxy_core::output::emit(out.json, ok, &data, &warnings, &printable(markdown));
 }
 
-/// JSON with the control characters serde_json leaves raw (DEL and C1) escaped as `\u00XX`. Pretty
-/// JSON holds raw controls only inside strings, besides its line breaks, so it stays valid.
-fn json_printable(json: &str) -> String {
-    json.chars()
-        .map(|c| match c.is_control() && c != '\n' {
-            true => format!("\\u{:04x}", c as u32),
-            false => c.to_string(),
-        })
-        .collect()
+/// An [`Answer`] as `--json` asks, and its exit code: 1 when nothing answered, or only in part.
+fn answer(out: &Out, got: &impl Answer) -> Result<u8> {
+    let code = exit_of(got);
+    show(out, code == 0, got, &got.markdown(), got.warnings());
+    Ok(code)
+}
+
+/// 0 for an answer that is whole; 1 for one that is partial (a store or site failed or was left
+/// out) or that failed as a whole.
+fn exit_of(got: &impl Answer) -> u8 {
+    u8::from(got.failed() || got.partial())
 }
 
 /// The browser whose extension loads the pages: `--browser`, else the config file's `browser` when
 /// the extension runs in it, else none, for the one that is connected. Never the first installed.
-fn extension_browser(
+pub(crate) fn extension_browser(
     flag: Option<BrowserKind>,
     config: &Config,
 ) -> Result<Option<ssoxy_extension::HostBrowser>> {
@@ -613,6 +1276,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_answer_with_a_failed_store_or_a_site_left_out_exits_1() {
+        use crate::tools::{Shopped, Skipped, StoreAnswer};
+        let store = |error: Option<Failure>| StoreAnswer {
+            store: "s".into(),
+            url: "https://s.test/".into(),
+            products_total: 0,
+            more: false,
+            pages_read: 1,
+            error,
+        };
+        let shopped = |stores, skipped| Shopped {
+            via: Default::default(),
+            products: Vec::new(),
+            stores,
+            skipped,
+            warnings: Vec::new(),
+        };
+        let whole = shopped(vec![store(None)], Vec::new());
+        assert_eq!(exit_of(&whole), 0);
+        let down = Failure::new(Code::HttpStatus, "down");
+        let partial = shopped(vec![store(None), store(Some(down.clone()))], Vec::new());
+        assert!(partial.partial() && !partial.failed());
+        assert_eq!(exit_of(&partial), 1);
+        let left_out = Skipped {
+            site: "t".into(),
+            error: down,
+        };
+        let skipped = shopped(vec![store(None)], vec![left_out]);
+        assert_eq!(exit_of(&skipped), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_cashback_lookup_exits_1() {
+        use crate::tools::Sort;
+        use crate::tools::tests::{fixture, web};
+        let mut down = fixture("comparemania-500.html", "about:blank");
+        down.status = 500;
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            ("www.comparemania.com.br", down),
+        ]);
+        let one = ["mercadolivre".to_owned()];
+        let mut got = w.shop("ssd", &one, Sort::Price, 2).await.unwrap();
+        assert_eq!(exit_of(&got), 0);
+        w.shop_cashback(&mut got, Sort::Price).await;
+        assert_eq!(exit_of(&got), 1);
+    }
+
+    #[test]
+    fn web_add_prints_where_it_saved_and_which_sites() {
+        let added = Added {
+            path: "/home/user/.config/ssoxy/sites/shop.jsonc".into(),
+            sites: vec![AddedSite {
+                id: "shop".into(),
+                name: "Shop".into(),
+                kind: "a store".into(),
+            }],
+        };
+        let json = ssoxy_core::output::Json { json: true };
+        let data = serde_json::to_value(&added).unwrap();
+        let out = ssoxy_core::output::render(json, true, &data, &[], "");
+        ssoxy_core::testkit::golden("web_catalog_add", &out);
+    }
+
+    #[test]
+    fn catalog_list_prints_each_entry_and_where_it_comes_from() {
+        let sites = Sites::built_in().unwrap();
+        let entries = sites.entries();
+        assert!(entries.iter().any(|e| e.id == "kabum" && e.file.is_none()));
+        let listed = Listed {
+            entries: vec![
+                ListedEntry {
+                    id: "kabum".into(),
+                    name: "KaBuM!".into(),
+                    kind: "a store".into(),
+                    file: None,
+                },
+                ListedEntry {
+                    id: "mine".into(),
+                    name: "My store".into(),
+                    kind: "a store".into(),
+                    file: Some("/home/user/.config/ssoxy/sites/mine.jsonc".into()),
+                },
+            ],
+        };
+        let json = ssoxy_core::output::Json { json: true };
+        let data = serde_json::to_value(&listed).unwrap();
+        let out = ssoxy_core::output::render(json, true, &data, &[], "");
+        ssoxy_core::testkit::golden("web_catalog_list", &out);
+    }
+
+    #[test]
     fn the_extension_loads_pages_in_the_browser_given_if_it_runs_there() {
         use ssoxy_extension::HostBrowser;
         let config = |b: Option<AnyBrowser>| {
@@ -648,14 +1406,37 @@ mod tests {
     }
 
     #[test]
-    fn json_cannot_drive_the_terminal() {
-        let value = serde_json::json!({"title": "a\u{1b}]52;c;aGk=\u{7} \u{7f}b\u{9b}2J\nc"});
-        let json = json_printable(&serde_json::to_string_pretty(&value).unwrap());
-        assert!(!json.chars().any(|c| c.is_control() && c != '\n'), "{json}");
-        assert!(json.contains(r"\u007fb\u009b2J"), "{json}");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
-            value
+    fn check_takes_the_sites_with_a_case_and_names_the_ones_that_have_none() {
+        let sites = Sites::built_in().unwrap();
+        let all = chosen(&sites, &[]).unwrap();
+        // Every built-in site that searches has a case; one with only actions has none.
+        assert_eq!(all.len(), sites.iter().filter(|s| s.kind.is_some()).count());
+        let ids = |names: &[&str]| -> Result<Vec<String>> {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            Ok(chosen(&sites, &names)?
+                .iter()
+                .map(|s| s.id.clone())
+                .collect())
+        };
+        // Once each, in the order asked.
+        assert_eq!(ids(&["kabum", "bing", "kabum"]).unwrap(), ["kabum", "bing"]);
+        let e = ids(&["nope"]).unwrap_err().to_string();
+        assert!(
+            e.starts_with("no catalog entry `nope`: use google, bing,"),
+            "{e}"
+        );
+        let e = ids(&["gog"]).unwrap_err().to_string();
+        assert!(e.starts_with("`gog` has no `test`"), "{e}");
+        let mine = Sites::parse(
+            r#"{"entries": [{"id": "mine", "name": "Mine", "kind": "site",
+                "url": "https://mine.test/?q={query}", "each": "li", "fields": {"title": "a"}}]}"#,
+        )
+        .unwrap();
+        assert!(chosen(&mine, &[]).unwrap().is_empty());
+        let e = chosen(&mine, &["mine".into()]).unwrap_err().to_string();
+        assert!(
+            e.starts_with("`mine` has no `test` in its definition"),
+            "{e}"
         );
     }
 }

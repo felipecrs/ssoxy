@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "data": {
+    "registered": {
+      "browser": "chrome",
+      "system": false,
+      "manifest": "/home/user/.config/google-chrome/NativeMessagingHosts/dev.ssoxy.json",
+      "program": "/home/user/.local/bin/ssoxy",
+      "extension_dir": "/home/user/.local/share/ssoxy/extension",
+      "messages": [
+        "Load the extension: chrome://extensions, Load unpacked."
+      ]
+    },
+    "missing": [
+      "Allow the site in the extension's popup."
+    ],
+    "report": "Chrome\n  native messaging host: registered\n"
+  },
+  "warnings": []
+}

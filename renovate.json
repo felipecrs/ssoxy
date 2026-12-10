@@ -1,6 +1,11 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": ["config:recommended", "security:minimumReleaseAgeNpm", "security:minimumReleaseAgeCrate"],
+  "description": [
+    "npm packages and crates wait three days after a release (the security:minimumReleaseAge presets), and site/pnpm-workspace.yaml and .cargo/config.toml hold the same three days for pnpm and cargo themselves. pnpm refuses lockfile entries younger than its age, so an earlier PR only fails the docs build and spends CI. Renovate works on Monday mornings (UTC) and, outside that window, leaves existing PRs alone, so a master that keeps moving does not rebase them and rerun their CI all week. Vulnerability fixes ignore both."
+  ],
+  "schedule": ["before 6am on monday"],
+  "updateNotScheduled": false,
   "rangeStrategy": "bump",
   "osvVulnerabilityAlerts": true,
   "lockFileMaintenance": {
@@ -47,6 +52,19 @@
       "description": "rusqlite follows rookie-cookies' exact pin: the tests write Firefox cookie databases with the SQLite that rookie-cookies links, and two rusqlite versions can't both link SQLite",
       "matchPackageNames": ["rusqlite"],
       "enabled": false
+    },
+    {
+      "description": "The benchmarks' tool versions are the ones the published numbers came from: a new version needs a new run, so it is not a dependency update",
+      "matchFileNames": ["benchmarks/mise.toml"],
+      "enabled": false
+    },
+    {
+      "description": "psl is pinned exactly: crates/extension/extension/suffixes.js is the extension's copy of its list, and every change to the list is a store upload. So it updates alone, monthly, never automerged, and not with the weekly lock maintenance. This rule stays last: a later rule wins over the grouping rules above",
+      "matchPackageNames": ["psl"],
+      "groupName": "psl",
+      "schedule": ["before 6am on the first day of the month"],
+      "automerge": false,
+      "prBodyNotes": ["Run `node crates/extension/gen-suffixes.mjs` and commit the new `crates/extension/extension/suffixes.js`: the `scopes` test fails until you do. If the list changed, the extension needs a store upload (docs/adr/0047-no-public-suffix-in-allow.md)."]
     }
   ]
 }

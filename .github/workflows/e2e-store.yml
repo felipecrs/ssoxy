@@ -1,5 +1,5 @@
 name: e2e-store
-# Checks, in real browsers, that the entry `ssoxy install` writes has the browser add the
+# Checks, in real browsers, that the entry `ssoxy setup` writes has the browser add the
 # extension from its store, and that `uninstall` has it removed again. A public extension that is in
 # both stores stands in for ssoxy's. See crates/extension/tests/store.rs. It also checks that the
 # extension names each browser it runs in: crates/extension/tests/brands.rs.
@@ -35,10 +35,6 @@ jobs:
       MBX_TARGET_VIEWS: "0"
       MBX_SHARE_OUT_DIR: "0"
       MBX_CACHE_LINKS: "0"
-      # Unix build scripts mbx caches run through a launcher in target/<profile>/.mbx-build-script-shims,
-      # which rust-cache's cleanup drops, so a restored build script fails to start.
-      # TODO: remove once https://github.com/jdx/mr-boxington/issues/1096 is fixed and released
-      MBX_BUILD_SCRIPT_EXECUTION: "0"
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -46,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # v1: caches saved before MBX_BUILD_SCRIPT_EXECUTION hold mbx's build-script launchers.
+          # v1: skips the caches that hold mbx 2.0.0's build-script launchers, which failed once restored.
           prefix-key: v1-rust
       # Chrome and Edge are preinstalled on all three runners, and Chromium on Ubuntu.
       - name: Install Brave

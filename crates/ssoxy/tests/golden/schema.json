@@ -1,0 +1,93 @@
+{
+  "ok": true,
+  "data": {
+    "contract": 1,
+    "ssoxy": "0.0.0",
+    "commands": [
+      {
+        "command": "shim list",
+        "about": "List the shims the config file asks for, with what stops any of them from working",
+        "args": [
+          {
+            "name": "--json",
+            "positional": false,
+            "required": false,
+            "repeatable": false,
+            "switch": true,
+            "default": "false",
+            "help": "Print one JSON object on stdout, `{\"ok\", \"data\" or \"error\", \"warnings\"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr"
+          }
+        ],
+        "effects": [],
+        "envelope": true,
+        "data": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "title": "Shims",
+          "description": "What `shim list` answers (`data`).",
+          "type": "object",
+          "properties": {
+            "directory": {
+              "description": "The folder the shims are in.",
+              "type": "string"
+            },
+            "on_path": {
+              "description": "Whether it is on `PATH`.",
+              "type": "boolean"
+            },
+            "shims": {
+              "description": "The shims the config file asks for.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ShimInfo"
+              }
+            },
+            "orphans": {
+              "description": "Files in the folder that no site asks for: `shim sync` removes them.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "directory",
+            "on_path",
+            "shims",
+            "orphans"
+          ],
+          "$defs": {
+            "ShimInfo": {
+              "description": "One shim of [`Shims`].",
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "command": {
+                  "description": "What it runs through ssoxy, the real program first.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "problems": {
+                  "description": "What stops it from working, each with what to do.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "name",
+                "command",
+                "problems"
+              ]
+            }
+          }
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

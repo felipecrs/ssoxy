@@ -163,9 +163,18 @@ struct Lab {
     _home: tempfile::TempDir,
 }
 
-/// The browser with the extension loaded and a session on its service worker. `None` when the
-/// test should skip.
+/// The browser with the extension loaded and a session on its service worker, with no welcome
+/// page open. `None` when the test should skip.
 async fn start() -> Option<Lab> {
+    launch(false).await
+}
+
+/// `start`, but with the welcome page that loading the extension (an install) opens.
+async fn start_with_welcome() -> Option<Lab> {
+    launch(true).await
+}
+
+async fn launch(keep_welcome: bool) -> Option<Lab> {
     if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
         eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
         return None;
@@ -242,6 +251,24 @@ async fn start() -> Option<Lab> {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(ready, "the service worker's script never ran");
+    if !keep_welcome {
+        // Only the welcome test wants that page. In the others it sits in the window as the tab
+        // the user is looking at, and asks the worker for its status every few seconds, while
+        // reads are timed.
+        let close = r#"(async () => {
+            const welcomes = async () => (await chrome.tabs.query({})).filter((t) => (t.url || t.pendingUrl || "").endsWith("/welcome.html"));
+            for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
+                const tabs = await welcomes();
+                if (tabs.length) return !(await chrome.tabs.remove(tabs.map((t) => t.id)));
+            }
+            return false;
+        })()"#;
+        let params = json!({ "expression": close, "awaitPromise": true, "returnByValue": true });
+        // Whether it opened is the welcome test's to say.
+        let _ = mux
+            .call("Runtime.evaluate", params, Some(&session), WAIT)
+            .await;
+    }
     Some(Lab {
         mux,
         session,
@@ -402,13 +429,17 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
             .contains("not one of the action's sites"),
         "{out:#}"
     );
+    assert_eq!(out["notAllowed"]["code"], "site_not_allowed", "{out:#}");
+    assert_eq!(out["offScope"]["code"], "out_of_scope", "{out:#}");
     assert_eq!(out["afterErrors"], out["open"], "errors leave the run open");
     assert_eq!(out["close"], json!({}));
     assert_eq!(out["closed"], json!({ "rules": [], "tab": false }));
     assert_eq!(out["gone"]["error"], "the action's tab is gone");
+    assert_eq!(out["gone"]["code"], "tab_gone");
     assert_eq!(out["idle"]["rules"], json!([]));
     assert_eq!(out["idle"]["tab"], false);
     assert_eq!(out["idle"]["goto"]["error"], "the action's tab is gone");
+    assert_eq!(out["idle"]["goto"]["code"], "tab_gone");
     assert_eq!(out["userClosed"], json!([]));
     assert_eq!(out["hostGone"], json!({ "rules": [], "tab": false }));
     assert_eq!(
@@ -749,10 +780,87 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   out.popupTabs = (await chrome.tabs.query({})).length - before;
   // A page in scope reads as before, and so does one without a scope.
   // A page whose load event comes 3 s after its content, and one whose load never ends in time.
+  // A read that waits for the load event idles for the page's lag, outside any browser call, every
+  // time. One that met a stalled machine is slow once: on a shared macOS runner a single
+  // `tabs.create` took 2 s and a whole read 5 s (#213), so the wall time of a read says nothing
+  // about the wait. The read's own time does: its wall time less what the tab, tab group and rule
+  // calls it made took (the time the browser held it up, merged where calls overlapped). Not the
+  // scripting calls: a wait for the load event moved into the script it injects would hide there.
+  // And, for the page that can't complete before a read ends (its image is held longer than the
+  // 25 s a read waits), a check that needs no clock: its tab never reached "complete". The 3 s
+  // page has none: a runner that is slow throughout returns after its lag on every try, and the
+  // read's own time is what says it wasn't waited for. Each page gets up to three tries for a
+  // stall that comes once, and each try is logged with what it spent its time on: those calls that
+  // took 300 ms or more or threw, how often each
+  // ran, and the tabs' load states.
+  const watching = () => {
+    const seen = { slow: [], calls: {}, states: [], heavy: [], spans: [] };
+    const t0 = Date.now();
+    const undo = [];
+    for (const [label, api, names] of [
+      ["tabs", chrome.tabs, ["create", "update", "get", "group", "ungroup", "move", "remove"]],
+      ["tabGroups", chrome.tabGroups, ["query", "update", "move"]],
+      ["scripting", chrome.scripting, ["executeScript"]],
+      ["dnr", chrome.declarativeNetRequest, ["updateSessionRules"]],
+    ]) {
+      for (const name of names) {
+        const f = api[name];
+        const at = `${label}.${name}`;
+        api[name] = async (...args) => {
+          const t = Date.now();
+          seen.calls[at] = (seen.calls[at] ?? 0) + 1;
+          try {
+            return await f.apply(api, args);
+          } catch (e) {
+            seen.slow.push(`${at} threw "${e.message}" at ${t - t0} ms`);
+            throw e;
+          } finally {
+            if (label !== "scripting") seen.spans.push([t, Date.now()]);
+            if (Date.now() - t >= 300) seen.slow.push(`${at} took ${Date.now() - t} ms, at ${t - t0} ms`);
+          }
+        };
+        undo.push(() => (api[name] = f));
+      }
+    }
+    const state = (id, change, tab) => {
+      // The tab starts as a blank page, which loads on its own: only what follows the first sign
+      // of the page's address counts.
+      const at = change.url ?? tab.pendingUrl ?? tab.url;
+      if (at?.includes("/heavy") && !seen.heavy.some(([h]) => h === id)) seen.heavy.push([id, seen.states.length]);
+      if (change.status) seen.states.push(`${id} ${change.status} ${Date.now() - t0} ms`);
+    };
+    chrome.tabs.onUpdated.addListener(state);
+    undo.push(() => chrome.tabs.onUpdated.removeListener(state));
+    return { seen, stop: () => undo.forEach((f) => f()) };
+  };
+  // The time `spans` cover, each moment once.
+  const covered = (spans) => {
+    let sum = 0;
+    let end = 0;
+    for (const [a, b] of spans.sort((x, y) => x[0] - y[0])) {
+      if (b > end) sum += b - Math.max(a, end);
+      end = Math.max(end, b);
+    }
+    return sum;
+  };
   out.slow = {};
-  for (const ms of [3000, 30000]) {
-    const t = Date.now();
-    out.slow[ms] = [ok(await readPage(`BASE/heavy?${ms}`, { scope: ["127.0.0.1"], ready: "main" })), Date.now() - t];
+  out.tries = [];
+  for (const [ms, tries, limit, neverLoaded] of [[3000, 3, 2500, false], [30000, 3, 10000, true]]) {
+    for (let i = 0; i < tries; i++) {
+      const { seen, stop } = watching();
+      const t = Date.now();
+      const page = ok(await readPage(`BASE/heavy?${ms}`, { scope: ["127.0.0.1"], ready: "main" }));
+      const took = Date.now() - t;
+      stop();
+      const own = Math.max(took - covered(seen.spans), 0);
+      const loads = seen.heavy.flatMap(([id, from]) =>
+        seen.states.slice(from).filter((s) => s.startsWith(`${id} `)).map((s) => s.split(" ")[1]),
+      );
+      const { spans, ...logged } = seen;
+      out.tries.push({ ms, took, own, loads, ...logged });
+      out.slow[ms] = [page, took, own, loads];
+      if (own < limit && !(neverLoaded && loads.includes("complete"))) break;
+    }
   }
   out.inScope = ok(await readPage("BASE/page", { scope: ["127.0.0.1"] }));
   out.bigScope = ok(await readPage("BASE/page", { scope: big }));
@@ -806,13 +914,30 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(on("localhost /beacons"), 1, "{hits:?}");
     assert!(beacons <= 2, "the tab ran there: {beacons} beacons");
     eprintln!(
-        "READ GUARD time to read: load 3 s later {} ms, load 30 s later {} ms",
-        out["slow"]["3000"][1], out["slow"]["30000"][1]
+        "READ GUARD time to read: load 3 s later {} ms ({} ms of its own), load 30 s later {} ms ({} ms of its own)",
+        out["slow"]["3000"][1],
+        out["slow"]["3000"][2],
+        out["slow"]["30000"][1],
+        out["slow"]["30000"][2]
     );
-    for ms in ["3000", "30000"] {
+    for try_ in out["tries"].as_array().unwrap() {
+        eprintln!("READ GUARD try: {try_}");
+    }
+    // The content is there at once: the read doesn't wait for the load event, which would add the
+    // page's 3 s or 25 s to its own time however slow the browser's calls were, and the tab of the
+    // page that loads last never reached "complete" (it was seen loading, so it was watched).
+    for (ms, limit) in [("3000", 2500), ("30000", 10000)] {
         assert_eq!(out["slow"][ms][0], json!([true, false]), "{out:#}");
-        // The content is there at once: the read doesn't wait for the load event.
-        assert!(out["slow"][ms][1].as_u64().unwrap() < 2500, "{out:#}");
+        assert!(out["slow"][ms][2].as_u64().unwrap() < limit, "{out:#}");
+        let loads = out["slow"][ms][3].as_array().unwrap();
+        assert!(
+            loads.contains(&json!("loading")),
+            "the page's tab was not watched: {out:#}"
+        );
+        assert!(
+            ms == "3000" || !loads.contains(&json!("complete")),
+            "the read waited for the load: {out:#}"
+        );
     }
     assert_eq!(out["inScope"], json!([true, false]), "{out:#}");
     // 15 hosts each, the second's repeated host once.
@@ -831,6 +956,83 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(out["rules"], json!([]), "{out:#}");
     assert_eq!(out["left"], 0, "{out:#}");
     assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
+}
+
+/// ADR 0043: `open` takes the run's id from the host, so a `close` ends a run whose answer was
+/// lost (even one still opening), and `hold` frees a tab's rule for the user and keeps it for the
+/// kept-tab ops until the next load or click guards it again.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_run_has_the_id_the_host_chose_and_a_held_tab_is_guarded_again_by_the_next_load() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  // A close that arrives while the run is still opening waits for it, and ends it.
+  const opening = act({ op: "open", run: 987654321, scope: ["127.0.0.1"] });
+  const closing = act({ op: "close", run: 987654321 });
+  out.opened = await opening;
+  out.closed = await closing;
+  await until(async () => (await rules()).length === 0);
+  out.endedAtOnce = { rules: await rules(), tab: await exists(out.opened.tab) };
+  out.badId = await act({ op: "open", run: 0, scope: ["127.0.0.1"] });
+  const taken = await act({ op: "open", run: 5, scope: ["127.0.0.1"] });
+  out.taken = await act({ op: "open", run: 5, scope: ["127.0.0.1"] });
+  await act({ op: "close", run: 5 });
+  out.afterTaken = taken.run;
+
+  // A held tab has no rule of its own, and the kept-tab ops reach it; the next load guards it.
+  const { run, tab } = await act({ op: "open", run: 77, scope: ["127.0.0.1"] });
+  await act({ op: "goto", run, tab, url: "BASE/page", challenge: "" });
+  const guarded = (await rules()).length;
+  out.held = await act({ op: "hold", run, tab });
+  out.freed = guarded - (await rules()).length;
+  out.front = await readPage("BASE/page", { tab, op: "front" });
+  await act({ op: "goto", run, tab, url: "BASE/page", challenge: "" });
+  out.guardedAgain = (await rules()).length - guarded;
+  // The hold's alarm must not close the run's tab six minutes after the hold.
+  out.keptAgain = { alarm: !!(await chrome.alarms.get(`keep:${tab}`)), entry: `keep:${tab}` in (await chrome.storage.session.get(`keep:${tab}`)) };
+  await act({ op: "close", run });
+  out.afterClose = { tab: await exists(tab), rules: await rules() };
+
+  // Handed over from a hold: no alarm of the hold closes the user's tab.
+  const gift = await act({ op: "open", run: 78, scope: ["127.0.0.1"] });
+  await act({ op: "hold", run: gift.run, tab: gift.tab });
+  await act({ op: "close", run: gift.run, keep: gift.tab });
+  out.alarm = !!(await chrome.alarms.get(`keep:${gift.tab}`));
+  out.giftOpen = await exists(gift.tab);
+  await chrome.tabs.remove(gift.tab);
+  return out;
+"##,
+        )
+        .await;
+    assert_eq!(out["opened"]["run"], 987654321, "{out:#}");
+    assert_eq!(out["closed"], json!({}), "{out:#}");
+    assert_eq!(
+        out["endedAtOnce"],
+        json!({ "rules": [], "tab": false }),
+        "{out:#}"
+    );
+    assert_eq!(out["badId"]["code"], "bad_request", "{out:#}");
+    assert_eq!(out["afterTaken"], 5, "{out:#}");
+    assert_eq!(out["taken"]["code"], "bad_request", "{out:#}");
+    assert_eq!(out["held"], json!({ "held": true }), "{out:#}");
+    assert_eq!(out["freed"], 1, "{out:#}");
+    assert_eq!(out["front"], json!({ "page": {} }), "{out:#}");
+    assert_eq!(out["guardedAgain"], 0, "{out:#}");
+    assert_eq!(
+        out["keptAgain"],
+        json!({ "alarm": false, "entry": false }),
+        "{out:#}"
+    );
+    assert_eq!(
+        out["afterClose"],
+        json!({ "tab": false, "rules": [] }),
+        "{out:#}"
+    );
+    assert_eq!(out["alarm"], false, "{out:#}");
+    assert_eq!(out["giftOpen"], true, "{out:#}");
 }
 
 #[tokio::test]
@@ -865,6 +1067,325 @@ async fn the_extension_names_the_browser_it_runs_in() {
             "here": "chrome", "brands": out["brands"], "brave": "brave", "braveHidden": "brave",
             "edge": "edge", "chrome": "chrome", "chromium": "chromium", "opera": "chromium",
             "none": null,
+        })
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_read_leaves_the_users_tabs_where_they_are() {
+    // The ssoxy group sits at the end of the tab strip, so a read adds its tab where tabs open
+    // and the user's tabs never shift: at the start of the strip every one of them moved by a
+    // tab for the length of each read (measured: 7 of 7, in 75 to 100 % of 5 ms samples).
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r#"
+  const win = (await chrome.windows.getAll({ windowTypes: ["normal"] }))[0].id;
+  const idx = async () => Object.fromEntries((await chrome.tabs.query({ windowId: win })).map((t) => [t.id, t.index]));
+  for (let i = 0; i < 4; i++) await chrome.tabs.create({ url: "BASE/page", active: false, windowId: win });
+  await pause(500);
+  const mine = Object.keys(await idx()).map(Number);
+  const base = await idx();
+  const moved = new Set();
+  let stop = false;
+  const sampler = (async () => {
+    while (!stop) {
+      const now = await idx();
+      for (const id of mine) if (now[id] !== base[id]) moved.add(id);
+      await pause(5);
+    }
+  })();
+  const reads = [await readPage("BASE/page", {})];
+  reads.push(...(await Promise.all([1, 2, 3].map(() => readPage("BASE/page", {})))));
+  stop = true;
+  await sampler;
+  const tabs = await chrome.tabs.query({ windowId: win });
+  const group = tabs.filter((t) => t.groupId > 0);
+  return {
+    read: reads.every((r) => r.page?.html?.includes("<main>page</main>")),
+    moved: moved.size,
+    mine: mine.length,
+    groupLast: group.length > 0 && group.every((t, i) => t.index === tabs.length - group.length + i),
+    infoFirst: group[0]?.url.endsWith("/group.html"),
+    leftOver: group.length,
+  };
+"#,
+        )
+        .await;
+    assert_eq!(
+        out,
+        json!({ "read": true, "moved": 0, "mine": out["mine"], "groupLast": true, "infoFirst": true, "leftOver": 1 })
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_allowed_sites_are_kept_in_sync_storage() {
+    // A permission can't be granted without a click, so the handlers run here as the browser's
+    // events would call them. A real prompt can't be answered in a headless browser (the request
+    // waits for it), so that step is the one this doesn't cover.
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r#"
+  const keys = async () => Object.keys(await chrome.storage.sync.get(null)).sort();
+  const out = {};
+  // The install recorded the sites already allowed (the test's manifest allows two).
+  await until(async () => (await keys()).length === 2);
+  out.installed = await keys();
+  await chrome.storage.sync.clear();
+  await recordSites({ origins: ["*://a.test/*", "*://*.b.test/*"] });
+  out.recorded = await keys();
+  await recordSites({ permissions: ["tabs"] });
+  out.noOrigins = await keys();
+  // Sites allowed before the list existed join it.
+  await keepSites();
+  out.kept = await keys();
+  // The browser's own removals (a toggle on the extensions page) never touch the list: only the
+  // popup and the options page remove from it, and a site gone from the list goes everywhere.
+  out.listensToAdds = chrome.permissions.onAdded.hasListeners();
+  out.listensToRemovals = chrome.permissions.onRemoved.hasListeners();
+  // The list loses a site in another browser: this one drops it, and only it. A removal in this
+  // browser's own local storage, or a key of something else, is not a site.
+  const calls = [];
+  const real = chrome.permissions.remove;
+  chrome.permissions.remove = async (a) => calls.push(a);
+  revokeSites({ "site:*://a.test/*": { oldValue: 1 }, "site:*://b.test/*": { oldValue: 1, newValue: 1 }, other: { oldValue: 1 } }, "sync");
+  revokeSites({ "site:*://c.test/*": { oldValue: 1 } }, "local");
+  chrome.permissions.remove = real;
+  out.revoked = calls;
+  return out;
+"#,
+        )
+        .await;
+    assert_eq!(
+        out,
+        json!({
+            "installed": ["site:http://127.0.0.1/*", "site:http://b.test/*"],
+            "recorded": ["site:*://*.b.test/*", "site:*://a.test/*"],
+            "noOrigins": ["site:*://*.b.test/*", "site:*://a.test/*"],
+            "kept": ["site:*://*.b.test/*", "site:*://a.test/*", "site:http://127.0.0.1/*", "site:http://b.test/*"],
+            "listensToAdds": true,
+            "listensToRemovals": false,
+            "revoked": [{ "origins": ["*://a.test/*"] }],
+        })
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_welcome_page_opens_on_install_and_never_on_an_update() {
+    // The browser fires `onInstalled` with a reason; an update can't be made to happen in a test
+    // browser, so the handler is called here as the event would, with each reason.
+    let Some(lab) = start_with_welcome().await else {
+        return;
+    };
+    let out = lab
+        .run(
+            r#"
+  const welcomes = async () => (await chrome.tabs.query({})).filter((t) => (t.url || t.pendingUrl || "").endsWith("/welcome.html")).length;
+  await until(async () => (await welcomes()) === 1);
+  const out = { loaded: await welcomes() };
+  for (const reason of ["update", "chrome_update", "shared_module_update"]) await onInstall({ reason });
+  out.updates = await welcomes();
+  await onInstall({ reason: "install" });
+  await until(async () => (await welcomes()) === 2);
+  out.install = await welcomes();
+  return out;
+"#,
+        )
+        .await;
+    // Loading the extension was an install, so its welcome page was already open.
+    assert_eq!(out, json!({ "loaded": 1, "updates": 1, "install": 2 }));
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_worker_types_every_message_and_gives_every_error_a_code() {
+    // The browser's messages from the host are fed to `onMessage`, and the worker's to the port
+    // are kept, as the native host would see them (docs/adr/0036-extension-protocol-v2.md).
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const sent = [];
+  const saved = port;
+  const out = {};
+  // A port that logs what the worker posts, and counts the times the worker closes it.
+  let disconnects = 0;
+  const fake = (log) => ({
+    onMessage: { addListener() {} },
+    onDisconnect: { addListener() {} },
+    postMessage: (m) => log.push(m),
+    disconnect: () => disconnects++,
+  });
+  // What it says first: type, protocol, version and browser.
+  const hellos = [];
+  const connectNative = chrome.runtime.connectNative;
+  chrome.runtime.connectNative = () => fake(hellos);
+  port = null;
+  connect();
+  chrome.runtime.connectNative = connectNative;
+  out.hello = hellos[0];
+  out.connecting = status;
+  port = fake(sent);
+  // A host at its protocol: the extension serves, and answers typed, with the request's id.
+  await onMessage({ type: "ready", protocol: 2, version: "0.11.0", browser: "chrome" });
+  out.ready = { status, code: statusCode, host, servedAs };
+  await onMessage({ type: "cookies", id: 1, url: "BASE/" });
+  await onMessage({ type: "cookies", id: 2, url: "OTHER/" });
+  await onMessage({ type: "cookies", id: 3, url: "not a url" });
+  await onMessage({ type: "read", id: 4, url: "OTHER/", read: {} });
+  await onMessage({ type: "act", id: 5, act: { op: "url", run: 999, tab: 1 } });
+  await onMessage({ type: "dance", id: 6 });
+  out.answers = sent.splice(0);
+  // A host that speaks another protocol can't be served: it says so, and so does each request.
+  await onMessage({ type: "ready", protocol: 3, version: "0.12.0" });
+  await onMessage({ type: "cookies", id: 7, url: "BASE/" });
+  // A newer host stays connected, so `ssoxy` can ask for the extension to be updated: connect()
+  // doesn't let it go.
+  chrome.runtime.connectNative = () => {
+    throw new Error("a newer host was let go");
+  };
+  connect();
+  chrome.runtime.connectNative = connectNative;
+  out.newer = { status, code: statusCode, host, kept: port !== null, disconnects };
+  // One older than protocol 2 sends no type at all. It stays and answers what it is asked, with
+  // what to update.
+  await onMessage({ ready: true, browser: "chrome" });
+  await onMessage({ id: 8, url: "BASE/" });
+  out.older = { code: statusCode, host, kept: port !== null, disconnects };
+  out.refused = sent.splice(0);
+  // The next connect() (the popup, or the alarm) lets it go, once it has run a minute, and starts
+  // the host on disk, which an update of ssoxy has replaced. A newer host would have stayed.
+  startedAt = 0;
+  const again = [];
+  chrome.runtime.connectNative = () => fake(again);
+  connect();
+  chrome.runtime.connectNative = connectNative;
+  out.again = { status, hello: again[0]?.type, kept: port !== null, disconnects };
+  await onMessage({ type: "ready", protocol: 2, version: "0.11.0", browser: "chrome" });
+  out.fixed = { status, code: statusCode, host };
+  // An ssoxy that isn't updated yet: the welcome page asks for the status every 3 s.
+  let spawned = 0;
+  chrome.runtime.connectNative = () => {
+    spawned++;
+    return fake([]);
+  };
+  const poll = async () => {
+    for (let i = 0; i < 30; i++) {
+      const before = spawned;
+      connect();
+      // The one it started is old too.
+      if (spawned > before) await onMessage({ ready: true });
+      await pause(100);
+    }
+  };
+  // A worker that has just started spawns its host, and lets nothing go in the next 3 s.
+  port = null;
+  startedAt = 0;
+  await poll();
+  out.fresh = { spawned, code: statusCode };
+  // A host that has run a minute is let go once, not at each ask.
+  startedAt = 0;
+  spawned = 0;
+  await poll();
+  chrome.runtime.connectNative = connectNative;
+  out.polled = { respawns: spawned, status, code: statusCode };
+  // The host that can't serve this browser says why, by code and in words.
+  await onMessage({ type: "error", protocol: 2, version: "0.11.0", code: "endpoint_taken", error: "another Chrome profile is serving" });
+  out.taken = { status, code: statusCode, host };
+  port = saved;
+  return out;
+"##,
+        )
+        .await;
+    assert_eq!(out["connecting"], "connecting", "{out:#}");
+    let hello = &out["hello"];
+    assert_eq!(hello["type"], "hello", "{out:#}");
+    assert_eq!(hello["protocol"], 2);
+    assert!(
+        hello["version"].is_string() && hello.get("browser").is_some(),
+        "{hello}"
+    );
+    assert_eq!(
+        out["ready"],
+        json!({
+            "status": "ready", "code": null,
+            "host": { "protocol": 2, "version": "0.11.0" }, "servedAs": "chrome",
+        })
+    );
+    let a = out["answers"].as_array().unwrap();
+    assert_eq!(
+        a[0],
+        json!({ "type": "cookies", "id": 1, "cookies": [] }),
+        "{out:#}"
+    );
+    let errors = [
+        (1, 2, "site_not_allowed"),
+        (2, 3, "invalid_url"),
+        (3, 4, "site_not_allowed"),
+        (4, 5, "tab_gone"),
+        (5, 6, "unsupported"),
+    ];
+    for (i, id, code) in errors {
+        assert_eq!(a[i]["type"], "error", "{out:#}");
+        assert_eq!(
+            (a[i]["id"].clone(), a[i]["code"].clone()),
+            (json!(id), json!(code)),
+            "{out:#}"
+        );
+        assert!(
+            a[i]["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "{out:#}"
+        );
+    }
+    assert_eq!(
+        out["newer"],
+        json!({
+            "status": "ssoxy is newer than this extension supports: update the extension",
+            "code": "protocol_mismatch",
+            "host": { "protocol": 3, "version": "0.12.0" },
+            "kept": true, "disconnects": 0,
+        })
+    );
+    assert_eq!(
+        out["older"],
+        json!({
+            "code": "protocol_mismatch", "host": { "protocol": null, "version": null },
+            "kept": true, "disconnects": 0,
+        })
+    );
+    assert_eq!(
+        out["again"],
+        json!({ "status": "connecting", "hello": "hello", "kept": true, "disconnects": 1 }),
+        "{out:#}"
+    );
+    assert_eq!(
+        out["fixed"],
+        json!({ "status": "ready", "code": null, "host": { "protocol": 2, "version": "0.11.0" } })
+    );
+    assert_eq!(
+        out["fresh"],
+        json!({ "spawned": 1, "code": "protocol_mismatch" }),
+        "{out:#}"
+    );
+    assert_eq!(out["polled"]["respawns"], 1, "{out:#}");
+    assert_eq!(out["polled"]["code"], "protocol_mismatch", "{out:#}");
+    for (i, id) in [(0, 7), (1, 8)] {
+        let r = &out["refused"][i];
+        assert_eq!(
+            (r["type"].clone(), r["id"].clone(), r["code"].clone()),
+            (json!("error"), json!(id), json!("protocol_mismatch")),
+            "{out:#}"
+        );
+    }
+    assert_eq!(
+        out["taken"],
+        json!({
+            "status": "another Chrome profile is serving", "code": "endpoint_taken",
+            "host": { "protocol": 2, "version": "0.11.0" },
         })
     );
 }

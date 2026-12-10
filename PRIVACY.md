@@ -26,8 +26,8 @@ name, directly or through the proxy server your system is configured with.
   (the extension can't see that tab's address, so it closes the tab as soon as that load starts);
   the page's own images, scripts, frames and other requests, as on any visit; and anything from a
   tab kept for you, which has no rule, so you can sign in wherever the site sends you. For a site you haven't allowed the extension
-  answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the start
-  of the tab strip, behind a first tab that says what the group is for. That first tab, and so
+  answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the end
+  of the tab strip, after your own tabs, led by a first tab that says what the group is for. That first tab, and so
   the group, stay after a read; close the tab to remove them, and the next read makes them again.
   A tab kept for you leaves the group. To find that group the extension asks the browser for the
   groups with that name in the tab's window, and skips one you collapsed or shared; it doesn't
@@ -58,10 +58,14 @@ name, directly or through the proxy server your system is configured with.
   action does nothing more in it; when it was the action's last tab, the action ends then.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
+- The sites you have allowed: the popup and the options page list them, and show whether the
+  ssoxy program is connected. When you first add the extension (not on an update), it opens a
+  tab with a short welcome page that says the same. These pages make no network request.
 
-The extension keeps none of this. Its only storage is the numbers of the tabs it opened: those of
+The extension keeps none of this. Its storage is the numbers of the tabs it opened: those of
 a page read or an action in the extension's local storage, cleared when the browser starts, and
-those kept for you in the browser's session storage, with an alarm each; all go with the tab.
+those kept for you in the browser's session storage, with an alarm each; all go with the tab. It
+also keeps the list of sites you allowed (see below).
 After the extension's background worker restarts, it closes the read and action tabs it left;
 after the extension updates, only those still in the ssoxy group. After the browser restarts,
 when tab numbers start over, it drops the list and closes nothing; the browser remembers which sites you
@@ -70,6 +74,21 @@ It has no content scripts that run on their own: it runs a script only in a tab 
 an allowed page, and makes no network requests besides loading that page and the search
 description it links.
 
+## The list of allowed sites
+
+Each site you allow is also written to the browser's sync storage (`chrome.storage.sync`), one
+entry per site, named by its pattern, such as `*://grafana.example.org/*`. The browser's
+permissions alone stay in one browser. With sync on
+(Chrome sync in Chrome, your Microsoft account's sync in Edge), the browser sends the list to your
+account and to your other browsers, as it does for any extension's synced settings. The developer
+never receives it. A browser that doesn't allow those sites yet then offers, in the popup, to allow
+them again with one click, since only you can allow a site. The list holds site names, which may
+be names of your company's internal sites, and never cookies or pages. You can see it on the
+options page, and removing a site there or in the popup removes it from the list and from every
+browser that syncs it. A site you remove in the browser's own extension settings stays on the list
+and is offered again in the popup. Turn off Extensions in the browser's sync settings, or sync altogether, to keep the list on
+this computer. Sites you allowed before the extension kept this list are added when it starts.
+
 ## Where the cookies go
 
 The extension sends cookies only through the browser's native messaging to the `ssoxy`
@@ -77,13 +96,18 @@ program installed on the same computer. That program:
 
 - passes them over a local channel only your user account can open (a Unix socket in a private
   folder, or a Windows named pipe restricted to your account) to the `ssoxy` command that
-  asked: `run`, `mcp` or a shim, which attach them to requests, or `cookies`, which prints only
-  their names. Any program that runs as your user can open that channel and ask for an allowed
+  asked: `run`, `mcp`, `request` or a shim, which attach them to requests, `ssoxy web`, which loads
+  pages with them, or `cookies`, which prints only their names. Any program that runs as your user can open that channel and ask for an allowed
   site's cookies;
 - keeps them in memory for that run, and attaches them only to requests for the site you named,
   sent directly or through the proxy server your system is configured with;
 - never writes cookie values to disk, logs or error messages. It prints the names of the cookies
   it sends, and the site.
+- keeps a local log, `log.jsonl` in its data folder, of what it did for you: the commands it ran,
+  the tools and actions agents used, the host of each site and how each ended, with no cookie, no
+  query string, no search text and no page content. It never leaves your machine, is readable only
+  by you on Linux and macOS, holds at most about 8 MiB, and `ssoxy log` shows it. See
+  [the local log](https://ssoxy.felipecrs.com/reference/log/).
 
 Nothing is sold, shared with third parties, or used for advertising, analytics or any purpose but
 letting your own local tools use your own session.

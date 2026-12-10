@@ -39,14 +39,31 @@ pub struct Found {
     pub cookies: Vec<Cookie>,
 }
 
+/// What `ssoxy cookies` answers (`data`): the names, never the values.
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Names {
+    /// The site the cookies are for.
+    pub target: String,
+    /// Where they were read from, such as a browser and its profile.
+    pub from: String,
+    /// Each cookie's name, in the order ssoxy would send them.
+    pub names: Vec<String>,
+}
+
 impl Found {
     /// What a method's `cookies` subcommand prints: the profile on stderr, then each cookie's name
-    /// (never its value) on stdout.
-    pub fn print_names(&self) {
+    /// (never its value) on stdout, or the envelope with `--json`.
+    pub fn print_names(&self, target: &Url, json: crate::output::Json) {
         eprintln!("ssoxy: from {}", self.profile);
-        for c in &self.cookies {
-            println!("{}", c.name);
-        }
+        let names = Names {
+            target: target.as_str().to_owned(),
+            from: self.profile.clone(),
+            names: self.cookies.iter().map(|c| c.name.clone()).collect(),
+        };
+        let data = serde_json::to_value(&names).unwrap_or_default();
+        let text = crate::output::printable(&names.names.join("\n"));
+        crate::output::emit(json, true, &data, &[], &text);
     }
 }
 

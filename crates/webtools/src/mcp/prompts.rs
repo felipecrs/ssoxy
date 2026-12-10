@@ -3,7 +3,7 @@
 //! catalog ("Completion"). docs/adr/0020-mcp-prompts.md says why these and not the other newer
 //! MCP features.
 use super::Server;
-use crate::browser::Browse;
+use crate::act::Acts;
 use crate::failure::{Code, Failure};
 use crate::sites::Kind;
 use rmcp::ErrorData;
@@ -24,9 +24,9 @@ pub struct CompareArgs {
 }
 
 #[prompt_router(vis = "pub(super)")]
-impl<B: Browse + 'static> Server<B> {
+impl<B: Acts + 'static> Server<B> {
     /// Find the cheapest offers for a product across stores, with each store's cashback.
-    #[prompt(name = "compare-prices")]
+    #[prompt(name = "compare_prices")]
     async fn compare_prices(
         &self,
         Parameters(a): Parameters<CompareArgs>,
@@ -43,7 +43,7 @@ impl<B: Browse + 'static> Server<B> {
         }
         let args = match stores.is_empty() {
             true => String::new(),
-            false => format!(", `stores: {}`", serde_json::json!(stores)),
+            false => format!(", `sources: {}`", serde_json::json!(stores)),
         };
         let text = format!(
             "Find the best offers for \"{product}\".\n\
@@ -54,10 +54,10 @@ impl<B: Browse + 'static> Server<B> {
              3. Call `fetch` on the cheapest offer left at each store, to check it still \
              stands: leave out an offer whose page shows another product or no stock. A \
              results page can be out of date, so take the price its page shows, unless that \
-             is the result's `list_price` (the card price; a product page may show only that): \
+             is the result's `card_price` (the card price; a product page may show only that): \
              then keep the result's `price`, which a buyer pays by PIX. Skip this for Google \
              Shopping offers: their link opens Google's own page, so keep their price.\n\
-             4. Call `cashback` for the stores of the three cheapest offers left, with each \
+             4. Call `search_cashback` for the stores of the three cheapest offers left, with each \
              store's id as `store`, or for a Google Shopping offer, its `seller`.\n\
              5. Answer with a table, cheapest first: store, product, price, shipping, seller, \
              cashback and link. Then say which stores or pages failed and why.",
@@ -70,13 +70,13 @@ impl<B: Browse + 'static> Server<B> {
     }
 }
 
-impl<B: Browse + 'static> Server<B> {
+impl<B: Acts + 'static> Server<B> {
     /// Suggestions for the argument `request` names, from the loaded catalog: store ids for
-    /// `compare-prices`' `stores`. Nothing for anything else.
+    /// `compare_prices`' `stores`. Nothing for anything else.
     pub(super) fn completions(&self, request: &CompleteRequestParams) -> CompleteResult {
         let arg = &request.argument;
         let values = match (request.r#ref.as_prompt_name(), arg.name.as_str()) {
-            (Some("compare-prices"), "stores") => {
+            (Some("compare_prices"), "stores") => {
                 let ids = self.web.sites().of(Kind::Shop).map(|s| s.id.as_str());
                 more(&arg.value, ids)
             }
@@ -129,8 +129,13 @@ mod tests {
     use super::*;
     use rmcp::model::{ArgumentInfo, Reference};
 
-    fn server() -> Server<impl Browse> {
-        Server::new(crate::tools::tests::web(Vec::new()))
+    fn server() -> Server<impl Acts> {
+        Server::new(
+            crate::tools::tests::web(Vec::new()),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        )
     }
 
     fn complete(prompt: &str, name: &str, value: &str) -> Vec<String> {
@@ -143,21 +148,21 @@ mod tests {
 
     #[test]
     fn store_ids_complete_from_the_catalog() {
-        let all = complete("compare-prices", "stores", "");
+        let all = complete("compare_prices", "stores", "");
         let shops: Vec<String> = (server().web.sites().of(Kind::Shop))
             .map(|s| s.id.clone())
             .collect();
         assert!(all.contains(&"mercadolivre".to_owned()), "{all:?}");
         assert_eq!(all, shops);
-        assert_eq!(complete("compare-prices", "stores", "Am"), ["amazon"]);
+        assert_eq!(complete("compare_prices", "stores", "Am"), ["amazon"]);
         // The last item of a list, without the ones already in it.
-        let next = complete("compare-prices", "stores", "amazon, a");
+        let next = complete("compare_prices", "stores", "amazon, a");
         assert_eq!(next, ["amazon,aliexpress"]);
         // Every suggestion is one `prompts/get` takes: catalog ids, as the catalog spells them.
-        let next = complete("compare-prices", "stores", "Amazon, a");
+        let next = complete("compare_prices", "stores", "Amazon, a");
         assert_eq!(next, ["amazon,aliexpress"]);
-        assert!(complete("compare-prices", "stores", "nope, a").is_empty());
-        assert!(complete("compare-prices", "product", "s").is_empty());
+        assert!(complete("compare_prices", "stores", "nope, a").is_empty());
+        assert!(complete("compare_prices", "product", "s").is_empty());
         assert!(complete("other", "stores", "").is_empty());
     }
 
@@ -176,17 +181,17 @@ mod tests {
         let text = serde_json::to_string(&got.unwrap().messages).unwrap();
         assert!(text.contains(r#"query: \"ssd nvme 1tb\""#), "{text}");
         assert!(
-            text.contains(r#"stores: [\"amazon\",\"mercadolivre\"]"#),
+            text.contains(r#"sources: [\"amazon\",\"mercadolivre\"]"#),
             "{text}"
         );
-        assert!(text.contains("`cashback`"), "{text}");
+        assert!(text.contains("`search_cashback`"), "{text}");
         assert!(
             text.contains("Call `fetch` on the cheapest offer"),
             "{text}"
         );
         // A product page that shows only the card price doesn't undo the PIX price.
         assert!(
-            text.contains("unless that is the result's `list_price`"),
+            text.contains("unless that is the result's `card_price`"),
             "{text}"
         );
         assert!(
@@ -211,7 +216,7 @@ mod tests {
         );
         assert!(caps.tools.is_some());
         let prompts = Server::<crate::tools::tests::Fake>::prompt_router().list_all();
-        let compare = prompts.iter().find(|p| p.name == "compare-prices").unwrap();
+        let compare = prompts.iter().find(|p| p.name == "compare_prices").unwrap();
         let args = compare.arguments.as_deref().unwrap();
         let required: Vec<_> = args.iter().map(|a| (&*a.name, a.required)).collect();
         assert_eq!(

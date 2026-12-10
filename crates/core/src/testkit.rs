@@ -73,6 +73,24 @@ impl FakeUpstream {
     }
 }
 
+/// A config file in `dir` that allows exactly `hosts` (`allow`, ADR 0040), as `SSOXY_CONFIG` for a
+/// `ssoxy` that serves a fake site: the test is not about the list, and no other host is let
+/// through. A test of the list writes its own file. One file per test process and list, written
+/// once under a lock, so a `ssoxy` a test starts never reads it half written.
+pub fn allow_hosts(dir: &std::path::Path, hosts: &[&str]) -> std::path::PathBuf {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let name: String = (hosts.iter().flat_map(|h| h.chars().chain(['-'])))
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let file = dir.join(format!("allow-{name}-{}.jsonc", std::process::id()));
+    let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if !file.exists() {
+        let list = serde_json::json!({ "allow": hosts });
+        std::fs::write(&file, list.to_string()).expect("write the allow config");
+    }
+    file
+}
+
 pub fn start() -> FakeUpstream {
     let (tx, rx) = std::sync::mpsc::channel();
     let rotations = Arc::new(AtomicUsize::new(0));
@@ -984,6 +1002,26 @@ async fn mcp(
             reply(200, "application/json", e.to_string())
         }
     })
+}
+
+/// Checks what a command prints with `--json` against its golden file,
+/// `crates/ssoxy/tests/golden/<name>.json` (ADR 0038): the contract is what these files say, and a
+/// change to it shows in their diff. `SSOXY_WRITE_GOLDEN=1` writes them.
+pub fn golden(name: &str, stdout: &str) {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ssoxy/tests/golden")
+        .join(format!("{name}.json"));
+    let want = format!("{}\n", stdout.trim_end());
+    if std::env::var_os("SSOXY_WRITE_GOLDEN").is_some() {
+        std::fs::create_dir_all(file.parent().expect("a folder")).unwrap();
+        std::fs::write(&file, &want).unwrap();
+    }
+    let committed = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        committed.replace("\r\n", "\n") == want,
+        "{} is out of date: run the tests with SSOXY_WRITE_GOLDEN=1 and look at the diff\n{want}",
+        file.display()
+    );
 }
 
 #[cfg(test)]

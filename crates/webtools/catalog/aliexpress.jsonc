@@ -1,0 +1,40 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  // Alibaba's "baxia" slider, on a `punish` page.
+  "challenges": { "captcha": { "paths": ["punish"], "html": ["baxia-dialog", "x5secdata", "nc_1_n1z"] } },
+  "entries": [
+    {
+      "id": "aliexpress",
+      "name": "AliExpress",
+      "kind": "shop",
+      "test": { "query": "ssd nvme 1tb", "min": 5, "fields": ["title", "url", "price"] },
+      // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
+      "units": { "k": 1000, "m": 1000000 },
+      "url": "https://www.aliexpress.com/w/wholesale-{query:slug}.html",
+      // Its listings and product pages are on other hosts of the domain.
+      "session": ["*.aliexpress.com"],
+      "ready": "a.search-card-item",
+      // Cards past the first screen load as the page scrolls.
+      "scroll": 3,
+      "each": "a.search-card-item",
+      // Class names carry build hashes (`new--titleText--3nYC...`): match their stable part, or
+      // what the text looks like.
+      "fields": {
+        "title": "h3, [class*=titleText]",
+        // A card of a bundle deal links to the deal's page, which names the item in its query.
+        "url": [
+          { "attr": "href", "matches": "/BundleDeals\\d*\\?(?:.*&)?productIds=(\\d+)", "prefix": "https://www.aliexpress.com/item/", "suffix": ".html" },
+          { "attr": "href", "strip_query": true }
+        ],
+        // The price's digits sit in separate spans: the first element whose whole text is one.
+        "price": { "css": "div, span", "matches": "^(?:R\\$|US \\$|€) ?[0-9.,]+$" },
+        "was_price": "[class*=price--originalText], [style*=line-through]",
+        "rating": "[class*=starRating], [class*=evaluation]",
+        "sold": "[class*=trade]",
+        "shipping": { "css": "span, div", "leaves": true, "matches": "Frete|shipping" },
+        "installments": { "css": "span, div", "leaves": true, "matches": "parcelas| X R\\$" }
+      }
+    }
+  ]
+}

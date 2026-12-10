@@ -1,0 +1,82 @@
+{
+  "ok": true,
+  "data": {
+    "requested": {
+      "checkin": "2026-12-30",
+      "checkout": "2027-01-02",
+      "nights": 3,
+      "adults": 2
+    },
+    "stays": [
+      {
+        "title": "Hotel Angely",
+        "price": 115.0,
+        "total": 345.0,
+        "currency": "BRL",
+        "site": "google_hotels",
+        "url": "https://www.google.com/travel/search?q=hot%C3%A9is%20em%20Belo%20Horizonte%20de%2030%20de%20dezembro%20de%202026%20a%202%20de%20janeiro%20de%202027&hl=pt-BR&gl=br&curr=BRL&qs=MidDaGtJck9uSnpzYUQyWXdsR2cwdlp5OHhNWFp6T0RJd2REQnVFQUU4DQ&ts=CAEaOgocEhoKCC9tLzBsM3EyOg5CZWxvIEhvcml6b250ZRIaEhQKBwjqDxAMGB4SBwjrDxABGAIYAzICCAEqBwoFOgNCUkw",
+        "rating": 3.1,
+        "reviews": 60
+      },
+      {
+        "title": "Ibis Budget Savassi",
+        "price": 192.0,
+        "total": 576.0,
+        "currency": "BRL",
+        "site": "google_hotels",
+        "url": "https://www.google.com/travel/search?q=hot%C3%A9is%20em%20Belo%20Horizonte%20de%2030%20de%20dezembro%20de%202026%20a%202%20de%20janeiro%20de%202027&hl=pt-BR&gl=br&curr=BRL&qs=MihDaG9JdWFEYzY1RzZfNlBtQVJvTkwyY3ZNVEZyTm5SNWVYZDNNUkFCOA0&ts=CAEaOgocEhoKCC9tLzBsM3EyOg5CZWxvIEhvcml6b250ZRIaEhQKBwjqDxAMGB4SBwjrDxABGAIYAzICCAEqBwoFOgNCUkw",
+        "stars": 2,
+        "rating": 3.7,
+        "reviews": 1683
+      },
+      {
+        "title": "Mercure Belo Horizonte Lourdes Hotel",
+        "price": 343.0,
+        "total": 1028.0,
+        "currency": "BRL",
+        "site": "google_hotels",
+        "url": "https://www.google.com/travel/search?q=hot%C3%A9is%20em%20Belo%20Horizonte%20de%2030%20de%20dezembro%20de%202026%20a%202%20de%20janeiro%20de%202027&hl=pt-BR&gl=br&curr=BRL&qs=MiZDaGdJeWRqNjNiYnkyX19IQVJvTEwyY3ZNWFJrTURGeGJqRVFBUTgN&ts=CAEaOgocEhoKCC9tLzBsM3EyOg5CZWxvIEhvcml6b250ZRIaEhQKBwjqDxAMGB4SBwjrDxABGAIYAzICCAEqBwoFOgNCUkw",
+        "stars": 4,
+        "rating": 4.5,
+        "reviews": 6717
+      },
+      {
+        "title": "Hilton Garden Inn Belo Horizonte",
+        "price": 396.0,
+        "total": 1187.0,
+        "currency": "BRL",
+        "site": "google_hotels",
+        "url": "https://www.google.com/travel/search?q=hot%C3%A9is%20em%20Belo%20Horizonte%20de%2030%20de%20dezembro%20de%202026%20a%202%20de%20janeiro%20de%202027&hl=pt-BR&gl=br&curr=BRL&qs=MidDaGtJbDRmbnJPZmM5N0V5R2cwdlp5OHhNV0kyTVhKa2NYbGpFQUU4DQ&ts=CAEaOgocEhoKCC9tLzBsM3EyOg5CZWxvIEhvcml6b250ZRIaEhQKBwjqDxAMGB4SBwjrDxABGAIYAzICCAEqBwoFOgNCUkw",
+        "stars": 3,
+        "rating": 4.5,
+        "reviews": 4252
+      },
+      {
+        "title": "Hotel Vivenzo",
+        "site": "google_hotels",
+        "provider": "Booking.com",
+        "url": "https://www.google.com/travel/hotels/entity/CgoI7-DRm-Wlo-wNEAE?hl=pt-BR&gl=br&curr=BRL",
+        "rating": 4.4,
+        "reviews": 2833,
+        "sponsored": true
+      }
+    ],
+    "sites": [
+      {
+        "site": "google_hotels",
+        "url": "https://www.google.com/travel/search?q=hot%C3%A9is%20em%20Belo+Horizonte&hl=pt-BR&gl=br&curr=BRL&ts=CAESCgoCCAMKAggDEAEaHBIaEhQKBwjqDxAMGB4SBwjrDxABGAIYAzICCAE",
+        "stays_total": 5,
+        "observed": {
+          "checkin": "2026-12-30",
+          "checkout": "2027-01-02",
+          "adults": 2
+        }
+      }
+    ],
+    "via": {
+      "method": "cookies",
+      "browser": "chrome"
+    }
+  },
+  "warnings": []
+}

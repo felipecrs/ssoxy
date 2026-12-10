@@ -1,6 +1,6 @@
 //! The tools, shared by the MCP server and the command line: each loads pages through a
 //! [`Browse`], reads them with a site's definition, and says why when a site refused.
-use crate::browser::{Browse, Gone, Load, Peek, Scope, Via};
+use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via};
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
@@ -10,14 +10,30 @@ use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
 use ssoxy_core::cookie::{CookieSource, NoCookies};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 use url::Url;
 
+pub mod actions;
+mod check;
+mod flights;
+mod promos;
+mod rewards;
+
+/// Why a wait for the user ended without them.
+pub(crate) fn late() -> Option<String> {
+    Some(format!(
+        "The user didn't answer it within {} minutes. Don't retry right away.",
+        ANSWER_WITHIN.as_secs() / 60
+    ))
+}
+
 mod stays;
+pub use flights::{Flown, journey};
+pub use promos::Promos;
 pub use stays::{SiteAnswer, Stayed, trip};
 
 /// The most characters of a page's URL after its host, as a result shows it: a page can
@@ -27,7 +43,7 @@ pub(crate) const URL_MAX: usize = 2_000;
 pub(crate) const TITLE_MAX: usize = 300;
 /// The most characters of any string in a tool's result but a page's `content`, which
 /// `max_length` bounds: the net under the caps each field gets where it is read.
-const NET: usize = 4_000;
+pub(crate) const NET: usize = 4_000;
 /// `result` as JSON with every string but a page's top-level `content` cut to [`NET`]
 /// characters: the net under the caps each field gets where it is read, so a page that reaches
 /// a result by a way those miss still can't send megabytes. How many items a result lists is
@@ -54,15 +70,17 @@ pub fn netted<T: Serialize>(result: &T) -> Result<serde_json::Value> {
     Ok(v)
 }
 
+/// `text` with each line cut to [`NET`] characters: the same net for the Markdown the commands
+/// print.
+pub fn netted_lines(text: &str) -> String {
+    let lines: Vec<String> = text.split('\n').map(|l| crate::page::cut(l, NET)).collect();
+    lines.join("\n")
+}
+
 /// `field` cut to [`NET`] characters: the net [`netted`] spreads over a result's JSON, for each
 /// field the Markdown the commands print shows.
 fn net(field: &str) -> String {
     crate::page::cut(field, NET)
-}
-
-/// `error` as the command line prints it: its [`Failure`] as text, cut to [`NET`] characters.
-pub fn netted_error(error: &anyhow::Error) -> String {
-    crate::page::cut(&Failure::of(error).to_string(), NET)
 }
 
 /// An [`Code::InvalidInput`] failure unless `query` says something.
@@ -97,8 +115,15 @@ const CACHE: Duration = Duration::from_secs(600);
 const CACHED: usize = 16;
 /// How long ssoxy waits for the user to answer a page in their browser.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+/// How long a bot check gets to pass by itself, in the tab, before the user is bothered with it:
+/// a script that sets a cookie and reloads takes a few seconds. ssoxy only looks at the tab.
+const PASS_BY_ITSELF: Duration = Duration::from_secs(8);
 /// How often it looks at that page meanwhile.
 const POLL: Duration = Duration::from_secs(2);
+
+/// How many other sites a page may send the user's browser through, each loading as a page of its
+/// own: a link shortener, a tracker, then the page.
+const MAX_HOPS: usize = 5;
 /// How often it tells the MCP host it's still waiting, when the host asked to hear.
 const TICK: Duration = Duration::from_secs(10);
 /// The most products `fetch` lists from a page, which may describe hundreds; it says how many.
@@ -170,6 +195,16 @@ impl<T: Clone> Kept<T> {
 /// call loading it is cancelled, one of those waiting loads it instead.
 type Sharing = Arc<OnceCell<Result<Arc<Rendered>, Failure>>>;
 
+/// One question about allowing a host in the extension, and its answer once given: `Err` says why not.
+type Asking = Arc<OnceCell<Result<(), NotAllowed>>>;
+
+/// Why the user did not allow a site in the extension.
+#[derive(Clone, Copy)]
+enum NotAllowed {
+    No,
+    Silence,
+}
+
 /// A call's hold on a load in `loading`. Let go, done or cancelled, the last call holding a load
 /// still there takes it out: a load cancelled with no call waiting on it would stay for good.
 struct Holding<'a> {
@@ -195,6 +230,8 @@ impl Drop for Holding<'_> {
 struct Rendered {
     /// Where the page ended up, after redirects.
     url: Url,
+    /// Its MIME type, when the browser said.
+    content_type: String,
     doc: markdown::Doc,
     /// The schema.org products the page describes, and how many there are.
     products: (Vec<Product>, usize),
@@ -204,9 +241,18 @@ struct Rendered {
 
 impl Rendered {
     /// It lists nothing and shows no text: a site's results end before it, or it didn't load
-    /// in full. Kept by no cache, so the next read looks again.
+    /// in full.
     fn is_empty(&self) -> bool {
         self.listed.0.is_empty() && self.products.0.is_empty() && self.doc.markdown.is_empty()
+    }
+
+    /// [`Rendered::is_empty`], and no letter or digit in what text it shows: a lone bullet or
+    /// ellipsis of a page that hasn't built itself is no content. Kept by no cache, so the next
+    /// read looks again.
+    fn is_blank(&self) -> bool {
+        self.listed.0.is_empty()
+            && self.products.0.is_empty()
+            && !self.doc.markdown.chars().any(char::is_alphanumeric)
     }
 }
 
@@ -219,7 +265,7 @@ struct Counts {
     results: usize,
     products: usize,
     tools: usize,
-    cut: usize,
+    dropped: usize,
     /// It listed nothing and showed no text: the site's results end before it.
     empty: bool,
 }
@@ -232,7 +278,7 @@ impl Counts {
             results: r.listed.0.len(),
             products: r.products.0.len(),
             tools: size.div_ceil(RESULTS).max(1),
-            cut: r.listed.1 - r.listed.0.len() + r.products.1 - r.products.0.len(),
+            dropped: r.listed.1 - r.listed.0.len() + r.products.1 - r.products.0.len(),
             empty: r.is_empty(),
         }
     }
@@ -243,7 +289,7 @@ pub trait Ask: Send + Sync {
     /// Shows the user `text` about a page that needs them, in a tab ssoxy brought to the front;
     /// whether they agreed to answer it.
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
-    /// Asks the user whether `host`'s pages may load with their session (`webtools.allow`), as
+    /// Asks the user whether `host`'s pages may load with their session (`allow`), as
     /// `text` explains. Only the user answers this: never an argument the agent passed.
     fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
         let _ = text;
@@ -256,12 +302,12 @@ pub trait Ask: Send + Sync {
 pub enum Allow {
     /// For this tool call.
     Once,
-    /// Written into `webtools.allow` in the config file.
+    /// Written into `allow` in the config file.
     Always,
     No,
 }
 
-/// Saves a host into `webtools.allow` in the config file: [`Web::saving_allow`].
+/// Saves a host into `allow` in the config file: [`Web::saving_allow`].
 pub type SaveAllow = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
 /// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
@@ -308,7 +354,7 @@ impl<B: Browse> Drop for ForgetOnDrop<B> {
 }
 
 /// The user just let a host load with their session: for this tool call alone (`once`), or for
-/// the run, with the host in `webtools.allow`.
+/// the run, with the host in `allow`.
 #[derive(Debug)]
 struct Granted {
     host: String,
@@ -365,18 +411,25 @@ pub struct Web<B> {
     sites: Sites,
     /// The catalog's marks of pages that need the user.
     marks: Arc<Marks>,
-    /// Hosts whose pages may load with the user's session: the catalog's, and the config's
-    /// `webtools.allow`, those the user added while this runs included.
+    /// Hosts whose pages may load with the user's session: the config's `allow`, those the user
+    /// added while this runs included, and, in the user's own browser, the catalog's too. In
+    /// ssoxy's own browser a catalog entry's `session` hosts are not here: copying the user's
+    /// cookies needs the host in `allow`, whatever an entry claims (ADR 0040).
     session: Mutex<Scope>,
     /// Writes a host the user always allows into the config file.
     save_allow: Option<SaveAllow>,
     /// Hosts the user said no to, this run: not asked again.
     not_allowed: Mutex<HashSet<String>>,
+    /// The question about allowing a host in the extension, by host, from the first load that
+    /// asks it: a load meanwhile waits for its answer instead of asking again. An answer of yes
+    /// leaves the map, so a later refusal asks anew; a no stays for the run.
+    extension_asks: Mutex<HashMap<String, Asking>>,
     /// Where the user's own cookies come from, to copy into ssoxy's browser.
     cookies: Option<Arc<dyn CookieSource>>,
-    /// Whether a page in the user's browser that needs them comes to the front for them to
-    /// answer, when no MCP host asks them first.
-    show_challenges: bool,
+    /// Whether somebody is there to answer a page in the user's browser that needs them: at a
+    /// terminal, or at a desktop that shows dialogs. Without one, and when no MCP host can ask,
+    /// a call that meets such a page stops at once as `needs_user`.
+    attended: bool,
     /// Sites the user was told about this run.
     told: Mutex<HashSet<String>>,
     /// Pages read lately.
@@ -388,6 +441,57 @@ pub struct Web<B> {
     counted: Mutex<Kept<Counts>>,
     /// Each site's search URL template, from its OpenSearch description, by host.
     searches: Mutex<HashMap<String, String>>,
+    /// The config's `method`, as the answers say how pages were loaded.
+    method: &'static str,
+    /// How long a bot check gets to pass by itself in the user's browser: see
+    /// [`PASS_BY_ITSELF`].
+    grace: Duration,
+    /// What a point of each program is worth in the prices' currency, from the config's
+    /// `points-value`: how a points offer counts in a cashback-aware price.
+    points_value: BTreeMap<String, f64>,
+}
+
+/// How a tool's pages were loaded, on every answer: so an agent can say which browser read them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Loaded {
+    /// The config's `method`: `extension` loads pages in the user's running browser, `cookies`
+    /// and `capture` in ssoxy's own browser, started without a window on a temporary profile.
+    pub method: String,
+    /// The browser that loaded them, by its id (`chrome`, `edge`, `brave`), as `--browser` takes
+    /// it, when ssoxy knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
+}
+
+/// A site left out of a call, and why, as any failure is told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Skipped {
+    /// The site's id.
+    pub site: String,
+    pub error: Failure,
+}
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.site, self.error)
+    }
+}
+
+/// What every answer says about itself: its Markdown for a person, the warnings that go with it,
+/// and whether it failed as a whole. The command line and the MCP server print the same JSON.
+pub trait Answer: Serialize {
+    fn markdown(&self) -> String;
+    /// Something to know about this run, said once.
+    fn warnings(&self) -> &[String];
+    /// Nothing was answered, not even with nothing found: `isError`, and exit code 1.
+    fn failed(&self) -> bool {
+        false
+    }
+    /// Answered, but not all of what was asked: a store or site that failed, or was left out.
+    /// The command exits 1, and its envelope has `ok: false` with the `data`.
+    fn partial(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -397,19 +501,21 @@ pub struct Searched {
     /// The results page, to open in a browser.
     pub url: String,
     pub results: Vec<Hit>,
-    /// How many results the page lists, when there are more than `results` shows.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub results_total: Option<usize>,
-    /// Engines left out or tried first that refused, and why.
+    /// How many results the page lists: at least as many as `results` shows.
+    pub results_total: usize,
+    /// Default engines left out for want of the user's browser, and why. An engine that failed
+    /// is no entry here: the call fails, and says so (it never goes on to another).
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
+    pub skipped: Vec<Skipped>,
     /// ssoxy can't turn this engine's results pages (its definition has no `paging`), so a
     /// `page` past the first lists nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub one_page: bool,
+    /// How the pages were loaded.
+    pub via: Loaded,
     /// Something to know about this run, said once.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -430,11 +536,15 @@ pub struct Fetched {
     /// its site definition reads them: price, rating, seller. In the first part only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
-    /// How many products the page describes, when there are more than `products` lists.
+    /// How many products the page describes: at least as many as `products` lists. Absent with
+    /// no `products`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub products_total: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// How the pages were loaded.
+    pub via: Loaded,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -444,13 +554,13 @@ pub struct SiteSearched {
     /// The site's results page these come from, which `fetch` reads in full.
     pub url: String,
     /// The number of the first result listed, counting from 1 across the site's results pages.
-    pub first: usize,
+    pub results_first: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
     /// How many results the site lists up to the end of the results page `url`, of those
-    /// ssoxy keeps (see `cut`).
+    /// ssoxy keeps (see `dropped`).
     pub results_total: usize,
-    /// The number of the first product listed, as `first` is of the results.
+    /// The number of the first product listed, as `results_first` is of the results.
     pub products_first: usize,
     /// Products, when the site is a store that describes them in schema.org.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -470,13 +580,16 @@ pub struct SiteSearched {
     /// Results and products the site's pages listed past the 100 of each page ssoxy keeps:
     /// no `page` lists them.
     #[serde(skip_serializing_if = "is_zero")]
-    pub cut: usize,
+    pub dropped: usize,
     /// The results page as Markdown, when the site lists its results in no structured form.
     /// Up to 5,000 characters; `fetch` the `url` with `start_index` for the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// How the pages were loaded.
+    pub via: Loaded,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -485,11 +598,15 @@ pub struct Shopped {
     pub products: Vec<Product>,
     /// What each store answered.
     pub stores: Vec<StoreAnswer>,
-    /// Default stores left out, and why.
+    /// Default stores left out, and why; with `cashback`, also the cashback site when a lookup
+    /// there failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    pub skipped: Vec<Skipped>,
+    /// How the pages were loaded.
+    pub via: Loaded,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -499,12 +616,12 @@ pub struct StoreAnswer {
     pub url: String,
     /// How many of its products match the query: none when it found nothing and shows
     /// `related` products instead.
-    pub found: usize,
+    pub products_total: usize,
     /// The store's results page listed more than `per_store`: these are its first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
+    pub more: bool,
     /// The store's results pages read: ssoxy reads only its first, so the store may list more
-    /// than `found` even under `per_store`.
+    /// than `products_total` even under `per_store`.
     pub pages_read: u32,
     /// Why the store gave no answer, and what to do about it; its message is "the same as"
     /// another store when that one's is the same. A store that found nothing has none: that is
@@ -521,14 +638,27 @@ pub struct Cashback {
     pub url: String,
     /// Best first within each kind.
     pub offers: Vec<Offer>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// How the pages were loaded.
+    pub via: Loaded,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Sort {
-    /// Each store's own order, taking turns between stores.
+    /// Each source's own order, taking turns between sources.
     #[default]
     Relevance,
     /// Cheapest first; products without a price last.
@@ -540,6 +670,11 @@ impl Shopped {
     /// error.
     pub fn failed(&self) -> bool {
         self.products.is_empty() && self.stores.iter().all(|s| s.error.is_some())
+    }
+
+    /// A store failed or was left out: the products are of the others.
+    pub fn partial(&self) -> bool {
+        !self.skipped.is_empty() || self.stores.iter().any(|s| s.error.is_some())
     }
 
     /// The products at `detail`.
@@ -562,10 +697,17 @@ impl<B: Browse> Drop for Release<'_, B> {
 }
 
 impl<B: Browse> Web<B> {
-    /// The tools over `browser`, reading `sites`. `allow` adds hosts whose pages may load with
-    /// the user's session to those of the catalog.
+    /// The tools over `browser`, reading `sites`. `allow` is the hosts whose pages may load with
+    /// the user's session; in the user's own browser, the catalog's hosts may too.
     pub fn new(browser: Arc<B>, sites: Sites, allow: &[String]) -> Self {
-        let session = Scope::new(sites.hosts().chain(allow.iter().cloned()));
+        let browser_via = browser.via();
+        let session = match browser_via {
+            // Copies the user's cookies into ssoxy's browser: the user's list alone says whose.
+            Via::Own => Scope::new(allow.iter().cloned()),
+            // Loads in the user's browser, behind the extension's own permission for the site
+            // (ADR 0040, "Accepted"): the catalog's hosts only say where a tab may roam.
+            Via::User => Scope::new(sites.hosts().chain(allow.iter().cloned())),
+        };
         Web {
             browser,
             marks: Arc::new(sites.marks().clone()),
@@ -573,8 +715,9 @@ impl<B: Browse> Web<B> {
             session: Mutex::new(session),
             save_allow: None,
             not_allowed: Mutex::default(),
+            extension_asks: Mutex::default(),
             cookies: None,
-            show_challenges: false,
+            attended: false,
             told: Mutex::default(),
             // A page past its ten minutes loads again, even one read a moment ago: it may
             // have changed. Counts of the pages before the asked one keep its numbers steady.
@@ -582,6 +725,53 @@ impl<B: Browse> Web<B> {
             loading: Mutex::default(),
             counted: Mutex::new(Kept::new(COUNTED, true)),
             searches: Mutex::default(),
+            method: match browser_via {
+                Via::User => "extension",
+                Via::Own => "cookies",
+            },
+            grace: PASS_BY_ITSELF,
+            points_value: BTreeMap::new(),
+        }
+    }
+
+    /// Says what a point of each program is worth, by the program's name as the cashback site
+    /// writes it: the config's `points-value`.
+    pub fn with_points_value(mut self, points_value: BTreeMap<String, f64>) -> Self {
+        self.points_value = points_value;
+        self
+    }
+
+    /// Gives a bot check in the user's browser `grace` to pass by itself before the user is
+    /// asked about it.
+    pub fn with_grace(mut self, grace: Duration) -> Self {
+        self.grace = grace;
+        self
+    }
+
+    /// Names the config's `method` in the answers: `capture` loads in ssoxy's own browser, as
+    /// `cookies` does.
+    pub fn with_method(mut self, method: &'static str) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// `f` with how the page was loaded, unless it has that already: what came of a page that
+    /// loaded fails too, as a server error or a blank page does.
+    async fn loaded_failure(&self, f: Failure) -> Failure {
+        match f.via {
+            Some(_) => f,
+            None => Failure {
+                via: Some(Box::new(self.loaded().await)),
+                ..f
+            },
+        }
+    }
+
+    /// How this run loads pages, for each answer.
+    async fn loaded(&self) -> Loaded {
+        Loaded {
+            method: self.method.to_owned(),
+            browser: self.browser.browser().await,
         }
     }
 
@@ -599,28 +789,30 @@ impl<B: Browse> Web<B> {
         self
     }
 
-    /// Brings a captcha, sign-in or consent page that the user's own browser showed to the
-    /// front there, for them to answer, when no MCP host asks them first. Off by default:
-    /// nothing appears on their screen unasked.
-    pub fn showing_challenges(mut self, show: bool) -> Self {
-        self.show_challenges = show;
+    /// Says whether somebody is there to answer a captcha, sign-in or consent page that the
+    /// user's own browser showed: ssoxy brings its tab to the front, tells them which site and
+    /// what to do, and waits (ADR 0038). Without one, and when no MCP host asks them first, the
+    /// call stops at once as `needs_user`, naming the site. It never looks for another way.
+    pub fn attended(mut self, attended: bool) -> Self {
+        self.attended = attended;
         self
     }
 
     /// What this answer tells the agent once: the notes made in this tool call. Taken.
-    fn notice(&self) -> Option<String> {
-        let all = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
-        all.ok().filter(|n| !n.is_empty()).map(|n| n.join(" "))
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        NOTICES
+            .try_with(|n| std::mem::take(&mut *n.borrow_mut()))
+            .unwrap_or_default()
     }
 
     /// Runs `call` as a tool call of its own: the notes made while it runs go to its answer
-    /// only. When it fails, they and the run's notice end its error: a fallback profile explains
-    /// a sign-in wall better than the advice to sign in.
+    /// only. When it fails, they go with its error, as the `warnings` of its answer: a fallback
+    /// profile explains a sign-in wall better than the advice to sign in.
     async fn in_call<T>(&self, call: impl Future<Output = Result<T>>) -> Result<T> {
         let call = async {
-            call.await.map_err(|e| match self.notice() {
-                Some(notes) => anyhow::anyhow!("{e:#} Note: {notes}"),
-                None => e,
+            call.await.map_err(|e| match self.warnings() {
+                notes if notes.is_empty() => e,
+                warnings => Failure::with_warnings(&e, warnings),
             })
         };
         NOTICES.scope(Default::default(), call).await
@@ -631,80 +823,63 @@ impl<B: Browse> Web<B> {
         &self.sites
     }
 
-    /// Searches with `engine`, or with each default engine in turn until one answers.
+    /// Searches with `engine`, or with the first default engine that can load now. An engine that
+    /// fails fails the call: ssoxy never goes on to another on its own (ADR 0038).
     pub async fn search(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
         self.in_call(async {
             given(query)?;
             let named = engine.map(|e| vec![e.to_owned()]);
-            let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
-            // Each engine's outcome, those left out for want of the user's browser first.
-            let mut codes = vec![Code::BrowserUnreachable; skipped.len()];
-            for e in engines {
-                if page > 1 && e.paging.is_none() {
-                    if engine.is_some() {
-                        return Ok(Searched {
-                            engine: e.id.clone(),
-                            url: e.url(query, 1)?.into(),
-                            results: Vec::new(),
-                            results_total: None,
-                            skipped,
-                            one_page: true,
-                            notice: self.notice(),
-                        });
-                    }
-                    skipped.push(format!("{}: ssoxy can't turn its results pages", e.id));
-                    codes.push(Code::Unsupported);
-                    continue;
+            let (engines, skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
+            let Some(e) = engines.first() else {
+                let none = "no search engine is defined";
+                return Err(self
+                    .none_chosen(&skipped, none, "no engine can be searched now")
+                    .into());
+            };
+            if page > 1 && e.paging.is_none() {
+                return Ok(Searched {
+                    engine: e.id.clone(),
+                    url: e.url(query, 1)?.into(),
+                    results: Vec::new(),
+                    results_total: 0,
+                    skipped,
+                    one_page: true,
+                    via: self.loaded().await,
+                    warnings: self.warnings(),
+                });
+            }
+            let url = e.url(query, page)?;
+            match self.read(e, &url, query).await {
+                Ok((items, ..)) => {
+                    let (hits, total) = items::hits(items);
+                    Ok(Searched {
+                        engine: e.id.clone(),
+                        url: url.into(),
+                        results: hits[..hits.len().min(RESULTS)].to_vec(),
+                        results_total: total,
+                        skipped,
+                        one_page: false,
+                        via: self.loaded().await,
+                        warnings: self.warnings(),
+                    })
                 }
-                let url = e.url(query, page)?;
-                let found = self.read(e, &url, query).await;
-                match found {
-                    Ok((items, ..)) if !items.is_empty() || engine.is_some() => {
-                        let (results, total) = first(&items::hits(items), RESULTS);
-                        return Ok(Searched {
-                            engine: e.id.clone(),
-                            url: url.into(),
-                            results,
-                            results_total: total,
-                            skipped,
-                            one_page: false,
-                            notice: self.notice(),
-                        });
+                Err(err) => {
+                    let mut f = Failure::of(&err);
+                    let others: Vec<String> = (self.sites.of(Kind::Search))
+                        .filter(|s| s.id != e.id)
+                        .map(|s| format!("`{}`", s.id))
+                        .collect();
+                    // The agent's to choose, once the user has had their say: ssoxy tries none.
+                    if !others.is_empty() {
+                        let agent = f.agent.take().map(|a| a + " ").unwrap_or_default();
+                        f.agent = Some(format!(
+                            "{agent}Other engines (`engine`): {}.",
+                            others.join(", ")
+                        ));
                     }
-                    Ok(_) => {
-                        skipped.push(format!("{}: no results", e.id));
-                        codes.push(Code::NotFound);
-                    }
-                    Err(err) if engine.is_none() => {
-                        skipped.push(format!("{}: {err:#}", e.id));
-                        codes.push(Failure::of(&err).code);
-                    }
-                    // The engine asked for failed: the others may answer.
-                    Err(err) => {
-                        let mut f = Failure::of(&err);
-                        let others: Vec<String> = (self.sites.of(Kind::Search))
-                            .filter(|s| s.id != e.id)
-                            .map(|s| format!("`{}`", s.id))
-                            .collect();
-                        if !others.is_empty() {
-                            let agent = f.agent.take().map(|a| a + " ").unwrap_or_default();
-                            f.agent = Some(format!(
-                                "{agent}Other engines (`engine`): {}, or leave `engine` out.",
-                                others.join(", ")
-                            ));
-                        }
-                        return Err(f.into());
-                    }
+                    Err(f.into())
                 }
             }
-            // Each engine's outcome is in the message, with its own advice: one code only when
-            // they all agree.
-            let code = match codes.split_first() {
-                Some((first, rest)) if rest.iter().all(|c| c == first) => *first,
-                _ => Code::Other,
-            };
-            let why = format!("no engine answered:\n{}", skipped.join("\n"));
-            Err(Failure::new(code, why).into())
         })
         .await
     }
@@ -715,7 +890,7 @@ impl<B: Browse> Web<B> {
         &self,
         kind: Kind,
         named: Option<&[String]>,
-    ) -> Result<(Vec<&Site>, Vec<String>)> {
+    ) -> Result<(Vec<&Site>, Vec<Skipped>)> {
         if let Some(ids) = named.filter(|ids| !ids.is_empty()) {
             let sites: Result<Vec<_>> = ids.iter().map(|id| self.sites.get(kind, id)).collect();
             let sites = sites.map_err(|e| Failure::new(Code::InvalidInput, format!("{e:#}")))?;
@@ -725,11 +900,38 @@ impl<B: Browse> Web<B> {
         let why_not = self.no_user_browser().await;
         for s in self.sites.of(kind).filter(|s| s.default) {
             match why_not.as_ref().filter(|_| s.browser == Backend::User) {
-                Some(why) => skipped.push(format!("{}: it needs the user's browser. {why}", s.id)),
+                Some(why) => skipped.push(Skipped {
+                    site: s.id.clone(),
+                    error: Failure::new(
+                        self.no_user_browser_code(),
+                        format!("{} loads only in the user's browser. {why}", s.id),
+                    )
+                    .agent("Ask the user (see `user`), or name another site.")
+                    .user(why.clone()),
+                }),
                 None => sites.push(s),
             }
         }
         Ok((sites, skipped))
+    }
+
+    /// The failure of a call that has no site to read: why each was left out, with the code they
+    /// share, or `none` when no site is defined. `now` heads the list.
+    fn none_chosen(&self, skipped: &[Skipped], none: &str, now: &str) -> Failure {
+        let Some(first) = skipped.first() else {
+            return Failure::new(Code::Other, none);
+        };
+        let code = match skipped.iter().all(|s| s.error.code == first.error.code) {
+            true => first.error.code,
+            false => Code::Other,
+        };
+        let lines: Vec<String> = (skipped.iter())
+            .map(|s| format!("{}: {}", s.site, s.error.message))
+            .collect();
+        let mut f = Failure::new(code, format!("{now}:\n{}", lines.join("\n")));
+        f.agent = first.error.agent.clone();
+        f.user = first.error.user.clone();
+        f
     }
 
     /// Why pages can't load in the user's browser now, if they can't.
@@ -737,6 +939,14 @@ impl<B: Browse> Web<B> {
         match self.browser.via() {
             Via::Own => Some("ssoxy's config has its own browser load pages.".into()),
             Via::User => self.browser.unreachable().await,
+        }
+    }
+
+    /// The code of a failure for want of the user's browser: [`Web::no_user_browser`]'s.
+    fn no_user_browser_code(&self) -> Code {
+        match self.browser.via() {
+            Via::Own => Code::ExtensionRequired,
+            Via::User => Code::ExtensionNotConnected,
         }
     }
 
@@ -765,7 +975,7 @@ impl<B: Browse> Web<B> {
         if items.is_empty()
             && let Some(f) = server_error(&page, url)
         {
-            return Err(f.into());
+            return Err(self.loaded_failure(f).await.into());
         }
         Ok((items, about, page.url))
     }
@@ -781,15 +991,46 @@ impl<B: Browse> Web<B> {
         backend: Backend,
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
     ) -> Result<(T, Page)> {
+        self.visit_on(given, load, backend, read, None).await
+    }
+
+    /// [`Web::visit`], with the user's session on the hosts `own` allows, in place of the
+    /// catalog's, as [`Web::visit_as`] has it: what an action reads its list with. It follows a
+    /// redirect to another site, and says how the page loaded when it fails, as any page does.
+    pub(crate) async fn visit_on<T>(
+        &self,
+        given: &Url,
+        load: Load,
+        backend: Backend,
+        read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
+        own: Option<Scope>,
+    ) -> Result<(T, Page)> {
         let mut granted = None;
         // A host let in once keeps no session in ssoxy's browser past this call, even one
         // cancelled midway.
         let mut once = ForgetOnDrop(None);
+        let mut at = given.clone();
+        let mut trail = vec![given.clone()];
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
-                .visit_with(given, load.clone(), backend, &read, host)
+                .visit_as(&at, load.clone(), backend, &read, own.clone(), host)
                 .await;
+            // The user's browser went on to another site: its target loads as a page of its own,
+            // which needs the user's permission of its own (ADR 0030).
+            let went = (got.as_ref().err())
+                .and_then(|e| e.downcast_ref::<Escaped>())
+                .map(|e| e.to.clone());
+            if let Some(to) = went {
+                // `given` and the hops so far: past `MAX_HOPS` of them, it is a loop when the
+                // browser is sent to a page it has already been to.
+                if trail.len() > MAX_HOPS {
+                    break Err(too_many_sites(given, &to, trail.contains(&to)).into());
+                }
+                trail.push(to.clone());
+                at = to;
+                continue;
+            }
             match got {
                 Err(e) if granted.is_none() && e.is::<Granted>() => {
                     granted = e.downcast::<Granted>().ok();
@@ -810,24 +1051,31 @@ impl<B: Browse> Web<B> {
             })?;
             once.0 = None;
         }
-        got
+        // A failure of a load says how the page was loaded, as a result does.
+        match got {
+            Err(e) => Err(self.loaded_failure(Failure::of(&e)).await.into()),
+            got => got,
+        }
     }
 
-    /// [`Web::visit`], with `once` also loading with the user's session for this call. A
-    /// [`Granted`] error when the user just let the host load with their session.
-    async fn visit_with<T>(
+    /// [`Web::visit`], with the user's session on the hosts `own` allows, in place of the
+    /// catalog's: an action reads its list on its own origins with it (ADR 0019). Without
+    /// `own`, `once` also loads with the user's session for this call. A [`Granted`] error when
+    /// the user just let the host load with their session.
+    pub(crate) async fn visit_as<T>(
         &self,
         given: &Url,
         load: Load,
         backend: Backend,
         read: &impl Fn(&Page) -> (T, Result<bool, Refusal>),
+        own: Option<Scope>,
         once: Option<&str>,
     ) -> Result<(T, Page)> {
         // Every page any tool loads comes through here: a site definition's, a search
         // template's, a link an agent passes.
         if !matches!(given.scheme(), "http" | "https") {
             let f = Failure::new(
-                Code::NotAllowed,
+                Code::InvalidInput,
                 format!("ssoxy web loads only http and https pages, not {given}"),
             )
             .agent("Pass an http or https URL.");
@@ -852,19 +1100,28 @@ impl<B: Browse> Web<B> {
             true => self.sites.backend(host),
             false => backend,
         };
-        // A host outside the catalog and `webtools.allow` never sees the user's session: in
-        // ssoxy's browser its tab gets a browser context of its own, without their cookies;
-        // under the extension it loads with a plain request. Nor does a catalog host's page
-        // outside its `session_paths`.
-        let scope = {
+        // A host outside `allow` never gets the user's session copied into ssoxy's browser, whose
+        // tab for it has a browser context of its own, without their cookies, a catalog host
+        // included. Under the extension it loads in the user's browser like any page, if they
+        // allowed it there (ADR 0030), in a tab that stays on its own site. Nor does a catalog
+        // host's page outside its `session_paths` get a copy. An action's own origins (`own`) get
+        // the session on any path: they are scoped by the action, not by its site's search pages.
+        let acting = own.is_some();
+        let session_path = acting || self.sites.session_path(url);
+        let scope = own.unwrap_or_else(|| {
             let session = lock(&self.session).clone();
             match once {
                 Some(host) => Scope::new(session.patterns().iter().cloned().chain([host.into()])),
                 None => session,
             }
+        });
+        let permitted = scope.allows(host);
+        let isolated = redirect || !permitted || !session_path;
+        let via = self.browser.via();
+        let scope = match (via, isolated) {
+            (Via::User, true) => Scope::site(url),
+            _ => scope,
         };
-        let catalog = scope.allows(host);
-        let isolated = redirect || !catalog || !self.sites.session_path(url);
         let load = Load {
             hold: true,
             marks: self.marks.clone(),
@@ -872,11 +1129,10 @@ impl<B: Browse> Web<B> {
             scope,
             ..load
         };
-        let via = self.browser.via();
         let by = by(via, isolated);
-        let unreachable = |message: String, user: String| {
-            let f = Failure::new(Code::BrowserUnreachable, message)
-                .site(host)
+        let unreachable = |code: Code, message: String, user: String| {
+            let f = Failure::new(code, message)
+                .host(host)
                 .agent("Ask the user (see `user`), or use another source.")
                 .user(user);
             trace(host, by, &f);
@@ -885,22 +1141,23 @@ impl<B: Browse> Web<B> {
         // Only a site's own pages: its redirects and other pages load without the session anyway.
         if via == Via::Own && backend == Backend::User && !isolated {
             return unreachable(
+                Code::ExtensionRequired,
                 format!(
                     "{host} turns automated browsers away: ssoxy loads it only in the user's own \
                      browser, through the ssoxy extension, and its config has ssoxy's own \
                      browser load pages."
                 ),
                 format!(
-                    "to let ssoxy load {host}, install the ssoxy extension (`ssoxy install`) \
+                    "to let ssoxy load {host}, install the ssoxy extension (`ssoxy setup`) \
                      and set `method` to `extension` in ssoxy's config file."
                 ),
             );
         }
         if via == Via::User
-            && !isolated
             && let Some(why) = self.browser.unreachable().await
         {
             return unreachable(
+                Code::ExtensionNotConnected,
                 format!("ssoxy can't reach the user's browser to load {host}."),
                 format!("ssoxy can't reach your browser: {why}"),
             );
@@ -908,13 +1165,33 @@ impl<B: Browse> Web<B> {
         // ssoxy's browser takes the user's session only where a page asks for it.
         let seeds = via == Via::Own && !isolated;
         let mut seeded = false;
+        let mut asked = false;
         loop {
             let mut page = match self.browser.open(url, load.clone()).await {
                 Ok(page) => page,
+                // The user's browser went on to another site: for `visit` to load.
+                Err(e) if e.is::<Escaped>() => return Err(e),
                 Err(e) => {
                     let mut f = Failure::of(&e);
+                    // The extension isn't allowed on the site yet: ask the user through the MCP
+                    // host, and go on with this call once they say they allowed it, once.
+                    if via == Via::User && f.code == Code::SiteNotAllowed && !asked {
+                        asked = true;
+                        match self.ask_to_allow(host, &f).await {
+                            Ok(()) => continue,
+                            Err(said) if said.is_empty() => {}
+                            Err(said) => {
+                                f.message = format!("{}. {said}", f.message.trim_end_matches('.'))
+                            }
+                        }
+                    } else if asked && f.code == Code::SiteNotAllowed {
+                        f.message = format!(
+                            "{}. The user said they had allowed it, but the extension still refuses it.",
+                            f.message.trim_end_matches('.')
+                        );
+                    }
                     trace(host, by, &f);
-                    f.site = Some(host.to_owned());
+                    f.host = Some(host.to_owned());
                     return Err(f.into());
                 }
             };
@@ -982,27 +1259,90 @@ impl<B: Browse> Web<B> {
             }
             self.tell_user(url, &e);
             return Err(self
-                .refused(e, host, isolated, catalog, walled, waited)
+                .refused(e, host, isolated, permitted, walled, waited, acting)
                 .await);
+        }
+    }
+
+    /// Asks the user, through the MCP host, to allow `host` in the ssoxy extension, as `refused`
+    /// (its `site_not_allowed`) says how, and waits up to [`ANSWER_WITHIN`] for their yes: the
+    /// extension's permission is theirs alone to give, so nothing here clicks it. `Ok` when they
+    /// say they did it, for the call to load the page again; else what to add to the failure. A
+    /// host that can't ask gets no question: the failure stands, as does a host the user said no
+    /// to in this run.
+    async fn ask_to_allow(&self, host: &str, refused: &Failure) -> Result<(), String> {
+        let Ok(ask) = ASK.try_with(Arc::clone) else {
+            return Err(String::new());
+        };
+        let cell = lock(&self.extension_asks)
+            .entry(host.to_owned())
+            .or_default()
+            .clone();
+        let cached = cell.initialized();
+        let answer = cell
+            .get_or_init(|| async {
+                let how = refused.user.as_deref().unwrap_or_default();
+                let text = format!(
+                    "{host} needs the ssoxy extension to be allowed in your browser, and it \
+                     isn't. To allow it: {how} Accept here once you have, and ssoxy goes on with \
+                     the same request (it waits up to {} minutes); decline to leave it. Only you \
+                     can allow a site: ssoxy never does.",
+                    ANSWER_WITHIN.as_secs() / 60
+                );
+                let what = format!("Waiting for the user to allow {host} in the ssoxy extension");
+                // The host's own question has this limit too; `Ask` promises none.
+                let asking = tokio::time::timeout(ANSWER_WITHIN, ask.ask(&text));
+                match reporting(&what, Duration::ZERO, asking).await {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(NotAllowed::No),
+                    Err(_) => Err(NotAllowed::Silence),
+                }
+            })
+            .await;
+        let minutes = ANSWER_WITHIN.as_secs() / 60;
+        match answer {
+            Ok(()) => {
+                // Only the question this load used: a newer one may be open by now.
+                let mut asks = lock(&self.extension_asks);
+                if asks.get(host).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+                    asks.remove(host);
+                }
+                Ok(())
+            }
+            Err(NotAllowed::No) if cached => Err(format!(
+                "The user chose not to allow {host} in the extension earlier in this run."
+            )),
+            Err(NotAllowed::No) => Err(format!(
+                "The user chose not to allow {host} in the extension, or didn't answer."
+            )),
+            Err(NotAllowed::Silence) if cached => Err(format!(
+                "The user didn't answer the question about allowing {host} in the extension earlier in this run."
+            )),
+            Err(NotAllowed::Silence) => Err(format!(
+                "The user didn't allow {host} in the extension within {minutes} minutes."
+            )),
         }
     }
 
     /// The error for the refusal `e` at `host`: what happened, and what the agent and the user
     /// can do about it. `waited`: why the user didn't answer it in their browser, when asked.
+    /// `acting`: an action's own read, which stays on the action's origins.
+    #[allow(clippy::too_many_arguments)]
     async fn refused(
         &self,
         e: Refusal,
         host: &str,
         isolated: bool,
-        catalog: bool,
+        permitted: bool,
         walled: Walled,
         waited: Option<String>,
+        acting: bool,
     ) -> anyhow::Error {
         let mut f = Failure::from(&e);
         if let Some(why) = waited {
             f.message = format!("{} {why}", f.message);
         }
-        f.site = Some(host.to_owned());
+        f.host = Some(host.to_owned());
         if walled == Walled::Seeded(true) {
             f.message += " The same happened also with the user's session from their browser.";
         }
@@ -1028,10 +1368,12 @@ impl<B: Browse> Web<B> {
             ));
             return f.into();
         }
-        if walled != Walled::No || !isolated || !switches(&e) {
+        // Under the extension the page loaded in the user's browser with whatever session it has
+        // there: nothing for ssoxy to switch to, and `allow` changes nothing.
+        if walled != Walled::No || !isolated || !switches(&e) || self.browser.via() == Via::User {
             return f.into();
         }
-        if catalog {
+        if permitted {
             f.message += &format!(
                 " This {host} page loads without the user's session on purpose: it is a \
                  redirect or a page outside the site's own search, which could forward the \
@@ -1043,14 +1385,14 @@ impl<B: Browse> Web<B> {
             }
             return f.into();
         }
-        f.message += &match self.browser.via() {
-            Via::Own => format!(
-                " {host} is not a site in ssoxy's catalog, so it loads in a private browser \
-                 context, without the user's session."
+        f.message += &match Scope::new(self.sites.hosts()).allows(host) {
+            true => format!(
+                " {host} is in ssoxy's catalog but not in `allow`, so it loads in a private \
+                 browser context, without the user's session."
             ),
-            Via::User => format!(
-                " {host} is not a site in ssoxy's catalog, so it loads with a plain request, \
-                 without the user's browser or session."
+            false => format!(
+                " {host} is not in `allow`, so it loads in a private browser context, \
+                 without the user's session."
             ),
         };
         // Only where the user's session could change the answer: a sign-in or consent page, a
@@ -1063,7 +1405,11 @@ impl<B: Browse> Web<B> {
                 | Refusal::Challenge { .. }
                 | Refusal::Denied { status: 401, .. }
         );
-        if session_helps && let Some(answer) = self.ask_allow(host, Some(&e)).await {
+        // An action stays on its own origins: it never offers the user a wider session.
+        if session_helps
+            && !acting
+            && let Some(answer) = self.ask_allow(host, Some(&e)).await
+        {
             return match answer {
                 Ok(text) => {
                     f.message += &text;
@@ -1077,9 +1423,15 @@ impl<B: Browse> Web<B> {
         f.user = session_helps.then(|| {
             format!(
                 "should ssoxy load {host} with your browser session? If so, add it to \
-                 `webtools.allow` in ssoxy's config file."
+                 `allow` in ssoxy's config file (`ssoxy allow add {host}`), which also lets \
+                 `ssoxy run`, `mcp`, `request` and `cookies` read your cookies for it."
             )
         });
+        // The page needs the user's session and the user's list doesn't have the host: that is
+        // what to fix first, and then to sign in if they aren't (the next call says so).
+        if matches!(e, Refusal::SignIn { .. } | Refusal::Consent { .. }) {
+            f.code = Code::SiteNotAllowed;
+        }
         if session_helps {
             f.agent = Some(
                 "Ask the user (see `user`); don't change ssoxy's config yourself. Or use another \
@@ -1107,12 +1459,15 @@ impl<B: Browse> Web<B> {
             )));
         }
         let always = match self.save_allow.is_some() {
-            true => "Always writes it into `webtools.allow` in ssoxy's config file. ",
-            false => "",
+            true => format!(
+                "Always writes it into `allow` in ssoxy's config file, which also lets \
+                 `ssoxy run`, `mcp`, `request` and `cookies` read your cookies for {host}. "
+            ),
+            false => String::new(),
         };
         let text = format!(
             "{host} showed {} to ssoxy, which loads it without your session because it is \
-             not in ssoxy's site catalog. Let {host} load with your signed-in session, in your \
+             not in `allow`. Let {host} load with your signed-in session, in your \
              browser or with your cookies copied into ssoxy's browser? {always}Say no unless you \
              trust {host} with your session.",
             refused.map_or("a sign-in page", Refusal::what)
@@ -1145,9 +1500,7 @@ impl<B: Browse> Web<B> {
                         Err(granted(false))
                     }
                     Err(e) => {
-                        note(format!(
-                            "ssoxy could not add {host} to `webtools.allow`: {e:#}"
-                        ));
+                        note(format!("ssoxy could not add {host} to `allow`: {e:#}"));
                         Err(granted(true))
                     }
                 }
@@ -1157,7 +1510,7 @@ impl<B: Browse> Web<B> {
 
     /// The page in the held tab `tab` once the user has answered it (`e`: a captcha, a sign-in,
     /// a consent page) in their own browser. ssoxy brings the tab to the front and asks them,
-    /// through the MCP host when it can ask, else only with `--show-challenges`; then it looks at
+    /// through the MCP host when it can ask, else by a notification when somebody is there; then it looks at
     /// the same tab every [`POLL`], without reloading it. Once the page no longer needs them, it
     /// reads `url` there, going back to it in that tab if their answer led elsewhere. All within
     /// [`ANSWER_WITHIN`], the question included. The tab closes in the end. Why not, when it
@@ -1172,20 +1525,58 @@ impl<B: Browse> Web<B> {
         found: impl Fn(&Page) -> bool,
     ) -> Result<Page, Option<String>> {
         let _close = Release(&*self.browser, tab);
-        let ask = ASK.try_with(Arc::clone).ok();
-        if ask.is_none() && !self.show_challenges {
-            return Err(None);
+        let lost = |err: anyhow::Error| Some(format!("ssoxy lost the tab: {err:#}"));
+        // Some checks need nobody (a proof of work, a script that sets a cookie and reloads): the
+        // page is past one within seconds, as in any browser. Only looking, never acting on it.
+        if matches!(e, Refusal::Challenge { .. }) {
+            let deadline = tokio::time::Instant::now() + self.grace;
+            match self.watch(tab, url, load, &found, deadline).await {
+                Ok(page) => return Ok(page),
+                Err(Some(err)) => return Err(lost(err)),
+                Err(None) => {}
+            }
         }
         let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
-        let late = || {
-            Some(format!(
-                "The user didn't answer it within {} minutes. Don't retry right away.",
-                ANSWER_WITHIN.as_secs() / 60
-            ))
+        let watch = async {
+            self.watch(tab, url, load, &found, deadline)
+                .await
+                .map_err(|e| match e {
+                    Some(err) => lost(err),
+                    None => late(),
+                })
         };
-        let lost = |err: anyhow::Error| Some(format!("ssoxy lost the tab: {err:#}"));
+        let what = format!("{} shows {}", e.site(), e.what());
+        let waiting = format!(
+            "Waiting for the user to answer {} on {}",
+            e.what(),
+            e.site()
+        );
+        self.wait_for_user(tab, &what, &waiting, deadline, watch)
+            .await
+    }
+
+    /// Asks the user to answer `what` in the held tab `tab` of their own browser, then waits for
+    /// `watch` to say they did, until `deadline`. ssoxy brings the tab to the front and asks them,
+    /// through the MCP host when it can ask, else by a notification and a line on stderr, when
+    /// somebody is there ([`Web::attended`]); and tells the host `waiting` every [`TICK`] when it
+    /// asked to hear. Why not, when they didn't: `None` when nobody could be asked.
+    pub(crate) async fn wait_for_user<T>(
+        &self,
+        tab: u64,
+        what: &str,
+        waiting: &str,
+        deadline: tokio::time::Instant,
+        watch: impl Future<Output = Result<T, Option<String>>>,
+    ) -> Result<T, Option<String>> {
+        let ask = ASK.try_with(Arc::clone).ok();
+        // Nobody to ask: the call stops here, as `needs_user`, and the tab closes (ADR 0038).
+        if ask.is_none() && !self.attended {
+            return Err(None);
+        }
         match self.browser.front(tab).await {
-            Err(err) if err.is::<Gone>() => return Err(lost(err)),
+            Err(err) if err.is::<Gone>() => {
+                return Err(Some(format!("ssoxy lost the tab: {err:#}")));
+            }
             Err(err) => {
                 return Err(Some(format!(
                     "ssoxy could not bring it to the front in the user's browser: {err:#}"
@@ -1194,15 +1585,13 @@ impl<B: Browse> Web<B> {
             Ok(()) => {}
         }
         let text = format!(
-            "{} shows {} in a tab of your browser, which ssoxy brought to the front. Answer it \
+            "{what} in a tab of your browser, which ssoxy brought to the front. Answer it \
              there: ssoxy never answers one for you. It goes on by itself once the page is past \
              it, for up to {} minutes.",
-            e.site(),
-            e.what(),
             ANSWER_WITHIN.as_secs() / 60
         );
         ssoxy_core::notify::tell("needs you", &text);
-        let waiting = async {
+        let answered = async {
             if let Some(ask) = ask {
                 match tokio::time::timeout_at(deadline, ask.ask(&text)).await {
                     Ok(true) => {}
@@ -1210,19 +1599,9 @@ impl<B: Browse> Web<B> {
                     Err(_) => return Err(late()),
                 }
             }
-            self.watch(tab, url, load, &found, deadline)
-                .await
-                .map_err(|e| match e {
-                    Some(err) => lost(err),
-                    None => late(),
-                })
+            watch.await
         };
-        let what = format!(
-            "Waiting for the user to answer {} on {}",
-            e.what(),
-            e.site()
-        );
-        reporting(&what, Duration::ZERO, waiting).await
+        reporting(waiting, Duration::ZERO, answered).await
     }
 
     /// The page at `url` in the held tab once it no longer needs the user, looking every
@@ -1238,8 +1617,13 @@ impl<B: Browse> Web<B> {
         // The look the last whole-page read was for: another read only once it changes, a page
         // that fills in included.
         let mut read_for: Option<(String, String, String, String)> = None;
-        while tokio::time::Instant::now() + POLL < deadline {
-            tokio::time::sleep(POLL).await;
+        // A look every POLL, the last one at the deadline.
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            tokio::time::sleep(POLL.min(left)).await;
             let marks = &load.marks;
             let past = match self.browser.peek(tab, Peek::Check(marks.clone())).await {
                 Ok(look) if !marks.needs_user(&look) => true,
@@ -1342,6 +1726,12 @@ impl<B: Browse> Web<B> {
                 Failure::new(Code::InvalidInput, format!("`{url}` is not a URL: {e}"))
             })?;
             let r = self.rendered(&url, extract).await?;
+            // No text at all is no answer: the agent can't tell it from a page that is blank.
+            if r.is_blank() {
+                let f = Failure::empty(r.url.as_str(), &r.doc.title, &r.content_type);
+                let f = f.host(r.url.host_str().unwrap_or_default());
+                return Err(self.loaded_failure(f).await.into());
+            }
             // A page that led elsewhere: a canonical address, a product behind an ad's click
             // counter, or a removed listing's store search. What follows is that other page. A
             // catalog redirect's target is meant.
@@ -1355,7 +1745,10 @@ impl<B: Browse> Web<B> {
             let total = r.doc.markdown.chars().count();
             let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length);
             let (products, products_total) = match start_index {
-                0 => first(&r.products, PRODUCTS),
+                0 => {
+                    let (shown, total) = first(&r.products, PRODUCTS);
+                    (shown, (!r.products.0.is_empty()).then_some(total))
+                }
                 _ => (Vec::new(), None),
             };
             // A page sets both, as long as it likes.
@@ -1368,7 +1761,8 @@ impl<B: Browse> Web<B> {
                 total_length: total,
                 products,
                 products_total,
-                notice: self.notice(),
+                via: self.loaded().await,
+                warnings: self.warnings(),
             })
         })
         .await
@@ -1402,9 +1796,13 @@ impl<B: Browse> Web<B> {
             if let Some(r) = lock(&self.pages).get(&key) {
                 return Ok(r);
             }
-            let got = load.await.map(Arc::new).map_err(|e| Failure::of(&e));
+            let got = match load.await {
+                Ok(r) => Ok(Arc::new(r)),
+                Err(e) => Err(self.loaded_failure(Failure::of(&e)).await),
+            };
+            // Not a blank page: it fails as `empty_page`, which says to look again soon.
             if let Ok(r) = &got
-                && !r.is_empty()
+                && !r.is_blank()
             {
                 lock(&self.pages).put(key.clone(), r.clone());
             }
@@ -1448,7 +1846,7 @@ impl<B: Browse> Web<B> {
                 format!("{short} is a PDF, which ssoxy web cannot read yet"),
             )
             .agent("Read it with a tool that reads PDFs, or use another source.");
-            return Err(f.site(host).into());
+            return Err(f.host(host).into());
         };
         if matches!(page.status, 404 | 410) {
             let f = Failure {
@@ -1457,7 +1855,7 @@ impl<B: Browse> Web<B> {
                     Code::HttpStatus,
                     format!("{short} does not exist (HTTP {})", page.status),
                 )
-                .site(host.clone())
+                .host(host.clone())
                 .agent("Check the URL, or `search` for the page.")
             };
             return Err(f.into());
@@ -1478,6 +1876,7 @@ impl<B: Browse> Web<B> {
             products,
             listed: items::hits(listed),
             url: page.url,
+            content_type: page.content_type,
             doc,
         })
     }
@@ -1492,6 +1891,7 @@ impl<B: Browse> Web<B> {
                 let (items, _, at) = self.read(site, url, query).await?;
                 Ok(Rendered {
                     url: at,
+                    content_type: String::new(),
                     doc: markdown::Doc {
                         title: String::new(),
                         markdown: String::new(),
@@ -1511,7 +1911,17 @@ impl<B: Browse> Web<B> {
     pub async fn search_site(&self, site: &str, query: &str, page: u32) -> Result<SiteSearched> {
         self.in_call(async {
             given(query)?;
-            let defined = self.sites.of(Kind::Site).find(|s| s.id == site);
+            // By its id, or by the domain or URL an agent has from a result: a site with a
+            // definition is searched with it, with no page loaded first to look for OpenSearch.
+            let defined = self
+                .sites
+                .of(Kind::Site)
+                .find(|s| s.id == site)
+                .or_else(|| {
+                    let home = home(site).ok()?;
+                    let host = home.host_str().unwrap_or_default();
+                    self.sites.of(Kind::Site).find(|s| serves(s, host))
+                });
             let (name, template) = match defined {
                 Some(s) => (s.id.clone(), String::new()),
                 None => {
@@ -1542,7 +1952,7 @@ impl<B: Browse> Web<B> {
             let want = page.max(1) as usize - 1;
             // Tool pages, results and products on the site's pages before `n`, the results past
             // the ones kept of each, and the pages whose counts weren't known.
-            let (mut tool, mut results, mut products, mut cut, mut fresh) = (0, 0, 0, 0, 0);
+            let (mut tool, mut results, mut products, mut dropped, mut fresh) = (0, 0, 0, 0, 0);
             let mut last = None;
             for n in 1.. {
                 let Some(url) = url_of(n)? else { break };
@@ -1577,7 +1987,7 @@ impl<B: Browse> Web<B> {
                     last = Some(counts);
                     break;
                 }
-                cut += counts.cut;
+                dropped += counts.dropped;
                 if let Some(r) = read
                     && want < tool + counts.tools
                 {
@@ -1593,7 +2003,7 @@ impl<B: Browse> Web<B> {
                     return Ok(SiteSearched {
                         site: name,
                         url: crate::page::address(&r.url, URL_MAX),
-                        first: results + skip + 1,
+                        results_first: results + skip + 1,
                         results: (r.listed.0.iter().skip(skip).take(RESULTS).cloned()).collect(),
                         results_total: results + r.listed.0.len(),
                         products_first: products + skip + 1,
@@ -1602,9 +2012,10 @@ impl<B: Browse> Web<B> {
                         more: !one_page,
                         one_page,
                         past_end: false,
-                        cut,
+                        dropped,
                         content,
-                        notice: self.notice(),
+                        via: self.loaded().await,
+                        warnings: self.warnings(),
                     });
                 }
                 (tool, results, products) = (
@@ -1619,7 +2030,7 @@ impl<B: Browse> Web<B> {
             Ok(SiteSearched {
                 site: name,
                 url: last.url,
-                first: results + 1,
+                results_first: results + 1,
                 results: Vec::new(),
                 results_total: results,
                 products_first: products + 1,
@@ -1628,9 +2039,10 @@ impl<B: Browse> Web<B> {
                 more: false,
                 one_page,
                 past_end: tool > 0,
-                cut,
+                dropped,
                 content: None,
-                notice: self.notice(),
+                via: self.loaded().await,
+                warnings: self.warnings(),
             })
         })
         .await
@@ -1641,27 +2053,20 @@ impl<B: Browse> Web<B> {
     /// host's domain is, bare or with `www.`.
     fn searched_elsewhere(&self, home: &Url, query: &str) -> Option<Failure> {
         let host = home.host_str().unwrap_or_default();
-        // Its results host, or that host's domain: not every host of the site, as its help
-        // pages' or developer docs' have searches of their own.
-        let at = |s: &&Site| {
-            s.host().is_some_and(|h| {
-                let domain = psl::domain_str(&h).unwrap_or_default();
-                h == host || domain == host || host.strip_prefix("www.") == Some(domain)
-            })
-        };
+        let at = |s: &&Site| serves(s, host);
         let query = serde_json::to_string(query).unwrap_or_default();
         let (tool, arg) = match self.sites.of(Kind::Search).find(at) {
             Some(e) => ("search", format!("`engine: \"{}\"`", e.id)),
             None => {
                 let s = self.sites.of(Kind::Shop).find(at)?;
-                ("search_products", format!("`stores: [\"{}\"]`", s.id))
+                ("search_products", format!("`sources: [\"{}\"]`", s.id))
             }
         };
         let f = Failure::new(
             Code::WrongTool,
             format!("{host} is searched with `{tool}`, which reads its results as they are"),
         )
-        .site(host)
+        .host(host)
         .agent(format!("Call `{tool}` with `query: {query}` and {arg}."));
         Some(f)
     }
@@ -1687,11 +2092,11 @@ impl<B: Browse> Web<B> {
                     crate::page::short(page.url.as_str())
                 ),
             )
-            .site(&host)
+            .host(&host)
             .agent(format!("Call `search` with `site:{host}` in the query."))
             .user(format!(
                 "to search {host} with its own search box, describe it as a `site` in ssoxy's \
-                 sites folder (https://ssoxy.felipecrs.com/web-tools/sites/)."
+                 sites folder (https://ssoxy.felipecrs.com/web/sites/)."
             ))
         })?;
         // The page fetches it: a browser tab would download the file, and Wikipedia, for one,
@@ -1717,16 +2122,14 @@ impl<B: Browse> Web<B> {
     ) -> Result<Shopped> {
         self.in_call(async {
             given(query)?;
-            at_least_one("per_store", per_store)?;
+            at_least_one("per_source", per_store)?;
             let (chosen, skipped) = self.chosen(Kind::Shop, Some(stores)).await?;
             if chosen.is_empty() {
                 // Left out, each, because it needs the user's browser.
-                let code = match skipped.is_empty() {
-                    true => Code::Other,
-                    false => Code::BrowserUnreachable,
-                };
-                let why = format!("no store can be searched now:\n{}", skipped.join("\n"));
-                return Err(Failure::new(code, why).into());
+                let none = "no store is defined";
+                return Err(self
+                    .none_chosen(&skipped, none, "no store can be searched now")
+                    .into());
             }
             let answers = join_all(chosen.iter().map(|s| async move {
                 let url = s.url(query, 1)?;
@@ -1742,22 +2145,24 @@ impl<B: Browse> Web<B> {
             let mut stores = Vec::new();
             for answer in answers {
                 let (s, url, got) = answer?;
-                let (found, truncated, error) = match got {
+                let (found, matching, more, error) = match got {
                     // `total` counts past the ITEMS_MAX kept, so a cap at it shows too.
                     Ok((mut found, total)) => {
-                        let truncated = total > per_store;
+                        let more = total > per_store;
+                        let matching = found.iter().filter(|p| !p.related).count();
                         // A store's matches before the other products it shows, kept in order.
                         found.sort_by_key(|p| p.related);
                         found.truncate(per_store);
-                        (found, truncated, None)
+                        (found, matching, more, None)
                     }
-                    Err(e) => (Vec::new(), false, Some(Failure::of(&e))),
+                    // The answer's `via` says how every store loaded.
+                    Err(e) => (Vec::new(), 0, false, Some(Failure::of(&e).without_via())),
                 };
                 stores.push(StoreAnswer {
                     store: s.id.clone(),
                     url: url.into(),
-                    found: found.iter().filter(|p| !p.related).count(),
-                    truncated,
+                    products_total: matching,
+                    more,
                     pages_read: u32::from(error.is_none()),
                     error,
                 });
@@ -1768,56 +2173,237 @@ impl<B: Browse> Web<B> {
                 products: merge(lists, sort, |p| p.price),
                 stores,
                 skipped,
-                notice: self.notice(),
+                via: self.loaded().await,
+                warnings: self.warnings(),
             })
         })
         .await
+    }
+
+    /// The stores `site` lists on its index page, each as a hit: its name and its page. Kept as
+    /// pages are. Empty when it has no index or the page can't be read: the answer that wanted
+    /// the list goes without it.
+    async fn stores_of(&self, site: &Site) -> Vec<Hit> {
+        let Some(index) = &site.index else {
+            return Vec::new();
+        };
+        let Ok(url) = Url::parse(&index.url) else {
+            return Vec::new();
+        };
+        let key = (url.to_string(), Reader::Site(format!("{}/index", site.id)));
+        let load = async {
+            let (items, page) = self
+                .visit(&url, index.load(), site.browser, |p| {
+                    let items = index.read(p);
+                    let found = !items.is_empty();
+                    (items, Ok(found))
+                })
+                .await?;
+            Ok(Rendered {
+                url: page.url,
+                content_type: page.content_type,
+                doc: markdown::Doc {
+                    title: String::new(),
+                    markdown: String::new(),
+                },
+                products: (Vec::new(), 0),
+                listed: items::hits(items),
+            })
+        };
+        match self.page(key, Box::pin(load)).await {
+            Ok(r) => r.listed.0.clone(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// What each cashback site and points program pays at `store`.
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
         self.in_call(async {
             let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
-            let source = *sites.first().with_context(|| match skipped.first() {
-                Some(why) => format!("no cashback site can be read now: {why}"),
-                None => "no cashback site is defined".into(),
-            })?;
+            let Some(source) = sites.first().copied() else {
+                let none = "no cashback site is defined";
+                return Err(self
+                    .none_chosen(&skipped, none, "no cashback site can be read now")
+                    .into());
+            };
+            let (store, url, offers) = self.offers_at(source, store).await?;
+            Ok(Cashback {
+                store,
+                url: url.into(),
+                offers,
+                via: self.loaded().await,
+                warnings: self.warnings(),
+            })
+        })
+        .await
+    }
+
+    /// The store as the cashback site `source` names it, its page there, and what each program
+    /// pays at it, best first within each kind: [`Web::cashback`] without the answer around it,
+    /// so a search can price its results with it inside its own call.
+    pub(crate) async fn offers_at(
+        &self,
+        source: &Site,
+        store: &str,
+    ) -> Result<(String, Url, Vec<Offer>)> {
+        {
             // A store's id in the catalog, as the cashback site names it, or else as the
             // catalog does; any other text is the name.
             let id = store.trim().to_lowercase();
             let shop = self.sites.get(Kind::Shop, &id).ok().map(|s| &s.name);
             let store = (source.stores.get(&id).or(shop)).map_or(store, String::as_str);
-            let url = source.url(store, 1)?;
+            let mut url = source.url(store, 1)?;
             let (items, mut about, at) = self.read(source, &url, store).await?;
-            let offers = items::offers(items);
+            let mut offers = items::offers(items);
             if offers.is_empty() {
-                let f = Failure::new(
-                    Code::NotFound,
-                    format!(
-                        "{} lists no cashback for `{store}` ({}). The store may have none, or \
-                         another name there.",
-                        source.name,
-                        crate::page::short(at.as_str()),
-                    ),
-                )
-                .site(at.host_str().unwrap_or_default())
-                .agent(format!(
-                    "Call again with `store` as {} writes it.",
-                    source.name
-                ));
-                return Err(f.into());
+                // The store may be named otherwise there: as its list of stores writes it, with
+                // its punctuation gone ("Trip.com" is `tripcom`), or without a domain at the end
+                // ("Booking.com" is "Booking"), tried in that order.
+                let list = self.stores_of(source).await;
+                let listed = sites::named(&list, store).and_then(|h| Url::parse(&h.url).ok());
+                let compact = Some(sites::fold(store)).filter(|n| !n.is_empty());
+                let compact = compact.and_then(|n| source.url(&n, 1).ok());
+                let bare = sites::without_domain(store).and_then(|n| source.url(&n, 1).ok());
+                let mut tried = vec![url.clone()];
+                // An address that fails to load, as a server error does, ends nothing: the next
+                // may answer. The lookup goes on, and says so at the end.
+                let mut failed = None;
+                for other in [listed, compact, bare].into_iter().flatten() {
+                    if tried.contains(&other) {
+                        continue;
+                    }
+                    tried.push(other.clone());
+                    match self.read(source, &other, store).await {
+                        Ok((items, found, _)) => {
+                            offers = items::offers(items);
+                            if !offers.is_empty() {
+                                (url, about) = (other, found);
+                                break;
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                Failure::of(&e).code,
+                                Code::HttpStatus | Code::Unfinished
+                            ) =>
+                        {
+                            failed.get_or_insert(e);
+                        }
+                        // A check, a sign-in or a browser that can't be reached ends it for the site.
+                        Err(e) => return Err(e),
+                    }
+                }
+                if offers.is_empty() {
+                    // A page that didn't load leaves it unknown whether the store has cashback.
+                    if let Some(e) = failed {
+                        return Err(e);
+                    }
+                    let names = sites::closest(&list, store, 5);
+                    let shown = (names.iter())
+                        .map(|n| format!("`{n}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let close = match names.is_empty() {
+                        true => String::new(),
+                        false => format!(" Closest names there: {shown}."),
+                    };
+                    let pages = (tried.iter())
+                        .map(|u| crate::page::short(u.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    // Its list of stores is a few of them, not the site's pages.
+                    let more = match &source.index {
+                        Some(index) => format!(
+                            " {}'s list of stores ({}) shows only some of them, so it may still \
+                             have a page for this one: `fetch` an address like the pages tried to \
+                             check a spelling.",
+                            source.name,
+                            crate::page::short(&index.url)
+                        ),
+                        None => String::new(),
+                    };
+                    let such = match names.is_empty() {
+                        true => String::new(),
+                        false => format!(", such as {shown}"),
+                    };
+                    let f = Failure::new(
+                        Code::NotFound,
+                        format!(
+                            "{} lists no cashback for `{store}` (pages tried: {pages}). The store \
+                             may have none, or another name there.{close}",
+                            source.name,
+                        ),
+                    )
+                    .host(at.host_str().unwrap_or_default())
+                    .agent(format!(
+                        "Call again with `store` as {} writes it{such}.{more}",
+                        source.name
+                    ));
+                    return Err(f.into());
+                }
             }
-            Ok(Cashback {
-                store: (about
-                    .remove("store")
-                    .map(|s| crate::page::line(&s, TITLE_MAX)))
-                .unwrap_or_else(|| store.to_owned()),
-                url: url.into(),
-                offers,
-                notice: self.notice(),
-            })
-        })
-        .await
+            let named = about.remove("store");
+            let named = named.map(|s| crate::page::line(&s, TITLE_MAX));
+            Ok((named.unwrap_or_else(|| store.to_owned()), url, offers))
+        }
+    }
+}
+
+impl Answer for Searched {
+    fn markdown(&self) -> String {
+        Searched::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
+impl Answer for Fetched {
+    fn markdown(&self) -> String {
+        Fetched::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
+impl Answer for SiteSearched {
+    fn markdown(&self) -> String {
+        SiteSearched::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
+impl Answer for Shopped {
+    fn markdown(&self) -> String {
+        Shopped::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn failed(&self) -> bool {
+        Shopped::failed(self)
+    }
+
+    fn partial(&self) -> bool {
+        Shopped::partial(self)
+    }
+}
+
+impl Answer for Cashback {
+    fn markdown(&self) -> String {
+        Cashback::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 }
 
@@ -1829,7 +2415,7 @@ impl Searched {
             let out = format!(
                 "No more results from {engine} ({url}): ssoxy can't turn its results pages."
             );
-            return noted(out, &self.notice);
+            return out;
         }
         let mut out = format!(
             "Results from {} ({}){}:\n",
@@ -1842,10 +2428,19 @@ impl Searched {
             out += "\nNo results.";
         }
         for s in &self.skipped {
-            out += &format!("\n\nSkipped {}", net(s));
+            out += &format!("\n\nSkipped {}", net(&s.to_string()));
         }
-        noted(out, &self.notice)
+        out
     }
+}
+
+/// Whether `host` is `site`'s results host, or that host's domain: not every host of the
+/// website, as its help pages' or developer docs' have searches of their own.
+fn serves(site: &Site, host: &str) -> bool {
+    site.host().is_some_and(|h| {
+        let domain = psl::domain_str(&h).unwrap_or_default();
+        h == host || domain == host || host.strip_prefix("www.") == Some(domain)
+    })
 }
 
 /// `page`, loaded for `url`, when the site failed to serve it (HTTP 5xx): an `http_status`
@@ -1863,7 +2458,7 @@ fn server_error(page: &Page, url: &Url) -> Option<Failure> {
                 page.status
             ),
         )
-        .site(page.host())
+        .host(page.host())
         .agent(format!(
             "Try again in {wait} seconds, or use another source."
         ))
@@ -1873,6 +2468,30 @@ fn server_error(page: &Page, url: &Url) -> Option<Failure> {
 /// Whether [`trace`] writes to stderr: in `mcp`, where the host keeps stderr as the server's log,
 /// and not in the commands, whose stderr is the user's terminal.
 pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The user's browser went through more than [`MAX_HOPS`] other sites from `given`, and `last` is
+/// the site it was stopped from reaching. `looped`: it had already been to `last`.
+fn too_many_sites(given: &Url, last: &Url, looped: bool) -> Failure {
+    let site = given.host_str().unwrap_or_default();
+    let (given, last) = (
+        crate::page::short(given.as_str()),
+        crate::page::short(last.as_str()),
+    );
+    let (why, agent) = match looped {
+        true => (
+            format!("{given} redirects in a loop: the browser keeps coming back to {last}"),
+            "Use another source: the redirects never end.",
+        ),
+        false => (
+            format!(
+                "{given} sent the browser through more than {MAX_HOPS} other sites, and ssoxy \
+                 stopped before {last}"
+            ),
+            "Read the address it ends on, if you know it, or use another source.",
+        ),
+    };
+    Failure::new(Code::Unsupported, why).host(site).agent(agent)
+}
 
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
 /// log messages for stderr, which MCP hosts keep in the server's log (ADR 0020). A failure gives
@@ -1892,8 +2511,7 @@ fn by(via: Via, isolated: bool) -> &'static str {
     match (via, isolated) {
         (Via::Own, false) => "ssoxy's own browser",
         (Via::Own, true) => "a private context of ssoxy's own browser",
-        (Via::User, false) => "the user's browser",
-        (Via::User, true) => "a plain request",
+        (Via::User, _) => "the user's browser",
     }
 }
 
@@ -1912,11 +2530,11 @@ thread_local! {
     static TRACED: std::cell::RefCell<Vec<String>> = Default::default();
 }
 
-/// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
-/// asked for, as ssoxy judged it, for debugging (https://ssoxy.felipecrs.com/web-tools/errors/). `<time>-<n>-<host>.html` holds
+/// With `SSOXY_WEB_DUMP` set to a folder: each page that ends refused or without what was
+/// asked for, as ssoxy judged it, for debugging (https://ssoxy.felipecrs.com/web/errors/). `<time>-<n>-<host>.html` holds
 /// its HTML and `.json` the rest. Set but empty is unset: not the working folder.
 fn dump(page: &Page, via: Via, found: bool, verdict: &Result<(), Refusal>) {
-    if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP").filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var_os("SSOXY_WEB_DUMP").filter(|d| !d.is_empty()) {
         dump_to(std::path::Path::new(&dir), page, via, found, verdict);
     }
 }
@@ -1973,14 +2591,6 @@ fn moved(asked: &Url, got: &Url) -> bool {
     host(asked) != host(got) || path(asked) != path(got)
 }
 
-/// `out`, then the run's notice, if any.
-fn noted(mut out: String, notice: &Option<String>) -> String {
-    if let Some(n) = notice {
-        out += &format!("\n\nNote: {}", net(n));
-    }
-    out
-}
-
 /// Results as a numbered list, each with its summary.
 fn hits_markdown(hits: &[Hit], from: usize) -> String {
     let mut out = String::new();
@@ -2012,23 +2622,25 @@ impl Fetched {
         }
         if !self.products.is_empty() {
             out += "\n\n---\nProducts on this page";
-            out += &first_of(self.products.len(), self.products_total);
+            out += &first_of(self.products.len(), self.products_total.unwrap_or(0));
             out += ":\n\n";
             out += &products_markdown(&self.products, 1);
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
-/// The first `n` of `list`, and its total when there are more.
-fn first<T: Clone>((list, total): &(Vec<T>, usize), n: usize) -> (Vec<T>, Option<usize>) {
-    let shown = list[..list.len().min(n)].to_vec();
-    (shown, (*total > n).then_some(*total))
+/// The first `n` of `list`, and its total.
+fn first<T: Clone>((list, total): &(Vec<T>, usize), n: usize) -> (Vec<T>, usize) {
+    (list[..list.len().min(n)].to_vec(), *total)
 }
 
-/// " (the first `shown` of `total`)", when there is a total: a list cut short.
-fn first_of(shown: usize, total: Option<usize>) -> String {
-    total.map_or(String::new(), |n| format!(" (the first {shown} of {n})"))
+/// " (the first `shown` of `total`)", when the list is cut short.
+fn first_of(shown: usize, total: usize) -> String {
+    match total > shown {
+        true => format!(" (the first {shown} of {total})"),
+        false => String::new(),
+    }
 }
 
 impl SiteSearched {
@@ -2068,10 +2680,10 @@ impl SiteSearched {
                 0 => format!("Results from {site} ({url}):\n"),
                 n => format!(
                     "Results {} from {site} ({url}):\n",
-                    of(self.first, n, self.results_total)
+                    of(self.results_first, n, self.results_total)
                 ),
             };
-            out += &hits_markdown(&self.results, self.first);
+            out += &hits_markdown(&self.results, self.results_first);
             if !self.products.is_empty() {
                 let (n, total) = (self.products.len(), self.products_total);
                 out += &format!("\nProducts {}:\n", of(self.products_first, n, total));
@@ -2086,14 +2698,14 @@ impl SiteSearched {
         if let Some(c) = &self.content {
             out += &format!("\n{c}");
         }
-        if self.cut > 0 {
+        if self.dropped > 0 {
             out += &format!(
                 "\n\nThe site's pages listed {} more, past the {} of each ssoxy keeps.",
-                self.cut,
+                self.dropped,
                 items::ITEMS_MAX
             );
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -2103,15 +2715,15 @@ fn said_once(stores: &mut [StoreAnswer]) {
     for i in 1..stores.len() {
         let (before, rest) = stores.split_at_mut(i);
         // The site aside: ssoxy's browser that won't start fails every store's site alike.
-        let unsited = |e: &Option<Failure>| e.clone().map(|e| Failure { site: None, ..e });
+        let unsited = |e: &Option<Failure>| e.clone().map(|e| Failure { host: None, ..e });
         let mine = unsited(&rest[0].error);
         let same = before
             .iter()
             .find(|t| mine.is_some() && unsited(&t.error) == mine);
         if let (Some(first), Some(e)) = (same, &mut rest[0].error) {
-            let site = e.site.take();
+            let host = e.host.take();
             *e = Failure {
-                site,
+                host,
                 ..Failure::new(e.code, format!("the same as {}", first.store))
             };
         }
@@ -2142,7 +2754,7 @@ impl Shopped {
                 Some(e) => out += &format!("\n- {}: {}", net(&s.store), net(&e.to_string())),
                 None => {
                     let (store, url) = (net(&s.store), net(&s.url));
-                    match (s.found, s.truncated) {
+                    match (s.products_total, s.more) {
                         (0, _) => out += &format!("\n- {store}: found nothing ({url})"),
                         (n, false) => out += &format!("\n- {store}: {n} products ({url})"),
                         (n, true) => out += &format!("\n- {store}: its first {n} products ({url})"),
@@ -2151,9 +2763,20 @@ impl Shopped {
             }
         }
         for s in &self.skipped {
-            out += &format!("\n- skipped {}", net(s));
+            out += &format!("\n- skipped {}", net(&s.to_string()));
         }
-        noted(out, &self.notice)
+        out
+    }
+}
+
+/// What a price comes to after a program pays back, as a list line says it after the price:
+/// " (95.00 after Méliuz, 5% de Cashback)". Empty without one.
+pub(crate) fn after_cashback(reward: &Option<items::Reward>, after: Option<f64>) -> String {
+    match (reward, after) {
+        (Some(r), Some(after)) => {
+            format!(" ({after:.2} after {}, {})", net(&r.program), net(&r.rate))
+        }
+        _ => String::new(),
     }
 }
 
@@ -2166,14 +2789,16 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(price) = p.price {
             let cur = net(p.currency.as_deref().unwrap_or(""));
             let mut f = format!("{cur} {price:.2}");
-            if let Some(list) = p.list_price {
+            if let Some(list) = p.card_price {
                 f += &format!(" (list {list:.2})");
             }
-            if let Some(was) = p.original_price {
+            if let Some(was) = p.was_price {
                 f += &format!(" (was {was:.2})");
             }
+            f += &after_cashback(&p.cashback, p.effective_price);
             facts.insert(0, f.trim().to_owned());
         }
+        facts.extend(p.no_price.map(|n| format!("no price: {n}")));
         facts.extend(p.availability.as_deref().map(net));
         if let Some(s) = &p.seller {
             facts.push(format!("seller {}", net(s)));
@@ -2212,7 +2837,7 @@ impl Cashback {
             let (program, rate, kind) = (net(&o.program), net(&o.rate), net(&o.kind));
             out += &format!("\n- {program}: {rate} ({kind})");
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -2443,7 +3068,7 @@ pub(crate) mod tests {
             (searched.results_total, searched.products_total),
             (100, 100)
         );
-        assert_eq!(searched.cut, 9_800);
+        assert_eq!(searched.dropped, 9_800);
         for out in [netted(&searched).unwrap().to_string(), searched.markdown()] {
             assert!(out.len() < 10_000, "{} bytes", out.len());
         }
@@ -2469,15 +3094,16 @@ pub(crate) mod tests {
     fn the_net_cuts_any_long_string_but_the_content() {
         let long = "x".repeat(10 * NET);
         let got = SiteSearched {
+            via: Default::default(),
             site: "s".into(),
             url: "https://s.test/".into(),
             results: vec![Hit {
                 title: "T".into(),
                 url: "https://s.test/h".into(),
                 snippet: None,
-                more: [("date".to_owned(), long.clone())].into(),
+                fields: [("date".to_owned(), long.clone())].into(),
             }],
-            first: 1,
+            results_first: 1,
             results_total: 1,
             products_first: 1,
             products: vec![Product {
@@ -2491,18 +3117,18 @@ pub(crate) mod tests {
             more: false,
             one_page: false,
             past_end: false,
-            cut: 0,
+            dropped: 0,
             content: Some(long.clone()),
-            notice: None,
+            warnings: Vec::new(),
         };
         let json = netted(&got).unwrap();
         let cut = crate::page::cut(&long, NET);
         assert_eq!(json["content"], long);
-        assert_eq!(json["results"][0]["date"], cut);
+        assert_eq!(json["results"][0]["fields"]["date"], cut);
         assert_eq!(json["products"][0]["seller"], cut);
         // Everything else as it was.
         let mut whole = serde_json::to_value(&got).unwrap();
-        whole["results"][0]["date"] = cut.clone().into();
+        whole["results"][0]["fields"]["date"] = cut.clone().into();
         whole["products"][0]["seller"] = cut.into();
         assert_eq!(json, whole);
         // The Markdown keeps the page's text whole too.
@@ -2529,42 +3155,46 @@ pub(crate) mod tests {
         let long = || format!("https://s.test/?q={}", "q".repeat(2 * NET));
         (
             Searched {
+                via: Default::default(),
                 engine: "e".into(),
                 url: long(),
                 results: Vec::new(),
-                results_total: None,
+                results_total: 0,
                 skipped: Vec::new(),
                 one_page: false,
-                notice: None,
+                warnings: Vec::new(),
             },
             Fetched {
+                via: Default::default(),
                 url: "https://s.test/".into(),
-                title: "T".into(),
+                title: long(),
                 content: "text".into(),
                 start_index: 0,
                 next_start_index: None,
                 total_length: 4,
                 products: Vec::new(),
                 products_total: None,
-                notice: Some(long()),
+                warnings: vec![long()],
             },
             Shopped {
+                via: Default::default(),
                 products: Vec::new(),
                 stores: vec![StoreAnswer {
                     store: "s".into(),
                     url: long(),
-                    found: 0,
-                    truncated: false,
+                    products_total: 0,
+                    more: false,
                     pages_read: 0,
                     error: Some(Failure::new(Code::Other, long())),
                 }],
                 skipped: Vec::new(),
-                notice: None,
+                warnings: Vec::new(),
             },
             SiteSearched {
+                via: Default::default(),
                 site: "s".into(),
                 url: long(),
-                first: 1,
+                results_first: 1,
                 results: Vec::new(),
                 results_total: 0,
                 products_first: 1,
@@ -2573,15 +3203,16 @@ pub(crate) mod tests {
                 more: false,
                 one_page: false,
                 past_end: false,
-                cut: 0,
+                dropped: 0,
                 content: None,
-                notice: None,
+                warnings: Vec::new(),
             },
             Cashback {
+                via: Default::default(),
                 store: "s".into(),
                 url: long(),
                 offers: Vec::new(),
-                notice: None,
+                warnings: Vec::new(),
             },
         )
     }
@@ -2613,8 +3244,8 @@ pub(crate) mod tests {
             stores: vec![StoreAnswer {
                 store: "s".into(),
                 url: "https://s.test/".into(),
-                found: 0,
-                truncated: false,
+                products_total: 0,
+                more: false,
                 pages_read: 0,
                 error: Some(Failure::new(Code::Other, lines.repeat(10 * NET))),
             }],
@@ -2660,6 +3291,7 @@ pub(crate) mod tests {
         assert!(!shown.chars().any(char::is_control), "{shown}");
         assert!(shown.contains(r"\u{1b}]52;c;aGk=\u{7}\u{9b}2J"), "{shown}");
     }
+    use crate::failure::Reason;
     use crate::page::Page;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2669,7 +3301,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Fake {
         /// By host, or by whole URL where a host's pages differ.
-        pages: HashMap<&'static str, Page>,
+        pub(crate) pages: HashMap<&'static str, Page>,
         /// What the user's browser shows, where it differs.
         theirs: HashMap<&'static str, Page>,
         /// The browser the config picked.
@@ -2700,6 +3332,8 @@ pub(crate) mod tests {
         loads: Mutex<Vec<(String, Via)>>,
         /// The hosts loaded in a private browser context.
         isolated: Mutex<Vec<String>>,
+        /// The scope each load got, by host.
+        scopes: Mutex<Vec<(String, Vec<String>)>>,
         /// How many times a held tab's whole page was read while the user answered.
         snapshots: Mutex<usize>,
         /// Held while a stalled load runs.
@@ -2708,6 +3342,12 @@ pub(crate) mod tests {
         stall: bool,
         /// Every load in ssoxy's browser once cookies are in it never ends.
         stall_seeded: bool,
+        /// The user's browser stops a tab that goes on to a site outside its scope, as the
+        /// extension does.
+        stops: bool,
+        /// The extension refuses every load in the user's browser until this is set: the user
+        /// hasn't allowed the site in it.
+        until_allowed: Option<Arc<std::sync::atomic::AtomicBool>>,
     }
 
     impl Browse for Fake {
@@ -2727,13 +3367,22 @@ pub(crate) mod tests {
             }
             let host = url.host_str().unwrap_or_default();
             lock(&self.loads).push((host.to_owned(), self.via));
+            lock(&self.scopes).push((host.to_owned(), load.scope.patterns().to_vec()));
             if load.isolated {
                 lock(&self.isolated).push(host.to_owned());
             }
-            // The user's browser: never a plain request.
-            let theirs = self.via == Via::User && !load.isolated;
+            // The user's browser loads every page under the extension: never a plain request.
+            let theirs = self.via == Via::User;
             if self.broken && theirs {
                 bail!("the user's browser crashed");
+            }
+            if let Some(allowed) = &self.until_allowed
+                && theirs
+                && !allowed.load(Ordering::Relaxed)
+            {
+                let how = format!("click the ssoxy extension icon and click \"Allow {host}\".");
+                let f = Failure::new(Code::SiteNotAllowed, "the user hasn't allowed the site");
+                return Err(f.user(how).into());
             }
             if let Some(f) = self.fails_with.clone().filter(|_| theirs) {
                 return Err(f.into());
@@ -2751,12 +3400,11 @@ pub(crate) mod tests {
             if page.url.as_str() == "about:blank" {
                 page.url = url.clone();
             }
-            // As the real browser: never a plain request.
-            if load.hold
-                && self.via == Via::User
-                && !load.isolated
-                && self.answers.contains_key(host)
-            {
+            let to = page.url.host_str().unwrap_or_default();
+            if self.stops && self.via == Via::User && !load.scope.allows(to) {
+                return Err(Escaped { to: page.url }.into());
+            }
+            if load.hold && self.via == Via::User && self.answers.contains_key(host) {
                 let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
                 if !self.closed {
                     lock(&self.held).insert(id, (host.to_owned(), 0));
@@ -2768,6 +3416,10 @@ pub(crate) mod tests {
 
         async fn unreachable(&self) -> Option<String> {
             self.unreachable.clone().filter(|_| self.via == Via::User)
+        }
+
+        async fn browser(&self) -> Option<String> {
+            Some("chrome".into())
         }
 
         async fn seed(&self, _host: &str, cookies: Vec<ssoxy_core::cookie::Cookie>) -> Result<()> {
@@ -2828,7 +3480,7 @@ pub(crate) mod tests {
     }
 
     /// The user's session, as the cookies method would read it from their browser.
-    struct Session;
+    pub(crate) struct Session;
 
     impl CookieSource for Session {
         fn load(&self, target: &Url) -> Result<ssoxy_core::cookie::Found> {
@@ -2861,7 +3513,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn fixture(name: &str, url: &str) -> Page {
+    pub(crate) fn fixture(name: &str, url: &str) -> Page {
         let html = std::fs::read_to_string(format!(
             "{}/tests/fixtures/{name}",
             env!("CARGO_MANIFEST_DIR")
@@ -2886,9 +3538,55 @@ pub(crate) mod tests {
 
     const OFF: &str = "the ssoxy extension is not connected in Chrome";
 
-    fn web_with(via: Via, fake: Fake) -> Web<Fake> {
+    /// The tools over the built-in catalog, whose hosts the user has put in `allow`, as most
+    /// tests need.
+    pub(crate) fn web_with(via: Via, fake: Fake) -> Web<Fake> {
+        let sites = Sites::built_in().unwrap();
+        let allow: Vec<String> = sites.hosts().collect();
+        web_allowing(via, fake, sites, &allow)
+    }
+
+    fn web_allowing(via: Via, fake: Fake, sites: Sites, allow: &[String]) -> Web<Fake> {
         let fake = Fake { via, ..fake };
-        Web::new(Arc::new(fake), Sites::built_in().unwrap(), &[])
+        // No wait for a check to pass by itself: the tests answer a page when they say so.
+        Web::new(Arc::new(fake), sites, allow).with_grace(Duration::ZERO)
+    }
+
+    /// The user's browser, whose extension the user hasn't allowed on `gated.example` until
+    /// `allowed` is set.
+    pub(crate) fn web_until_allowed(allowed: Arc<std::sync::atomic::AtomicBool>) -> Web<Fake> {
+        let page = Page::from_html("https://gated.example/", "<main><p>Welcome in.</p></main>");
+        let fake = Fake {
+            pages: [("gated.example", page)].into(),
+            until_allowed: Some(allowed),
+            ..Fake::default()
+        };
+        web_with(Via::User, fake)
+    }
+
+    /// An MCP host's user who answers the question about allowing a site in the extension: yes
+    /// after setting `flag` (they clicked Allow), no, or never.
+    pub(crate) struct Clicks {
+        pub(crate) says: Option<bool>,
+        pub(crate) flag: Arc<std::sync::atomic::AtomicBool>,
+        pub(crate) asked: Mutex<Vec<String>>,
+    }
+
+    impl Ask for Clicks {
+        fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+            lock(&self.asked).push(text.to_owned());
+            Box::pin(async move {
+                let Some(yes) = self.says else {
+                    return std::future::pending().await;
+                };
+                // The question stays open while another load of the host comes by.
+                tokio::task::yield_now().await;
+                if yes {
+                    self.flag.store(true, Ordering::Relaxed);
+                }
+                yes
+            })
+        }
     }
 
     /// ssoxy's own browser.
@@ -2900,12 +3598,132 @@ pub(crate) mod tests {
         web_with(Via::Own, fake)
     }
 
-    fn loads(w: &Web<Fake>) -> Vec<(String, Via)> {
+    /// What `got` prints with `--json` (ADR 0038), against the golden file of the command `name`.
+    pub(crate) fn golden<T: Serialize>(name: &str, ok: bool, got: &T, warnings: &[String]) {
+        let json = ssoxy_core::output::Json { json: true };
+        let data = netted(got).unwrap();
+        let out = ssoxy_core::output::render(json, ok, &data, warnings, "");
+        ssoxy_core::testkit::golden(name, &out);
+    }
+
+    /// [`golden`] for an [`Answer`].
+    pub(crate) fn golden_answer(name: &str, got: &impl Answer) {
+        golden(name, !got.failed() && !got.partial(), got, got.warnings());
+    }
+
+    /// What a call left out: each site, the code of its failure, and what the user can change.
+    fn left_out(skipped: &[Skipped]) -> Vec<(&str, Code, &str)> {
+        (skipped.iter())
+            .map(|s| {
+                let user = s.error.user.as_deref().unwrap_or_default();
+                (s.site.as_str(), s.error.code, user)
+            })
+            .collect()
+    }
+
+    pub(crate) fn loads(w: &Web<Fake>) -> Vec<(String, Via)> {
         lock(&w.browser.loads).clone()
     }
 
+    /// What each command prints with `--json` is the envelope the golden files say (ADR 0038).
     #[tokio::test]
-    async fn search_falls_back_when_an_engine_refuses() {
+    async fn the_json_of_each_web_command_is_the_contract() {
+        let w = web(vec![("www.bing.com", fixture("bing.html", "about:blank"))]);
+        let got = w.search("rust html to markdown", Some("bing"), 1).await;
+        golden_answer("web_search", &got.unwrap());
+
+        let page = Page::from_html(
+            "https://store.test/p/kettle",
+            r#"<html><head><title>Kettle</title><script type="application/ld+json">
+            {"@type": "Product", "name": "Kettle",
+             "offers": {"price": 99.9, "priceCurrency": "BRL"}}</script></head>
+            <body><article><h1>Kettle</h1><p>Boils water.</p></article></body></html>"#,
+        );
+        let w = web(vec![("store.test", page)]);
+        let got = w.fetch("https://store.test/p/kettle", Extract::Auto, 0, 1000);
+        golden_answer("web_fetch", &got.await.unwrap());
+
+        // One store answers and one fails, with a page that shows none of its results (`unfinished`):
+        // the answer is partial, `ok` false and `data` there.
+        let blank = Page::from_html("about:blank", "");
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            ("www.amazon.com.br", blank),
+        ]);
+        let two = ["mercadolivre".to_owned(), "amazon".to_owned()];
+        let got = w.shop("ssd", &two, Sort::Relevance, 2).await.unwrap();
+        assert!(got.partial() && !got.failed());
+        golden_answer("web_products", &got);
+
+        let mut w = web(vec![(
+            "docs.test",
+            Page::from_html(
+                "about:blank",
+                r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
+            ),
+        )]);
+        let docs = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}, "snippet": "p"}}]}"#;
+        w.sites = Sites::parse(docs).unwrap();
+        let got = w.search_site("docs", "alpha", 1).await.unwrap();
+        golden_answer("web_website", &got);
+
+        let url = "https://www.comparemania.com.br/cashback-mercado-livre";
+        let w = web(vec![(url, fixture("comparemania.html", url))]);
+        let got = w.cashback("mercadolivre").await.unwrap();
+        golden_answer("web_cashback", &got);
+
+        // `cashback`: each product priced after its store's best program.
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            (url, fixture("comparemania.html", url)),
+        ])
+        .with_points_value([("Livelo".to_owned(), 35.0)].into());
+        let one = ["mercadolivre".to_owned()];
+        let mut got = w.shop("ssd", &one, Sort::Price, 2).await.unwrap();
+        w.shop_cashback(&mut got, Sort::Price).await;
+        golden_answer("web_products_cashback", &got);
+
+        // The cashback site fails: the products are there, unpriced, and the answer is partial,
+        // with the cashback site's failure in `skipped`.
+        let mut down = fixture("comparemania-500.html", url);
+        down.status = 500;
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            ("www.comparemania.com.br", down),
+        ]);
+        let mut got = w.shop("ssd", &one, Sort::Price, 2).await.unwrap();
+        w.shop_cashback(&mut got, Sort::Price).await;
+        assert!(got.partial() && !got.failed());
+        golden_answer("web_products_cashback_partial", &got);
+
+        // A failure: `error` instead of `data`, with the user to ask and why.
+        let w = web_with(
+            Via::User,
+            Fake {
+                pages: [("www.google.com", sorry())].into(),
+                ..Fake::default()
+            },
+        );
+        let e = w.search("x", Some("google"), 1).await.err().unwrap();
+        let error = serde_json::to_value(Failure::of(&e)).unwrap();
+        let json = ssoxy_core::output::Json { json: true };
+        let out = ssoxy_core::output::render_error(json, &error, &[]);
+        ssoxy_core::testkit::golden("error_needs_user", &out);
+    }
+
+    #[tokio::test]
+    async fn a_refused_engine_is_the_answer_and_no_other_is_tried() {
         let fake = Fake {
             pages: [
                 ("www.google.com", sorry()),
@@ -2917,23 +3735,38 @@ pub(crate) mod tests {
             ..Fake::default()
         };
         let w = web_with(Via::User, fake);
-        let s = w.search("rust html to markdown", None, 1).await.unwrap();
-        assert_eq!(s.engine, "bing");
-        assert!(s.results[0].url.starts_with("https://docs.rs/"));
-        assert!(
-            s.skipped[0].starts_with(
-                "google: google.com showed a captcha or bot check \
-                 (https://www.google.com/sorry/index, by its path \"/sorry/\")"
-            ),
-            "{:?}",
-            s.skipped
+        let e = w
+            .search("rust html to markdown", None, 1)
+            .await
+            .err()
+            .unwrap();
+        let f = Failure::of(&e);
+        // Nobody can be asked: it stops, says which site and why, and tries no other way.
+        assert_eq!(
+            (f.code, f.reason),
+            (Code::NeedsUser, Some(Reason::Captcha)),
+            "{f}"
         );
-        // Nobody asked the user, so the tab closed.
+        assert_eq!(f.host.as_deref(), Some("www.google.com"));
+        assert!(f.message.contains("showed a captcha or bot check"), "{f}");
+        let agent = f.agent.unwrap();
+        assert!(
+            agent.contains("Other engines (`engine`): `bing`"),
+            "{agent}"
+        );
+        let tried: Vec<_> = loads(&w).into_iter().map(|(url, _)| url).collect();
+        assert_eq!(tried.len(), 1, "{tried:?}");
+        assert!(tried[0].contains("www.google.com"), "{tried:?}");
+        // The tab closed, and nothing came to the front unasked.
         assert_eq!(*lock(&w.browser.released), [1]);
         assert!(lock(&w.browser.fronted).is_empty());
-        // Named, the engine's refusal is the answer.
-        let e = w.search("x", Some("google"), 1).await.err().unwrap();
-        assert!(format!("{e:#}").contains("captcha"), "{e:#}");
+        // The agent's to choose another engine, and it answers.
+        let s = w
+            .search("rust html to markdown", Some("bing"), 1)
+            .await
+            .unwrap();
+        assert_eq!(s.engine, "bing");
+        assert!(s.results[0].url.starts_with("https://docs.rs/"));
     }
 
     #[tokio::test]
@@ -2957,7 +3790,7 @@ pub(crate) mod tests {
         let prices: Vec<f64> = got.products.iter().filter_map(|p| p.price).collect();
         assert!(prices.is_sorted(), "{prices:?}");
         let ml = &got.stores[2];
-        assert_eq!((ml.store.as_str(), ml.found), ("mercadolivre", 0));
+        assert_eq!((ml.store.as_str(), ml.products_total), ("mercadolivre", 0));
         let error = ml.error.as_ref().unwrap().to_string();
         assert!(error.contains("sign-in page"), "{error}");
         assert!(error.contains("then ask again"), "{error}");
@@ -2991,7 +3824,7 @@ pub(crate) mod tests {
         )]);
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ab1234", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(got.stores[0].found, 1);
+        assert_eq!(got.stores[0].products_total, 1);
         assert_eq!(got.products.len(), 5);
         assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
         assert!(!got.products[0].related);
@@ -3012,7 +3845,7 @@ pub(crate) mod tests {
         let traced = TRACED.with(|t| t.take());
         assert_eq!(traced.len(), 1, "{traced:?}");
         // The code and what happened, without what to tell the agent or the user.
-        let refused = format!("ssoxy web: {host} in ssoxy's own browser: sign_in: ");
+        let refused = format!("ssoxy web: {host} in ssoxy's own browser: needs_user: ");
         assert!(traced[0].starts_with(&refused), "{traced:?}");
         assert!(!traced[0].contains("Ask the user"), "{traced:?}");
         // The user's browser fails to open the page: nothing else is tried.
@@ -3052,7 +3885,7 @@ pub(crate) mod tests {
         };
         let w = web_with(Via::User, fake);
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(got.stores[0].error.as_ref().unwrap().code, Code::SignIn);
+        assert_eq!(got.stores[0].error.as_ref().unwrap().code, Code::NeedsUser);
         assert_eq!(loads(&w), [(host.to_owned(), Via::User)]);
     }
 
@@ -3111,7 +3944,7 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, walled()).with_cookies(Arc::new(Session));
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
-        assert_eq!(e.code, Code::SignIn);
+        assert_eq!(e.code, Code::NeedsUser);
         assert_eq!(
             e.user.as_deref(),
             Some(
@@ -3271,6 +4104,182 @@ pub(crate) mod tests {
         assert_eq!(*lock(&w.browser.forgot), ["intranet.example"]);
     }
 
+    #[tokio::test]
+    async fn an_action_never_offers_a_wider_session() {
+        let fake = Fake {
+            pages: [(
+                "intranet.example",
+                Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let user = Arc::new(Allower {
+            answer: Allow::Always,
+            asked: Mutex::default(),
+        });
+        let url = Url::parse("https://intranet.example/").unwrap();
+        let own = Scope::new(["shop.example".to_owned()]);
+        let read = |_: &Page| ((), Ok(false));
+        let visit = w.visit_as(&url, Load::default(), Backend::Auto, &read, Some(own), None);
+        let got = ASK.scope(user.clone() as Arc<dyn Ask>, visit).await;
+        let e = format!("{:#}", got.err().unwrap());
+        assert!(e.contains("is not in `allow`"), "{e}");
+        assert!(lock(&user.asked).is_empty());
+        assert!(!lock(&w.session).allows("intranet.example"));
+    }
+
+    /// A site the user hasn't allowed in the extension: the call asks them through the MCP host
+    /// and goes on with the same load once they say they did (ADR 0043).
+    #[tokio::test]
+    async fn an_unallowed_site_is_asked_through_the_host_and_loads_once_allowed() {
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(allowed.clone());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag: allowed,
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let got = ASK
+            .scope(user.clone() as Arc<dyn Ask>, fetch)
+            .await
+            .unwrap();
+        assert!(got.content.contains("Welcome in."), "{}", got.content);
+        // Asked once, with the click the extension named, and loaded twice: refused, then read.
+        let asked = lock(&user.asked).clone();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("Allow gated.example"), "{}", asked[0]);
+        assert!(!asked[0].contains("  "), "{}", asked[0]);
+        assert_eq!(lock(&w.browser.loads).len(), 2);
+    }
+
+    /// Two loads of one host while the question is open share it: one question, one answer for
+    /// both, and neither is told the user said no.
+    #[tokio::test]
+    async fn a_load_meanwhile_waits_for_the_question_already_open() {
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(allowed.clone());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag: allowed,
+            asked: Mutex::default(),
+        });
+        let both = async {
+            tokio::join!(
+                w.fetch("https://gated.example/", Extract::Auto, 0, 100),
+                w.fetch("https://gated.example/other", Extract::Auto, 0, 100),
+            )
+        };
+        let (a, b) = ASK.scope(user.clone() as Arc<dyn Ask>, both).await;
+        assert!(a.is_ok() && b.is_ok(), "{:?} {:?}", a.err(), b.err());
+        assert_eq!(lock(&user.asked).len(), 1);
+        // A yes leaves nothing behind: the next refusal asks anew.
+        assert!(lock(&w.extension_asks).is_empty());
+    }
+
+    /// A no to the extension's question is not a no to `allow`'s, and the other way round.
+    #[tokio::test]
+    async fn the_extension_question_and_the_allow_question_do_not_silence_each_other() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone());
+        let user = Arc::new(Clicks {
+            says: Some(false),
+            flag,
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let _ = ASK.scope(user as Arc<dyn Ask>, fetch).await;
+        assert!(lock(&w.not_allowed).is_empty());
+        // And a no to `allow`'s question leaves the extension's to be asked.
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w2 = web_until_allowed(allowed.clone());
+        lock(&w2.not_allowed).insert("gated.example".into());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag: allowed,
+            asked: Mutex::default(),
+        });
+        let fetch = w2.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let got = ASK.scope(user.clone() as Arc<dyn Ask>, fetch).await;
+        assert!(got.is_ok(), "{:?}", got.err());
+        assert_eq!(lock(&user.asked).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_user_who_declines_leaves_the_site_unallowed_and_is_not_asked_again() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone());
+        let user = Arc::new(Clicks {
+            says: Some(false),
+            flag,
+            asked: Mutex::default(),
+        });
+        for n in 0..2 {
+            let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+            let e = ASK.scope(user.clone() as Arc<dyn Ask>, fetch).await;
+            let f = Failure::of(&e.err().unwrap());
+            assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+            assert!(f.message.contains("chose not to allow"), "{f}");
+            // The second load only reads the answer given before.
+            assert_eq!(f.message.contains("earlier in this run"), n == 1, "{f}");
+            // The extension's own words stay, for the agent to pass on.
+            assert!(f.user.unwrap().contains("Allow gated.example"));
+        }
+        assert_eq!(lock(&user.asked).len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_user_who_never_answers_ends_the_wait_after_five_minutes() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone());
+        let user = Arc::new(Clicks {
+            says: None,
+            flag,
+            asked: Mutex::default(),
+        });
+        let started = tokio::time::Instant::now();
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let e = ASK.scope(user as Arc<dyn Ask>, fetch).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert!(f.message.contains("within 5 minutes"), "{f}");
+        assert_eq!(started.elapsed(), ANSWER_WITHIN);
+    }
+
+    /// A host that can't ask gets the failure at once, with the extension's words for the user,
+    /// and ssoxy loads nothing again by itself.
+    #[tokio::test]
+    async fn without_a_host_that_can_ask_an_unallowed_site_fails_at_once() {
+        let w = web_until_allowed(Arc::default());
+        let e = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert!(f.user.unwrap().contains("Allow gated.example"));
+        assert_eq!(lock(&w.browser.loads).len(), 1);
+    }
+
+    /// They said they did, and the extension still refuses: one question, one more load.
+    #[tokio::test]
+    async fn a_yes_the_extension_does_not_bear_out_is_said_so() {
+        let w = web_until_allowed(Arc::default());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag: Arc::default(),
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let e = ASK.scope(user.clone() as Arc<dyn Ask>, fetch).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert!(f.message.contains("still refuses"), "{f}");
+        assert_eq!(lock(&user.asked).len(), 1);
+        assert_eq!(lock(&w.browser.loads).len(), 2);
+    }
+
     /// An MCP host's user who answers whether a host may load with their session.
     struct Allower {
         answer: Allow,
@@ -3290,18 +4299,24 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_user_decides_whether_an_outside_host_gets_their_session() {
         let url = "https://intranet.example/";
+        // In ssoxy's own browser: the user's browser needs no such question, as it holds its own
+        // session and the extension's permission is the gate.
         let fake = || Fake {
             pages: [(
                 "intranet.example",
                 Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
             )]
             .into(),
-            theirs: [(
+            seeded: [(
                 "intranet.example",
                 Page::from_html(url, "<main><p>The intranet.</p></main>"),
             )]
             .into(),
             ..Fake::default()
+        };
+        let web = |save: &SaveAllow| {
+            let web = web_with(Via::Own, fake()).with_cookies(Arc::new(Session));
+            Arc::new(web.saving_allow(save.clone()))
         };
         let saved: Arc<Mutex<Vec<String>>> = Arc::default();
         let save = {
@@ -3324,8 +4339,8 @@ pub(crate) mod tests {
                 asked: Mutex::default(),
             })
         };
-        // Once: this call loads with the session, in the user's browser; the next asks again.
-        let w = Arc::new(web_with(Via::User, fake()).saving_allow(save.clone()));
+        // Once: this call loads with the session; the next asks again.
+        let w = web(&save);
         let once = user(Allow::Once);
         assert!(
             fetch(&w, &once)
@@ -3340,24 +4355,29 @@ pub(crate) mod tests {
             "{asked:?}"
         );
         assert!(
-            asked[0].contains("Always writes it into `webtools.allow`"),
+            asked[0].contains("Always writes it into `allow`"),
+            "{asked:?}"
+        );
+        // `allow` is the one list: the user hears that it also opens the host to the commands.
+        assert!(
+            asked[0].contains("`ssoxy run`, `mcp`, `request` and `cookies` read your cookies"),
             "{asked:?}"
         );
         assert!(lock(&saved).is_empty());
         assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
         // (A page read lately comes from memory: a new run asks again.)
-        let w = Arc::new(web_with(Via::User, fake()).saving_allow(save.clone()));
+        let w = web(&save);
         fetch(&w, &once).await.unwrap();
         assert_eq!(lock(&once.asked).len(), 2);
         // Always: written into the config, and no question again in this run.
         let always = user(Allow::Always);
-        let w = Arc::new(web_with(Via::User, fake()).saving_allow(save.clone()));
+        let w = web(&save);
         fetch(&w, &always).await.unwrap();
         assert_eq!(*lock(&saved), ["intranet.example"]);
         assert!(w.session.lock().unwrap().allows("intranet.example"));
         // No: the hint says so, nothing is saved, and the user isn't asked again.
         let no = user(Allow::No);
-        let w = Arc::new(web_with(Via::User, fake()).saving_allow(save.clone()));
+        let w = web(&save);
         let e = format!("{:#}", fetch(&w, &no).await.err().unwrap());
         assert!(
             e.contains("The user chose not to let intranet.example"),
@@ -3471,11 +4491,11 @@ pub(crate) mod tests {
         let answer = |store: &str, error: Option<&str>| StoreAnswer {
             store: store.into(),
             url: format!("https://{store}.test/"),
-            found: 0,
-            truncated: false,
+            products_total: 0,
+            more: false,
             pages_read: 1,
             // Each store's own site, as `visit` sets it: a shared failure is still one.
-            error: error.map(|e| Failure::new(Code::Other, e).site(format!("{store}.test"))),
+            error: error.map(|e| Failure::new(Code::Other, e).host(format!("{store}.test"))),
         };
         let mut stores = vec![
             answer("a", Some("browser down")),
@@ -3488,7 +4508,7 @@ pub(crate) mod tests {
             .map(|s| s.error.as_ref().map(|e| e.message.as_str()))
             .collect();
         let c = stores[2].error.as_ref().unwrap();
-        assert_eq!(c.site.as_deref(), Some("c.test"));
+        assert_eq!(c.host.as_deref(), Some("c.test"));
         assert_eq!(
             errors,
             [
@@ -3499,10 +4519,11 @@ pub(crate) mod tests {
             ]
         );
         let shopped = |stores| Shopped {
+            via: Default::default(),
             products: Vec::new(),
             stores,
             skipped: Vec::new(),
-            notice: None,
+            warnings: Vec::new(),
         };
         // A store that found nothing answered: not a failure.
         let got = shopped(stores);
@@ -3524,10 +4545,10 @@ pub(crate) mod tests {
             ),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "wait": "li", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "wait": "li", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let got = w.search_site("docs", "r", 2).await.unwrap();
@@ -3548,6 +4569,8 @@ pub(crate) mod tests {
         assert_eq!(loads(&w).len(), 2);
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!((e.code, e.status), (Code::HttpStatus, Some(403)));
+        // The answer says how the stores loaded, once.
+        assert!(e.via.is_none() && got.via.method != "extension");
         let e = e.to_string();
         assert_eq!(e.matches("refused the request").count(), 1, "{e}");
         assert!(e.contains("also with the user's session"), "{e}");
@@ -3566,7 +4589,7 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_captcha_in_the_users_browser_waits_for_them_in_that_tab() {
-        let w = web_with(Via::User, captcha_then_results()).showing_challenges(true);
+        let w = web_with(Via::User, captcha_then_results()).attended(true);
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
         // The same tab, to the front, read again without a new load, then closed.
@@ -3624,7 +4647,7 @@ pub(crate) mod tests {
             answers: [(host, answers)].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let heard: Arc<Mutex<Vec<String>>> = Arc::default();
         let into = heard.clone();
         let progress: Progress = Arc::new(move |what: &str| lock(&into).push(what.to_owned()));
@@ -3673,7 +4696,7 @@ pub(crate) mod tests {
             answers: [(host, vec![Page::from_html(url, post)])].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let start = tokio::time::Instant::now();
         let got = w.fetch(url, Extract::Auto, 0, 5000).await.unwrap();
         assert!(got.content.contains("baking bread"), "{}", got.content);
@@ -3722,11 +4745,11 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_page_that_sent_the_browser_elsewhere_says_so() {
-        // A removed listing sends the browser to the store's search, with only its footer.
+        // A removed listing sends the browser to the store's search.
         let asked = "https://produto.mercadolivre.com.br/MLB-123-removido";
         let landed = Page::from_html(
             "https://lista.mercadolivre.com.br/removido",
-            "<footer><p>Trabalhe conosco</p></footer>",
+            "<main><p>Resultados da busca</p></main>",
         );
         let fake = Fake {
             pages: [("produto.mercadolivre.com.br", landed)].into(),
@@ -3734,7 +4757,7 @@ pub(crate) mod tests {
         };
         let w = web_with(Via::Own, fake);
         let got = w.fetch(asked, Extract::Auto, 0, 100).await.unwrap();
-        let notice = got.notice.unwrap();
+        let notice = got.warnings.join(" ");
         assert!(
             notice.contains(
                 "https://produto.mercadolivre.com.br/MLB-123-removido led to \
@@ -3750,8 +4773,9 @@ pub(crate) mod tests {
         };
         let w = web_with(Via::Own, fake);
         let got = w.fetch("https://www.shop.test/p", Extract::Auto, 0, 100);
-        assert_eq!(got.await.unwrap().notice, None);
-        // Shopee's traffic block is a bot check, not a page.
+        assert!(got.await.unwrap().warnings.is_empty());
+        // Shopee's traffic block is a bot check, not a page. Shopee loads only in the user's
+        // browser.
         let blocked = Page::from_html(
             "https://shopee.com.br/verify/traffic/error?is_initial=true",
             "",
@@ -3760,11 +4784,320 @@ pub(crate) mod tests {
             pages: [("shopee.com.br", blocked)].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::Own, fake);
+        let w = web_with(Via::User, fake);
         let e = w.fetch("https://shopee.com.br/x-i.1.2", Extract::Auto, 0, 100);
         let e = format!("{:#}", e.await.err().unwrap());
         assert!(e.contains("captcha or bot check"), "{e}");
         assert!(e.contains("path \"/verify/traffic\""), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_page_that_shows_no_text_is_an_empty_page() {
+        // A page built by script that hasn't run (#153): a title, navigation and a footer. And a
+        // body with only a bullet, which holds no letter or digit.
+        let shell = fixture("agoda-terms-shell.html", "https://www.agoda.com/terms");
+        let bullet = Page::from_html("https://shop.test/terms", "<main><p>•</p></main>");
+        for (host, page) in [("www.agoda.com", shell), ("shop.test", bullet)] {
+            let w = web_with(
+                Via::User,
+                Fake {
+                    pages: [(host, page)].into(),
+                    ..Fake::default()
+                },
+            );
+            let url = format!("https://{host}/terms");
+            let e = w.fetch(&url, Extract::Auto, 0, 100).await.err().unwrap();
+            let f = Failure::of(&e);
+            assert_eq!(f.code, Code::EmptyPage, "{f}");
+            assert_eq!(f.host.as_deref(), Some(host));
+            // The page loaded, and the failure says how, as one of the load does.
+            assert!(
+                f.via.as_ref().is_some_and(|v| v.method == "extension"),
+                "{f}"
+            );
+            assert_eq!(f.retry_after_s, Some(crate::failure::UNFINISHED_WAIT_S));
+            assert!(f.agent.is_some_and(|a| a.contains("another source")));
+            assert!(f.user.is_some_and(|u| u.contains("your own browser")));
+            assert!(!f.message.contains("  "), "{}", f.message);
+        }
+        // One word is a page.
+        let w = web_with(
+            Via::User,
+            Fake {
+                pages: [(
+                    "shop.test",
+                    Page::from_html("about:blank", "<main>Closed</main>"),
+                )]
+                .into(),
+                ..Fake::default()
+            },
+        );
+        let got = w.fetch("https://shop.test/", Extract::Auto, 0, 100).await;
+        assert!(got.unwrap().content.contains("Closed"));
+    }
+
+    #[tokio::test]
+    async fn every_answer_says_how_its_pages_loaded() {
+        let page = || Page::from_html("about:blank", "<main><p>Kettle for sale</p></main>");
+        // The user's browser, named as the extension reports it.
+        let user = web_with(
+            Via::User,
+            Fake {
+                pages: [("shop.test", page())].into(),
+                ..Fake::default()
+            },
+        );
+        let got = user.fetch("https://shop.test/", Extract::Auto, 0, 100);
+        let via = got.await.unwrap().via;
+        let want = Loaded {
+            method: "extension".into(),
+            browser: Some("chrome".into()),
+        };
+        assert_eq!(via, want);
+        let json = serde_json::to_value(&via).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"method": "extension", "browser": "chrome"})
+        );
+        // ssoxy's own browser, under the method the config named.
+        let own = web_with(
+            Via::Own,
+            Fake {
+                pages: [("shop.test", page())].into(),
+                ..Fake::default()
+            },
+        )
+        .with_method("capture");
+        let got = own.fetch("https://shop.test/", Extract::Auto, 0, 100);
+        let via = got.await.unwrap().via;
+        assert_eq!(via.method, "capture");
+    }
+
+    #[tokio::test]
+    async fn a_url_that_is_not_http_is_invalid_input() {
+        let w = web_with(Via::User, Fake::default());
+        for url in ["ftp://shop.test/x", "file:///etc/passwd", "javascript:1"] {
+            let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
+            assert_eq!(Failure::of(&e).code, Code::InvalidInput, "{url}");
+        }
+        assert!(loads(&w).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bot_check_that_passes_by_itself_costs_the_user_nothing() {
+        let results = fixture("google-search.html", "https://www.google.com/search?q=x");
+        let fake = |answers: Vec<Page>| Fake {
+            pages: [("www.google.com", sorry())].into(),
+            answers: [("www.google.com", answers)].into(),
+            ..Fake::default()
+        };
+        // Past the check on the second look: nobody was asked, and the tab never came forward.
+        let w = web_with(Via::User, fake(vec![sorry(), results]));
+        let w = w.with_grace(PASS_BY_ITSELF);
+        let got = w.search("x", Some("google"), 1).await.unwrap();
+        assert_eq!(got.results.len(), 10);
+        assert!(lock(&w.browser.fronted).is_empty());
+        assert_eq!(*lock(&w.browser.released), [1]);
+        // A check that stays is the user's to answer, after a look of 8 seconds at most.
+        let w = web_with(Via::User, fake(vec![sorry()])).with_grace(PASS_BY_ITSELF);
+        let start = tokio::time::Instant::now();
+        let e = w.search("x", Some("google"), 1).await.err().unwrap();
+        assert!(format!("{e:#}").contains("captcha"), "{e:#}");
+        let waited = start.elapsed();
+        assert!(
+            (PASS_BY_ITSELF..PASS_BY_ITSELF + POLL).contains(&waited),
+            "{waited:?}"
+        );
+        assert!(lock(&w.browser.fronted).is_empty());
+    }
+
+    /// Pages that each redirect to the next of `sites`, as the user's browser sees them, and the
+    /// last page `last`: the extension stops a tab at each site's edge.
+    fn chain(sites: &[&'static str], last: Page) -> Web<Fake> {
+        let mut pages: HashMap<&'static str, Page> = HashMap::new();
+        for pair in sites.windows(2) {
+            let next = Page::from_html(&format!("https://{}/next", pair[1]), "");
+            pages.insert(pair[0], next);
+        }
+        pages.insert(sites[sites.len() - 1], last);
+        let fake = Fake {
+            pages,
+            stops: true,
+            ..Fake::default()
+        };
+        web_with(Via::User, fake)
+    }
+
+    #[tokio::test]
+    async fn a_redirect_through_several_sites_loads_each_as_a_page_of_its_own() {
+        let shop = Page::from_html("about:blank", "<main><p>Kettle for sale</p></main>");
+        let w = chain(&["t.example", "bit.example", "shop.example"], shop);
+        let got = w.fetch("https://t.example/r", Extract::Auto, 0, 100).await;
+        let got = got.unwrap();
+        assert!(got.content.contains("Kettle"), "{}", got.content);
+        assert_eq!(got.url, "https://shop.example/next");
+        let hosts: Vec<_> = loads(&w).into_iter().map(|(host, _)| host).collect();
+        assert_eq!(hosts, ["t.example", "bit.example", "shop.example"]);
+        // Each stays on its own site.
+        let scopes: Vec<_> = lock(&w.browser.scopes)
+            .iter()
+            .map(|(_, s)| s[0].clone())
+            .collect();
+        assert_eq!(scopes, ["*.t.example", "*.bit.example", "*.shop.example"]);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_through_too_many_sites_stops_naming_where() {
+        let sites = [
+            "a.example",
+            "b.example",
+            "c.example",
+            "d.example",
+            "e.example",
+        ];
+        let all = [&sites[..], &["f.example", "g.example"]].concat();
+        let w = chain(
+            &all,
+            Page::from_html("about:blank", "<main><p>End</p></main>"),
+        );
+        let e = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::Unsupported, "{f}");
+        assert_eq!(f.host.as_deref(), Some("a.example"));
+        assert!(
+            f.message.contains("more than 5 other sites"),
+            "{}",
+            f.message
+        );
+        assert!(f.message.contains("g.example"), "{}", f.message);
+        // The failure says how it loaded, as an answer does.
+        let via = Loaded {
+            method: "extension".into(),
+            browser: Some("chrome".into()),
+        };
+        assert_eq!(f.via, Some(Box::new(via)));
+        // Five other sites on the way, and the page is the sixth.
+        let w = chain(
+            &all[..6],
+            Page::from_html("about:blank", "<main><p>End</p></main>"),
+        );
+        w.fetch("https://a.example/", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_actions_list_follows_a_redirect_as_any_page_does() {
+        let end = Page::from_html("about:blank", "<main><p>End</p></main>");
+        let fake = Fake {
+            pages: [
+                (
+                    "a.example",
+                    Page::from_html("https://b.example/next", "<main></main>"),
+                ),
+                ("b.example", end),
+            ]
+            .into(),
+            stops: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let own = Scope::new(["a.example".to_owned()]);
+        let url = Url::parse("https://a.example/list").unwrap();
+        let read = |_: &Page| ((), Ok(true));
+        let got = w
+            .visit_on(&url, Load::default(), Backend::Auto, read, Some(own))
+            .await;
+        assert!(got.is_ok(), "{:#}", got.err().unwrap());
+        let hosts: Vec<_> = loads(&w).into_iter().map(|(host, _)| host).collect();
+        assert_eq!(hosts, ["a.example", "b.example"]);
+        // The first stays on the action's origins, the second on its own site.
+        let scopes: Vec<_> = lock(&w.browser.scopes)
+            .iter()
+            .map(|(_, s)| s[0].clone())
+            .collect();
+        assert_eq!(scopes, ["a.example", "*.b.example"]);
+    }
+
+    #[tokio::test]
+    async fn redirects_in_a_circle_say_so() {
+        let to = |host: &str| Page::from_html(&format!("https://{host}/next"), "");
+        let fake = Fake {
+            pages: [
+                ("a.example", to("b.example")),
+                ("b.example", to("a.example")),
+            ]
+            .into(),
+            stops: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let e = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::Unsupported, "{f}");
+        assert!(f.message.contains("redirects in a loop"), "{}", f.message);
+        assert!(f.message.contains("/next"), "{}", f.message);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bot_check_reached_through_a_redirect_gets_the_same_look() {
+        // KDE's Bugzilla through a link shortener (#165): the check passes by itself.
+        let anubis = || {
+            fixture(
+                "anubis-challenge.html",
+                "https://bugs.example.org/show_bug.cgi",
+            )
+        };
+        let page = Page::from_html(
+            "https://bugs.example.org/show_bug.cgi?id=1",
+            "<main><p>Bug 1: a crash on startup, with steps to reproduce it and a backtrace.</p></main>",
+        );
+        let fake = Fake {
+            pages: [
+                (
+                    "t.example",
+                    Page::from_html("https://bugs.example.org/show_bug.cgi?id=1", ""),
+                ),
+                ("bugs.example.org", anubis()),
+            ]
+            .into(),
+            answers: [("bugs.example.org", vec![anubis(), page])].into(),
+            stops: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).with_grace(PASS_BY_ITSELF);
+        let got = w.fetch("https://t.example/r", Extract::Auto, 0, 100).await;
+        assert!(got.unwrap().content.contains("a crash on startup"));
+        assert!(lock(&w.browser.fronted).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_blank_page_is_looked_at_again_and_an_image_is_not_worth_it() {
+        let blank = Page::from_html("about:blank", "<main><p>•</p></main>");
+        let fake = Fake {
+            pages: [("shop.test", blank)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        for _ in 0..2 {
+            let e = w.fetch("https://shop.test/p", Extract::Auto, 0, 100).await;
+            assert_eq!(Failure::of(&e.err().unwrap()).code, Code::EmptyPage);
+        }
+        // Not kept for 10 minutes while the error says to try in 10 seconds.
+        assert_eq!(loads(&w).len(), 2);
+        let mut image = Page::from_html("about:blank", "<img src=\"k.png\">");
+        image.content_type = "image/png".into();
+        let fake = Fake {
+            pages: [("shop.test", image)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let e = w
+            .fetch("https://shop.test/k.png", Extract::Auto, 0, 100)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!((f.code, f.retry_after_s), (Code::Unsupported, None), "{f}");
+        assert!(f.message.contains("image/png"), "{}", f.message);
     }
 
     #[tokio::test(start_paused = true)]
@@ -3780,7 +5113,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry(), mentions])].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let start = tokio::time::Instant::now();
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
@@ -3808,7 +5141,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry(), partial, full])].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let start = tokio::time::Instant::now();
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
@@ -3830,7 +5163,7 @@ pub(crate) mod tests {
                 answers: [("www.google.com", vec![widget(shown)])].into(),
                 ..Fake::default()
             };
-            let w = web_with(Via::User, fake).showing_challenges(true);
+            let w = web_with(Via::User, fake).attended(true);
             let e = w.search("x", Some("google"), 1).await.err().unwrap();
             assert!(format!("{e:#}").contains("within 5 minutes"), "{e:#}");
             // The same look the whole wait: one read, and none of a page outside the scope.
@@ -3847,28 +5180,32 @@ pub(crate) mod tests {
         let first = w.in_call(async {
             note("mine".into());
             answered.await?;
-            Ok(w.notice())
+            Ok(w.warnings())
         });
         let second = w.in_call(async {
             tokio::task::yield_now().await;
-            let notice = w.notice();
+            let warnings = w.warnings();
             let _ = noted.send(());
-            Ok(notice)
+            Ok(warnings)
         });
         let (first, second) = tokio::join!(first, second);
-        assert_eq!(first.unwrap().as_deref(), Some("mine"));
-        assert_eq!(second.unwrap(), None);
+        assert_eq!(first.unwrap(), ["mine"]);
+        assert!(second.unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn a_failed_calls_notes_end_its_error() {
+    async fn a_failed_calls_notes_go_with_its_error_as_warnings() {
         let w = web_with(Via::Own, Fake::default());
         let failed = w.in_call(async {
             note("A note.".into());
             Err::<(), _>(anyhow::anyhow!("It failed."))
         });
         let e = failed.await.err().unwrap();
-        assert_eq!(format!("{e:#}"), "It failed. Note: A note.");
+        let f = Failure::of(&e);
+        assert_eq!((f.code, f.message.as_str()), (Code::Other, "It failed."));
+        assert_eq!(Failure::warnings_of(&e), ["A note."]);
+        // Not in the `error` object, which is the same as ever.
+        assert!(serde_json::to_value(&f).unwrap().get("warnings").is_none());
     }
 
     #[tokio::test]
@@ -3892,7 +5229,8 @@ pub(crate) mod tests {
             "{f}"
         );
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
-        assert_eq!(f.site.as_deref(), Some("example.org"));
+        assert_eq!(f.host.as_deref(), Some("example.org"));
+        assert!(f.via.as_ref().is_some_and(|v| v.method == "cookies"), "{f}");
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.agent.unwrap().contains("another source"));
     }
@@ -3933,9 +5271,155 @@ pub(crate) mod tests {
         assert!(f.message.contains("cashback-amazon"), "{f}");
     }
 
+    /// CompareMania, as on 2026-12-09: the page of a store it doesn't know has no offers (HTTP
+    /// 200), its list names "Booking" and "Hoteis.com", and "Trip.com" is `tripcom`.
+    fn comparemania(pages: &[(&'static str, &str)]) -> Web<Fake> {
+        let pages = pages.iter().map(|&(path, fixture_name)| {
+            let url: &'static str =
+                Box::leak(format!("https://www.comparemania.com.br/{path}").into_boxed_str());
+            let mut page = fixture(fixture_name, url);
+            // Its server error page is HTTP 500.
+            if fixture_name.contains("500") {
+                page.status = 500;
+            }
+            (url, page)
+        });
+        web(pages.collect())
+    }
+
+    #[tokio::test]
+    async fn cashback_finds_a_store_its_site_names_otherwise() {
+        let w = comparemania(&[
+            ("cashback", "comparemania-index.html"),
+            ("cashback-booking-com", "comparemania-empty.html"),
+            ("cashback-booking", "comparemania-booking.html"),
+            ("cashback-hoteis-com", "comparemania-empty.html"),
+            ("cashback-hoteiscom", "comparemania-booking.html"),
+            ("cashback-trip-com", "comparemania-empty.html"),
+            ("cashback-tripcom", "comparemania-booking.html"),
+            ("cashback-expedia-com-br", "comparemania-empty.html"),
+            ("cashback-expediacombr", "comparemania-empty.html"),
+            ("cashback-expedia", "comparemania-booking.html"),
+        ]);
+        let at = |s: &str| format!("https://www.comparemania.com.br/{s}");
+        // In its list of stores, as "Booking" and as "Hoteis.com".
+        let got = w.cashback("Booking.com").await.unwrap();
+        assert_eq!(
+            (got.url, got.store.as_str()),
+            (at("cashback-booking"), "Booking")
+        );
+        assert!(!got.offers.is_empty());
+        assert_eq!(
+            w.cashback("Hoteis.com").await.unwrap().url,
+            at("cashback-hoteiscom")
+        );
+        // Not in its list: its punctuation gone, or else without the domain.
+        assert_eq!(
+            w.cashback("Trip.com").await.unwrap().url,
+            at("cashback-tripcom")
+        );
+        assert_eq!(
+            w.cashback("Expedia.com.br").await.unwrap().url,
+            at("cashback-expedia")
+        );
+        // One read of the list for all of them.
+        let listed = loads(&w)
+            .iter()
+            .filter(|(h, _)| h == "www.comparemania.com.br")
+            .count();
+        assert!(listed < 15, "{listed}");
+    }
+
+    #[tokio::test]
+    async fn cashback_goes_on_past_an_address_that_fails() {
+        let pages = |tripcom: &'static str, trip: &'static str| {
+            comparemania(&[
+                ("cashback", "comparemania-index.html"),
+                ("cashback-trip-com", "comparemania-empty.html"),
+                ("cashback-tripcom", tripcom),
+                ("cashback-trip", trip),
+            ])
+        };
+        // `tripcom` fails to load and `trip` answers: that is the answer.
+        let w = pages("comparemania-500.html", "comparemania-booking.html");
+        let got = w.cashback("Trip.com").await.unwrap();
+        assert!(got.url.ends_with("/cashback-trip"), "{}", got.url);
+        // One failed and the other is empty: nobody knows the store has no cashback.
+        let w = pages("comparemania-500.html", "comparemania-empty.html");
+        let f = Failure::of(&w.cashback("Trip.com").await.err().unwrap());
+        assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
+        assert!(f.via.is_some());
+        // Every one is empty: it has none.
+        let w = pages("comparemania-empty.html", "comparemania-empty.html");
+        let f = Failure::of(&w.cashback("Trip.com").await.err().unwrap());
+        assert_eq!(f.code, Code::NotFound);
+    }
+
+    #[tokio::test]
+    async fn cashback_names_the_closest_stores_when_it_finds_none() {
+        let w = comparemania(&[
+            ("cashback", "comparemania-index.html"),
+            ("cashback-hoteis", "comparemania-empty.html"),
+            ("cashback-zzzzzz", "comparemania-empty.html"),
+        ]);
+        let f = Failure::of(&w.cashback("Hoteis").await.err().unwrap());
+        assert_eq!(f.code, Code::NotFound);
+        assert!(
+            f.message.contains("Closest names there: `Hoteis.com`."),
+            "{f}"
+        );
+        // Its list shows only some stores: the agent is told so, and which pages were tried.
+        assert!(f.message.contains("pages tried:"), "{f}");
+        let agent = f.agent.unwrap();
+        assert!(agent.contains("such as `Hoteis.com`"), "{agent}");
+        assert!(agent.contains("shows only some of them"), "{agent}");
+        // Nothing close: no names, and the rest of the advice stays.
+        let f = Failure::of(&w.cashback("Zzzzzz").await.err().unwrap());
+        assert_eq!(f.code, Code::NotFound);
+        assert!(!f.message.contains("Closest"), "{f}");
+        assert!(f.agent.unwrap().contains("`fetch` an address"));
+        // Its list can't be read: the answer is the same, without names.
+        let w = comparemania(&[("cashback-hoteis", "comparemania-empty.html")]);
+        let f = Failure::of(&w.cashback("Hoteis").await.err().unwrap());
+        assert_eq!(f.code, Code::NotFound);
+        assert!(!f.message.contains("Closest"), "{f}");
+    }
+
+    #[tokio::test]
+    async fn search_site_takes_the_domain_of_a_defined_site() {
+        let url = "https://www.booking.com/searchresults.pt-br.html?ss=Hotel+Exemplo";
+        // No home page: nothing loads to look for an OpenSearch description first.
+        let fake = Fake {
+            pages: [(url, fixture("booking.html", url))].into(),
+            ..Fake::default()
+        };
+        // It loads only in the user's own browser.
+        let w = web_with(Via::User, fake);
+        // As an agent has it from a stay's result: its id, its domain or its address.
+        for site in ["booking", "booking.com", "https://www.booking.com/"] {
+            let got = w.search_site(site, "Hotel Exemplo", 1).await.unwrap();
+            assert_eq!(
+                (got.site.as_str(), got.results.len()),
+                ("booking", 4),
+                "{site}"
+            );
+        }
+        assert!(loads(&w).iter().all(|(host, _)| host == "www.booking.com"));
+        // A store is searched with `search_products`, as it was before.
+        let w = web(Vec::new());
+        let f = Failure::of(
+            &w.search_site("shopee.com.br", "mouse", 1)
+                .await
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(f.code, Code::WrongTool);
+        assert!(f.agent.unwrap().contains("`sources: [\"shopee\"]`"));
+    }
+
     #[tokio::test]
     async fn a_users_browser_that_reads_nothing_keeps_its_code() {
-        let f = Failure::new(Code::BrowserUnreachable, "not allowed in the extension")
+        let f = Failure::new(Code::SiteNotAllowed, "not allowed in the extension")
             .agent("Ask the user (see `user`), or use another source.")
             .user("allow html.duckduckgo.com in the ssoxy extension");
         let fake = Fake {
@@ -3945,7 +5429,7 @@ pub(crate) mod tests {
         let w = web_with(Via::User, fake);
         let e = w.search("ssd", Some("duckduckgo"), 1).await.err().unwrap();
         let f = Failure::of(&e);
-        assert_eq!(f.code, Code::BrowserUnreachable, "{f}");
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
         assert!(f.user.unwrap().contains("ssoxy extension"));
         assert!(
             f.message.contains("not allowed in the extension"),
@@ -3991,8 +5475,8 @@ pub(crate) mod tests {
             store: "kabum".into(),
             url: "https://s.test/p".into(),
             price: Some(1149.99),
-            list_price: Some(1352.93),
-            original_price: Some(1499.0),
+            card_price: Some(1352.93),
+            was_price: Some(1499.0),
             currency: Some("BRL".into()),
             ..Product::default()
         };
@@ -4081,7 +5565,7 @@ pub(crate) mod tests {
             closed: true,
             ..captcha_then_results()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let e = format!(
             "{:#}",
             w.search("x", Some("google"), 1).await.err().unwrap()
@@ -4094,7 +5578,7 @@ pub(crate) mod tests {
     async fn a_look_that_fails_while_the_user_answers_is_tried_again() {
         let fake = captcha_then_results();
         *lock(&fake.peek_errors) = 3;
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
         assert_eq!(*lock(&w.browser.released), [1]);
@@ -4112,7 +5596,7 @@ pub(crate) mod tests {
             pages: [("www.bing.com", fixture("bing.html", "about:blank"))].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         w.search("x", Some("bing"), 1).await.unwrap();
         assert!(lock(&w.browser.released).is_empty());
     }
@@ -4125,7 +5609,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry()])].into(),
             ..Fake::default()
         };
-        let w = web_with(Via::User, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).attended(true);
         let e = w.search("x", Some("google"), 1).await.err().unwrap();
         let e = Failure::of(&e);
         assert!(
@@ -4134,7 +5618,7 @@ pub(crate) mod tests {
             "{e}"
         );
         // What to do instead: the same advice once, and the other engines.
-        assert_eq!(e.code, Code::Captcha);
+        assert_eq!(e.code, Code::NeedsUser);
         assert_eq!(e.retry_after_s, Some(300));
         let agent = e.agent.unwrap();
         assert!(
@@ -4143,7 +5627,7 @@ pub(crate) mod tests {
         );
         assert_eq!(*lock(&w.browser.released), [1]);
         // When the tool call is cancelled: the tab closes too.
-        let w = web_with(Via::User, captcha_then_results()).showing_challenges(true);
+        let w = web_with(Via::User, captcha_then_results()).attended(true);
         let cancelled =
             tokio::time::timeout(Duration::from_secs(3), w.search("x", Some("google"), 1)).await;
         assert!(cancelled.is_err());
@@ -4175,14 +5659,20 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake());
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        let why = "it needs the user's browser. ssoxy's config has its own browser load pages.";
+        let why = "ssoxy's config has its own browser load pages.";
+        let own = Code::ExtensionRequired;
         assert_eq!(
-            got.skipped,
-            ["magalu", "casasbahia", "google_shopping"].map(|s| format!("{s}: {why}"))
+            left_out(&got.skipped),
+            ["magalu", "casasbahia", "google_shopping"].map(|s| (s, own, why))
+        );
+        let first = &got.skipped[0].error;
+        assert_eq!(
+            first.message,
+            format!("magalu loads only in the user's browser. {why}")
         );
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
-        assert_eq!(e.code, Code::BrowserUnreachable);
+        assert_eq!(e.code, Code::ExtensionRequired);
         assert!(e.user.unwrap().contains("set `method` to `extension`"));
         // The other stores loaded; Google Shopping never did.
         assert!(loads(&w).iter().all(|(host, _)| host != "www.google.com"));
@@ -4199,14 +5689,16 @@ pub(crate) mod tests {
         // Left out unless named, and said so.
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        let skipped = ["magalu", "casasbahia", "google_shopping"]
-            .map(|s| format!("{s}: it needs the user's browser. {OFF}"));
-        assert_eq!(got.skipped, skipped);
+        let off = Code::ExtensionNotConnected;
+        assert_eq!(
+            left_out(&got.skipped),
+            ["magalu", "casasbahia", "google_shopping"].map(|s| (s, off, OFF))
+        );
         let gs = ["google_shopping".to_owned()];
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         assert!(got.failed());
         let e = got.stores[0].error.clone().unwrap();
-        assert_eq!(e.code, Code::BrowserUnreachable);
+        assert_eq!(e.code, Code::ExtensionNotConnected);
         // The fact in the message, what the user can change in `user`, each once.
         assert_eq!(
             e.message,
@@ -4222,12 +5714,122 @@ pub(crate) mod tests {
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("x", &ml, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
-        assert_eq!(e.code, Code::BrowserUnreachable);
+        assert_eq!(e.code, Code::ExtensionNotConnected);
         assert!(loads(&w).is_empty());
     }
 
+    /// An action's list and plan read before the user says yes: in ssoxy's own browser they copy
+    /// the user's session for a host only when `allow` names it, whatever the recipe's catalog
+    /// entry claims (ADR 0040). The confirmed run is the user's yes for its own sites, as
+    /// `in_ssoxys_own_browser_a_sign_in_copies_the_session_and_runs_again` has it.
     #[tokio::test]
-    async fn only_the_catalogs_sites_load_with_the_users_session() {
+    async fn an_actions_list_and_plan_copy_the_session_only_for_a_host_in_allow() {
+        let entry = r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://free.shop.test"],
+            "signed_out": "a.login",
+            "list": {"page": {"url": "https://free.shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
+            "steps": [{"goto": "https://free.shop.test/{id}"}, {"expect": {"shown": "p"}}]}}}]}"##;
+        let page = |html: &str| Page::from_html("https://free.shop.test/", html);
+        let new = |via, allow: &[String]| {
+            let fake = Fake {
+                pages: [("free.shop.test", page(r#"<a class="login">Sign in</a>"#))].into(),
+                seeded: [(
+                    "free.shop.test",
+                    page(r#"<ul><li><a href="/free-game">Free game</a></li></ul>"#),
+                )]
+                .into(),
+                ..Fake::default()
+            };
+            let sites = Sites::parse(entry).unwrap();
+            web_allowing(via, fake, sites, allow).with_cookies(Arc::new(Session))
+        };
+        let none = std::collections::BTreeMap::new();
+
+        // `allow` empty, ssoxy's own browser: the list loads in a private context, signed out,
+        // and the user's cookies are not read; the answer says what lets it.
+        let w = new(Via::Own, &[]);
+        let got = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(got.actions[0].signed_in, Some(false));
+        assert!(got.actions[0].items.as_ref().unwrap().is_empty());
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert_eq!(*lock(&w.browser.isolated), ["free.shop.test"]);
+        let notice = got.warnings.join(" ");
+        assert!(
+            notice.contains("ssoxy allow add free.shop.test"),
+            "{notice}"
+        );
+        // The plan reads the list too, before any yes: nothing copied either.
+        let w = new(Via::Own, &[]);
+        let _ = w.plan_action("shop", "claim", &none, &[]).await;
+        assert_eq!(*lock(&w.browser.cookies), 0);
+
+        // In `allow`: the list loads with the session, copied at the sign-in page.
+        let w = new(Via::Own, &["free.shop.test".to_owned()]);
+        let got = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(got.actions[0].items.as_ref().unwrap().len(), 1);
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        assert!(lock(&w.browser.isolated).is_empty());
+
+        // The user's own browser: the extension's permission for the site decides, not `allow`.
+        let w = new(Via::User, &[]);
+        let _ = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert!(lock(&w.browser.isolated).is_empty());
+    }
+
+    /// A catalog entry says which hosts it uses; only the user's `allow` says whose session ssoxy
+    /// copies (ADR 0040), so an entry, built-in or one an agent added, can't widen it.
+    #[tokio::test]
+    async fn a_catalog_entrys_session_hosts_need_allow_to_copy_the_session() {
+        let entry = r#"{"entries": [{"id": "claim", "name": "Claim", "kind": "site",
+            "url": "https://claim.example/?q={query}", "each": "li",
+            "session": ["claim.example", "*.claim.example"], "fields": {"title": "a"}}],
+            "challenges": {"sign_in": {"paths": ["/login"]}}}"#;
+        let wall = || Page::from_html("https://claim.example/login?next=x", "<p>Sign in</p>");
+        let fake = |via| Fake {
+            via,
+            pages: [("claim.example", wall())].into(),
+            seeded: [("claim.example", wall())].into(),
+            ..Fake::default()
+        };
+        let fetch = |w: Web<Fake>| async move {
+            let got = w
+                .fetch("https://claim.example/", Extract::Auto, 0, 100)
+                .await;
+            let (code, text) = match got {
+                Ok(_) => (None, String::new()),
+                Err(e) => (Some(Failure::of(&e).code), format!("{e:#}")),
+            };
+            (code, text, w)
+        };
+        let new = |via, allow: &[String]| {
+            let sites = Sites::parse(entry).unwrap();
+            web_allowing(via, fake(via), sites, allow).with_cookies(Arc::new(Session))
+        };
+
+        // ssoxy's own browser, `allow` empty: the claim copies nothing and the page loads
+        // without the session, in a context of its own.
+        let (code, e, w) = fetch(new(Via::Own, &[])).await;
+        assert_eq!(code, Some(Code::SiteNotAllowed), "{e}");
+        assert!(e.contains("in ssoxy's catalog but not in `allow`"), "{e}");
+        assert!(e.contains("ssoxy allow add claim.example"), "{e}");
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert_eq!(*lock(&w.browser.isolated), ["claim.example"]);
+
+        // In `allow`, it copies the session.
+        let (_, _, w) = fetch(new(Via::Own, &["claim.example".to_owned()])).await;
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        assert!(lock(&w.browser.isolated).is_empty());
+
+        // The user's own browser, whose extension asks the user itself (ADR 0040, "Accepted"):
+        // the claim stays where a tab may roam, and `allow` is not read.
+        let (_, _, w) = fetch(new(Via::User, &[])).await;
+        assert!(lock(&w.browser.isolated).is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_hosts_in_allow_load_with_the_users_session() {
         let page = || Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
         let fake = || Fake {
             pages: [("intranet.example", page())].into(),
@@ -4263,12 +5865,25 @@ pub(crate) mod tests {
         assert_eq!(loads(&w).len(), 2);
         assert_eq!(*lock(&w.browser.cookies), 1);
         assert!(lock(&w.browser.isolated).is_empty());
-        // Under the extension, a plain request, never the user's browser: never held for them.
-        let w = web_with(Via::User, fake()).showing_challenges(true);
+        // Under the extension, the user's browser loads it too (ADR 0030), in a tab that stays on
+        // the host's own site, and nothing asks about `allow`.
+        let w = web_with(Via::User, fake()).attended(true);
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
-        assert!(format!("{:#}", e.await.err().unwrap()).contains("`webtools.allow`"));
+        let e = format!("{:#}", e.await.err().unwrap());
+        assert!(
+            e.contains("sign in to intranet.example in your own browser"),
+            "{e}"
+        );
+        assert!(!e.contains("allow"), "{e}");
         assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::User)]);
         assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
+        assert_eq!(
+            *lock(&w.browser.scopes),
+            [(
+                "intranet.example".to_owned(),
+                vec!["*.intranet.example".to_owned()]
+            )]
+        );
         assert!(lock(&w.browser.fronted).is_empty());
     }
 
@@ -4326,14 +5941,15 @@ pub(crate) mod tests {
         w.fetch(&deep, Extract::Auto, 0, 100).await.unwrap();
         assert_eq!(lock(&w.browser.isolated).last().unwrap(), "www.google.com");
         // A site without `session_paths`: only the redirect check holds it.
-        let site = r#"{"sites": [{"id": "t", "name": "T", "kind": "search", "items": "li",
+        let site = r#"{"entries": [{"id": "t", "name": "T", "kind": "search", "each": "li",
             "url": "https://www.t.example/s?q={query}", "redirects": ["/r"],
-            "fields": {"url": {"select": "a", "attr": "href", "unwrap": "to"}}}]}"#;
+            "fields": {"url": {"css": "a", "attr": "href", "unwrap": "to"}}}]}"#;
         let fake = Fake {
             pages: [("www.t.example", page("about:blank"))].into(),
             ..Fake::default()
         };
-        let t = Web::new(Arc::new(fake), Sites::parse(site).unwrap(), &[]);
+        let allow = ["www.t.example".to_owned()];
+        let t = Web::new(Arc::new(fake), Sites::parse(site).unwrap(), &allow);
         let mut deep = "https://www.t.example/private".to_owned();
         for _ in 0..5 {
             let inner: String = url::form_urlencoded::byte_serialize(deep.as_bytes()).collect();
@@ -4369,7 +5985,7 @@ pub(crate) mod tests {
             assert_eq!(*lock(&w.browser.isolated), ["www.google.com"], "{path}");
         }
         // Turned away, the hint says why it loads without the session, not to ask for
-        // `webtools.allow`.
+        // `allow`.
         let fake = Fake {
             pages: [("www.google.com", sorry())].into(),
             ..Fake::default()
@@ -4446,10 +6062,11 @@ pub(crate) mod tests {
         let w = web(vec![("www.bing.com", fixture("bing.html", "about:blank"))]);
         let s = w.search("rust html to markdown", None, 1).await.unwrap();
         assert_eq!(s.engine, "bing");
-        let why = "it needs the user's browser. ssoxy's config has its own browser load pages.";
+        let why = "ssoxy's config has its own browser load pages.";
+        let own = Code::ExtensionRequired;
         assert_eq!(
-            s.skipped,
-            [format!("google: {why}"), format!("duckduckgo: {why}")]
+            left_out(&s.skipped),
+            [("google", own, why), ("duckduckgo", own, why)]
         );
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
@@ -4475,7 +6092,7 @@ pub(crate) mod tests {
         let p = &got.products[0];
         assert_eq!((p.title.as_str(), p.price), ("Kettle", Some(99.9)));
         assert_eq!(p.store, "store.test");
-        assert_eq!(got.products_total, None);
+        assert_eq!(got.products_total, Some(1));
         // No URL of its own: the page it is on.
         assert_eq!(p.url, "https://store.test/p/kettle");
     }
@@ -4521,15 +6138,18 @@ pub(crate) mod tests {
                 r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
             ),
         )]);
-        let docs = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#;
+        let docs = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}, "snippet": "p"}}]}"#;
         w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "alpha", 1).await.unwrap();
         assert_eq!(got.results.len(), 2);
         assert_eq!(got.results[0].url, "https://docs.test/a");
         assert_eq!(got.results[0].snippet.as_deref(), Some("First"));
-        assert_eq!((got.first, got.results_total, got.more), (1, 2, false));
+        assert_eq!(
+            (got.results_first, got.results_total, got.more),
+            (1, 2, false)
+        );
         assert!(got.one_page);
         assert!(
             got.markdown()
@@ -4550,14 +6170,17 @@ pub(crate) mod tests {
         let got = w.search_site("docs", "r", 1).await.unwrap();
         assert_eq!((got.results.len(), got.results_total), (10, 48));
         let got = w.search_site("docs", "r", 2).await.unwrap();
-        assert_eq!((got.first, got.results[0].title.as_str()), (11, "S1-10"));
+        assert_eq!(
+            (got.results_first, got.results[0].title.as_str()),
+            (11, "S1-10")
+        );
         assert!(
             got.markdown()
                 .contains("Results 11–20 of 48 on its first page from docs")
         );
         assert!(got.markdown().contains("\n11. [S1-10]"));
         let got = w.search_site("docs", "r", 5).await.unwrap();
-        assert_eq!((got.first, got.results.len()), (41, 8));
+        assert_eq!((got.results_first, got.results.len()), (41, 8));
         // Without `paging`, no more past its first page, not that page again.
         let got = w.search_site("docs", "r", 6).await.unwrap();
         assert!(got.results.is_empty());
@@ -4599,21 +6222,24 @@ pub(crate) mod tests {
                 .contains("Results 1–10 of 48 or more from docs")
         );
         let (got, titles) = read(6).await;
-        assert_eq!((got.first, got.results_total), (49, 108));
+        assert_eq!((got.results_first, got.results_total), (49, 108));
         assert_eq!(titles[0], "S2-0");
         // The larger page's last ten, which page 1's size would have skipped.
         let (got, titles) = read(11).await;
-        assert_eq!((got.first, titles.first().unwrap().as_str()), (99, "S2-50"));
+        assert_eq!(
+            (got.results_first, titles.first().unwrap().as_str()),
+            (99, "S2-50")
+        );
         assert_eq!(titles.last().unwrap(), "S2-59");
         let (got, titles) = read(12).await;
         assert_eq!(
-            (got.first, got.results_total, titles[0].as_str()),
+            (got.results_first, got.results_total, titles[0].as_str()),
             (109, 138, "S3-0")
         );
         // Shorter pages leave no empty tool page between them.
         let (got, titles) = read(16).await;
         assert_eq!(
-            (got.first, got.results.len(), titles[0].as_str()),
+            (got.results_first, got.results.len(), titles[0].as_str()),
             (149, 10, "S4-10")
         );
         assert!(
@@ -4637,7 +6263,10 @@ pub(crate) mod tests {
         w.sites = Sites::parse(&paged).unwrap();
         let e = format!("{:#}", w.search_site("docs", "r", 7).await.err().unwrap());
         assert!(e.contains("ask for page 7 again"), "{e}");
-        assert_eq!(w.search_site("docs", "r", 7).await.unwrap().first, 61);
+        assert_eq!(
+            w.search_site("docs", "r", 7).await.unwrap().results_first,
+            61
+        );
         assert_eq!(loads(&w).len(), 7);
 
         // A site page with nothing on it says so.
@@ -4663,10 +6292,10 @@ pub(crate) mod tests {
             ("https://docs.test/search?q=r&p=3", listing_of(3, 0)),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         w
@@ -4693,7 +6322,7 @@ pub(crate) mod tests {
         w.search_site("docs", "r", 1).await.unwrap();
         relist(&mut w, 15);
         let got = w.search_site("docs", "r", 3).await.unwrap();
-        assert_eq!((got.first, titles(&got)[0].as_str()), (16, "S2-0"));
+        assert_eq!((got.results_first, titles(&got)[0].as_str()), (16, "S2-0"));
         assert!(got.markdown().contains("Results 16–25 of 30 or more"));
     }
 
@@ -4704,11 +6333,11 @@ pub(crate) mod tests {
         w.search_site("docs", "r", 1).await.unwrap();
         relist(&mut w, 30);
         let got = w.search_site("docs", "r", 2).await.unwrap();
-        assert_eq!((got.first, got.results_total), (11, 30));
+        assert_eq!((got.results_first, got.results_total), (11, 30));
         let got = w.search_site("docs", "r", 3).await.unwrap();
-        assert_eq!((got.first, titles(&got)[0].as_str()), (21, "S1-20"));
+        assert_eq!((got.results_first, titles(&got)[0].as_str()), (21, "S1-20"));
         let got = w.search_site("docs", "r", 4).await.unwrap();
-        assert_eq!((got.first, titles(&got)[0].as_str()), (31, "S2-0"));
+        assert_eq!((got.results_first, titles(&got)[0].as_str()), (31, "S2-0"));
     }
 
     #[tokio::test]
@@ -4730,15 +6359,15 @@ pub(crate) mod tests {
             )
         };
         let mut w = web(vec![
-            ("docs.test", page("Home")),
+            ("mirror.test", page("Home")),
             ("https://docs.test/search?q=r&p=1", page("Text one")),
             ("https://docs.test/search?q=r&p=2", page("Text two")),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}&p=1", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}&p=1", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         // The definition finds no results on its first page: that's its end.
@@ -4749,7 +6378,9 @@ pub(crate) mod tests {
                 .results
                 .is_empty()
         );
-        let got = w.search_site("docs.test", "r", 2).await.unwrap();
+        // Another domain whose OpenSearch description leads to the same results URL: a domain
+        // with a definition is searched with it, and this one has none.
+        let got = w.search_site("mirror.test", "r", 2).await.unwrap();
         assert!(got.content.unwrap().contains("Text two"));
     }
 
@@ -4763,10 +6394,10 @@ pub(crate) mod tests {
             ("other.test", Page::from_html("about:blank", "<p>Other</p>")),
         ]);
         w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-            "url": "https://docs.test/search?q={query}", "items": "li",
+            r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "each": "li",
             "paging": {"param": "p", "first": 1, "step": 1},
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let site_loads = |w: &Web<Fake>| loads(w).iter().filter(|(h, _)| h == "docs.test").count();
@@ -4779,7 +6410,7 @@ pub(crate) mod tests {
         let (w, site_loads) = ten_a_page();
         for page in 1..=30 {
             let got = w.search_site("docs", "r", page).await.unwrap();
-            assert_eq!(got.first, (page as usize - 1) * 10 + 1);
+            assert_eq!(got.results_first, (page as usize - 1) * 10 + 1);
             assert_eq!(site_loads(&w), page as usize, "page {page}");
         }
 
@@ -4787,7 +6418,7 @@ pub(crate) mod tests {
         let (w, site_loads) = ten_a_page();
         for page in 1..=10 {
             let got = w.search_site("docs", "r", page).await.unwrap();
-            assert_eq!(got.first, (page as usize - 1) * 10 + 1);
+            assert_eq!(got.results_first, (page as usize - 1) * 10 + 1);
             for i in 0..5 {
                 let url = format!("https://other.test/{page}-{i}");
                 w.fetch(&url, Extract::Auto, 0, 100).await.unwrap();
@@ -4828,7 +6459,7 @@ pub(crate) mod tests {
         let w = web(vec![("mix.test", mix)]);
         let got = w.search_site("mix.test", "q", 2).await.unwrap();
         assert_eq!(
-            (got.first, got.products_first, got.products.len()),
+            (got.results_first, got.products_first, got.products.len()),
             (11, 11, 2)
         );
         assert!(
@@ -4836,7 +6467,7 @@ pub(crate) mod tests {
                 .contains("Products 11–12 of 12 on its first page:")
         );
         let got = w.search_site("mix.test", "q", 3).await.unwrap();
-        assert_eq!((got.first, got.products.len()), (21, 0));
+        assert_eq!((got.results_first, got.products.len()), (21, 0));
         let got = w.search_site("mix.test", "q", 4).await.unwrap();
         assert!(got.markdown().starts_with("No more results from mix.test"));
     }
@@ -4904,7 +6535,7 @@ pub(crate) mod tests {
         fake.pages
             .insert("https://docs.test/search?q=r&p=2", listing_of(2, 10));
         let got = w.search_site("docs", "r", 2).await.unwrap();
-        assert_eq!((got.first, titles(&got)[0].as_str()), (11, "S2-0"));
+        assert_eq!((got.results_first, titles(&got)[0].as_str()), (11, "S2-0"));
 
         // Nor does an empty page end the walk to a later one for long.
         let mut w = two_pages(10, 0);
@@ -4930,7 +6561,11 @@ pub(crate) mod tests {
             w.search_site("docs", "r", 2),
         );
         assert_eq!(
-            (a.unwrap().first, b.unwrap().first, c.unwrap().first),
+            (
+                a.unwrap().results_first,
+                b.unwrap().results_first,
+                c.unwrap().results_first
+            ),
             (1, 11, 11)
         );
         assert_eq!(loads(&w).len(), 2);
@@ -4963,13 +6598,13 @@ pub(crate) mod tests {
             ),
         )]);
         w.sites = Sites::parse(
-            r#"{"sites": [
+            r#"{"entries": [
             {"id": "links", "name": "Links", "kind": "site",
-             "url": "https://docs.test/search?q={query}", "items": "li",
-             "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}},
+             "url": "https://docs.test/search?q={query}", "each": "li",
+             "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}},
             {"id": "bolds", "name": "Bolds", "kind": "site",
-             "url": "https://docs.test/search?q={query}", "items": "li",
-             "fields": {"title": "b", "url": {"select": "a", "attr": "href"}}}]}"#,
+             "url": "https://docs.test/search?q={query}", "each": "li",
+             "fields": {"title": "b", "url": {"css": "a", "attr": "href"}}}]}"#,
         )
         .unwrap();
         let links = w.search_site("links", "r", 1).await.unwrap();
@@ -5038,9 +6673,9 @@ pub(crate) mod tests {
             "docs.test",
             Page::from_html("about:blank", "<li><a href=/a>A</a></li>"),
         )]);
-        let engine = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "search",
-            "url": "https://docs.test/search?q={query}", "items": "li",
-            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#;
+        let engine = r#"{"entries": [{"id": "docs", "name": "Docs", "kind": "search",
+            "url": "https://docs.test/search?q={query}", "each": "li",
+            "fields": {"title": "a", "url": {"css": "a", "attr": "href"}}}]}"#;
         w.sites = Sites::parse(engine).unwrap();
         assert_eq!(
             w.search("a", Some("docs"), 1).await.unwrap().results.len(),
@@ -5119,7 +6754,7 @@ pub(crate) mod tests {
         let none = w.shop("ssd", &[], Sort::Relevance, 0).await.err().unwrap();
         let f = Failure::of(&none);
         assert_eq!(f.code, Code::InvalidInput);
-        assert!(f.message.contains("`per_store`"), "{f}");
+        assert!(f.message.contains("`per_source`"), "{f}");
         let zero = w.fetch("https://a.test/", Extract::Auto, 0, 0).await;
         assert_eq!(code(zero.err().unwrap()), Code::InvalidInput);
         let engine = w.search("x", Some("nope"), 1).await.err().unwrap();
@@ -5134,15 +6769,15 @@ pub(crate) mod tests {
         for (site, call) in [
             (
                 "mercadolivre.com.br",
-                r#"Call `search_products` with `query: "ssd"` and `stores: ["mercadolivre"]`."#,
+                r#"Call `search_products` with `query: "ssd"` and `sources: ["mercadolivre"]`."#,
             ),
             (
                 "www.mercadolivre.com.br",
-                r#"Call `search_products` with `query: "ssd"` and `stores: ["mercadolivre"]`."#,
+                r#"Call `search_products` with `query: "ssd"` and `sources: ["mercadolivre"]`."#,
             ),
             (
                 "amazon.com.br",
-                r#"Call `search_products` with `query: "ssd"` and `stores: ["amazon"]`."#,
+                r#"Call `search_products` with `query: "ssd"` and `sources: ["amazon"]`."#,
             ),
             (
                 "https://www.google.com/",
@@ -5174,7 +6809,11 @@ pub(crate) mod tests {
         let e = w.fetch("https://api.example/items", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(403)));
-        assert!(!f.to_string().contains("webtools.allow"), "{f}");
+        // No advice to allow it: their session wouldn't change the answer.
+        assert!(
+            f.user.is_none() && !f.to_string().contains("ssoxy allow"),
+            "{f:?}"
+        );
         // A sign-in page: the user's session could get past it.
         let page = Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
         let fake = Fake {
@@ -5184,8 +6823,9 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
-        assert_eq!(f.code, Code::SignIn);
-        assert!(f.user.unwrap().contains("`webtools.allow`"));
+        // What to fix first: the host isn't in the user's list. Signing in comes after.
+        assert_eq!(f.code, Code::SiteNotAllowed);
+        assert!(f.user.unwrap().contains("`allow`"));
         // A bot check: a browser with the user's session usually passes it.
         let page = Page {
             title: "Just a moment...".into(),
@@ -5203,12 +6843,9 @@ pub(crate) mod tests {
             100,
         );
         let f = Failure::of(&e.await.err().unwrap());
-        assert_eq!(f.code, Code::Captcha);
+        assert_eq!(f.code, Code::NeedsUser);
         assert!(
-            f.user
-                .as_deref()
-                .unwrap_or_default()
-                .contains("`webtools.allow`"),
+            f.user.as_deref().unwrap_or_default().contains("`allow`"),
             "{f:?}"
         );
         assert!(!f.agent.unwrap().contains("engine"));
@@ -5223,14 +6860,15 @@ pub(crate) mod tests {
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ssd", &ml, Sort::Relevance, 2).await.unwrap();
         let s = &got.stores[0];
-        assert_eq!((s.found, s.truncated, s.pages_read), (2, true, 1));
+        assert_eq!((s.products_total, s.more, s.pages_read), (4, true, 1));
+        assert!(!got.partial(), "every store answered");
         let got = w.shop("ssd", &ml, Sort::Relevance, 100).await.unwrap();
         let s = &got.stores[0];
-        assert!(!s.truncated && s.pages_read == 1 && s.found < 100);
+        assert!(!s.more && s.pages_read == 1 && s.products_total < 100);
         // More on the page than ssoxy keeps of it.
         let sites = Sites::parse(
-            r#"{"sites": [{"id": "s", "name": "S", "kind": "shop",
-                 "url": "https://s.example/?q={query}", "items": {"schema": "Product"}}]}"#,
+            r#"{"entries": [{"id": "s", "name": "S", "kind": "shop",
+                 "url": "https://s.example/?q={query}", "each": {"schema": "Product"}}]}"#,
         )
         .unwrap();
         let html: String = (0..=items::ITEMS_MAX)
@@ -5255,7 +6893,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let s = &got.stores[0];
-        assert_eq!((s.found, s.truncated), (items::ITEMS_MAX, true));
+        assert_eq!((s.products_total, s.more), (items::ITEMS_MAX, true));
     }
 
     #[test]
@@ -5278,7 +6916,7 @@ pub(crate) mod tests {
     /// One engine, or one store, that needs the user's browser, in a catalog of its own.
     fn only_theirs(kind: &str) -> Web<Fake> {
         let sites = Sites::parse(&format!(
-            r#"{{"sites": [{{"id": "t", "name": "T", "kind": "{kind}", "items": "li",
+            r#"{{"entries": [{{"id": "t", "name": "T", "kind": "{kind}", "each": "li",
                 "url": "https://t.example/s?q={{query}}", "browser": "user"}}]}}"#
         ))
         .unwrap();
@@ -5297,24 +6935,24 @@ pub(crate) mod tests {
             .await
             .err()
             .unwrap();
-        assert_eq!(Failure::of(&e).code, Code::BrowserUnreachable);
+        assert_eq!(Failure::of(&e).code, Code::ExtensionNotConnected);
         let e = only_theirs("shop")
             .shop("x", &[], Sort::Relevance, 5)
             .await
             .err()
             .unwrap();
-        assert_eq!(Failure::of(&e).code, Code::BrowserUnreachable);
+        assert_eq!(Failure::of(&e).code, Code::ExtensionNotConnected);
     }
 
     /// Two engines of their own, `a.example` and `b.example`, showing `pages`.
     fn two_engines(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
         let engine = |id: &str| {
             format!(
-                r#"{{"id": "{id}", "name": "{id}", "kind": "search", "items": "li",
+                r#"{{"id": "{id}", "name": "{id}", "kind": "search", "each": "li",
                     "url": "https://{id}.example/s?q={{query}}"}}"#
             )
         };
-        let catalog = format!(r#"{{"sites": [{}, {}]}}"#, engine("a"), engine("b"));
+        let catalog = format!(r#"{{"entries": [{}, {}]}}"#, engine("a"), engine("b"));
         let fake = Fake {
             pages: pages.into_iter().collect(),
             ..Fake::default()
@@ -5324,24 +6962,21 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn one_engines_wait_never_stands_for_all() {
+    async fn an_engines_wait_is_its_own_and_no_other_is_tried() {
         let slow = |host| {
             let mut p = Page::from_html(&format!("https://{host}/s?q=x"), "");
             p.status = 429;
             p
         };
-        // One asks to slow down, the other fails to load: no one code, no wait, no site.
+        // One asks to slow down: that is the answer, with its site and its wait. The other is
+        // for the agent to choose.
         let w = two_engines(vec![("a.example", slow("a.example"))]);
         let f = Failure::of(&w.search("x", None, 1).await.err().unwrap());
-        assert_eq!(f.code, Code::Other, "{f}");
-        assert_eq!((f.site, f.retry_after_s, f.agent), (None, None, None));
-        // Both do: that code, still without one site's wait.
-        let w = two_engines(vec![
-            ("a.example", slow("a.example")),
-            ("b.example", slow("b.example")),
-        ]);
-        let f = Failure::of(&w.search("x", None, 1).await.err().unwrap());
-        assert_eq!((f.code, f.retry_after_s), (Code::RateLimited, None), "{f}");
+        assert_eq!(f.code, Code::RateLimited, "{f}");
+        assert_eq!(f.host.as_deref(), Some("a.example"));
+        assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
+        assert!(f.agent.unwrap().contains("Other engines (`engine`): `b`"));
+        assert_eq!(loads(&w).len(), 1);
     }
 
     #[tokio::test]
@@ -5365,7 +7000,7 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://www.google.com/preferences", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
-        assert_eq!(f.code, Code::SignIn, "{f}");
+        assert_eq!(f.code, Code::NeedsUser, "{f}");
         assert_eq!(f.user, None, "{f}");
         assert!(!f.agent.unwrap_or_default().contains("`user`"));
     }

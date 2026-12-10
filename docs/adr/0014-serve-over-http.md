@@ -1,6 +1,6 @@
 # ADR 0014: Serve remote MCP servers over HTTP, with ssoxy's own sign-in
 
-Status: accepted (2026-12-03).
+Status: accepted (2026-12-03). Amended by ADR 0025 (2026-12-05): `serve` takes the cookies and extension methods, and `ssoxy-devtools`, which had it, is gone.
 
 ## Context
 

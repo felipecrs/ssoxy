@@ -1,10 +1,10 @@
-//! End-to-end test of the extension method in a real browser: the extension that `install` writes,
-//! loaded into Chrome on a throwaway profile, reached through the native messaging host `install`
+//! End-to-end test of the extension method in a real browser: the extension that `setup` writes,
+//! loaded into Chrome on a throwaway profile, reached through the native messaging host `setup`
 //! registers, against the fake upstream from core's test harness. It needs Chrome and runs only when
 //! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI). It also checks that the extension reconnects by
 //! itself once a missing host appears. On Windows the registration is the user's own
-//! `HKCU` key and the extension goes to `%LOCALAPPDATA%\ssoxy`, so there the test refuses to run if
-//! ssoxy is already set up for any browser, and removes both when it ends.
+//! `HKCU` key, so there the test refuses to run if ssoxy is already set up for any browser, and
+//! removes it when it ends. Everything else ssoxy writes goes under `SSOXY_HOME`, a temporary folder.
 use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::{config::BrowserKind, testkit as common};
@@ -26,7 +26,8 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
-        .env("SSOXY_STATE_DIR", home)
+        .env("SSOXY_HOME", home)
+        .env("SSOXY_CONFIG", common::allow_hosts(home, &["127.0.0.1"])) // the fake site, not the test's subject
         .env("XDG_CONFIG_HOME", home) // Linux: the host manifest
         .env("XDG_DATA_HOME", home) // Linux: the extension
         .env("HOME", home) // macOS: both
@@ -36,37 +37,41 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
 }
 
 /// The profile whose `NativeMessagingHosts` directory the browser reads, the host manifest that
-/// `install` writes, and the extension's directory.
+/// `setup` writes, and the extension's directory.
 fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let manifest = Path::new("NativeMessagingHosts").join("io.github.felipecrs.ssoxy.json");
+    // `SSOXY_HOME` is `home`: the extension, and on Windows the host manifest, are under it.
+    let extension = home.join("extension");
     #[cfg(target_os = "linux")]
-    let (profile, extension) = (home.join("google-chrome"), home.join("ssoxy/extension"));
+    let profile = home.join("google-chrome");
     #[cfg(target_os = "macos")]
-    let (profile, extension) = {
-        let support = home.join("Library/Application Support");
-        (
-            support.join("Google/Chrome"),
-            support.join("ssoxy/extension"),
-        )
-    };
+    let profile = home.join("Library/Application Support/Google/Chrome");
     #[cfg(unix)]
     let manifest = profile.join(manifest);
     #[cfg(windows)]
-    let (profile, manifest, extension) = {
-        let key = r"HKCU\Software\Google\Chrome\NativeMessagingHosts\io.github.felipecrs.ssoxy";
-        let ssoxy =
-            Path::new(&std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("ssoxy");
-        let taken = Command::new("reg").args(["query", key]).output().unwrap();
-        // Any browser's manifest would change what `run` says, and they all share the extension.
-        let used = ["chrome", "edge", "brave", "chromium", "extension"].map(|d| ssoxy.join(d));
-        assert!(
-            !taken.status.success() && !used.iter().any(|d| d.exists()),
-            "refusing to replace your own ssoxy setup ({key} or {}); run `ssoxy \
-             uninstall --browser <browser>` for each browser first",
-            ssoxy.display()
-        );
-        let manifest = ssoxy.join("chrome").join(manifest);
-        (home.join("profile"), manifest, ssoxy.join("extension"))
+    let (profile, manifest) = {
+        // The registry is the user's own: any browser's key would change what `run` says.
+        let keys = [
+            r"Google\Chrome",
+            r"Microsoft\Edge",
+            r"BraveSoftware\Brave-Browser",
+            "Chromium",
+        ]
+        .map(|vendor| {
+            format!(r"HKCU\Software\{vendor}\NativeMessagingHosts\io.github.felipecrs.ssoxy")
+        });
+        for key in &keys {
+            let taken = Command::new("reg").args(["query", key]).output().unwrap();
+            assert!(
+                !taken.status.success(),
+                "refusing to replace your own ssoxy setup ({key}); run `ssoxy uninstall \
+                 --browser <browser>` for each browser first"
+            );
+        }
+        let manifest = home
+            .join("hosts/chrome")
+            .join(manifest.file_name().unwrap());
+        (home.join("profile"), manifest)
     };
     (profile, manifest, extension)
 }
@@ -179,11 +184,8 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
 
     let (profile, host_manifest, extension) = paths(home.path());
     let hidden = host_manifest.with_extension("hidden");
-    let out = ssoxy(
-        home.path(),
-        &["install", "--browser", "chrome", "--unpacked"],
-    );
-    // Undoes `install` when the test ends, also when it fails: first the host manifest the test
+    let out = ssoxy(home.path(), &["setup", "--browser", "chrome", "--unpacked"]);
+    // Undoes `setup` when the test ends, also when it fails: first the host manifest the test
     // hides at `hidden`, then the rest.
     let _uninstall = DropGuard::new((), |()| {
         let _ = std::fs::remove_file(&hidden);

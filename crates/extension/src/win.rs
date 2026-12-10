@@ -7,7 +7,10 @@ use std::{
     ptr,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, LocalFree},
+    Foundation::{
+        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE,
+        LocalFree,
+    },
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -16,6 +19,7 @@ use windows_sys::Win32::{
         EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
         SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
+    Storage::Packaging::Appx::GetCurrentPackageFullName,
     System::{
         Registry::{
             HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_ANY, RegDeleteKeyW,
@@ -157,6 +161,15 @@ fn hive(machine: bool) -> HKEY {
     } else {
         HKEY_CURRENT_USER
     }
+}
+
+/// Whether this process has a package identity: a Microsoft Store (MSIX) app started it, and
+/// Windows shows it a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and `HKCU` (#229).
+pub fn packaged() -> bool {
+    let mut len = 0;
+    // SAFETY: with no buffer the call only says how long one would have to be.
+    let rc = unsafe { GetCurrentPackageFullName(&mut len, ptr::null_mut()) };
+    rc == ERROR_INSUFFICIENT_BUFFER
 }
 
 /// Sets the value `name` (the default value if `None`) of `HKCU\<subkey>`, or of `HKLM\<subkey>`

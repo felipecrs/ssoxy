@@ -1,20 +1,24 @@
 //! The MCP server: the tools over stdio. Each answers with `structuredContent` and its
 //! `outputSchema`, the same JSON as text (MCP 2025-11-25). A failed call answers `isError` with
 //! `{"error": Failure}` the same way, which the output schemas also describe.
-use crate::browser::Browse;
+use crate::act::Acts;
 use crate::failure::Failure;
 use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::sites::Kind;
+use crate::skills::Catalog;
+use crate::tools::actions::Acting;
 use crate::tools::{
-    ASK, Allow, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped, SiteSearched, Sort,
-    Stayed, Web,
+    ASK, Allow, Ask, Cashback, Fetched, Flown, PROGRESS, Progress, Promos, Searched, Shopped,
+    SiteSearched, Sort, Stayed, Web,
 };
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolResult, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema,
-    EnumSchema, ErrorData, Icon, JsonObject, ProgressNotificationParam,
+    EnumSchema, ErrorData, GetSkillRequestParams, GetSkillResult, Icon, JsonObject,
+    ListResourcesResult, ListSkillsResult, PaginatedRequestParams, ProgressNotificationParam,
+    ReadResourceRequestParams, ReadResourceResponse,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
@@ -26,20 +30,25 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod actions;
 mod prompts;
+#[cfg(test)]
+mod skills_tests;
 mod tasks;
 
-pub struct Server<B: Browse + 'static> {
+pub struct Server<B: Acts + 'static> {
     web: Arc<Web<B>>,
+    acting: Arc<Acting>,
     /// The calls that turned into tasks: see [`tasks`].
     tasks: rmcp::task_manager::TaskManager,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
 }
 
-impl<B: Browse + 'static> Clone for Server<B> {
+impl<B: Acts + 'static> Clone for Server<B> {
     fn clone(&self) -> Self {
         Server {
             web: self.web.clone(),
+            acting: self.acting.clone(),
             tasks: self.tasks.clone(),
             tool_router: self.tool_router.clone(),
         }
@@ -82,7 +91,7 @@ pub struct ProductArgs {
     /// Stores to search, by the ids in this tool's description. Leave it out to search the
     /// default stores.
     #[serde(default)]
-    pub stores: Vec<String>,
+    pub sources: Vec<String>,
     /// `relevance` (each store's order, taking turns) or `price` (cheapest first, by the PIX
     /// price where a store shows one).
     #[serde(default)]
@@ -90,11 +99,16 @@ pub struct ProductArgs {
     /// The most products from each store, of its first results page.
     #[serde(default = "per_store")]
     #[schemars(range(min = 1))]
-    pub per_store: usize,
+    pub per_source: usize,
     /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, brand, units
     /// sold, shipping and installments.
     #[serde(default)]
     pub detail: Detail,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// its store, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. `sort: price` then sorts by `effective_price`.
+    #[serde(default)]
+    pub cashback: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -106,28 +120,84 @@ pub struct StayArgs {
     pub checkin: String,
     /// The day you leave, as yyyy-mm-dd: after `checkin`.
     pub checkout: String,
-    /// How many adults, 1 to 20; 2 when left out. A site whose address can't take it (Google
-    /// Hotels) prices for its own number, and says so when you name another.
+    /// How many adults, 1 to 20; 2 when left out. A site whose address can't take it prices for
+    /// its own number, and says so when you name another.
     #[schemars(range(min = 1, max = 20))]
     pub adults: Option<u8>,
     /// Lodging sites to search, by the ids in this tool's description. Leave it out to search
     /// the default ones.
     #[serde(default)]
-    pub sites: Vec<String>,
+    pub sources: Vec<String>,
     /// `relevance` (each site's order, taking turns) or `price` (cheapest night first).
     #[serde(default)]
     pub sort: Sort,
     /// The most places from each site, of its first results page: those with a price first.
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
-    pub per_site: usize,
+    pub per_source: usize,
+    /// How many places, from the first, to open on their own page for their address and every
+    /// provider's offer, which checks the price: one more page load each. 0 for none.
+    #[serde(default = "offers")]
+    pub offers: usize,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// the provider of each of `offers`' offers, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. The places keep their order.
+    #[serde(default)]
+    pub cashback: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct SiteArgs {
-    /// The site: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a site the
-    /// user defined.
-    pub site: String,
+pub struct FlightArgs {
+    /// The airport you leave from, by its three-letter IATA code ("CNF"). For a city with
+    /// several airports, search each.
+    pub from: String,
+    /// The airport you fly to, by its IATA code ("GRU").
+    pub to: String,
+    /// The day you leave, as yyyy-mm-dd: today or later.
+    pub depart: String,
+    /// The day you fly back, as yyyy-mm-dd, for a round trip: each flight listed is then the
+    /// outbound leg, priced both ways, and the return legs are not listed. Leave it out for one
+    /// way.
+    #[serde(rename = "return")]
+    pub ret: Option<String>,
+    /// How many adults, 1 to 20; 1 when left out. A site whose address can't take it prices
+    /// for its own number, and says so when you name another.
+    #[schemars(range(min = 1, max = 20))]
+    pub adults: Option<u8>,
+    /// Flight search sites to search, by the ids in this tool's description. Leave it out to
+    /// search the default ones.
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// `relevance` (each site's order, taking turns) or `price` (cheapest first).
+    #[serde(default)]
+    pub sort: Sort,
+    /// The most flights from each site, of its first results page.
+    #[serde(default = "per_site")]
+    #[schemars(range(min = 1))]
+    pub per_source: usize,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// who sells it (its airline when the site names no one else), as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. `sort: price` then sorts by `effective_price`.
+    #[serde(default)]
+    pub cashback: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PromoArgs {
+    /// Only promotions that name this program or bank ("Smiles", "Livelo"). Leave it out for
+    /// all of them.
+    pub program: Option<String>,
+    /// Promotions sites to read, by the ids in this tool's description. Leave it out to read
+    /// the default ones.
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct WebsiteArgs {
+    /// The website: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a catalog
+    /// entry that defines its search (`booking`, or one the user added).
+    pub website: String,
     /// What to search for on it.
     pub query: String,
     /// Ten results per page, from 1.
@@ -137,8 +207,9 @@ pub struct SiteArgs {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct CashbackArgs {
-    /// The store: its id in the catalog (`mercadolivre`), or its name as the cashback site
-    /// writes it ("Magazine Luiza").
+    /// The store: its id in the catalog, or its name as the cashback site
+    /// writes it ("Magazine Luiza"). A domain at the end ("Booking.com") is tried as written and
+    /// without; a store the site doesn't know gets its closest names back.
     pub store: String,
 }
 
@@ -157,6 +228,11 @@ fn per_store() -> usize {
 pub const PER_SITE: usize = 10;
 fn per_site() -> usize {
     PER_SITE
+}
+/// The places `search_stays` opens for their offers when the agent names no number.
+pub const OFFERS: usize = 3;
+fn offers() -> usize {
+    OFFERS
 }
 /// The adults a trip is for when the agent names none: the most common default.
 pub const ADULTS: u8 = 2;
@@ -179,7 +255,8 @@ impl Host {
         };
         match &self.1 {
             // A question that timed out stays in the task's `inputRequests` until the call ends.
-            // TODO: remove once https://github.com/modelcontextprotocol/rust-sdk/issues/1579 is fixed and released
+            // TODO: remove once rmcp 3.13.0 is released (https://github.com/modelcontextprotocol/rust-sdk/pull/1551):
+            // it withdraws a request when its future is dropped (https://github.com/modelcontextprotocol/rust-sdk/pull/1588).
             Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(text, params))
                 .await
                 .ok()
@@ -308,12 +385,42 @@ fn answer<T: serde::Serialize>(got: anyhow::Result<T>, failed: bool) -> CallTool
     let mut got = match got.and_then(|got| crate::tools::netted(&got)) {
         Ok(got) => CallToolResult::structured(got),
         Err(e) => {
-            let f = serde_json::json!({ "error": Failure::of(&e) });
-            CallToolResult::structured_error(crate::tools::netted(&f).unwrap_or(f))
+            let f = Failure::of(&e);
+            let mut answer = serde_json::json!({ "error": f });
+            // What the call noted, next to the error: not in it.
+            let warnings = Failure::warnings_of(&e);
+            if !warnings.is_empty() {
+                answer["warnings"] = serde_json::json!(warnings);
+            }
+            CallToolResult::structured_error(crate::tools::netted(&answer).unwrap_or(answer))
         }
     };
     got.is_error = Some(failed);
     got
+}
+
+/// Runs `call` for the request `cx`, reporting its waits as progress when the host sent a
+/// progress token, and nothing once it is done.
+fn progressed<T, F: Future<Output = T>>(
+    cx: &RequestContext<RoleServer>,
+    call: F,
+) -> impl Future<Output = T> + use<T, F> {
+    let token = cx.meta.get_progress_token();
+    let peer = cx.peer.clone();
+    async move {
+        let Some(token) = token else {
+            return call.await;
+        };
+        let send = |count: u32, what: String| {
+            let param =
+                ProgressNotificationParam::new(token.clone(), f64::from(count)).with_message(what);
+            let peer = peer.clone();
+            async move {
+                let _ = peer.notify_progress(param).await;
+            }
+        };
+        reported(call, send).await
+    }
 }
 
 /// Runs `call` with [`PROGRESS`] sending what it reports through `send`, numbered from 1 and in
@@ -350,9 +457,9 @@ async fn reported<T, S: Future<Output = ()>>(
 }
 
 #[tool_router]
-impl<B: Browse + 'static> Server<B> {
-    pub fn new(web: Web<B>) -> Self {
-        let mut tool_router = Self::tool_router();
+impl<B: Acts + 'static> Server<B> {
+    pub fn new(web: Web<B>, acting: Acting) -> Self {
+        let mut tool_router = Self::tool_router() + Self::action_router();
         // Name the sites this run reads, which the user's catalog may change.
         let sites = web.sites();
         let described = [
@@ -370,7 +477,7 @@ impl<B: Browse + 'static> Server<B> {
                 "search_products",
                 format!(
                     "Search stores for a product and compare offers side by side: {} by \
-                     default. Stores (`stores`): {}. Reads each store's first results page.",
+                     default. Stores (`sources`): {}. Reads each store's first results page.",
                     sites.names(Kind::Shop),
                     sites.ids(Kind::Shop)
                 ),
@@ -378,34 +485,62 @@ impl<B: Browse + 'static> Server<B> {
             (
                 "search_stays",
                 format!(
-                    "Search hotels and other places to stay for a trip's dates, with each \
-                     night's price, the total, stars and rating: {} by default. An ad for a place \
-                     the results don't list comes without a price, and names its provider. \
-                     Lodging sites (`sites`): {}. Reads each site's first results page.",
+                    "Search hotels and other places to stay for a trip's dates and adults, with \
+                     each night's price, the total, stars and rating: {} by default. \
+                     `requested` is the trip asked and each site's `observed` the dates and \
+                     guests its page priced: when they differ, its `caveats` say so. The first \
+                     `offers` places also come with their address, every provider's price \
+                     (`offers`) and `warnings` when the cheapest is far below the others. An ad \
+                     for a place the results don't list comes without a price, and names its \
+                     provider. Lodging sites (`sources`): {}. Reads each site's first results \
+                     page.",
                     sites.names(Kind::Stay),
                     sites.ids(Kind::Stay)
                 ),
             ),
             (
-                "search_site",
+                "search_flights",
+                format!(
+                    "Search flights between two airports on a date, one way or with a return, \
+                     with each flight's airline, times, stops and price, and how today's prices \
+                     compare with the usual: {} by default. Flight search sites (`sources`): {}. \
+                     Reads each site's first results page.",
+                    sites.names(Kind::Flight),
+                    sites.ids(Kind::Flight)
+                ),
+            ),
+            (
+                "search_promos",
+                format!(
+                    "Points promotions that still run, such as a bonus for moving bank points to \
+                     an airline program, with the most each pays and its last day: {} by \
+                     default. Promotions sites (`sources`): {}.",
+                    sites.names(Kind::Promo),
+                    sites.ids(Kind::Promo)
+                ),
+            ),
+            (
+                "search_website",
                 format!(
                     "Search one website with its own search box: any site that describes its \
-                     search (OpenSearch), such as most wikis, or a site the user defined. \
-                     Returns its results, its products when it is a store, or else the start of \
-                     the results page as Markdown. The stores of `search_products` ({}) are \
-                     searched there, and the engines of `search` ({}) there.",
+                     search (OpenSearch), such as most wikis, or a defined site ({}) by its id or domain. \
+                     Returns its results, its products when it is a store, or else \
+                     the start of the results page as Markdown. The stores of `search_products` \
+                     ({}) are searched there, and the engines of `search` ({}) there.",
+                    sites.ids(Kind::Site),
                     sites.ids(Kind::Shop),
                     sites.ids(Kind::Search)
                 ),
             ),
             (
-                "cashback",
+                "search_cashback",
                 format!(
                     "What each cashback site and points program pays at a store, best first, \
                      from {}.",
                     sites.names(Kind::Cashback)
                 ),
             ),
+            ("list_actions", actions::describe(sites)),
         ];
         for (name, text) in described {
             if let Some(route) = tool_router.map.get_mut(name) {
@@ -420,6 +555,7 @@ impl<B: Browse + 'static> Server<B> {
             attr.output_schema = output.map(|s| Arc::new(lean(&s)));
         }
         Server {
+            acting: Arc::new(acting),
             web: Arc::new(web),
             tasks: Default::default(),
             tool_router,
@@ -454,7 +590,8 @@ impl<B: Browse + 'static> Server<B> {
         description = "Read a web page as Markdown, loaded and rendered by a real browser. Long \
                        pages come in parts: call again with `start_index` set to the last \
                        answer's `next_start_index`. On a store's product page, `products` gives \
-                       its price and availability, when the page describes them.",
+                       its price and availability, when the page describes them. A page that \
+                       shows no text fails as `empty_page`.",
         annotations(
             title = "Fetch a page",
             read_only_hint = true,
@@ -496,11 +633,16 @@ impl<B: Browse + 'static> Server<B> {
         Parameters(a): Parameters<ProductArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = async {
-            let shopped = self
-                .web
-                .shop(&a.query, &a.stores, a.sort, a.per_store)
-                .await?;
-            Ok(shopped.at(a.detail))
+            (self.web)
+                .shop_at(
+                    &a.query,
+                    &a.sources,
+                    a.sort,
+                    a.per_source,
+                    a.cashback,
+                    a.detail,
+                )
+                .await
         };
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
@@ -528,12 +670,90 @@ impl<B: Browse + 'static> Server<B> {
         let call = async {
             let trip = crate::tools::trip(&a.checkin, &a.checkout, a.adults.unwrap_or(ADULTS))?;
             let named = a.adults.is_some();
-            (self.web)
-                .stays(&a.place, &trip, named, &a.sites, a.sort, a.per_site)
-                .await
+            let mut got = (self.web)
+                .stays(
+                    &a.place,
+                    &trip,
+                    named,
+                    &a.sources,
+                    a.sort,
+                    a.per_source,
+                    a.offers,
+                )
+                .await?;
+            if a.cashback {
+                self.web.stays_cashback(&mut got).await;
+            }
+            Ok(got)
         };
         // Every site failed: still their answers, flagged as an error, as `search_products` does.
         run(cx, call, Stayed::failed).await
+    }
+
+    #[tool(
+        description = "Search flights between two airports on a date.",
+        annotations(
+            title = "Flight search",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = schema_for_output::<Flown>(),
+        // A plane.
+        icons = glyph(r#"<path d="M10 20l2-6-7-3V9l8 2V5a1.5 1.5 0 0 1 3 0v6l5-1v2l-5 3 1 5-2 1-2-4z"/>"#)
+    )]
+    async fn search_flights(
+        &self,
+        cx: RequestContext<RoleServer>,
+        Parameters(a): Parameters<FlightArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = async {
+            let journey = crate::tools::journey(
+                &a.from,
+                &a.to,
+                &a.depart,
+                a.ret.as_deref(),
+                a.adults.unwrap_or(1),
+            )?;
+            let mut got = (self.web)
+                .flights(
+                    &journey,
+                    a.adults.is_some(),
+                    &a.sources,
+                    a.sort,
+                    a.per_source,
+                )
+                .await?;
+            if a.cashback {
+                self.web.flights_cashback(&mut got, a.sort).await;
+            }
+            Ok(got)
+        };
+        // Every site failed: still their answers, flagged as an error, as `search_products` does.
+        run(cx, call, Flown::failed).await
+    }
+
+    #[tool(
+        description = "Points promotions that still run.",
+        annotations(
+            title = "Points promotions",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = schema_for_output::<Promos>(),
+        // A gift.
+        icons = glyph(r#"<rect x="3" y="8" width="18" height="4"/><path d="M5 12v9h14v-9M12 8v13M12 8C9 8 7 4 9 3s3 5 3 5c0 0 1-6 3-5s0 5-3 5"/>"#)
+    )]
+    async fn search_promos(
+        &self,
+        cx: RequestContext<RoleServer>,
+        Parameters(a): Parameters<PromoArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = self.web.promos(a.program.as_deref(), &a.sources);
+        run(cx, call, Promos::failed).await
     }
 
     #[tool(
@@ -549,12 +769,12 @@ impl<B: Browse + 'static> Server<B> {
         // A globe.
         icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#)
     )]
-    async fn search_site(
+    async fn search_website(
         &self,
         cx: RequestContext<RoleServer>,
-        Parameters(a): Parameters<SiteArgs>,
+        Parameters(a): Parameters<WebsiteArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let call = self.web.search_site(&a.site, &a.query, a.page.max(1));
+        let call = self.web.search_site(&a.website, &a.query, a.page.max(1));
         run(cx, call, |_| false).await
     }
 
@@ -571,7 +791,7 @@ impl<B: Browse + 'static> Server<B> {
         // A coin.
         icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M15 9h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v2M12 16v2"/>"#)
     )]
-    async fn cashback(
+    async fn search_cashback(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<CashbackArgs>,
@@ -582,29 +802,104 @@ impl<B: Browse + 'static> Server<B> {
 
 /// What every agent hears first. mcpproxy, for one, doesn't pass it on in its `retrieve_tools`
 /// mode: each tool's description says which tool to use too.
-const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's own profile of \
-    the user's browser, or the user's running browser. Pages load at a person's pace, a few \
+const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the user's running browser, or ssoxy's own, which each answer's `via` names. \
+    Pages load at a person's pace, a few \
     seconds each. Find pages with `search` and read one with `fetch`, which also gives a store \
     product page's `products`. Compare a product's prices across stores with `search_products`, \
-    not `search`, and hotels for a trip's dates with `search_stays`. Search inside one website \
-    with `search_site`: the stores and engines of the other tools are searched there instead. \
-    Check what cashback sites pay at a store with \
-    `cashback`. When a site shows a captcha or a sign-in page in the user's browser, a tool may \
-    ask the user to answer it there and wait for them; ssoxy never solves captchas. A failed call \
-    answers `isError` with an `error` object: branch on its `code`, do what its `agent` says, \
-    ask the user what its `user` says, and leave its `site` alone for `retry_after_s` seconds.";
+    not `search`, hotels for a trip's dates with `search_stays`, and flights with \
+    `search_flights`. Search inside one website \
+    with `search_website`: the stores and engines of the other tools are searched there instead. \
+    Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
+    with `search_promos`. To act for the user on a site (claim a free game, turn on cashback), \
+    call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
+    the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
+    consent page in the user's browser, ssoxy brings its tab to the front, says which site and \
+    what to do, and waits for the user; it never answers one and never looks for another way \
+    (another engine, a plain request). A failed call answers `isError` with an `error` object: \
+    branch on its `code` (`needs_user`, `site_not_allowed` and `extension_not_connected` need \
+    the user to act in their browser; `reason` says why for `needs_user`), do what its `agent` \
+    says, ask the user what its `user` says, call again once they have, and leave its `host` \
+    alone for `retry_after_s` seconds. To set ssoxy up in front of another MCP server or CLI, load \
+    the skill `skill://ssoxy-connect/SKILL.md`.";
+
+impl<B: Acts + 'static> Server<B> {
+    /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
+    /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
+    /// Nothing of the arguments but the host of a `url` and the id of a `site`: no query, no
+    /// search text, no page content.
+    async fn routed(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let at = jiff::Timestamp::now();
+        let began = std::time::Instant::now();
+        let tool = request.name.to_string();
+        let arg = |key: &str| {
+            let value = request.arguments.as_ref()?.get(key)?;
+            value.as_str().map(str::to_owned)
+        };
+        let host = arg("url").and_then(|u| {
+            let u = url::Url::parse(&u).ok()?;
+            u.host_str().map(str::to_owned)
+        });
+        // What the agent sent is the agent's: only a tool or a site that exists is logged, as
+        // sent, and anything else is `unknown`, whatever it holds (an address, a password).
+        let known = |ok: bool, said: String| if ok { said } else { "unknown".to_owned() };
+        let tool = known(self.tool_router.has_route(&tool), tool);
+        let site =
+            arg("site").map(|site| known(self.web.sites().iter().any(|s| s.id == site), site));
+        // The client names itself, and may say anything: cut.
+        let client = context
+            .client_info()
+            .map(|i| ssoxy_core::log::clip(&i.name, 40));
+        let log = self.acting.log.path().to_owned();
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let got = self.tool_router.call(call).await;
+        // A call that only asks the host for the user's answer (`input_required`) has not ended:
+        // its retry will, and writes the line.
+        let error = match &got {
+            Ok(rmcp::model::CallToolResponse::Complete(r)) if r.is_error == Some(true) => Some(
+                (r.structured_content.as_ref())
+                    .and_then(|v| v.pointer("/error/code")?.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "other".into()),
+            ),
+            Ok(rmcp::model::CallToolResponse::Complete(_)) => None,
+            Err(_) => Some("other".into()),
+            Ok(_) => return got,
+        };
+        let exit = u8::from(error.is_some());
+        let outcome = ssoxy_core::log::Outcome::of(exit, error.as_deref());
+        let line = ssoxy_core::log::Tool {
+            at,
+            tool: &tool,
+            client: client.as_deref(),
+            host,
+            site: site.as_deref(),
+            outcome,
+            error: error.as_deref(),
+            duration_ms: began.elapsed().as_millis() as u64,
+        };
+        if let Err(e) = line.write(&log) {
+            ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+        }
+        got
+    }
+}
 
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler]
-impl<B: Browse + 'static> ServerHandler for Server<B> {
+impl<B: Acts + 'static> ServerHandler for Server<B> {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         let tools = rmcp::model::ServerCapabilities::builder()
             .enable_tools()
             .enable_prompts()
             .enable_completions()
             .enable_tasks()
+            .enable_resources()
+            .enable_skills()
             .build();
-        let server = rmcp::model::Implementation::new("ssoxy-web", env!("CARGO_PKG_VERSION"))
+        let server = rmcp::model::Implementation::new("ssoxy", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
         rmcp::model::ServerConfig::new(tools)
             .with_server_info(server)
@@ -622,8 +917,7 @@ impl<B: Browse + 'static> ServerHandler for Server<B> {
         {
             return self.tasked(request, context).await;
         }
-        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(call).await
+        self.routed(request, context).await
     }
 
     async fn get_task(
@@ -649,6 +943,45 @@ impl<B: Browse + 'static> ServerHandler for Server<B> {
         _: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
         self.tasks.cancel_task(&request.task_id)
+    }
+
+    async fn list_skills(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        Ok(Catalog::get().list_skills())
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        Catalog::get().get_skill(&request.uri)
+    }
+
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(
+            Catalog::get().resources(),
+        ))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let read = Catalog::get().read(&request.uri);
+        read.map(Into::into)
+            // -32602, as the 2026-07-28 spec and SEP-2640 say; -32002 is the older code.
+            .ok_or_else(|| {
+                ErrorData::invalid_params(format!("unknown resource {}", request.uri), None)
+            })
     }
 
     async fn complete(
@@ -764,15 +1097,147 @@ mod tests {
         assert_eq!(*sent.lock().unwrap(), numbered);
     }
 
+    /// An MCP host that can ask (or not) whose user answers the question about allowing a site
+    /// in the ssoxy extension: `Accept` after allowing it, `Decline`, or never.
+    #[derive(Clone)]
+    struct Asking {
+        can: bool,
+        action: Option<ElicitationAction>,
+        allowed: Arc<std::sync::atomic::AtomicBool>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl rmcp::ClientHandler for Asking {
+        fn get_info(&self) -> rmcp::model::InitializeRequestParams {
+            let caps = match self.can {
+                true => rmcp::model::ClientCapabilities::builder()
+                    .enable_elicitation()
+                    .build(),
+                false => rmcp::model::ClientCapabilities::default(),
+            };
+            let host = rmcp::model::Implementation::new("test-host", "0");
+            rmcp::model::InitializeRequestParams::new(caps, host)
+                .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
+        }
+
+        async fn create_elicitation(
+            &self,
+            request: ElicitRequestParams,
+            _: rmcp::service::RequestContext<rmcp::RoleClient>,
+        ) -> Result<ElicitResult, ErrorData> {
+            let ElicitRequestParams::FormElicitationParams { message, .. } = request else {
+                panic!("a form");
+            };
+            self.asked.lock().unwrap().push(message);
+            let Some(action) = self.action.clone() else {
+                return std::future::pending().await;
+            };
+            if action == ElicitationAction::Accept {
+                self.allowed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ElicitResult::new(action))
+        }
+    }
+
+    /// `fetch` on a site the extension isn't allowed on, from `host`: its answer.
+    async fn fetch_unallowed(host: Asking) -> CallToolResult {
+        let web = crate::tools::tests::web_until_allowed(host.allowed.clone());
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
+        let info = rmcp::ClientHandler::get_info(&host);
+        let mut seen = rmcp::model::InitializeResult::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        );
+        seen.protocol_version = rmcp::model::ProtocolVersion::V_2025_11_25;
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let s = tokio::spawn(async move {
+            let _ = rmcp::service::serve_directly::<RoleServer, _, _, _, _>(server, a, Some(info))
+                .waiting()
+                .await;
+        });
+        let client = rmcp::service::serve_directly::<rmcp::RoleClient, _, _, _, _>(
+            host,
+            b,
+            Some(seen.into()),
+        );
+        let args = serde_json::json!({ "url": "https://gated.example/" });
+        let call = rmcp::model::CallToolRequestParams::new("fetch")
+            .with_arguments(serde_json::from_value(args).unwrap());
+        let got = client.call_tool(call).await.unwrap();
+        s.abort();
+        got
+    }
+
+    fn asking(can: bool, action: Option<ElicitationAction>) -> Asking {
+        Asking {
+            can,
+            action,
+            allowed: Arc::default(),
+            asked: Arc::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_can_ask_waits_for_the_user_and_goes_on_with_the_same_call() {
+        let host = asking(true, Some(ElicitationAction::Accept));
+        let got = fetch_unallowed(host.clone()).await;
+        assert_eq!(got.is_error, Some(false), "{got:?}");
+        assert!(format!("{got:?}").contains("Welcome in."), "{got:?}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_host_whose_user_says_no_gets_site_not_allowed_with_the_click() {
+        for action in [ElicitationAction::Decline, ElicitationAction::Cancel] {
+            let host = asking(true, Some(action));
+            let got = fetch_unallowed(host.clone()).await;
+            assert_eq!(got.is_error, Some(true));
+            let error = &got.structured_content.unwrap()["error"];
+            assert_eq!(error["code"], "site_not_allowed", "{error}");
+            assert!(
+                error["user"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Allow gated.example")
+            );
+            assert_eq!(host.asked.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cannot_ask_gets_the_error_at_once() {
+        let host = asking(false, Some(ElicitationAction::Accept));
+        let got = fetch_unallowed(host.clone()).await;
+        assert_eq!(got.is_error, Some(true));
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert!(host.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_user_who_never_answers_the_host_is_left_after_five_minutes() {
+        let host = asking(true, None);
+        let got = fetch_unallowed(host.clone()).await;
+        assert_eq!(got.is_error, Some(true));
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+    }
+
     #[test]
     fn tool_descriptions_name_the_loaded_sites() {
         let web = crate::tools::tests::web(Vec::new());
-        let server = Server::new(web);
+        let server = Server::new(
+            web,
+            Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),
+        );
         let tools = server.tool_router.list_all();
         let search = tools.iter().find(|t| t.name == "search").unwrap();
         let text = search.description.as_deref().unwrap();
         assert!(text.contains("Google, Bing and DuckDuckGo"), "{text}");
-        let cashback = tools.iter().find(|t| t.name == "cashback").unwrap();
+        let cashback = tools.iter().find(|t| t.name == "search_cashback").unwrap();
         assert!(
             cashback
                 .description
@@ -801,7 +1266,7 @@ mod tests {
     }
 
     impl TestHost {
-        fn serve<B: Browse + 'static>(server: Server<B>, meta: Value) -> TestHost {
+        fn serve<B: Acts + 'static>(server: Server<B>, meta: Value) -> TestHost {
             use rmcp::ServiceExt as _;
             use tokio::io::AsyncBufReadExt as _;
             let (to, server_in) = tokio::io::duplex(1 << 20);
@@ -821,7 +1286,7 @@ mod tests {
 
         /// Starts `server` for a 2026-07-28 host, which names its version and `capabilities` in
         /// each request, as Claude Code does.
-        pub(super) fn current<B: Browse + 'static>(
+        pub(super) fn current<B: Acts + 'static>(
             server: Server<B>,
             capabilities: Value,
         ) -> TestHost {
@@ -889,16 +1354,27 @@ mod tests {
     #[test]
     fn a_failure_answers_one_object_the_schemas_describe() {
         use crate::failure::Code;
-        let failed = Failure::new(Code::RateLimited, "slow down").site("a.test");
+        let failed = Failure::new(Code::RateLimited, "slow down").host("a.test");
         let got = answer::<()>(Err(failed.into()), true);
         assert_eq!(got.is_error, Some(true));
         let json = got.structured_content.unwrap();
         assert_eq!(json["error"]["code"], "rate_limited");
-        assert_eq!(json["error"]["site"], "a.test");
+        assert_eq!(json["error"]["host"], "a.test");
+        assert!(json.get("warnings").is_none());
         // The same JSON as text.
         let text = got.content[0].as_text().unwrap().text.clone();
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json);
-        let server = Server::new(crate::tools::tests::web(Vec::new()));
+        // What the call noted goes next to the error, not in it.
+        let slow = Failure::new(Code::RateLimited, "slow down").into();
+        let noted = Failure::with_warnings(&slow, vec!["a fallback profile".into()]);
+        let json = answer::<()>(Err(noted), true).structured_content.unwrap();
+        assert_eq!(json["warnings"], serde_json::json!(["a fallback profile"]));
+        assert_eq!(json["error"]["code"], "rate_limited");
+        assert!(json["error"].get("warnings").is_none());
+        let server = Server::new(
+            crate::tools::tests::web(Vec::new()),
+            Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),
+        );
         for tool in server.tool_router.list_all() {
             let schema = Value::Object((*tool.output_schema.unwrap()).clone());
             assert_eq!(
@@ -909,24 +1385,36 @@ mod tests {
             assert_eq!(schema["anyOf"][1]["required"][0], "error");
             assert!(schema["$defs"]["Failure"]["properties"]["code"].is_object());
             // The answer's own fields are required in the other branch.
-            assert!(schema["anyOf"][0]["required"].as_array().unwrap().len() > 1);
+            assert!(
+                !schema["anyOf"][0]["required"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 
     #[test]
     fn tools_come_in_a_fixed_order_with_icons_and_pointers_to_each_other() {
-        let server = Server::new(crate::tools::tests::web(Vec::new()));
+        let server = Server::new(
+            crate::tools::tests::web(Vec::new()),
+            Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),
+        );
         let tools = server.tool_router.list_all();
         let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
         assert_eq!(
             names,
             [
-                "cashback",
                 "fetch",
+                "list_actions",
+                "run_action",
                 "search",
+                "search_cashback",
+                "search_flights",
                 "search_products",
-                "search_site",
-                "search_stays"
+                "search_promos",
+                "search_stays",
+                "search_website"
             ]
         );
         assert!(
@@ -939,9 +1427,15 @@ mod tests {
             t.description.as_deref().unwrap().to_owned()
         };
         assert!(described("search").contains("use `search_products`"));
-        assert!(described("search_site").contains("`mercadolivre`"));
+        assert!(described("search_website").contains("`mercadolivre`"));
+        assert!(described("search_website").contains("`booking`"));
+        assert!(described("search_products").contains("`shopee`"));
         assert!(described("fetch").contains("`products` gives"));
+        assert!(described("list_actions").contains("with `run_action`"));
+        assert!(described("run_action").contains("from `list_actions`"));
         assert!(described("search_stays").contains("`google_hotels`"));
+        assert!(described("search_flights").contains("`google_flights`"));
+        assert!(described("search_promos").contains("`comparemania_promos`"));
         // A string continued without its `\` keeps the next line's indent.
         for t in &tools {
             assert!(!described(&t.name).contains("  "), "{}", t.name);
@@ -949,9 +1443,9 @@ mod tests {
         let fetch = tools.iter().find(|t| t.name == "fetch").unwrap();
         assert_eq!(fetch.input_schema["properties"]["max_length"]["minimum"], 1);
         let shop = tools.iter().find(|t| t.name == "search_products").unwrap();
-        assert_eq!(shop.input_schema["properties"]["per_store"]["minimum"], 1);
+        assert_eq!(shop.input_schema["properties"]["per_source"]["minimum"], 1);
         let stays = tools.iter().find(|t| t.name == "search_stays").unwrap();
-        assert_eq!(stays.input_schema["properties"]["per_site"]["minimum"], 1);
+        assert_eq!(stays.input_schema["properties"]["per_source"]["minimum"], 1);
         let info = server.get_info();
         assert!(info.server_info.icons.is_some());
         let said = info.instructions.unwrap();
@@ -959,6 +1453,8 @@ mod tests {
             assert!(said.contains(&format!("`{name}`")), "{name}");
         }
         assert!(said.contains("`retry_after_s`"));
+        // Every line break is a `\` continuation: no run of spaces from the source's indent.
+        assert!(!said.contains("  "), "{said}");
     }
 
     #[test]

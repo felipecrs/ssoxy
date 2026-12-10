@@ -2,7 +2,8 @@
 name = "ssoxy-extension"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# MIT, and the extension folder bundles Mozilla's Public Suffix List (suffixes.js), under MPL-2.0.
+license = "MIT AND MPL-2.0"
 repository.workspace = true
 description = "ssoxy, extension method: a browser extension and native messaging host hand the running browser's cookies to the loopback proxy"
 categories = ["command-line-utilities", "web-programming::http-server"]
@@ -20,6 +21,9 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "net", "io-std", "io-u
 url = "2.5.9"
 # Messages to and from the browser extension are native-messaging JSON.
 serde = { version = "1.0.229", features = ["derive"] }
+# The JSON Schema of what `install` and `uninstall` print, for `ssoxy schema`; already in the
+# binary through ssoxy-webtools.
+schemars = "1.2.3"
 serde_json = "1.0.154"
 # Locating the host endpoint and the native messaging manifest directories.
 dirs = "7.0.0"
@@ -31,11 +35,20 @@ libc = "0.2.191"
 # The extension's named pipe: an ACL naming only the current user, the owner check, and the
 # registry key the browser reads.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_Packaging_Appx", "Win32_System_IO", "Win32_System_Registry", "Win32_System_Threading"] }
+
+[features]
+# `SSOXY_ENDPOINT` points the host and its clients at an endpoint of a test's own. Off in release
+# builds; see ssoxy-core's `test-hooks`.
+test-hooks = []
 
 [dev-dependencies]
-ssoxy-core = { path = "../core", features = ["testkit", "schema"] }
+ssoxy-core = { path = "../core", features = ["testkit", "schema", "test-hooks"] }
+ssoxy-extension = { path = ".", features = ["test-hooks"] }
 # Loads the extension into a real browser for the end-to-end test.
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 tempfile = "3.27.0"
 serde_json = "1.0.154"
+# The oracle for scopes.js's public suffixes: the list the binary itself uses.
+# Exact, with the same version in every crate: see ssoxy-core.
+psl = "=2.1.273"

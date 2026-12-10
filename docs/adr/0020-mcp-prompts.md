@@ -1,6 +1,6 @@
 # ADR 0020: ssoxy-webtools adds prompts and stderr lines, not tasks, Apps or MCP log messages
 
-Status: proposed (2026-12-04)
+Status: accepted (2026-12-04). Partly superseded by ADR 0023 (2026-12-05): calls that wait for the user become MCP tasks for hosts that declare them.
 
 ## Context
 
@@ -8,7 +8,7 @@ The owner's feedback on ssoxy-webtools suggested four newer MCP features:
 
 - tasks for long waits;
 - an MCP App that shows `search_products` as a table;
-- prompts such as `compare-prices`, with argument completion;
+- prompts such as `compare_prices`, with argument completion;
 - debug details (the profile that served a page, the fallbacks, the retries) as log messages.
 
 The owner reaches ssoxy-webtools from Claude Code through MCPProxy and also uses Claude Desktop. A
@@ -29,7 +29,7 @@ commits; the owner runs v0.74.0-dev.
 
 ## Decision
 
-- A `compare-prices` prompt (`product`, optional `stores`). It asks the agent to call
+- A `compare_prices` prompt (`product`, optional `stores`). It asks the agent to call
   `search_products` by price with full detail, leave out other products and repeated listings,
   check `cashback` for the three cheapest stores, and answer with a table. Unknown store ids fail
   with the list of valid ones, as `search_products` does.
@@ -60,7 +60,7 @@ commits; the owner runs v0.74.0-dev.
 - Prompts live in `crates/webtools/src/mcp/prompts.rs`. A new prompt is an `#[prompt]` method
   there, and its argument completions go in the `completions` match.
 - Behind MCPProxy the prompt needs `"aggregate_upstream_prompts": true`. Measured with the owner's
-  MCPProxy v0.74.0-dev, in a private instance: `ssoxy__compare-prices` listed, `prompts/get`
+  MCPProxy v0.74.0-dev, in a private instance: `ssoxy__compare_prices` listed, `prompts/get`
   answered, `completion/complete` refused with -32601 "completions not supported". In the same
   run a `fetch` through `call_tool_read` left `ssoxy-webtools: example.com in ssoxy's own
   profile: loaded` in `server-ssoxy.log`.

@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "data": {
+    "config": {
+      "mcpServers": {
+        "daemon": {
+          "type": "http",
+          "url": "http://127.0.0.1:8123/mcp"
+        }
+      }
+    },
+    "note": "Add this to .mcp.json in your project, or ~/.claude.json. The host doesn't start it: run `ssoxy mcp daemon` first, for example at login."
+  },
+  "warnings": []
+}

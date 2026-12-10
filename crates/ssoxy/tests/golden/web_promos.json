@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "data": {
+    "promos": [
+      {
+        "title": "Transfira seus pontos na promoção: PicPay e LATAM Pass e ganhe até 25% de bônus.",
+        "kind": "Transferências bonificadas",
+        "from": "PicPay",
+        "to": "LATAM Pass",
+        "bonus": 25.0,
+        "until": "2099-12-06",
+        "site": "comparemania_promos",
+        "url": "https://latampass.latam.com/br/pt/promocoes/picpay-milhas-extras"
+      },
+      {
+        "title": "Transfira seus pontos na promoção: C6 BANK e Azul Fidelidade e ganhe até 100% de bônus.",
+        "kind": "Transferências bonificadas",
+        "from": "C6 BANK",
+        "to": "Azul Fidelidade",
+        "bonus": 100.0,
+        "until": "2099-12-07",
+        "site": "comparemania_promos",
+        "url": "https://promo.example/c6-azul"
+      }
+    ],
+    "sites": [
+      {
+        "site": "comparemania_promos",
+        "url": "https://www.comparemania.com.br/promocoes-bonificadas",
+        "promos_total": 2
+      }
+    ],
+    "via": {
+      "method": "cookies",
+      "browser": "chrome"
+    }
+  },
+  "warnings": []
+}

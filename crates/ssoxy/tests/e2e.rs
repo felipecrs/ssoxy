@@ -16,7 +16,11 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
-        .env("SSOXY_STATE_DIR", state.path())
+        .env("SSOXY_HOME", state.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(state.path(), &["127.0.0.1"]),
+        )
         .stdin(Stdio::null())
         .output()
         .expect("spawn ssoxy");
@@ -157,7 +161,7 @@ fn fails_early_without_url_in_the_command() {
     // The site's own URL would bypass the proxy, so it does not count.
     args.extend_from_slice(&["--", BIN, "probe", "--url", &target, "--path", "/echo"]);
     let (out, _s) = run(&args);
-    assert_eq!(out.status.code(), Some(70), "stderr: {}", stderr(&out));
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
     assert!(
         stderr(&out).contains("put {url} where"),
         "stderr: {}",
@@ -286,6 +290,60 @@ fn strips_set_cookie_from_child() {
         !head.iter().any(|l| l.starts_with("SETCOOKIE")),
         "Set-Cookie leaked: {head:?}"
     );
+}
+
+/// A cookie's value goes to the site and nowhere else (the site gets it: see
+/// `injects_cookie_and_rewrites_headers`): not into what the command prints, its environment, what
+/// ssoxy prints, or a file ssoxy writes.
+#[test]
+fn a_cookie_s_value_stays_out_of_every_output() {
+    const VALUE: &str = "cookie-value-that-must-not-leak";
+    fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        read.flatten()
+            .flat_map(|e| match e.path() {
+                p if p.is_dir() => files(&p),
+                p => vec![p],
+            })
+            .collect()
+    }
+    let up = common::start();
+    let seed = format!("session={VALUE}");
+
+    // A request the site answers without echoing its cookies back.
+    let (out, state) = run_probe(&up, &["--seed-cookie", &seed], &["--path", "/plant"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(has(&parse(&out).0, "STATUS 200"), "{}", stdout(&out));
+    // The command's environment, as `env` or `set` prints it.
+    #[cfg(windows)]
+    let dump = ["cmd", "/d", "/c", "set"];
+    #[cfg(unix)]
+    let dump = ["sh", "-c", "env"];
+    let env = run_command_with(&up, &["--seed-cookie", &seed], &dump)
+        .output()
+        .unwrap();
+    assert!(env.status.success(), "stderr: {}", stderr(&env));
+
+    for (what, text) in [
+        ("the command's output", stdout(&out)),
+        ("ssoxy's output", stderr(&out)),
+        ("the command's environment", stdout(&env)),
+        ("ssoxy's output with it", stderr(&env)),
+    ] {
+        assert!(!text.contains(VALUE), "{what} holds the cookie: {text}");
+    }
+    // The folders ssoxy writes to: the one `run_probe` gave it, and the one `run_command_with` did.
+    let shared = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("state");
+    for f in files(state.path()).into_iter().chain(files(&shared)) {
+        let bytes = std::fs::read(&f).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(VALUE),
+            "{} holds the cookie",
+            f.display()
+        );
+    }
 }
 
 #[test]
@@ -758,11 +816,132 @@ fn run_command_with(up: &common::FakeUpstream, flags: &[&str], command: &[&str])
         .env("SSOXY_ASK", "never") // nor dialogs
         // Nor the user's own ssoxy folder.
         .env(
-            "SSOXY_STATE_DIR",
+            "SSOXY_HOME",
             std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("state"),
+        )
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(
+                std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+                &["127.0.0.1"],
+            ),
         )
         .stdin(Stdio::null());
     cmd
+}
+
+/// `ssoxy-test-tool.cmd` in a folder put first on `PATH`, as npm's global installs are: `cmd.exe`
+/// runs it, and a process can't start it by its bare name unless something looks it up.
+#[cfg(windows)]
+fn on_path_script(body: &str) -> (tempfile::TempDir, std::ffi::OsString) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ssoxy-test-tool.cmd"), body).unwrap();
+    let rest = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(dir.path().to_owned()).chain(std::env::split_paths(&rest)),
+    );
+    (dir, path.unwrap())
+}
+
+/// Arguments a shell treats as syntax or as variables.
+#[cfg(windows)]
+const HOSTILE: [&str; 9] = [
+    "a b",
+    "c&d",
+    "say \"hi\"",
+    "100%",
+    "x%PATH%y",
+    "e^f",
+    "x|y",
+    "<a>",
+    "trailing\\",
+];
+
+/// A `.cmd` script starts this test program, as npm's scripts start node, and passes it `%*`: what
+/// it prints is what a real program gets from cmd.exe after Rust's quoting. The test program ignores
+/// everything but its own name and `--nocapture`, so the hostile arguments after them are free
+/// arguments to its runner.
+#[cfg(windows)]
+#[test]
+#[ignore = "runs as the program of starts_a_cmd_script_by_its_bare_name"]
+fn prints_its_arguments() {
+    for arg in std::env::args().skip_while(|a| a != "--nocapture").skip(1) {
+        println!("arg:{arg}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn starts_a_cmd_script_by_its_bare_name() {
+    let up = common::start();
+    let me = std::env::current_exe().unwrap();
+    let script = format!(
+        "@echo off\r\n\"{}\" --exact prints_its_arguments --ignored --nocapture %*\r\nexit /b 7\r\n",
+        me.display()
+    );
+    let (_dir, path) = on_path_script(&script);
+    for name in ["ssoxy-test-tool", "ssoxy-test-tool.cmd"] {
+        let mut command = vec![name];
+        command.extend(HOSTILE);
+        command.push("url={url}/x");
+        let out = run_command(&up, &command)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(7), "{name}: {out:?}");
+        // Each argument arrives as typed, with no command run and no variable expanded.
+        let got: Vec<_> = stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix("arg:"))
+            .collect();
+        assert_eq!(got[..HOSTILE.len()], HOSTILE, "{name}: {stdout}");
+        // {url} is ssoxy's placeholder, filled in before cmd.exe sees it.
+        assert!(
+            got[HOSTILE.len()].starts_with("url=http://127.0.0.1:")
+                && got[HOSTILE.len()].ends_with("/x"),
+            "{name}: {stdout}"
+        );
+        assert_eq!(got.len(), HOSTILE.len() + 1, "{name}: {stdout}");
+    }
+}
+
+/// An argument that cmd.exe could not take safely, such as one with a newline, is refused with the
+/// reason, not run.
+#[cfg(windows)]
+#[test]
+fn refuses_arguments_a_cmd_script_cannot_take_safely() {
+    let up = common::start();
+    let (_dir, path) = on_path_script("@echo off\r\necho ran\r\n");
+    for arg in ["a\nb", "a\r\nb"] {
+        let out = run_command(&up, &["ssoxy-test-tool", arg])
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{arg:?}");
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("ran"),
+            "{arg:?}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("batch file arguments are invalid"),
+            "{arg:?}: {stderr}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_command_that_is_not_on_path_says_what_to_install() {
+    let up = common::start();
+    let out = run_command(&up, &["ssoxy-no-such-tool"]).output().unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("could not find ssoxy-no-such-tool") && stderr.contains(".cmd"),
+        "{stderr}"
+    );
 }
 
 #[cfg(windows)]

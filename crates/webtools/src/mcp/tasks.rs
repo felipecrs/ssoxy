@@ -7,11 +7,10 @@
 //! page. So it can't end with `input_required` (MRTR, SEP-2322) and start again when the host
 //! comes back with the answer: in a task it keeps the tab and asks through the task.
 use super::Server;
-use crate::browser::Browse;
+use crate::act::Acts;
 use crate::sites::Kind;
 use crate::tools::ANSWER_WITHIN;
 use rmcp::RoleServer;
-use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CreateTaskResult, ElicitRequest, ElicitRequestParams,
     ElicitResult, ErrorData, InputRequest,
@@ -97,7 +96,7 @@ impl Handoff {
     }
 }
 
-impl<B: Browse + 'static> Server<B> {
+impl<B: Acts + 'static> Server<B> {
     /// How long a task may run and its answer stays: past the longest call. Each page the user
     /// answers in their browser takes up to [`ANSWER_WITHIN`], the question included, and a
     /// search with no engine may meet one at each default engine in turn. One more for the
@@ -121,10 +120,11 @@ impl<B: Browse + 'static> Server<B> {
         // after.
         let cancelled = context.ct.clone();
         let server = self.clone();
-        let mut call = Box::pin(TASK.scope(handoff, async move {
-            let call = ToolCallContext::new(&server, request, context);
-            server.tool_router.call(call).await
-        }));
+        let mut call =
+            Box::pin(TASK.scope(
+                handoff,
+                async move { server.routed(request, context).await },
+            ));
         tokio::select! {
             biased;
             got = &mut call => got,
@@ -193,7 +193,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_call_that_waits_for_the_user_goes_on_in_a_task() {
         for answer in [true, false] {
-            let server = Server::new(crate::tools::tests::captcha_web());
+            let server = Server::new(
+                crate::tools::tests::captcha_web(),
+                crate::tools::actions::Acting::new(
+                    std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+                ),
+            );
             let web = server.web.clone();
             let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
             let task = host.ask("tools/call", google()).await;
@@ -247,14 +252,24 @@ mod tests {
             "https://example.com/",
             "<html><head><title>Example</title></head><body><p>Hello</p></body></html>",
         );
-        let server = Server::new(crate::tools::tests::web(vec![("example.com", page)]));
+        let server = Server::new(
+            crate::tools::tests::web(vec![("example.com", page)]),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        );
         let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
         let fetch = json!({ "name": "fetch", "arguments": { "url": "https://example.com/" } });
         let got = host.ask("tools/call", fetch).await;
         assert_ne!(got["resultType"], "task", "{got}");
         assert_eq!(got["isError"], false, "{got}");
         // A call that waits, for a host without tasks: no task.
-        let server = Server::new(crate::tools::tests::captcha_web());
+        let server = Server::new(
+            crate::tools::tests::captcha_web(),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        );
         let plain = json!({ "elicitation": { "form": {} } });
         let mut host = TestHost::current(server, plain);
         let got = host.ask("tools/call", google()).await;
@@ -266,7 +281,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_host_that_cancels_before_the_task_stops_the_call() {
-        let server = Server::new(crate::tools::tests::stalled_web());
+        let server = Server::new(
+            crate::tools::tests::stalled_web(),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        );
         let loading = crate::tools::tests::gate(&server.web);
         let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
         let fetch = json!({ "name": "fetch", "arguments": { "url": "https://example.com/" } });

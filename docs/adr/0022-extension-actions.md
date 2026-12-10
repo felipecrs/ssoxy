@@ -4,11 +4,11 @@ Status: accepted (2026-12-05).
 
 ## Context
 
-Actions (#91, #118) load a site's pages, read them, and click, in the user's own browser so they
-run signed in. Today they drive it over the DevTools protocol (`act.rs`), which needs remote
-debugging on and an "Allow remote debugging?" click each time ssoxy-webtools connects. ssoxy
-already has an extension in that browser and a native messaging channel to it (ADR 0002), and it
-reads pages that way (ADR 0017).
+Actions (#91, #118) load a site's pages, read them, and click. They drive a browser over the
+DevTools protocol (`act.rs`), and since ADR 0025 ssoxy reaches only its own browser that way: the
+user's browser, where they are signed in, would need remote debugging on and an "Allow remote
+debugging?" click each time ssoxy-webtools connects. ssoxy already has an extension in that
+browser and a native messaging channel to it (ADR 0002), and it reads pages that way (ADR 0017).
 
 What an action needs from the browser (`actions::run::Tab` and `Acts`): open a tab, load a URL,
 read the page or one of its frames, click one element after checking what it is, follow a tab the
@@ -43,7 +43,9 @@ and `storage`, which has no install warning
 
 No `debugger`, `webNavigation` or `tabs`. The protocol is in `crates/extension/extension/act.js`'s
 header and in `ssoxy_extension::act`: a run (`open`), then `goto`, `read`, `url`, `frame`, `aim`,
-`click`, and `close`, one host request each.
+`click`, and `close`, one host request each, `{type: "act", id, act}` since
+[ADR 0036](0036-extension-protocol-v2.md), whose error `code`s (`tab_gone`, `tab_handed`) `ssoxy`
+matches in place of the extension's words.
 
 ssoxy's own headless Chrome stays as an explicit, configured webtools backend, driven over
 DevTools as before. This ADR covers the extension backend only.
@@ -77,15 +79,14 @@ the measurements allow:
   browsing: a new tab the user opens from one of the run's sites to another site during that
   time.
 
-A hand-off click (`leaves`) is the run's one way to another site. It aims and checks the text
-first; the tab's rule goes right before the click is dispatched, and comes back if the click is
-refused or fails. When the click opens a tab, that tab is the user's and the clicking tab gets
-its rule back and stays the run's. When it opens none (it moved the clicking tab), the clicking
-tab is the user's. A tab handed to the user leaves the run and the ssoxy group, has no rule, and
-every later step on it fails ("ssoxy handed this tab to the user"), but `close`. A run whose last
-tab is handed over ends there, so its tab-less rule doesn't stay up to `idle_ms` and block the
-site's return from a 3-D Secure check; a `close` after that answers `{}`. Every other tab of the
-run keeps its guards (tested).
+A hand-off click (`leaves`) is the run's one way to another site. It aims and checks the text first;
+the tab's rule goes right before the click is dispatched, and comes back if the click is refused or
+fails. When the click opens a tab, that tab is the user's and the clicking tab gets its rule back
+and stays the run's. When it opens none, the clicking tab is the user's. A tab handed to the user
+leaves the run and the ssoxy group, has no rule, and every later step on it fails ("ssoxy handed
+this tab to the user"), but `close`. A run whose last tab is handed over ends there, so its tab-less
+rule doesn't stay up to `idle_ms` and block the site's return from a 3-D Secure check; a `close`
+after that answers `{}`. Every other tab of the run keeps its guards (tested).
 
 A tab the page opens by itself during a click is told apart by the `onCreated` snapshot: its
 `openerTabId` is the clicking tab, a tab of the run, or (Chrome 158, for a background tab) the
@@ -135,8 +136,12 @@ that returns a stand-in window (its `location` setters record the address too) a
 `a[target=_blank]` clicks. The page wrote that address, so the extension checks it as it checks
 `goto`'s: a web page and, unless the click hands off, on the action's sites and allowed. One that
 isn't opens nothing, and the click answers `{opened: null, blocked: true, url}`. Otherwise it
-opens in a new tab of the run, with its rule in place before it loads. A tab the page still opens by itself during the click is
-closed, and the click fails.
+opens in a new tab of the run, with its rule in place before it loads, and the click answers
+`{opened: <tab>}`. A tab the page still opens by itself during the click is closed, and the click
+fails. A click that opens no tab answers `{opened: null}`; a hand-off's waits up to 20 s for its
+tab to leave the action's sites (a page that fetches first, or one on the sites that redirects by
+script), and answers `{opened: null, stayed: true}` if it hasn't (a dialog, a click the page
+ignored).
 
 ### Frames
 
@@ -266,7 +271,7 @@ Install warnings (`management.getPermissionWarningsByManifest`, store manifest, 
 
 - The extension asks for `declarativeNetRequest`: "Block content on any page" at install, and an
   update from a version without it disables the extension until the user accepts. The store
-  listings have no users yet, so the cost is the warning alone. The store justification and
+  listings had no users yet, so the cost was the warning alone. The store justification and
   `PRIVACY.md` say what the rules can block of the user's own browsing, and only while the action
   runs.
 - `storage` lists the extension's own tabs, so cleanup after a worker restart or an update closes
@@ -274,4 +279,7 @@ Install warnings (`management.getPermissionWarningsByManifest`, store manifest, 
 - Actions need each of their sites allowed in the extension popup, as page reads do.
 - The extension now clicks, which the store text for `scripting` must say.
 - No bar, no "Allow remote debugging?", and no reach beyond the sites the user allowed.
-- Porting `act.rs` to this protocol is its own change.
+- `ssoxy web` runs actions in the user's browser through this protocol when the config's method
+  is the extension (ADR 0019); ssoxy's own browser stays on DevTools. A hand-off click whose tab
+  stays on the action's sites answers `stayed: true`, so the run fails rather than reporting the
+  hand-off done.

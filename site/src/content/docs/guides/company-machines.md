@@ -5,11 +5,14 @@ sidebar:
   order: 7
 ---
 
-A company laptop adds rules ssoxy has to live with: no administrator rights, browser policies,
-security software, application control and a corporate proxy. Each section below says which ssoxy
-method still works and what to ask IT for, with the setting ready to paste. When a browser policy is
-the problem, `ssoxy install` and `ssoxy run` with the extension method also name the policy and the change
-IT would make.
+A company laptop adds rules: no administrator rights, browser policies, security software,
+application control and a corporate proxy.
+
+Each section below says which method still works and what to ask IT for. The settings are ready to
+paste.
+
+When a browser policy is the problem, `ssoxy setup` and `ssoxy run` name the policy and the
+change IT would make.
 
 | | [Windows](#windows) | [macOS](#macos) | [Linux](#linux) |
 |---|---|---|---|
@@ -17,11 +20,11 @@ IT would make.
 | [Browser policies](#managed-chrome-and-edge) ssoxy reads | The registry, machine and user | Configuration profiles, device and user | JSON files under `/etc`, the Chromium snap's included |
 | The cookies method with Chrome or Edge | No: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
 | What can stop ssoxy | [AppLocker or App Control](#applocker-and-app-control-for-business), [security software](#remote-debugging-and-security-software) | [Gatekeeper](#downloads-and-gatekeeper), for a download from a browser | [`noexec` mounts](#noexec-mounts), [the Chromium snap's sandbox](#snap-and-flatpak-browsers), [SELinux confined users](#apparmor-and-selinux) |
-| Ask IT for | The policy change `install` prints, ssoxy in Program Files or a hash rule | The policy change `install` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for the capture method | The policy change `install` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
+| Ask IT for | The policy change `setup` prints, ssoxy in Program Files or a hash rule | The policy change `setup` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for the capture method | The policy change `setup` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
 | [Proxy](#proxies-and-tls-inspection) | The variables, or the manual proxy in Settings | The variables, or the proxy in System Settings | The variables |
 | Company CA for TLS inspection | The Windows certificate store | The System keychain | The CA bundle |
 
-ssoxy doesn't support [Firefox](#firefox) yet.
+[Firefox](#firefox) works with the cookies method only.
 
 ## No administrator rights
 
@@ -32,10 +35,10 @@ administrator rights to run.
   key in your [Keychain](#keychain) or [keyring](#the-keyring). On Windows, Chrome and Edge encrypt
   cookies with App-Bound Encryption, which ssoxy doesn't read
   (see [App-Bound Encryption](#app-bound-encryption)), so use the extension method with them.
-- `ssoxy install` registers its native messaging host for your user only (`HKCU` on
+- `ssoxy setup` registers its native messaging host for your user only (`HKCU` on
   Windows, the browser's data folder in your home on macOS and Linux), and has the browser add the
   extension from the Chrome Web Store or Edge Add-ons, for your user. Loading it unpacked instead
-  (`install --unpacked`) needs Developer mode.
+  (`setup --unpacked`) needs Developer mode.
   Policies can stop each of these (next section).
 - The capture method needs the Accessibility permission on macOS for the app that runs it. Granting it there takes an administrator, or IT with a profile
   ([below](#accessibility-and-other-privacy-permissions)).
@@ -77,13 +80,13 @@ that ID:
 |---|---|
 | The Chrome Web Store, for Chrome, Brave and Chromium | `bmebbacmkblggiimciojidobpipgoedi` |
 | Edge Add-ons, for Edge | `jiblljakhldaophnamgbdkkalifdfgnj` |
-| Loaded unpacked (`install --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
+| Loaded unpacked (`setup --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
 
-Edge also runs the Chrome Web Store's copy when the user added it from there, and `install` keeps
+Edge also runs the Chrome Web Store's copy when the user added it from there, and `setup` keeps
 that copy rather than add a second one. So where IT allows only the Edge Add-ons ID in Edge, those
 users need the Chrome Web Store ID allowed in Edge too.
 
-Each row is a policy `ssoxy install` checks, with the fix it prints; it checks
+Each row is a policy `ssoxy setup` checks, with the fix it prints; it checks
 `BlockExternalExtensions` only once it adds the extension from its store. All of them are in
 Chrome's [policy list](https://chromeenterprise.google/policies/) and
 [Edge's](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies).
@@ -92,10 +95,10 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 |---|---|---|
 | `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | Only allowed extensions install, and no unpacked one loads, even one on the allowlist | Put the store ID on `ExtensionInstallAllowlist`. See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
 | `ExtensionInstallBlocklist` contains the extension's ID | The extension can't load | Remove it |
-| `BlockExternalExtensions` is `true` | The browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
+| `BlockExternalExtensions` is `true` | The browser ignores the entry `setup` writes, so it doesn't add the extension | Add it from its store page, which `setup` prints, or have IT force-install it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
 | `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting`, `tabGroups`, `declarativeNetRequest` or `storage` | The extension can't load | When the `*` entry blocks them, give the extension an entry of its own without them, with `"installation_mode": "allowed"`, since it otherwise takes `*`'s. Otherwise take them off the entry that lists them: the extension's own or the update URL's, which add up |
-| `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `install --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
+| `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `setup --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |
 | `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in the extension's entry. When the `*` entry blocks it, give the extension an entry of its own ([below](#a-site-under-runtime_blocked_hosts)) |
@@ -176,7 +179,7 @@ places that need administrator rights
 An administrator registers ssoxy there:
 
 ```sh
-ssoxy install --browser chrome --system
+ssoxy setup --browser chrome --system
 ```
 
 It writes the host manifest here:
@@ -189,11 +192,11 @@ It writes the host manifest here:
 
 Install ssoxy itself somewhere every user can read and no user can write, such as
 `C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it
-names. `install --system` warns when someone other than an administrator could change that file: on
+names. `setup --system` warns when someone other than an administrator could change that file: on
 macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
 Windows when it is outside Program Files. The Windows folder doesn't count, because users can
 create files in some of its folders, such as `C:\Windows\Temp`. Each user still runs
-`ssoxy install --browser chrome` for the extension itself.
+`ssoxy setup --browser chrome` for the extension itself.
 `ssoxy uninstall --browser chrome --system` removes the registration.
 
 ### When extensions are blocked by default
@@ -209,7 +212,7 @@ The extension from the store gets past the block once IT allows its store ID
 ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallBlocklist)):
 
 - On `ExtensionInstallAllowlist`, or with an `ExtensionSettings` entry of its own that allows it.
-  `ssoxy install` then has the browser add it as usual.
+  `ssoxy setup` then has the browser add it as usual.
 - With an `ExtensionSettings` entry that allows every extension from its store, by the store's
   update URL: `update_url:https://clients2.google.com/service/update2/crx` for the Chrome Web Store
   and `update_url:https://edge.microsoft.com/extensionwebstorebase/v1/crx` for Edge Add-ons.
@@ -220,7 +223,7 @@ The extension from the store gets past the block once IT allows its store ID
   ([`AccessById`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L1104-L1112)),
   so give such an entry `"installation_mode": "allowed"` too.
 - On `ExtensionInstallForcelist`, with the store's update URL, which installs it for every user
-  without `install`. For an extension from the store, this works on any managed machine
+  without `setup`. For an extension from the store, this works on any managed machine
   ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallForcelist),
   [Edge](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/extensioninstallforcelist)).
 
@@ -248,10 +251,10 @@ The capture method needs DevTools too, so `DeveloperToolsAvailability` = `2` sto
 [variables](https://support.google.com/chrome/a/answer/9866158)). On macOS, ssoxy follows it to
 place the extension's host manifest.
 
-Two things don't follow it yet:
+Two things don't follow it:
 
 - The cookies method: its cookie library looks only in the default folders.
-  <!-- TODO: link the rookie-cookies issue once it is filed (upstream issue drafted, to be filed by the owner). -->
+  <!-- TODO: remove this limit once https://github.com/teng-lin/rookie-cookies/issues/93 is fixed and released. -->
 - The policy beats `--user-data-dir`, so the headless browser `ssoxy web` starts to check the
   policies, and its own browser, open the managed profile instead of their throwaway ones, as Chrome 158 did on a macOS 26.7 runner.
 
@@ -284,13 +287,13 @@ tests (e2e-windows-vm.yml). On 5 December 2026:
   and behaviour monitoring on), Defender found nothing after a scan and seven capture runs of
   `ssoxy.exe`.
 
-Before the methods became one binary, the cookies method's own builds went through the same VM
-(signatures 1.463.581.0 from 2 December 2026, cloud protection on, sample submission off):
+The cookies method also went through the same VM on its own (signatures 1.463.581.0 from
+2 December 2026, cloud protection on, sample submission off):
 
 | Build of the cookies method | Copied to disk | On-demand scan | Reading a v20 cookie from a closed Chrome | Detections after 2 minutes |
 |---|---|---|---|---|
 | Release | Kept | No threat | Fails, naming App-Bound Encryption | None |
-| With the `app-bound` feature, which ssoxy dropped in [ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md) | Kept | No threat | Reads it | None |
+| With the `appbound` feature, which ssoxy leaves out of its builds, see [ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md) | Kept | No threat | Reads it | None |
 
 That doesn't cover block at first sight, which needs sample submission and which most companies
 turn on
@@ -319,6 +322,35 @@ carry no Authenticode signature, so a publisher rule can't match them. Ask IT fo
   `New-CIPolicy -ScanPath <folder> -Level Hash -UserPEs -FilePath ssoxy.xml`
   ([Microsoft](https://learn.microsoft.com/en-us/powershell/module/configci/new-cipolicy)).
 
+### Claude Desktop and other Store apps
+
+Claude Desktop on Windows is a Microsoft Store (MSIX) app. A process that runs with its package
+identity may see a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and the `HKCU` registry: a read
+falls through to the real file or key until something inside the app writes it, and from then on
+the private copy hides the real one. The stdio MCP servers that the current Claude Desktop starts
+had no package identity where this was checked, so they most likely see the real folders; only
+Desktop's own processes, and what runs inside them, carry it. For a process that has the identity,
+this is what it means for ssoxy:
+
+- **Your config file** is in `~/.config/ssoxy`, which is not redirected: a terminal and Claude
+  Desktop read the same one.
+- **`ssoxy setup --browser`** writes the native messaging host's manifest and registry keys and the
+  unpacked extension, which your browser (not a Store app) must see. Run it in a normal terminal,
+  not from a tool of Claude Desktop. When ssoxy finds it is running inside a packaged app, `setup`
+  and `uninstall` say so in a warning.
+- **The rest of ssoxy's data folder** (`%LOCALAPPDATA%\ssoxy`: the lock, the sign-in state, the
+  log and what actions remember) and the notification key under `HKCU` are separate for runs that
+  have the identity. They are state, so nothing breaks, but those runs don't share a lock with
+  your terminal's, their `log.jsonl` is in the private copy, and the first notification may not
+  list "ssoxy" under Settings.
+
+ssoxy writes nothing to the OS's cache folder since
+[ADR 0037](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0037-the-command-tree.md).
+This comes from reading the code and Microsoft's documentation, and from a report by another tool
+that is hit by it. Not verified: ssoxy run inside Claude Desktop (for example an extension, MCPB,
+server run through Desktop's own Node), and the packaged-app check in `setup` inside a real Store
+app.
+
 ## macOS
 
 ### Downloads and Gatekeeper
@@ -330,7 +362,7 @@ software signed with a Developer ID and notarized by Apple under its default Gat
 it checks a file the first time it opens it while the file carries the `com.apple.quarantine`
 attribute ([Apple](https://help.apple.com/xcode/mac/current/en.lproj/dev1cc22a95c.html)).
 
-Measured on a hosted macOS 26.7 runner with the v0.5.0 release:
+Measured on a hosted macOS 26.7 runner with a release archive:
 
 | How the binary got there | `com.apple.quarantine` |
 |---|---|
@@ -374,7 +406,7 @@ payload set
 
 No method needs Full Disk Access. It covers other apps' data, such as Mail, Messages and Safari
 ([Apple](https://support.apple.com/guide/mac-help/change-privacy-security-settings-on-mac-mchl211c911f/mac)),
-and ssoxy reads only the profile folders of Chromium browsers in `~/Library/Application Support`.
+and ssoxy reads only the profile folders of the browsers it supports in `~/Library/Application Support`.
 
 ### Keychain
 
@@ -406,8 +438,8 @@ With Chromium 158 from the Snap Store and from Flathub, on an Ubuntu 26.04 runne
 | | Chromium snap | Chromium Flatpak |
 |---|---|---|
 | Policies | `/etc/chromium-browser/policies/managed` and `/var/snap/chromium/current/policies/managed`, which ssoxy reads | Only from inside the app, `/app/chromium/extensions/policies` ([Flathub](https://github.com/flathub/org.chromium.Chromium/blob/master/patches/chromium/flatpak-Adjust-paths-for-the-sandbox.patch)), which ssoxy doesn't read: check `chrome://policy` |
-| Host manifest | Only machine-wide, in `/etc/chromium/native-messaging-hosts` | `~/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts`, which `install` writes when the Flatpak is installed |
-| Host program and extension folder | Only in a folder of your home that isn't hidden, in files you own: not mise's `~/.local/share/mise`, `install`'s `~/.local/share/ssoxy/extension`, `/usr/local/bin` or `/opt` | Anywhere in your home |
+| Host manifest | Only machine-wide, in `/etc/chromium/native-messaging-hosts` | `~/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts`, which `setup` writes when the Flatpak is installed |
+| Host program and extension folder | Only in a folder of your home that isn't hidden, in files you own: not mise's `~/.local/share/mise`, `setup`'s `~/.local/share/ssoxy/extension`, `/usr/local/bin` or `/opt` | Anywhere in your home |
 | The host runs | Confined by the snap's AppArmor profile, and listens in `/run/user/<uid>/snap.chromium` | In the sandbox, and listens in the app's runtime folder, `/run/user/<uid>/.flatpak/<app ID>/xdg-run` |
 
 The extension method looks for the host in both runtime folders. For the Chromium snap, copy
@@ -417,15 +449,15 @@ and load the extension from `~/ssoxy/extension`:
 ```sh
 mkdir -p ~/ssoxy
 cp "$(mise which ssoxy)" ~/ssoxy/
-~/ssoxy/ssoxy install --browser chromium
+~/ssoxy/ssoxy setup --browser chromium
 cp -r ~/.local/share/ssoxy/extension ~/ssoxy/
-sudo ~/ssoxy/ssoxy install --system --browser chromium
+sudo ~/ssoxy/ssoxy setup --system --browser chromium
 ```
 
 Do it again after each ssoxy update. The snap runs only files that the user starting it owns, so
 other users' Chromium snaps can't start your copy. A Brave or Chromium installed from a package
 reads the same `/etc/chromium/native-messaging-hosts` and would start it for any user who can open
-your home folder, which is why `install --system` warns. Flathub's Chrome, Edge and Brave weren't
+your home folder, which is why `setup --system` warns. Flathub's Chrome, Edge and Brave weren't
 tested.
 
 ### The keyring
@@ -514,7 +546,7 @@ What ssoxy doesn't do:
   proxy's address and the hosts that skip it, or read them from the script, and set `HTTPS_PROXY`
   and `NO_PROXY`.
 - A `CONNECT` through `{proxy}` to a host other than the site
-  ([docs/scrapers.md](/guides/scrapers/)). ssoxy dials those hosts directly, past the company proxy, so
+  ([Scrapers](/guides/scrapers/)). ssoxy dials those hosts directly, past the company proxy, so
   they fail with `502` where only the proxy reaches the internet. A command that needs them reaches
   them in a run without `{proxy}`.
 - NTLM or Kerberos sign-in to the proxy. A proxy that wants a user name and password in plain
@@ -535,5 +567,6 @@ with `SSL_CERT_FILE` alone.
 
 ## Firefox
 
-ssoxy reads Chromium browsers only. Firefox support is in the works, and this page will cover its
-policies (`policies.json`) when it lands.
+The cookies method reads Firefox's cookie store. The extension and capture methods need a
+Chromium-based browser. ssoxy doesn't read Firefox's policy file (`policies.json`).
+[Supported browsers](/reference/browsers/#firefox) says what to expect from Firefox.

@@ -22,12 +22,12 @@ real site with your browser session attached:
 
 ```sh
 ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
-  --env 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}' -- mise x github:grafana/mcp-grafana -- mcp-grafana
+  --env 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}' -- mcp-grafana
 ```
 
 - `{url}` becomes the proxy's address, and `{token}` a random token the command must send.
 - The ssoxy browser extension hands ssoxy the cookies of the sites you allowed, from your running
-  browser. ssoxy can also read the browser's cookie store directly, Firefox's included.
+  browser, and only for sites in your `allow` list (`ssoxy allow add <host>`). ssoxy can also read the browser's cookie store directly, Firefox's included.
 - When the session expires, ssoxy opens the login page and asks you to sign in, then carries on
   with no restart.
 
@@ -42,24 +42,31 @@ option:
   [shim](https://ssoxy.felipecrs.com/guides/cli-shims/) that keeps their own name.
 - Scrapers in curl, Python, Node.js, Playwright or Crawlee that need your login.
 - Web search for agents: `ssoxy web mcp` gives an agent web search, pages as Markdown, and
-  product, hotel and cashback search, loaded by your own browser, with no API key.
+  product, hotel, flight and cashback search, loaded by your own browser, with no API key. It can
+  also act for you, such as claiming a free game, once you confirm each run.
 
-Skip it when you can get an API token (use the token), when the app refuses cookie-only API calls,
-or when you need WebSockets. ssoxy never solves a captcha, and it is not a crawler.
+Prefer an API token when you can get a narrow one, or when the job runs with nobody signed in. Skip
+ssoxy when the app refuses cookie-only API calls, or when you need WebSockets. ssoxy never solves a
+captcha, and it is not a crawler. [Why ssoxy](https://ssoxy.felipecrs.com/why/) says when each fits,
+and [Alternatives](https://ssoxy.felipecrs.com/why/alternatives/) compares it with the other tools.
 
 ## Compared with the workarounds
 
-| | Copy the cookie into the tool | Have the agent drive a browser | ssoxy |
-|-|-------------------------------|--------------------------------|-------|
-| The tool sees your cookie | Yes, in its config | No | No |
+| | Copy the cookie (an exporter, `yt-dlp --cookies-from-browser`) | Agent drives a browser (Claude in Chrome, Playwright MCP, Chrome DevTools MCP) | ssoxy |
+|-|-----------------------------|--------------------------------|-------|
+| The tool sees your cookie | Yes, in a file or config | No | No |
 | When the session ends | Copy it again by hand | The agent signs in again, or you do | ssoxy asks you to sign in once and goes on |
 | Works with existing MCP servers and CLIs | Yes | No, the agent clicks through pages | Yes |
 | Speed | API calls | Page loads | API calls |
 
+[Alternatives](https://ssoxy.felipecrs.com/why/alternatives/) names the tools, says where each one
+(API tokens and search APIs too) is the better pick, and has the measurements.
+
 ## Security
 
 - ssoxy sends your cookies only to the site you name, and only from the browser you allowed.
-- Cookie values never go to disk, logs or error messages. The command never sees them.
+- Cookie values never go to logs or error messages, and the command never sees them. ssoxy writes
+  none to disk, except that reading Firefox's cookies copies Firefox's own database for a moment.
 - Every request to the proxy needs the random token, so web pages and other programs on the machine
   can't use your session.
 - The extension reads nothing until you allow a site in its popup. It runs no content scripts on
@@ -76,6 +83,7 @@ command, keeps the cookies in memory, and sends them only to the site you named.
 | Tested integrations | 8 MCP servers and 3 CLIs, with configs that worked against a running app | [Recipes](https://ssoxy.felipecrs.com/recipes/mcp-servers/) |
 | End-to-end in CI | Grafana, Argo CD and Vault MCP servers behind a real SSO login (Dex), signed in with Chromium and Firefox | [SSO lab](docs/e2e-tests.md#the-sso-lab) |
 | A new login counts | Extension: at the next request. Cookie store: 24 to 30 s (Chromium), 12 to 15 s (Firefox) | [How it works](https://ssoxy.felipecrs.com/concepts/how-it-works/#how-soon-a-new-login-counts) |
+| Reading a public page, tokens (median of 6 pages) | `ssoxy web fetch` 4,681. Playwright MCP snapshot 22,260, Chrome DevTools MCP snapshot 14,789, the page text alone about 5,000. Reading a Grafana dashboard: 381 through its MCP server behind ssoxy, 3,253 to 4,105 as a snapshot | [Alternatives](https://ssoxy.felipecrs.com/why/alternatives/) |
 | Google search, pages with results | Plain HTTP fetch 0 of 6. A browser that says it's headless 0 of 3. A browser that looks regular 3 of 3 | [ADR 0017](docs/adr/0017-web-tools.md) |
 | DuckDuckGo, pages with results | Plain HTTP fetch 0 of 7. A browser that looks regular 5 of 5 | [ADR 0017](docs/adr/0017-web-tools.md) |
 | Mercado Livre listings without your session | 0 of 21, whatever fetched them: the site wants a signed-in visitor | [ADR 0017](docs/adr/0017-web-tools.md) |
@@ -93,16 +101,18 @@ Then add the extension to your browser (`chrome`, `edge`, `brave` or `chromium`)
 in its popup:
 
 ```sh
-ssoxy install --browser chrome
+ssoxy setup --browser chrome
 ```
 
-Builds for Linux, macOS and Windows, on x86_64 and ARM64. Other ways to install, and company
-machines: [Install](https://ssoxy.felipecrs.com/getting-started/install/).
+Builds for Linux, macOS and Windows, on x86_64 and ARM64. No mise? The
+[install page](https://ssoxy.felipecrs.com/getting-started/install/) has plain download commands,
+and it covers company machines.
 
 ## Try it
 
-Sign in at [en.wikipedia.org](https://en.wikipedia.org), allow the site in the extension, and ask
-the API who you are:
+Sign in at [en.wikipedia.org](https://en.wikipedia.org), allow the site in the extension, tell
+ssoxy once that it may use your session (`ssoxy allow add en.wikipedia.org`), and ask the API who
+you are:
 
 ```sh
 ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'
@@ -133,6 +143,11 @@ The answer has your user name. In an MCP host, put ssoxy in front of the server'
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test and release.
 - [PRIVACY.md](PRIVACY.md): what the extension reads and where it goes.
 
+## Support
+
+ssoxy is free. If it saves you time, you can [sponsor it](https://github.com/sponsors/felipecrs).
+
 ## License
 
-MIT
+MIT. The extension bundles Mozilla's [Public Suffix List](https://publicsuffix.org/list/), which is under the
+[MPL-2.0](https://mozilla.org/MPL/2.0/), in `crates/extension/extension/suffixes.js`.

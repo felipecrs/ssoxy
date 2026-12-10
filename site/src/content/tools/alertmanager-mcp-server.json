@@ -1,0 +1,32 @@
+{
+  "name": "alertmanager-mcp-server",
+  "kind": "mcp-server",
+  "app": "Alertmanager",
+  "status": "tested",
+  "summary": "Lists alerts and creates and expires silences, for an Alertmanager behind a login proxy such as oauth2-proxy.",
+  "project": "https://github.com/ntk148v/alertmanager-mcp-server",
+  "install": "mise use -g uv pypi:alertmanager-mcp-server",
+  "ssoxy": [
+    "run",
+    "https://alertmanager.example.org",
+    "--mcp",
+    "--env",
+    "ALERTMANAGER_PASSWORD={token}",
+    "--env",
+    "ALERTMANAGER_URL={url}",
+    "--env",
+    "ALERTMANAGER_USERNAME=ssoxy",
+    "--",
+    "alertmanager-mcp-server"
+  ],
+  "tested": {
+    "version": "1.4.0",
+    "date": "2026-12-02",
+    "ssoxy": "0.3.0",
+    "setup": "Linux (Chromium), cookies method, Alertmanager 0.35.1 behind oauth2-proxy 7.15.6 with Dex; also 1.3.1. get_alerts, get_status, get_alert_groups, post_silence and delete_silence."
+  },
+  "notes": [
+    "The server has no setting for a bearer token, so ssoxy's token goes as the Basic password and the user name can be anything."
+  ],
+  "page": "/recipes/mcp-servers/alertmanager/"
+}

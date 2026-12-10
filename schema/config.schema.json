@@ -1,11 +1,67 @@
 {
-  "$id": "https://raw.githubusercontent.com/felipecrs/ssoxy/master/schema/config.schema.json",
+  "$id": "https://ssoxy.felipecrs.com/schema/v0/config.json",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "definitions": {
+    "Capture": {
+      "additionalProperties": false,
+      "description": "A site's `capture` options: the flags of the capture method, without its prefix (`capture.url` is `--capture-url`, `capture.timeout` is `--capture-timeout`).",
+      "properties": {
+        "attach": {
+          "description": "Use your running browser. See `ssoxy run --help`.",
+          "type": "boolean"
+        },
+        "launch": {
+          "description": "Start the browser instead.",
+          "type": "boolean"
+        },
+        "timeout": {
+          "description": "Seconds to wait for each step.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The page whose request is copied (default: the site's URL).",
+          "type": "string"
+        },
+        "user-data-dir": {
+          "description": "The browser's profile directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Hook": {
+      "additionalProperties": false,
+      "description": "What the agent plugin's hook steers to ssoxy: the host's own page fetch and web search.",
+      "properties": {
+        "fetch": {
+          "description": "Whether the hook stops the host's own page fetch for a host in `allow` or in the catalog, and tells the agent to use `ssoxy web fetch`. Default: `true`. `false` leaves every fetch to the host.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "search": {
+          "description": "Whether the hook also stops the host's own web search and tells the agent to use `ssoxy web search`. Default: `false`: a search names no site, so ssoxy has no reason to take it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Site": {
       "additionalProperties": false,
-      "description": "A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
+      "description": "A site: what `run`, `mcp`, `request`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
       "properties": {
         "allow-anonymous": {
           "description": "Pass on requests that carry no `Authorization`, without your session.",
@@ -24,10 +80,6 @@
             "null"
           ]
         },
-        "attach": {
-          "description": "The `capture` method: use your running browser. See `ssoxy run --help`.",
-          "type": "boolean"
-        },
         "browser": {
           "description": "The browser `cookies` reads, `capture` drives, or whose extension `extension` asks.",
           "enum": [
@@ -44,9 +96,16 @@
             "null"
           ]
         },
-        "capture-url": {
-          "description": "The `capture` method: the page whose request is copied (default: the URL).",
-          "type": "string"
+        "capture": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Capture"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `capture` method's options, which no other method takes."
         },
         "command": {
           "description": "The command `run` and the shim run, with its leading arguments (default: the site's name). `run <site>` runs it when no `--` follows. The program is a name to find on `PATH`, a full path, or one under `~/`; another relative path would name another program in each directory the shim runs from.",
@@ -64,10 +123,6 @@
             "pattern": "^[^=]+$"
           },
           "type": "object"
-        },
-        "launch": {
-          "description": "The `capture` method: start the browser instead.",
-          "type": "boolean"
         },
         "login-url": {
           "description": "The page to open when you need to log in (default: the URL, or for `mcp` its origin).",
@@ -90,14 +145,6 @@
             "null"
           ]
         },
-        "no-rewrite": {
-          "description": "Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for messages that count their bytes, such as a language server's `Content-Length`.",
-          "type": "boolean"
-        },
-        "no-xhr-header": {
-          "description": "Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.",
-          "type": "boolean"
-        },
         "notify": {
           "description": "Desktop notifications for this site; see the top-level `notify`.",
           "enum": [
@@ -112,7 +159,7 @@
           ]
         },
         "port": {
-          "description": "The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.",
+          "description": "The local port: of the proxy `run` starts (default: a free one), or of the HTTP endpoint `mcp` serves with it.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -135,27 +182,25 @@
             "null"
           ]
         },
+        "rewrite": {
+          "description": "Rewrite the URLs in what the command reads and writes (default: true). `false` is `--no-rewrite`: give the command ssoxy's own stdin, stdout and stderr, for messages that count their bytes, such as a language server's `Content-Length`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "shim": {
           "description": "Put a command named after the site in ssoxy's shim directory, which runs the real command through ssoxy. `ssoxy shim sync` makes it.",
           "type": "boolean"
-        },
-        "timeout": {
-          "description": "The `capture` method: seconds to wait for each step.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "url": {
           "description": "The site's URL: the web app for `run`, such as https://app.example.org, or the remote MCP server's endpoint for `mcp`, such as https://mcp.example.org/mcp.",
           "type": "string"
         },
-        "user-data-dir": {
-          "description": "The `capture` method: the browser's profile directory.",
+        "xhr-header": {
+          "description": "Add `X-Requested-With: XMLHttpRequest` to upstream requests (default: true). `false` is `--no-xhr-header`.",
           "type": [
-            "string",
+            "boolean",
             "null"
           ]
         }
@@ -163,27 +208,6 @@
       "required": [
         "url"
       ],
-      "type": "object"
-    },
-    "Webtools": {
-      "additionalProperties": false,
-      "description": "`ssoxy web`'s settings (https://ssoxy.felipecrs.com/web-tools/browsers/).",
-      "properties": {
-        "allow": {
-          "description": "Hosts, besides those of the sites in the catalog, whose pages may load with your session: in your running browser, or with your cookies copied into ssoxy's own browser. `www.example.com` or `*.example.com`. Any other page loads without your session: a plain request with the `extension` method, else a private browser context with no cookies. `*` lets every host load with your session. A host is written as a URL writes it: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. `ssoxy web` refuses a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "lang": {
-          "description": "The language ssoxy's own browser asks sites for, such as `pt-BR` or `en-US,en`. Default: the browser's own, from the system.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
       "type": "object"
     }
   },
@@ -195,6 +219,13 @@
         "string",
         "null"
       ]
+    },
+    "allow": {
+      "description": "The hosts whose pages may use your session: the one answer to \"may this site use my session\", read by `run`, `mcp`, `request`, `cookies` and `web` for every method. A host is written as a URL writes it, `www.example.com` or `*.example.com` for a domain and its subdomains; `*` allows every host, and no command adds it: write it yourself. `ssoxy allow add` and **Always allow** in `ssoxy web` write the list. A catalog entry's `session` hosts never give it your session. A host that isn't allowed fails with `site_not_allowed`, except in `ssoxy web`, where its page loads in a private browser context with no cookies, or, with the `extension` method, in your running browser if you allowed its site in the extension. Read when a command starts. A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or a wildcard on an IP address, a public suffix (`*.com`, `*.com.br`) or a domain with some under it (`*.kawasaki.jp`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "ask": {
       "description": "Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through signing in. `auto` turns them off when `CI` is set or no dialog can show. `SSOXY_ASK` overrides it.",
@@ -220,6 +251,24 @@
         "firefox",
         null
       ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hook": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Hook"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What `ssoxy hook` does for the agent plugin (ADR 0046)."
+    },
+    "lang": {
+      "description": "The language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR` or `en-US,en`. Default: the browser's own, from the system.",
       "type": [
         "string",
         "null"
@@ -251,6 +300,14 @@
         "null"
       ]
     },
+    "points-value": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "description": "What 1,000 points or miles of each program are worth in reais, as Brazil quotes them, by the program's name as the cashback site writes it: `{\"Livelo\": 35, \"Smiles\": 18}`. `ssoxy web` counts a points offer at this value when it prices results with `cashback`; a program not listed here counts for nothing.",
+      "type": "object"
+    },
     "quiet": {
       "description": "Print only errors and what needs you. Shims are quiet unless this or `SSOXY_QUIET` says otherwise.",
       "type": [
@@ -267,17 +324,6 @@
         "pattern": "^(?!ssoxy)[A-Za-z0-9_][A-Za-z0-9._-]*$"
       },
       "type": "object"
-    },
-    "webtools": {
-      "anyOf": [
-        {
-          "$ref": "#/definitions/Webtools"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "`ssoxy web`: how its browser loads pages."
     }
   },
   "title": "ssoxy config file",
