@@ -72,6 +72,36 @@ config, as `<server>__compare_prices` (in Claude Code, `/mcp__mcpproxy__ssoxy__c
 a server named `ssoxy`). It doesn't pass completions on
 ([smart-mcp-proxy/mcpproxy-go#1970](https://github.com/smart-mcp-proxy/mcpproxy-go/issues/1970)).
 
+### Skills
+
+The server also serves one skill, `ssoxy-connect`, with the [MCP skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
+(`io.modelcontextprotocol/skills`, [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension)).
+It walks an agent through putting ssoxy in front of another MCP server or CLI: pick `run`, `run --mcp`,
+`mcp` or a shim, map `{url}`, `{token}`, `{proxy}` and `{ca}` into the tool's environment, allow the
+site, print the host's config with `ssoxy mcp config`, and check that it works. Its supporting
+files are the tested [recipes](/recipes/mcp-servers/) and [Install the tools ssoxy runs](/guides/install-tools/),
+copied from these pages when the binary is built, so the agent copies a configuration that worked. The
+[`skills/` folder](https://github.com/felipecrs/ssoxy/tree/master/skills) of the repository
+holds the same files, and the server's instructions give the skill's URI,
+`skill://ssoxy-connect/SKILL.md`, to hosts that don't list skills. Only `ssoxy web mcp` serves
+it: `ssoxy run --mcp` and `ssoxy mcp` pass the wrapped server's messages on untouched.
+[ADR 0045](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0045-skills-over-mcp.md) says why one skill.
+
+Which hosts load it:
+
+| Host | Loads it | Source |
+|------|----------|--------|
+| Claude Code 2.1.331 and later | Yes, in public beta. It lists it as `<server>:ssoxy-connect` (`web:ssoxy-connect` for a server named `web`), and in auto mode loads it without a prompt. Not in `claude -p`, cloud sessions or the Agent SDK. On a Team or Enterprise plan, an organization turns MCP skills on first. | [Claude Code: use skills from MCP servers](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers) |
+| MCPProxy | Yes, on by default: agents get it through `retrieve_skills` and `load_skill`, or natively on `/mcp/s/<server>`. With the default `scan` trust mode a new skill is approved after a clean scan, and a changed one waits for you, so a release that edits the skill or a recipe asks once more. | [MCPProxy: skills](https://docs.mcpproxy.app/features/skills) |
+| VS Code with GitHub Copilot, OpenCode | Listed with support in the MCP project's matrix. | [MCP client matrix](https://modelcontextprotocol.io/extensions/client-matrix) |
+| Claude Desktop, Cursor, other hosts | No: the matrix doesn't list them, and they ignore the extension. They still see the URI in the instructions. | [MCP client matrix](https://modelcontextprotocol.io/extensions/client-matrix) |
+
+It has not been tried in a real host yet. ssoxy's tests drive the server with a fake host that
+declares the extension and one that doesn't, and read each file back against its digest. The table
+comes from the hosts' own pages as of 2026-12-10, which change, and the matrix is kept by the MCP
+project, not by the hosts. Whether MCPProxy's scan approves this skill by itself is also unchecked:
+its docs say a skill that tells an agent to run commands can be held for review.
+
 ## From the shell
 
 The same tools are commands, printing Markdown, or with `--json` the [envelope](/reference/for-agents/) `{"ok", "data", "warnings"}`, whose `data` is the JSON the MCP tool returns:
