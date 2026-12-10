@@ -48,3 +48,5 @@ ssoxy-extension = { path = ".", features = ["test-hooks"] }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 tempfile = "3.27.0"
 serde_json = "1.0.154"
+# The oracle for scopes.js's public suffixes: the list the binary itself uses.
+psl = "2.1.272"

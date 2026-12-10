@@ -55,6 +55,15 @@ pub fn check_pattern(p: &str) -> Result<()> {
     pattern(p)
 }
 
+/// Whether `domain` (a lowercase, punycode name) is itself a public suffix of the Public Suffix
+/// List, its private section too (`github.io`, `blogspot.com`): allowing it would allow every
+/// site under it. `listed` is whether a name the list doesn't know (`localhost`, whose suffix the
+/// list's default rule makes the last label) counts as not one.
+fn is_suffix(domain: &str, listed: bool) -> bool {
+    psl::suffix(domain.as_bytes())
+        .is_some_and(|s| s.as_bytes() == domain.as_bytes() && (!listed || s.typ().is_some()))
+}
+
 /// [`check_pattern`] without the hints for a port or a leading dot, so it never calls itself.
 fn pattern(p: &str) -> Result<()> {
     let not_host = || {
@@ -76,9 +85,12 @@ fn pattern(p: &str) -> Result<()> {
             return Err(not_host());
         }
         // A public suffix is everyone's sites, not one; checked before the spelling, so the
-        // spelling's suggestion passes.
-        if psl::suffix_str(&domain) == Some(&domain) {
-            bail!("{p:?} is a public suffix: name the site's own domain");
+        // spelling's suggestion passes. Every single label counts, listed or not (`*.corp`).
+        if is_suffix(&domain, false) {
+            bail!(
+                "{p:?} is a public suffix: it covers every site under it, not one. Name the \
+                 site's own domain, as in `*.example.{domain}`"
+            );
         }
         if domain != rest {
             bail!("{p:?} is not written as a URL writes it: write `*.{domain}`");
@@ -92,6 +104,16 @@ fn pattern(p: &str) -> Result<()> {
         && !labels_ok(domain)
     {
         return Err(not_host());
+    }
+    // The same for a host named whole: `com.br` is no site. Only a suffix of two labels or more
+    // that the list names: a single label (`wiki`, `localhost`) is how an intranet names a host.
+    if let url::Host::Domain(domain) = &host
+        && domain.contains('.')
+        && is_suffix(domain, true)
+    {
+        bail!(
+            "{p:?} is a public suffix, not a site: name the site's own domain, as in `example.{domain}`"
+        );
     }
     let written = host.to_string();
     if written != p {
@@ -383,5 +405,74 @@ mod tests {
         assert!(e.contains("`ssoxy allow add c.example`"), "{e}");
         // Nothing is allowed until the file says so.
         assert!(!Allow::default().allows("a.example"));
+    }
+
+    #[test]
+    fn a_public_suffix_is_never_allowed_and_the_error_gives_a_site_instead() {
+        for ok in [
+            "*.example.com",
+            "*.example.com.br",
+            "*.shop.example.com.br",
+            "shop.example.com.br",
+            "example.com.br",
+            "*.example.co.uk",
+            // A private-section suffix names many owners; one of them is a site.
+            "*.alice.github.io",
+            "alice.github.io",
+            "*.xn--caf-dma.com.br",
+            "localhost",
+            "wiki",
+            "com",
+            "127.0.0.1",
+            "[::1]",
+        ] {
+            check_pattern(ok).unwrap_or_else(|e| panic!("{ok}: {e:#}"));
+        }
+        for (bad, example) in [
+            ("*.com", "*.example.com"),
+            ("*.com.br", "*.example.com.br"),
+            ("*.co.uk", "*.example.co.uk"),
+            ("*.org.uk", "*.example.org.uk"),
+            ("*.github.io", "*.example.github.io"),
+            ("*.blogspot.com", "*.example.blogspot.com"),
+            ("*.herokuapp.com", "*.example.herokuapp.com"),
+            // IDN suffixes arrive as punycode (`公司.cn`, `укр`).
+            ("*.xn--55qx5d.cn", "*.example.xn--55qx5d.cn"),
+            ("*.xn--j1amh", "*.example.xn--j1amh"),
+            // A wildcard rule of the list: `*.ck` makes `com.ck` a suffix.
+            ("*.com.ck", "*.example.com.ck"),
+            // A name the list doesn't know is still a whole top level.
+            ("*.corp", "*.example.corp"),
+            ("*.localhost", "*.example.localhost"),
+            ("com.br", "example.com.br"),
+            ("co.uk", "example.co.uk"),
+            ("github.io", "example.github.io"),
+            ("xn--55qx5d.cn", "example.xn--55qx5d.cn"),
+        ] {
+            let e = format!("{:#}", check_pattern(bad).unwrap_err());
+            assert!(e.contains("is a public suffix"), "{bad}: {e}");
+            assert!(e.contains(&format!("`{example}`")), "{bad}: {e}");
+            check_pattern(example).unwrap();
+        }
+        // The exceptions of the list are sites: `city.kawasaki.jp` is registrable, its parent not.
+        check_pattern("*.city.kawasaki.jp").unwrap();
+        check_pattern("*.kawasaki.jp").unwrap();
+        for bad in ["*", "*.", ".com.br", "*.*.com.br", "", "com.br."] {
+            check_pattern(bad).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn a_config_with_a_public_suffix_does_not_load_its_allow_list() {
+        let config = |allow: &[&str]| {
+            let mut config = Config::default();
+            config.allow = allow.iter().map(|p| p.to_string()).collect();
+            config
+        };
+        // `*` is its own, documented case (ADR 0040).
+        Allow::of(&config(&["*", "*.example.com.br"])).unwrap();
+        let e = Allow::of(&config(&["*.example.com.br", "*.com.br"])).unwrap_err();
+        assert!(format!("{e:#}").starts_with("allow: \"*.com.br\" is a public suffix"));
+        Allow::of(&config(&["com.br"])).unwrap_err();
     }
 }

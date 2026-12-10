@@ -34,7 +34,8 @@ more. It defends against callers that don't share your access:
 ## The extension
 
 The extension has no access to any site until you allow it in its popup, and you can remove a site
-there. It runs no content scripts on its own (only in a tab it opened to read an
+there. It never offers, and ignores, a permission on a public suffix such as `*.com.br`, which would
+allow every site under it. It runs no content scripts on its own (only in a tab it opened to read an
 allowed page) and never has the `debugger` permission. It hands cookies, or a
 page it read in a background tab, only to the ssoxy program on the same computer, through the
 browser's native messaging, and sends nothing to the developer or anyone else. See

@@ -47,6 +47,13 @@ const ALLOWED_LINES: &[(&str, &str, &str)] = &[(
     "one host in a list of payment providers: a payment provider is a concept, not a catalog site",
 )];
 
+/// Files that are data, not behaviour, and that name sites only as a list of every suffix does, as
+/// `(file under crates/, why)`.
+const DATA_FILES: &[(&str, &str)] = &[(
+    "extension/extension/suffixes.js",
+    "the Public Suffix List, generated: its private section names many companies' domains",
+)];
+
 /// Items that list the sites by file name: the built-in catalog itself, as `(file, the item's
 /// first line)`.
 const REGISTRY: &[(&str, &str)] = &[("webtools/src/sites.rs", "pub const BUILT_IN")];
@@ -71,7 +78,11 @@ fn shipped_code_names_no_built_in_site() {
     for (source, file) in &files {
         let rel = file.strip_prefix(&crates).unwrap().to_string_lossy();
         let rel = rel.replace('\\', "/");
-        if test_only.contains(file) || rel.ends_with("/tests.rs") || rel.contains("/tests/") {
+        if test_only.contains(file)
+            || rel.ends_with("/tests.rs")
+            || rel.contains("/tests/")
+            || DATA_FILES.iter().any(|(f, _)| *f == rel)
+        {
             continue;
         }
         let allowed: Vec<_> = ALLOWED

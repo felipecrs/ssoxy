@@ -706,6 +706,10 @@ What stops an agent from widening it, and what doesn't:
   only after you confirmed the run, whose plan names the sites.
 - The MCP tools never write `allow`, and no tool argument can. Only the user's answer to the
   question `ssoxy web` asks in their MCP host does ("Always allow").
+- No pattern names a public suffix (`*.com.br`, `*.github.io`, `com.br`): `allow` refuses it and says
+  the site's own domain to write, and the extension never asks the browser for one and ignores one
+  it has ([ADR 0047](docs/adr/0047-no-public-suffix-in-allow.md)). A browser extension older than
+  0.11 still offers `*.com.br` in its popup; only the commands that read `allow` are safe from it.
 - An agent with a shell can run `ssoxy allow add <host>`, or edit `config.jsonc`, as it can edit
   any file its account can write. ssoxy can't tell that agent from you: if an agent has a shell on
   your account, it has your browser's files too. Keep agents that must not use your sessions

@@ -86,7 +86,7 @@ pub struct Config {
     /// A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or
     /// `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals,
     /// `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or
-    /// a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).
+    /// a wildcard on an IP address, or a public suffix (`*.com`, `*.com.br`, `com.br`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
     /// The language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR` or

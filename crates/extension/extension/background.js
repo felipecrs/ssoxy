@@ -15,6 +15,10 @@
 // an "ssoxy" tab group at the end of their window's tab strip, apart from the user's tabs and
 // groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
 // group. With `act`, a host request is a step of an action: act.js.
+
+// Which patterns a site may be allowed by: scopes.js, with the public suffix list.
+importScripts("suffixes.js", "scopes.js");
+const { wide, covers } = globalThis.ssoxyScopes;
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 // The protocol this extension speaks, announced in `hello`, and the first ssoxy that speaks it.
@@ -152,7 +156,7 @@ function reply(id, answer, type) {
 function grant(host, scope) {
   const parents = (scope ?? []).filter((p) => {
     const domain = p.startsWith("*.") ? p.slice(2) : "";
-    return domain.includes(".") && host.endsWith(`.${domain}`);
+    return domain.includes(".") && host.endsWith(`.${domain}`) && !wide(p);
   });
   return parents.sort((a, b) => a.length - b.length)[0] ?? host;
 }
@@ -168,8 +172,12 @@ async function allowed(url, what, scope) {
   if (u.protocol !== "https:" && u.protocol !== "http:") {
     return fail("invalid_url", `not an http or https URL: ${url}`);
   }
-  // chrome.cookies would quietly return nothing for a site without access; say why instead.
-  const ok = await chrome.permissions.contains({ origins: [`${u.protocol}//${u.hostname}/*`] });
+  // chrome.cookies would quietly return nothing for a site without access; say why instead. A
+  // permission on a public suffix (`*.com.br`, which older popups offered) doesn't count: it names
+  // every site under it.
+  const ok =
+    (await chrome.permissions.contains({ origins: [`${u.protocol}//${u.hostname}/*`] })) &&
+    (await chrome.permissions.getAll()).origins.some((p) => !wide(p) && covers(p, u.hostname));
   if (!ok) {
     return fail(
       "site_not_allowed",
@@ -680,7 +688,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
 // the list everywhere. A removal made there stays in that browser, and the popup offers the site
 // again. A site removed from the list by another browser is removed here.
 const SITE = "site:";
-const siteKeys = (origins) => (origins ?? []).filter((o) => typeof o === "string").map((o) => SITE + o);
+const siteKeys = (origins) => (origins ?? []).filter((o) => typeof o === "string" && !wide(o)).map((o) => SITE + o);
 const recordSites = ({ origins }) =>
   chrome.storage.sync.set(Object.fromEntries(siteKeys(origins).map((k) => [k, 1]))).catch(() => {});
 function revokeSites(changes, area) {

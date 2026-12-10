@@ -1,6 +1,6 @@
 // The options page: every site the user allowed, in this browser and in the list the browsers
 // share, to allow again here or to remove everywhere.
-import { NOT_SYNCED, allow, forget, h, label, sites, some } from "./sites.js";
+import { NOT_SYNCED, allow, forget, h, label, sites, some, tooWide } from "./sites.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -41,6 +41,7 @@ async function render() {
               "li",
               {},
               h("span", { className: "name" }, label(p)),
+              tooWide(p),
               !synced.includes(p) && h("span", { className: "muted small" }, "this browser only"),
               missing.includes(p) ? h("span", { className: "muted small" }, "not allowed here") : null,
               h("span", {}, missing.includes(p) && h("button", { className: "small", ariaLabel: `Allow ${label(p)}`, onclick: asking([p]) }, "Allow here"), " ", h("button", { className: "small", ariaLabel: `Remove ${label(p)}`, onclick: dropping([p]) }, "Remove")),
