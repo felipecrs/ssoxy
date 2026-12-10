@@ -2,7 +2,7 @@
 //! The keys that every tab shares are handled by [`App::key`]; the rest go to the tab
 //! ([`crate::tabs`]).
 use crate::data::{Env, Loader, Snapshot};
-use crate::tabs::{self, Tab, health, log, services, settings, sites};
+use crate::tabs::{self, Tab, extension, health, log, services, settings, sites};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -12,6 +12,8 @@ pub enum Msg {
     Snapshot(Box<Snapshot>),
     /// The answer of the Health tab's slow check, or why it gave none.
     Health(Result<health::Report, String>),
+    /// A `setup` or `uninstall` of the Extension tab ended: what it was, and what it said.
+    Child(String, Result<String, String>),
 }
 
 pub struct Toast {
@@ -41,6 +43,25 @@ pub struct Input {
 pub enum Confirm {
     /// Take this pattern out of the allow list.
     RemoveHost(String),
+    /// Register the native messaging host for this browser (`ssoxy setup --browser`).
+    Setup(String),
+    /// Remove it (`ssoxy uninstall --browser`).
+    Uninstall(String),
+}
+
+impl Confirm {
+    /// The question the footer asks.
+    pub fn question(&self) -> String {
+        match self {
+            Confirm::RemoveHost(host) => format!("Take {host} out of `allow`? "),
+            Confirm::Setup(id) => format!(
+                "Register ssoxy's native messaging host for {id} (ssoxy setup --browser {id})? "
+            ),
+            Confirm::Uninstall(id) => format!(
+                "Remove ssoxy's native messaging host for {id} (ssoxy uninstall --browser {id})? "
+            ),
+        }
+    }
 }
 
 pub struct App {
@@ -57,6 +78,7 @@ pub struct App {
     pub log: log::State,
     pub health: health::State,
     pub settings: settings::State,
+    pub ext: extension::State,
     pub tx: Sender<Msg>,
     /// Reads again right after a change, so that the screen shows what the file now holds.
     loader: Loader,
@@ -117,6 +139,7 @@ impl App {
             log: log::State::default(),
             health: health::State::default(),
             settings: settings::State::default(),
+            ext: extension::State::default(),
             tx,
             loader: Loader::quiet(),
         }
@@ -144,6 +167,7 @@ impl App {
             Tab::Log => &self.log.filter,
             Tab::Health => "",
             Tab::Settings => &self.settings.filter,
+            Tab::Extension => &self.ext.filter,
         }
     }
 
@@ -153,6 +177,7 @@ impl App {
             Tab::Sites => self.sites.filter = text,
             Tab::Log => self.log.filter = text,
             Tab::Settings => self.settings.filter = text,
+            Tab::Extension => self.ext.filter = text,
             Tab::Health => {}
         }
     }
@@ -173,11 +198,13 @@ impl App {
                 log::resync(self);
                 sites::resync(self);
                 settings::resync(self);
+                extension::resync(self);
                 for line in ssoxy_core::take_held() {
                     self.say(crate::fmt::clean(&line), true);
                 }
             }
             Msg::Health(r) => health::done(self, r),
+            Msg::Child(what, r) => extension::done(self, &what, r),
         }
     }
 

@@ -3,7 +3,7 @@
 //! (ADR 0051). A [`Snapshot`] is built by [`Loader::load`] on a worker thread once a second and
 //! replaces the one on screen; nothing in it holds a cookie.
 use crate::fmt::{clean, clip};
-use crate::tabs::{health, services, settings, sites};
+use crate::tabs::{extension, health, services, settings, sites};
 use serde_json::Value;
 use ssoxy_core::log::{self, Timestamp};
 use std::path::PathBuf;
@@ -28,6 +28,8 @@ pub struct Env {
     pub started: fn(u32) -> Option<Timestamp>,
     /// The ssoxy extensions connected now, as their hosts say.
     pub extension: fn() -> Vec<services::Ext>,
+    /// What `setup` can see of each browser: its host manifests and extension copy.
+    pub browsers: fn() -> Vec<ssoxy_extension::BrowserStatus>,
     /// The time.
     pub now: fn() -> Timestamp,
     /// An environment variable that is set and not empty (the Settings tab shows what overrides
@@ -46,6 +48,7 @@ impl Env {
             alive: ssoxy_core::browser::running_as_us,
             started: ssoxy_core::browser::process_started,
             extension: services::connected,
+            browsers: ssoxy_extension::browsers,
             now: Timestamp::now,
             var: |k| std::env::var(k).ok().filter(|v| !v.is_empty()),
         })
@@ -231,6 +234,7 @@ pub struct Snapshot {
     pub services: services::Data,
     pub sites: sites::Data,
     pub settings: settings::Data,
+    pub extension: extension::Data,
     /// What the quick checks of the Health tab found: those that read a file, not a child.
     pub checks: Vec<health::Check>,
 }
@@ -300,6 +304,7 @@ impl Loader {
             services: services::load(env, now, &self.events, &sites, &self.ext),
             checks: health::quick(env, &sites, &self.events, self.unreadable),
             settings: settings::load(env, &config),
+            extension: extension::load(env),
             sites,
             events: self.events.clone(),
         }
@@ -324,11 +329,41 @@ pub mod tests {
             // The moment the fixture's running commands began.
             started: |_| "2026-12-10T11:30:00Z".parse().ok(),
             extension: Vec::new,
+            browsers: sample_browsers,
             // The time of the fixture's log.
             now: || "2026-12-10T12:00:00Z".parse().unwrap(),
             var: |_| None,
         };
         (dir, env)
+    }
+
+    /// Four browsers: Chrome with the user's host (which Brave also reads), Edge not installed,
+    /// Brave installed with none, Chromium installed with none.
+    fn sample_browsers() -> Vec<ssoxy_extension::BrowserStatus> {
+        use ssoxy_extension::{BrowserStatus, HostBrowser, HostManifest};
+        let status = |browser, present, manifests| BrowserStatus {
+            browser,
+            present,
+            manifests,
+            copy: None,
+        };
+        vec![
+            status(
+                HostBrowser::Chrome,
+                true,
+                vec![HostManifest {
+                    system: false,
+                    path: "/home/me/.config/google-chrome/NativeMessagingHosts/ssoxy.json".into(),
+                    program: Some("/home/me/ssoxy".into()),
+                    program_exists: true,
+                    shared_with: vec![HostBrowser::Brave],
+                    note: None,
+                }],
+            ),
+            status(HostBrowser::Edge, false, Vec::new()),
+            status(HostBrowser::Brave, true, Vec::new()),
+            status(HostBrowser::Chromium, true, Vec::new()),
+        ]
     }
 
     /// A log with a command that ended, one that is running, a blocked host and a line with a

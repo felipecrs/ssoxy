@@ -18,6 +18,7 @@ use ratatui::Frame;
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 
+pub mod extension;
 pub mod health;
 pub mod log;
 pub mod services;
@@ -31,15 +32,17 @@ pub enum Tab {
     Log,
     Health,
     Settings,
+    Extension,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 6] = [
         Tab::Services,
         Tab::Sites,
         Tab::Log,
         Tab::Health,
         Tab::Settings,
+        Tab::Extension,
     ];
 
     pub fn title(self) -> &'static str {
@@ -49,6 +52,7 @@ impl Tab {
             Tab::Log => "Log",
             Tab::Health => "Health",
             Tab::Settings => "Settings",
+            Tab::Extension => "Extension",
         }
     }
 
@@ -71,6 +75,7 @@ impl Tab {
             Tab::Log => log::KEYS,
             Tab::Health => health::KEYS,
             Tab::Settings => settings::KEYS,
+            Tab::Extension => extension::KEYS,
         }
     }
 }
@@ -83,6 +88,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         Tab::Log => log::key(app, k),
         Tab::Health => health::key(app, k),
         Tab::Settings => settings::key(app, k),
+        Tab::Extension => extension::key(app, k),
     }
 }
 
@@ -93,6 +99,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Tab::Log => log::draw(f, area, app, t),
         Tab::Health => health::draw(f, area, app, t),
         Tab::Settings => settings::draw(f, area, app, t),
+        Tab::Extension => extension::draw(f, area, app, t),
     }
 }
 
@@ -113,6 +120,7 @@ pub fn filtered(app: &mut App) {
             app.log.sel_key = None;
         }
         Tab::Settings => app.settings.sel = 0,
+        Tab::Extension => app.ext.sel = 0,
         Tab::Health => {}
     }
 }
@@ -130,6 +138,8 @@ pub fn submitted(app: &mut App, prompt: Prompt, text: &str) {
 pub fn confirmed(app: &mut App, what: Confirm) {
     match what {
         Confirm::RemoveHost(host) => sites::remove_host(app, &host),
+        Confirm::Setup(id) => extension::confirmed(app, "setup", id),
+        Confirm::Uninstall(id) => extension::confirmed(app, "uninstall", id),
     }
 }
 
@@ -140,6 +150,9 @@ pub fn about(tab: Tab) -> &'static str {
         Tab::Sites => "the config file's sites and `allow`: changes them like `ssoxy allow`",
         Tab::Log => "log.jsonl, the audit of what ssoxy did (reads only)",
         Tab::Health => "the checks of `ssoxy setup` (reads only)",
+        Tab::Extension => {
+            "each browser's host registration and extension; `i` and `u` run `ssoxy setup` and `ssoxy uninstall`"
+        }
         Tab::Settings => {
             "every key of the config file, at the top and for each site: changes them like editing the file"
         }

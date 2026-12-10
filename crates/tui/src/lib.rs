@@ -7,6 +7,7 @@
 //! `Snapshot` from files, [`state`] turns keys into changes, [`view`] draws and changes nothing,
 //! and [`tabs`] has one module for each tab with those three parts. [`edit`] is the only place
 //! that writes.
+mod child;
 mod data;
 mod edit;
 mod fields;
@@ -190,6 +191,7 @@ pub fn run() -> Result<Opened> {
     })();
     done.store(true, Ordering::Relaxed);
     tabs::health::stop(&mut app);
+    tabs::extension::stop(&mut app);
     drop(worker);
     let _ = ratatui::crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();

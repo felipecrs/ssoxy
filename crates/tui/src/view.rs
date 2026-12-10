@@ -1,7 +1,7 @@
 //! Drawing: the frame around the tabs (header, tab bar, footer, help) and the helpers the tabs share.
 //! It reads the [`App`] and changes nothing, so a test draws it into a buffer and reads the screen
 //! (ADR 0051). Every string that came from a file was cleaned when it was loaded.
-use crate::state::{App, Confirm, Prompt};
+use crate::state::{App, Prompt};
 use crate::tabs::{self, Tab};
 use crate::theme::Theme;
 use ratatui::Frame;
@@ -102,9 +102,9 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             Span::raw(format!("{}▏", input.text)),
             Span::styled(format!("   {hint}"), t.faint()),
         ])
-    } else if let Some(Confirm::RemoveHost(host)) = &app.confirm {
+    } else if let Some(confirm) = &app.confirm {
         Line::from(vec![
-            Span::styled(format!("Take {host} out of `allow`? "), t.warn()),
+            Span::styled(confirm.question(), t.warn()),
             Span::styled("y/Enter yes, any other key no", t.faint()),
         ])
     } else if let Some(toast) = app.toast() {
@@ -290,6 +290,18 @@ mod tests {
             "In effect:",
         ] {
             assert!(settings.contains(want), "{want}\n{settings}");
+        }
+        a.key(press(KeyCode::Char('6')));
+        let extension = screen(&a, 120, 40, &theme());
+        for want in [
+            "Extension",
+            "chrome",
+            "host registered (your user)",
+            "not installed",
+            "also read by",
+            "What ssoxy may use a session for",
+        ] {
+            assert!(extension.contains(want), "{want}\n{extension}");
         }
         a.key(press(KeyCode::Char('?')));
         let help = screen(&a, 120, 40, &theme());
