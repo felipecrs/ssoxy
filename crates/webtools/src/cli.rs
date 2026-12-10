@@ -74,6 +74,11 @@ pub enum Command {
         /// How much of each product to print.
         #[arg(long, value_enum, default_value_t)]
         detail: Detail,
+        /// Price each result after the best cashback or points program pays back at its store,
+        /// from the cashback site: one more page load per seller, at most 6. `--sort price` then
+        /// sorts by that price.
+        #[arg(long)]
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -105,6 +110,11 @@ pub enum Command {
         /// every provider's offer: one more page load each. 0 for none.
         #[arg(long, default_value_t = mcp::OFFERS)]
         offers: usize,
+        /// Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read,
+        /// from the cashback site: one more page load per seller, at most 6. The places keep
+        /// their order.
+        #[arg(long)]
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -134,6 +144,11 @@ pub enum Command {
         /// The most flights from each source.
         #[arg(long, default_value_t = mcp::PER_SITE)]
         per_source: usize,
+        /// Price each result after the best cashback or points program pays back at who sells it (the airline when the site names no one else),
+        /// from the cashback site: one more page load per seller, at most 6. `--sort price` then
+        /// sorts by that price.
+        #[arg(long)]
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -307,6 +322,44 @@ pub enum ExtractArg {
 }
 
 impl Command {
+    /// Its words as `ssoxy` is typed, such as `web search`: what the local log calls it.
+    pub fn words(&self) -> &'static str {
+        match self {
+            Command::Mcp(_) => "web mcp",
+            Command::Search { .. } => "web search",
+            Command::Fetch { .. } => "web fetch",
+            Command::Products { .. } => "web products",
+            Command::Stays { .. } => "web stays",
+            Command::Flights { .. } => "web flights",
+            Command::Promos { .. } => "web promos",
+            Command::Website { .. } => "web website",
+            Command::Cashback { .. } => "web cashback",
+            Command::Catalog { command } => match command {
+                CatalogCommand::List { .. } => "web catalog list",
+                CatalogCommand::Add { .. } => "web catalog add",
+                CatalogCommand::Check { .. } => "web catalog check",
+            },
+            Command::Actions { command } => match command {
+                ActionsCommand::List { .. } => "web actions list",
+                ActionsCommand::Notify { .. } => "web actions notify",
+                ActionsCommand::Run { .. } => "web actions run",
+            },
+        }
+    }
+
+    /// The host of the one page the command is asked to load, for the local log: none for a
+    /// search, which loads the engine's.
+    pub fn host(&self) -> Option<String> {
+        let address = match self {
+            Command::Fetch { url, .. } => url,
+            // A domain or URL, or the id of a catalog entry, which names no host.
+            Command::Website { website, .. } if website.contains(['.', ':']) => website,
+            _ => return None,
+        };
+        let url = Url::parse(address).or_else(|_| Url::parse(&format!("https://{address}")));
+        url.ok()?.host_str().map(str::to_owned)
+    }
+
     /// Whether the command prints `--json`'s envelope.
     pub fn json(&self) -> Json {
         match self {
@@ -349,8 +402,28 @@ fn dispatch(command: Command) -> Result<u8> {
 
 /// Adds `host` to `allow` in the config file, which keeps its comments and layout.
 fn save_allow(host: &str) -> Result<()> {
-    let _lock = Paths::get()?.lock()?;
-    ssoxy_core::allow::save(&[host.to_owned()], &[]).map(|_| ())
+    let paths = Paths::get()?;
+    let _lock = paths.lock()?;
+    let began = std::time::Instant::now();
+    let at = jiff::Timestamp::now();
+    let saved = ssoxy_core::allow::save(&[host.to_owned()], &[]);
+    // The local log says who allowed what, as `ssoxy allow add` does.
+    let error = saved.is_err().then_some("other");
+    let exit = error.map_or(0, |_| ssoxy_core::code::EXIT_FAILED);
+    let line = ssoxy_core::log::Command {
+        at,
+        command: "allow add",
+        host: None,
+        hosts: vec![host.to_owned()],
+        outcome: ssoxy_core::log::Outcome::of(exit, error),
+        error,
+        exit,
+        duration_ms: began.elapsed().as_millis() as u64,
+    };
+    if let Err(e) = line.write(&ssoxy_core::log::path(&paths)) {
+        ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+    }
+    saved.map(|_| ())
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
@@ -488,12 +561,11 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             sort,
             per_source,
             detail,
+            cashback,
             out,
         } => {
-            let got = web
-                .shop(&query, &sources, sort, per_source.max(1))
-                .await?
-                .at(detail);
+            let got =
+                (web.shop_at(&query, &sources, sort, per_source.max(1), cashback, detail)).await?;
             answer(&out, &got)
         }
         Command::Stays {
@@ -505,10 +577,11 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             sort,
             per_source,
             offers,
+            cashback,
             out,
         } => {
             let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
-            let got = web
+            let mut got = web
                 .stays(
                     &place,
                     &trip,
@@ -519,6 +592,9 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     offers,
                 )
                 .await?;
+            if cashback {
+                web.stays_cashback(&mut got).await;
+            }
             answer(&out, &got)
         }
         Command::Flights {
@@ -530,11 +606,12 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             sources,
             sort,
             per_source,
+            cashback,
             out,
         } => {
             let journey =
                 crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
-            let got = (web.flights(
+            let mut got = (web.flights(
                 &journey,
                 adults.is_some(),
                 &sources,
@@ -542,6 +619,9 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 per_source.max(1),
             ))
             .await?;
+            if cashback {
+                web.flights_cashback(&mut got, sort).await;
+            }
             answer(&out, &got)
         }
         Command::Promos {
@@ -1075,7 +1155,8 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         &config.allow,
     )
     .attended(attended)
-    .saving_allow(Arc::new(save_allow));
+    .saving_allow(Arc::new(save_allow))
+    .with_points_value(config.points_value.clone());
     let web = match cookies {
         Some(source) => web.with_cookies(source),
         None => web,
@@ -1224,6 +1305,26 @@ mod tests {
         };
         let skipped = shopped(vec![store(None)], vec![left_out]);
         assert_eq!(exit_of(&skipped), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_cashback_lookup_exits_1() {
+        use crate::tools::Sort;
+        use crate::tools::tests::{fixture, web};
+        let mut down = fixture("comparemania-500.html", "about:blank");
+        down.status = 500;
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            ("www.comparemania.com.br", down),
+        ]);
+        let one = ["mercadolivre".to_owned()];
+        let mut got = w.shop("ssd", &one, Sort::Price, 2).await.unwrap();
+        assert_eq!(exit_of(&got), 0);
+        w.shop_cashback(&mut got, Sort::Price).await;
+        assert_eq!(exit_of(&got), 1);
     }
 
     #[test]

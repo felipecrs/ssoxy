@@ -211,6 +211,11 @@ pub struct Site {
     /// store's `name`: `{"amazon": "Amazon"}`. `cashback` takes a store's id as well as its name.
     #[serde(default)]
     pub stores: BTreeMap<String, String>,
+    /// For a `shop`: which field of a product names who sells it, where `cashback` looks up its
+    /// rewards. `store` (the default) is the shop itself; `seller` is for a shop that lists other
+    /// stores' offers, such as a price comparison site.
+    #[serde(default)]
+    pub sold_by: SoldBy,
     /// For a `cashback` site: the page that lists its stores, which `cashback` reads when the
     /// store it was asked for has no page of that name.
     #[serde(default)]
@@ -222,6 +227,15 @@ pub struct Site {
     /// A sample query and what a good answer to it looks like, for `ssoxy web catalog check`.
     #[serde(default)]
     pub test: Option<Case>,
+}
+
+/// Which field of a product names who sells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SoldBy {
+    #[default]
+    Store,
+    Seller,
 }
 
 /// A page that lists a site's stores, each a link.

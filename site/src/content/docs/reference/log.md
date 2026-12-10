@@ -1,35 +1,91 @@
 ---
 title: The local log
-description: The one file where ssoxy writes down what it did for you, and what each line holds.
+description: What ssoxy writes down about what it did for you, how to read it, and what each line holds.
 sidebar:
   order: 7
 ---
 
 ssoxy keeps one log, `log.jsonl`, in its data folder (`SSOXY_HOME`, or `ssoxy` in the OS's local
 data folder, as for [the shims](/guides/cli-shims/)). It is for you: nothing reads it unless you
-do, and nothing leaves your machine.
+do, and nothing leaves your machine. On Linux and macOS only you can read it.
 
-Each line is one JSON object, written whole before the work it records goes on. Every line has an
-`event`, first, that says what kind it is, and an `at` timestamp; the other fields belong to the
-event. Today there is one event.
+```powershell
+ssoxy log                      # the latest 20 entries, newest last
+ssoxy log --since 2h           # the last two hours (also 30m, 7d, 2w, a date, a timestamp)
+ssoxy log --event tool --client claude-code --limit 0
+ssoxy log --host www.example.com --json
+```
 
-## `action`
+`ssoxy log` needs no browser and no extension. It prints a table; `--json` prints the
+[envelope](/reference/for-agents/) with each entry as it was written, so a script and an agent read
+the same thing as the file does. See [its flags](/reference/cli/).
 
-What [an action](/web/actions/) did on a site for you: a line before each page load or click
-(`outcome: "acting"`), and one for each item it ran on, whatever came of it (`done`, `needs_user`
-or `failed`). The daily limit of an action counts these lines, so deleting them gives it back.
+## What it holds, and what it never does
+
+- **What:** which command ran, for which site's host, which tools an agent called and for which MCP
+  client, which actions ran on which page, and how each ended and how long it took.
+- **Never:** a cookie, a token, a password, what was typed into a field, a search's text, or a
+  page's content. An address loses its query string (`?…` says there was one), its fragment and any
+  user name or password *as it is written*. Its path stays, because it says which page it was; a
+  site that puts a secret in a path puts it in the log.
+- **How long:** past 4 MiB the file is set aside as `log.jsonl.1`, which replaces the one before.
+  The log holds at most about 8 MiB, always the newest lines, and no line is lost to a rotation.
+  Delete the files whenever you like. An action's daily limit counts only today's lines of both
+  files: deleting them gives it back.
+- **Not as root:** on Linux and macOS a command run as root (`sudo ssoxy setup --system`) writes no line: it is the machine's, not yours, and a file it made in your data folder would belong to root.
+- **When:** a command writes its one line when it ends, with the time it began. A command that is
+  killed (`kill -9`, a host that stops a stdio server) writes none; its `tool` and `action` lines
+  were written as each call ended or before each click.
+
+## Lines
+
+Each line is one JSON object, written whole. Every line has an `event`, first, and an `at`
+timestamp (UTC); the other fields belong to the event. An event is added with its own name; a field
+is never removed or given another meaning. `ssoxy log` shows an event it doesn't know as it is.
+
+| Event | Written by | Fields besides `event` and `at` |
+|-------|------------|---------------------------------|
+| `run` | `ssoxy run` and the [shims](/guides/cli-shims/) | `command`, `host`, `outcome`, `error`, `exit`, `duration_ms` |
+| `mcp` | `ssoxy mcp` | the same |
+| `request` | [`ssoxy request`](/guides/request/) | the same |
+| `cookies` | `ssoxy cookies` | the same |
+| `web` | every `ssoxy web …` command that does something (not `web catalog list`) | the same; `host` for `web fetch` and `web website`, else none |
+| `allow` | `ssoxy allow add` and `remove`, and "Allow always" in a dialog | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
+| `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
+| `tool` | each call of an MCP tool of `ssoxy web mcp` | `tool`, `client`, `host`, `site`, `outcome`, `error`, `duration_ms` |
+| `action` | [an action](/web/actions/) | see below |
+
+`ssoxy log`, `schema`, `allow list`, `shim list`, `mcp config` and `web catalog list` only read
+ssoxy's own state and write nothing, and neither does `hook`, which only answers the agent's host.
 
 | Field | What it holds |
 |-------|---------------|
-| `at` | When. |
-| `site`, `action`, `item`, `url` | What it acted on. |
-| `params` | The agent's values, as you confirmed them. |
-| `confirmed` | How you said yes: `form` (your MCP host's), `dialog` or `terminal`. |
-| `host` | Your MCP host's name, when it gave one. |
-| `outcome`, `detail` | How it ended, and what the page said. |
-| `cause` | What stopped it for you: a captcha's frame, a path or a title. |
+| `command` | The command's words: `web search`, `allow add`. |
+| `host` | The site's host the command used your session for (`run`, `mcp`, `request`, `cookies`), the page's (`web fetch`, `tool` with a `url`), always a host and never an address. |
+| `hosts` | The hosts `allow` added or removed, as `allow` has them: `www.example.com`, `*.example.com`. |
+| `client` | Your MCP host's name, when it gave one. |
+| `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |
+| `outcome` | `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
+| `error` | The [error code](/web/errors/) of a failure, such as `site_not_allowed`: never its message. |
+| `exit` | The exit code, as [exit codes](/reference/exit-codes/) lists them. |
+| `duration_ms` | How long it took. |
 
-The log holds no cookies, and none of the keys or codes a store hands out: those go only to you, in
-the answer. On Linux and macOS only you can read it. It is never trimmed: delete it, or its old
-lines, when you like (an action's daily limit counts only today's). Another state file sits next to it, `actions-seen.json`: the open items `ssoxy web
-actions notify` already told you about.
+### `action`
+
+What [an action](/web/actions/) did on a site for you: a line before each page load or click
+(`outcome: "acting"`), and one for each item it ran on, whatever came of it (`done`, `needs_user`
+or `failed`). The daily limit of an action counts these lines.
+
+| Field | What it holds |
+|-------|---------------|
+| `site`, `action`, `item` | What it acted on: the catalog id, the action's id, the item's title. |
+| `url` | The page, without its query string. |
+| `params` | The values you confirmed. |
+| `confirmed` | How you said yes: `form` (your MCP host's), `dialog` or `terminal`. |
+| `client` | Your MCP host's name, when it gave one (it was `host` before, which now means a site's host in every event). |
+| `outcome`, `detail` | How it ended, and what ssoxy or the page said, cut at 300 characters, addresses without their query strings. |
+| `cause` | What stopped it for you: a captcha's frame, a path or a title, cut and cleaned the same way. |
+| `again` | The item ran once more, after you answered the page that stopped it. |
+
+Another file sits next to the log, `actions-seen.json`: the open items `ssoxy web actions notify`
+already told you about. It is state, not log.

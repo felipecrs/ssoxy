@@ -19,6 +19,7 @@ use url::Url;
 
 #[cfg(test)]
 mod plugin_tree;
+mod record;
 mod schema;
 
 #[derive(Parser, Debug)]
@@ -72,6 +73,10 @@ enum Command {
     /// machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated
     /// from the commands themselves, so it is never out of date. Name a command to see one.
     Schema(SchemaCmd),
+    /// Show what ssoxy did for you, from its local log: the commands it ran, the pages and tools
+    /// agents used, and the actions it took, with the site, how each ended and how long it took.
+    /// It holds no cookie, no query string and no page content. Newest last.
+    Log(ssoxy_core::log::view::Args),
 }
 
 #[derive(Args, Debug)]
@@ -101,6 +106,7 @@ impl Cli {
             ) => *json,
             Command::Allow(ssoxy_core::allow::Cmd::List { json }) => *json,
             Command::Schema(s) => s.json,
+            Command::Log(a) => a.json(),
             _ => Json::default(),
         }
     }
@@ -289,11 +295,12 @@ fn main() -> std::process::ExitCode {
         Err(e) => return usage_error(&e, &args),
     };
     let json = cli.json();
-    ssoxy_core::run::exit_as(
-        dispatch(cli),
-        json,
-        ssoxy_webtools::failure::Failure::report,
-    )
+    let note = record::begin(&cli);
+    let result = dispatch(cli);
+    if let Some(note) = note {
+        note.end(&result);
+    }
+    ssoxy_core::run::exit_as(result, json, ssoxy_webtools::failure::Failure::report)
 }
 
 /// What a command line clap rejects ends as: help and version print as clap does, and any other
@@ -402,6 +409,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             setup(args, &sites, wanted)
         }
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
+        Command::Log(args) => ssoxy_core::log::view::command(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Schema(cmd) => {
             let mut cli = Cli::command();

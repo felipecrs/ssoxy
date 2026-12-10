@@ -1,6 +1,6 @@
 # ADR 0042: One local log
 
-Status: accepted (2026-12-09). Comes from [#182](https://github.com/felipecrs/ssoxy/issues/182),
+Status: accepted (2026-12-09); rotation, the reader and what each command writes are ADR 0044. Comes from [#182](https://github.com/felipecrs/ssoxy/issues/182),
 which wants something to look at when an agent says "ssoxy did it". Builds on the audit log of
 ADR 0019. Part of the pre-1.0 batch (ADR 0038).
 

@@ -11,7 +11,6 @@ use crate::act::Acts;
 use crate::sites::Kind;
 use crate::tools::ANSWER_WITHIN;
 use rmcp::RoleServer;
-use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CreateTaskResult, ElicitRequest, ElicitRequestParams,
     ElicitResult, ErrorData, InputRequest,
@@ -121,10 +120,11 @@ impl<B: Acts + 'static> Server<B> {
         // after.
         let cancelled = context.ct.clone();
         let server = self.clone();
-        let mut call = Box::pin(TASK.scope(handoff, async move {
-            let call = ToolCallContext::new(&server, request, context);
-            server.tool_router.call(call).await
-        }));
+        let mut call =
+            Box::pin(TASK.scope(
+                handoff,
+                async move { server.routed(request, context).await },
+            ));
         tokio::select! {
             biased;
             got = &mut call => got,

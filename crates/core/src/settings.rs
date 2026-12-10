@@ -96,6 +96,16 @@ pub struct Config {
     /// `en-US,en`. Default: the browser's own, from the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// What 1,000 points or miles of each program are worth in reais, as Brazil quotes them, by
+    /// the program's name as the cashback site writes it: `{"Livelo": 35, "Smiles": 18}`.
+    /// `ssoxy web` counts a points offer at this value when it prices results with `cashback`; a
+    /// program not listed here counts for nothing.
+    #[serde(
+        default,
+        rename = "points-value",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub points_value: BTreeMap<String, f64>,
     /// Sites by name. The name stands in for the URL: `ssoxy mcp atlassian`,
     /// `ssoxy run grafana -- grafanactl ...`. A site with `"shim": true` is also a command of
     /// that name.
@@ -633,6 +643,15 @@ impl Config {
         for name in config.sites.keys() {
             let at = places.at(&["sites", name]);
             check_site_name(name).with_context(|| format!("site {name:?}{at}"))?;
+        }
+        for (program, value) in &config.points_value {
+            if !(value.is_finite() && *value > 0.0) {
+                let at = places.at(&["points-value", program]);
+                bail!(
+                    "`points-value` of {program:?}{at} is {value}: it is what 1,000 points are \
+                     worth in reais, a number above 0, such as 35"
+                );
+            }
         }
         config.warnings = unknown
             .iter()
@@ -2594,6 +2613,21 @@ mod tests {
         assert_eq!(config.allow, ["a.test", "*.b.test"]);
         assert_eq!(config.lang.as_deref(), Some("pt-BR"));
         assert!(config.warnings.is_empty());
+    }
+
+    #[test]
+    fn points_value_is_reais_per_1000_points_above_0() {
+        let config = Config::parse(r#"{"points-value": {"Livelo": 35}}"#).unwrap();
+        assert_eq!(config.points_value["Livelo"], 35.0);
+        for bad in ["0", "-1"] {
+            let text = format!(r#"{{"points-value": {{"Livelo": {bad}}}}}"#);
+            let e = Config::parse(&text).unwrap_err().to_string();
+            assert!(
+                e.contains("1,000 points are worth") && e.contains("Livelo"),
+                "{e}"
+            );
+            assert!(!e.contains("  "), "{e}");
+        }
     }
 
     #[test]

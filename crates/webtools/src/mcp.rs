@@ -99,6 +99,11 @@ pub struct ProductArgs {
     /// sold, shipping and installments.
     #[serde(default)]
     pub detail: Detail,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// its store, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. `sort: price` then sorts by `effective_price`.
+    #[serde(default)]
+    pub cashback: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -129,6 +134,11 @@ pub struct StayArgs {
     /// provider's offer, which checks the price: one more page load each. 0 for none.
     #[serde(default = "offers")]
     pub offers: usize,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// the provider of each of `offers`' offers, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. The places keep their order.
+    #[serde(default)]
+    pub cashback: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -160,6 +170,11 @@ pub struct FlightArgs {
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
     pub per_source: usize,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// who sells it (its airline when the site names no one else), as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. `sort: price` then sorts by `effective_price`.
+    #[serde(default)]
+    pub cashback: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -613,11 +628,16 @@ impl<B: Acts + 'static> Server<B> {
         Parameters(a): Parameters<ProductArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = async {
-            let shopped = self
-                .web
-                .shop(&a.query, &a.sources, a.sort, a.per_source)
-                .await?;
-            Ok(shopped.at(a.detail))
+            (self.web)
+                .shop_at(
+                    &a.query,
+                    &a.sources,
+                    a.sort,
+                    a.per_source,
+                    a.cashback,
+                    a.detail,
+                )
+                .await
         };
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
@@ -645,7 +665,7 @@ impl<B: Acts + 'static> Server<B> {
         let call = async {
             let trip = crate::tools::trip(&a.checkin, &a.checkout, a.adults.unwrap_or(ADULTS))?;
             let named = a.adults.is_some();
-            (self.web)
+            let mut got = (self.web)
                 .stays(
                     &a.place,
                     &trip,
@@ -655,7 +675,11 @@ impl<B: Acts + 'static> Server<B> {
                     a.per_source,
                     a.offers,
                 )
-                .await
+                .await?;
+            if a.cashback {
+                self.web.stays_cashback(&mut got).await;
+            }
+            Ok(got)
         };
         // Every site failed: still their answers, flagged as an error, as `search_products` does.
         run(cx, call, Stayed::failed).await
@@ -687,7 +711,7 @@ impl<B: Acts + 'static> Server<B> {
                 a.ret.as_deref(),
                 a.adults.unwrap_or(1),
             )?;
-            (self.web)
+            let mut got = (self.web)
                 .flights(
                     &journey,
                     a.adults.is_some(),
@@ -695,7 +719,11 @@ impl<B: Acts + 'static> Server<B> {
                     a.sort,
                     a.per_source,
                 )
-                .await
+                .await?;
+            if a.cashback {
+                self.web.flights_cashback(&mut got, a.sort).await;
+            }
+            Ok(got)
         };
         // Every site failed: still their answers, flagged as an error, as `search_products` does.
         run(cx, call, Flown::failed).await
@@ -788,6 +816,71 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
     alone for `retry_after_s` seconds.";
 
+impl<B: Acts + 'static> Server<B> {
+    /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
+    /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
+    /// Nothing of the arguments but the host of a `url` and the id of a `site`: no query, no
+    /// search text, no page content.
+    async fn routed(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let at = jiff::Timestamp::now();
+        let began = std::time::Instant::now();
+        let tool = request.name.to_string();
+        let arg = |key: &str| {
+            let value = request.arguments.as_ref()?.get(key)?;
+            value.as_str().map(str::to_owned)
+        };
+        let host = arg("url").and_then(|u| {
+            let u = url::Url::parse(&u).ok()?;
+            u.host_str().map(str::to_owned)
+        });
+        // What the agent sent is the agent's: only a tool or a site that exists is logged, as
+        // sent, and anything else is `unknown`, whatever it holds (an address, a password).
+        let known = |ok: bool, said: String| if ok { said } else { "unknown".to_owned() };
+        let tool = known(self.tool_router.has_route(&tool), tool);
+        let site =
+            arg("site").map(|site| known(self.web.sites().iter().any(|s| s.id == site), site));
+        // The client names itself, and may say anything: cut.
+        let client = context
+            .client_info()
+            .map(|i| ssoxy_core::log::clip(&i.name, 40));
+        let log = self.acting.log.path().to_owned();
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let got = self.tool_router.call(call).await;
+        // A call that only asks the host for the user's answer (`input_required`) has not ended:
+        // its retry will, and writes the line.
+        let error = match &got {
+            Ok(rmcp::model::CallToolResponse::Complete(r)) if r.is_error == Some(true) => Some(
+                (r.structured_content.as_ref())
+                    .and_then(|v| v.pointer("/error/code")?.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "other".into()),
+            ),
+            Ok(rmcp::model::CallToolResponse::Complete(_)) => None,
+            Err(_) => Some("other".into()),
+            Ok(_) => return got,
+        };
+        let exit = u8::from(error.is_some());
+        let outcome = ssoxy_core::log::Outcome::of(exit, error.as_deref());
+        let line = ssoxy_core::log::Tool {
+            at,
+            tool: &tool,
+            client: client.as_deref(),
+            host,
+            site: site.as_deref(),
+            outcome,
+            error: error.as_deref(),
+            duration_ms: began.elapsed().as_millis() as u64,
+        };
+        if let Err(e) = line.write(&log) {
+            ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+        }
+        got
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler]
 impl<B: Acts + 'static> ServerHandler for Server<B> {
@@ -816,8 +909,7 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         {
             return self.tasked(request, context).await;
         }
-        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(call).await
+        self.routed(request, context).await
     }
 
     async fn get_task(

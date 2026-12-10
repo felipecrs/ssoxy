@@ -27,6 +27,7 @@ Commands:
   shim       Answer to another name, such as `teamcity`, and run that command through ssoxy when started under it. See `shim add --help`
   hook       What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit codes, not `--json`'s: it exits 0 whatever happens, even for arguments it can't read, and fails open
   schema     Print what each command takes, changes and answers: its flags, what it does to your machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated from the commands themselves, so it is never out of date. Name a command to see one
+  log        Show what ssoxy did for you, from its local log: the commands it ran, the pages and tools agents used, and the actions it took, with the site, how each ended and how long it took. It holds no cookie, no query string and no page content. Newest last
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -573,6 +574,9 @@ Options:
           
           [default: brief]
 
+      --cashback
+          Price each result after the best cashback or points program pays back at its store, from the cashback site: one more page load per seller, at most 6. `--sort price` then sorts by that price
+
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
@@ -650,6 +654,9 @@ Options:
           
           [default: 3]
 
+      --cashback
+          Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read, from the cashback site: one more page load per seller, at most 6. The places keep their order
+
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
@@ -724,6 +731,9 @@ Options:
           The most flights from each source
           
           [default: 10]
+
+      --cashback
+          Price each result after the best cashback or points program pays back at who sells it (the airline when the site names no one else), from the cashback site: one more page load per seller, at most 6. `--sort price` then sorts by that price
 
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
@@ -1466,6 +1476,38 @@ Arguments:
           A command's words, such as `web search`, or a group's, such as `web`. Without them, every command
 
 Options:
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
+  -h, --help
+          Print help
+```
+
+## `ssoxy log`
+
+```text
+Show what ssoxy did for you, from its local log: the commands it ran, the pages and tools agents used, and the actions it took, with the site, how each ended and how long it took. It holds no cookie, no query string and no page content. Newest last
+
+Usage: ssoxy log [OPTIONS]
+
+Options:
+      --since <WHEN>
+          Only entries from this long ago or later: `30m`, `2h`, `7d` or `2w`; or from a date (`2026-12-09`) or a timestamp (`2026-12-09T14:00:00Z`), both UTC
+
+      --event <EVENT>
+          Only this kind of entry: `action`, `tool`, or a command's name such as `run` or `web`. Repeatable
+
+      --host <HOST>
+          Only entries about this host, such as `www.example.com`: the site a command used your session for, or the page an action or a tool call was about
+
+      --client <NAME>
+          Only entries of this MCP client, by the name it gave (`claude-code`)
+
+      --limit <N>
+          The latest N entries that match; 0 for all of them
+          
+          [default: 20]
+
       --json
           Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
 

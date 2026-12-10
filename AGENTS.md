@@ -67,6 +67,10 @@ ADR 0038 sets it; [For agents](site/src/content/docs/reference/for-agents.md) sa
 - A new command goes in `CONTRACTS` in `crates/ssoxy/src/schema.rs`, and one that prints an envelope
   gets a golden file: `SSOXY_WRITE_GOLDEN=1 cargo test` writes `crates/ssoxy/tests/golden/`.
 - What ssoxy records for you goes to `log.jsonl` as an event (ADR 0042), never to a file of its own.
+  A command that does more than read ssoxy's own state is logged by `crates/ssoxy/src/record.rs` (add
+  its words there); a new event or field goes in the table of `site/src/content/docs/reference/log.md`.
+  Never log a query, a search text, page content or a cookie, and give an address to
+  `ssoxy_core::log::redact_url` first (ADR 0044).
 
 ## Docs
 

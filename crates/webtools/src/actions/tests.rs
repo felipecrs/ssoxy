@@ -2004,7 +2004,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_user() {
         "the page load, then how it ended"
     );
     assert!(logged.contains("\"outcome\":\"needs_user\""));
-    assert!(logged.contains("\"host\":\"test-host\""));
+    assert!(logged.contains("\"client\":\"test-host\""));
     // What stopped it, in the log: GOG's own signed-out mark, on its page.
     let ended = logged.lines().last().unwrap();
     let cause: serde_json::Value = serde_json::from_str(ended).unwrap();
