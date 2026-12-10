@@ -55,6 +55,7 @@ pub mod log;
 pub mod mcp_config;
 pub mod notify;
 pub mod output;
+pub mod packaged;
 pub mod policy;
 #[cfg(feature = "test-hooks")]
 pub mod probe;

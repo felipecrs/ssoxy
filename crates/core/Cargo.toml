@@ -79,7 +79,7 @@ time = { version = "0.3.55", default-features = false, features = ["std"] }
 # through Common Controls 6's TaskDialogIndirect, loaded at run time. `serve` finds the process
 # behind a loopback connection in the TCP table (src/serve/peer.rs).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.101.0"
 
 # The macOS system proxy settings (src/sysproxy.rs), read as reqwest's `system-proxy` reads them.

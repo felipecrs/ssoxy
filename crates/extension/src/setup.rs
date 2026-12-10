@@ -32,21 +32,10 @@ pub struct Setup {
     pub report: String,
 }
 
-/// What to tell when this process runs inside a packaged (Microsoft Store) app, such as Claude
-/// Desktop on Windows: its `%APPDATA%`, `%LOCALAPPDATA%` and `HKCU` are private copies the browser
-/// does not read, so what `setup` writes there, and what its check reads, are not the browser's.
+/// What to tell when this process runs inside a packaged (Microsoft Store) app: what `setup` writes
+/// and its check reads are not the browser's.
 fn packaged_app() -> Vec<String> {
-    #[cfg(windows)]
-    if crate::win::packaged() {
-        return vec![
-            "ssoxy is running inside a packaged app (a Microsoft Store app, such as Claude \
-             Desktop). Windows gives such an app its own copy of %APPDATA%, %LOCALAPPDATA% and \
-             the HKCU registry, so what is written here is not what your browser reads. Run this \
-             command in a normal terminal."
-                .into(),
-        ];
-    }
-    Vec::new()
+    ssoxy_core::packaged::warning("the native messaging host and the extension")
 }
 
 /// `ssoxy setup`: with `--browser`, registers the host (or lists what it would write), then checks
@@ -507,13 +496,6 @@ mod tests {
 
     fn report_of(f: &Facts) -> (String, Vec<String>) {
         report(f, false)
-    }
-
-    /// `setup` warns exactly when the process has a package identity, wherever the tests run.
-    #[cfg(windows)]
-    #[test]
-    fn setup_warns_when_the_process_is_packaged() {
-        assert_eq!(packaged_app().is_empty(), !crate::win::packaged());
     }
 
     /// What `setup` and `uninstall` print with `--json`, as the golden files say (ADR 0038).

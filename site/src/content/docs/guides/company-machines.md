@@ -339,31 +339,54 @@ carry no Authenticode signature, so a publisher rule can't match them. Ask IT fo
 ### Claude Desktop and other Store apps
 
 Claude Desktop on Windows is a Microsoft Store (MSIX) app. A process that runs with its package
-identity may see a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and the `HKCU` registry: a read
-falls through to the real file or key until something inside the app writes it, and from then on
-the private copy hides the real one. The stdio MCP servers that the current Claude Desktop starts
-had no package identity where this was checked, so they most likely see the real folders; only
-Desktop's own processes, and what runs inside them, carry it. For a process that has the identity,
-this is what it means for ssoxy:
+identity sees a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and the `HKCU` registry, which your
+terminal and browser do not see. Whether ssoxy is affected depends on how Desktop started it.
 
-- **Your config file** is in `~/.config/ssoxy`, which is not redirected: a terminal and Claude
-  Desktop read the same one.
-- **`ssoxy setup --browser`** writes the native messaging host's manifest and registry keys and the
-  unpacked extension, which your browser (not a Store app) must see. Run it in a normal terminal,
-  not from a tool of Claude Desktop. When ssoxy finds it is running inside a packaged app, `setup`
-  and `uninstall` say so in a warning.
-- **The rest of ssoxy's data folder** (`%LOCALAPPDATA%\ssoxy`: the lock, the sign-in state, the
-  log and what actions remember) and the notification key under `HKCU` are separate for runs that
-  have the identity. They are state, so nothing breaks, but those runs don't share a lock with
-  your terminal's, their `log.jsonl` is in the private copy, and the first notification may not
-  list "ssoxy" under Settings.
+**What Microsoft documents** (read on 2026-12-10 from
+[how packaged apps run](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)
+and [flexible virtualization](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization)):
 
-ssoxy writes nothing to the OS's cache folder since
-[ADR 0037](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0037-the-command-tree.md).
-This comes from reading the code and Microsoft's documentation, and from a report by another tool
-that is hit by it. Not verified: ssoxy run inside Claude Desktop (for example an extension, MCPB,
-server run through Desktop's own Node), and the packaged-app check in `setup` inside a real Store
-app.
+- New files and folders under `AppData` (`Local`, `Roaming`) go to a private per-user, per-app
+  location. A read tries that location first and then the real file. On Windows 10 1903 and later,
+  an existing real file is modified in place.
+- All writes under `HKCU` go to a private hive that reads merge with the real one.
+- The rest of the user profile, such as `~/.config`, is not redirected: "the app can write to any
+  location where the user has write access".
+- Not documented: `%TEMP%`, named pipes, whether a file replaced by a rename lands in the private
+  copy, and whether a process the app starts inherits any of this.
+
+**What I observed** (Windows 11 26300, Claude Desktop 18.57950.2, 2026-12-10, read-only):
+
+- Desktop's package folder holds private `Roaming` and `Local` copies. Neither has an `ssoxy`
+  folder, so nothing of ssoxy's has been written there.
+- Every process in the tree under Desktop's `claude.exe` that I asked (`claude.exe` of the Code
+  tab, `cmd`, `mcpproxy`, `wsl`, `python`, `ssoxy`) reports no package identity
+  (`GetPackageFullName`). In one check, a process from that tree and one started outside Desktop
+  saw the same `%LOCALAPPDATA%`: a folder that exists only in Desktop's private copy was missing
+  for both. That is one read of one folder, and the docs do not say whether a process a Store app
+  starts inherits the redirection, so I did not conclude that ssoxy started this way is safe.
+- Private copies of other tools (`pnpm`, `ms-playwright`, `scrapy`) do exist in that folder, so
+  something in or under Desktop has written there. Which launch path does it is not known.
+- Desktop's own manifest turns the redirection off for its own folders and its browser host's
+  keys, and for none of ssoxy's.
+
+The warnings in `setup`, `uninstall` and `shim` fire only for a process that itself has a package
+identity. They do not detect a process that Desktop starts, such as the MCP servers and shims from
+its config, so they may stay silent in the case that matters. Not verified: ssoxy started with a
+package identity, or inheriting Desktop's redirection without one. This is what it would mean for
+each place ssoxy writes:
+
+| Where | Written by | With the identity |
+|---|---|---|
+| `~/.config/ssoxy` (config file, `catalog`) | you, `allow`, `shim` | Not redirected: terminal and Desktop read the same. |
+| `%LOCALAPPDATA%\ssoxy\hosts`, `extension`, `HKCU\Software\<browser>\NativeMessagingHosts` | `setup` | Private: your browser never sees them. `setup` and `uninstall` warn if the process has the identity. |
+| `%LOCALAPPDATA%\ssoxy\shims`, `binaries.json` | `shim add`, `sync`, `remove` | Private: a terminal's `PATH` never sees the shims. They warn if the process has the identity. |
+| `config.lock`, `state\` (sign-in dedupe, locks) | `run`, `web` | Private: no lock shared with your terminal, so a sign-in page may open twice. |
+| `log.jsonl`, `actions-seen.json` | every command | A file that exists is changed in place; a new one starts private. |
+| `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy` | the first toast | Private: the shell reads the real key and may drop the toast. The message is still on stderr. |
+| `\\.\pipe\ssoxy-extension-<SID>` | the extension host | Not a file or key: the docs say nothing, not tested. |
+
+Run `setup` and `shim` in a normal terminal, not from a tool of Claude Desktop.
 
 ## macOS
 
