@@ -688,6 +688,13 @@ pub mod tests {
         let (_d, a) = open();
         let d = &a.snap.settings;
         assert_eq!(d.scopes.len(), 3, "the top, grafana and wiki");
+        // One row for each field of the schema, at the top and in each site, and no other.
+        assert_eq!(d.scopes[0].rows.len(), fields::global().len());
+        assert!(fields::global().len() >= 12);
+        for s in &d.scopes[1..] {
+            assert_eq!(s.rows.len(), fields::site().len());
+        }
+        assert!(fields::site().len() >= 21);
         let names: Vec<String> = d.scopes[0].rows.iter().map(|r| r.field.name()).collect();
         for want in [
             "method",

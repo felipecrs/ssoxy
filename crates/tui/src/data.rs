@@ -410,6 +410,26 @@ pub mod tests {
         ]
     }
 
+    /// A browser whose manifest, program and copy are said with a terminal's control characters
+    /// in them: what the extension tab draws of them must be escaped.
+    pub fn hostile_browsers() -> Vec<ssoxy_extension::BrowserStatus> {
+        use ssoxy_extension::{BrowserStatus, HostBrowser, HostManifest};
+        const BAD: &str = "\u{1b}[2J\u{202e}\u{7}";
+        vec![BrowserStatus {
+            browser: HostBrowser::Chrome,
+            present: true,
+            manifests: vec![HostManifest {
+                system: false,
+                path: format!("/home/{BAD}/ssoxy.json").into(),
+                program: Some(format!("/opt/{BAD}/ssoxy").into()),
+                program_exists: true,
+                shared_with: vec![HostBrowser::Brave],
+                note: None,
+            }],
+            copy: Some(format!("unpacked {BAD}")),
+        }]
+    }
+
     /// A log with a command that ended, one that is running, a blocked host and a line with a
     /// cookie-looking field and a token in an address.
     pub const LOG: &str = concat!(

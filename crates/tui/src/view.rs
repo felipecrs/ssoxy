@@ -598,6 +598,72 @@ mod tests {
         );
     }
 
+    /// The catalog's files and the browsers' manifests are text somebody else may have written. The
+    /// catalog's own loader leaves out a file with a control character in a name, title or effect;
+    /// what it lets through (a key it does not know, the folder's path) and the manifests' paths and
+    /// programs are drawn escaped.
+    #[test]
+    fn what_a_catalog_or_a_manifest_says_never_drives_the_terminal() {
+        let bad = "\u{1b}[2J\u{202e}\u{7}\r";
+        let json = serde_json::to_string(bad).unwrap();
+        let hostile_title = include_str!("../../webtools/catalog/gog.jsonc")
+            .replace("\"id\": \"gog\"", "\"id\": \"gogx\"")
+            .replace("Claim the free game on GOG", &json[1..json.len() - 1]);
+        let unknown_key = format!(
+            r#"{{ "entries": [ {{ "id": "mywiki", "name": "My wiki", "kind": "site", "url": "https://wiki.example.com/search?q={{query}}", "each": "li", "fields": {{ "title": "a" }}, {json}: 1 }} ] }}"#
+        );
+        let (_d, mut a) = app_with_catalog(
+            CONFIG,
+            crate::data::tests::LOG,
+            &[("gogx.jsonc", &hostile_title), ("mine.jsonc", &unknown_key)],
+        );
+        let _ = ssoxy_core::take_held();
+        // The loader's refusal is the first line of defense: this entry is not in the list.
+        assert!(!a.snap.catalog.entries.list.iter().any(|e| e.id == "gogx"));
+        let mine = a
+            .snap
+            .catalog
+            .entries
+            .list
+            .iter()
+            .find(|e| e.id == "mywiki");
+        assert!(mine.is_some(), "{:?}", a.snap.catalog.entries.error);
+        assert!(
+            a.snap
+                .catalog
+                .entries
+                .warnings
+                .iter()
+                .any(|w| w.contains("[2J")),
+            "{:?}",
+            a.snap.catalog.entries.warnings
+        );
+        a.env.browsers = crate::data::tests::hostile_browsers;
+        a.reload();
+        let mut all = String::new();
+        for tab in Tab::ALL {
+            a.tab = tab;
+            for (w, h) in [(160, 50), (80, 24)] {
+                let text = screen(&a, w, h, &theme());
+                all.push_str(&text);
+                assert!(
+                    !text.chars().any(|c| c.is_control() && c != '\n'),
+                    "{tab:?} {w}x{h}: a control character is on the screen"
+                );
+                assert!(
+                    !text.contains(['\u{202e}', '\u{2066}', '\u{200f}']),
+                    "{tab:?} {w}x{h}: a bidi override is on the screen"
+                );
+            }
+        }
+        // The Extension tab's manifest and program paths were drawn, escaped.
+        assert!(all.contains("[2J"), "{all}");
+        // What a bad file says goes to a toast, which is escaped too.
+        a.say(format!("left out {bad}: {bad}"), true);
+        let text = screen(&a, 160, 50, &theme());
+        assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
+    }
+
     #[test]
     fn no_color_draws_the_same_text_with_no_color_in_it() {
         use ratatui::Terminal;

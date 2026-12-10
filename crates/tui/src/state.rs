@@ -436,6 +436,23 @@ pub mod tests_support {
         (dir, App::new(env, snap, tx))
     }
 
+    /// As [`app_with`], with the files of a user catalog folder written first.
+    pub fn app_with_catalog(
+        config: &str,
+        log: &str,
+        catalog: &[(&str, &str)],
+    ) -> (tempfile::TempDir, App) {
+        let (dir, env) = env_in(config);
+        std::fs::write(dir.path().join("log.jsonl"), log).unwrap();
+        std::fs::create_dir(dir.path().join("catalog")).unwrap();
+        for (name, text) in catalog {
+            std::fs::write(dir.path().join("catalog").join(name), text).unwrap();
+        }
+        let snap = Loader::quiet().load(&env, (env.now)());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        (dir, App::new(env, snap, tx))
+    }
+
     pub const CONFIG: &str = r#"{
   "method": "extension",
   "allow": ["grafana.example.com", "*.example.org"],
