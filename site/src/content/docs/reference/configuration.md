@@ -13,7 +13,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   "$schema": "https://ssoxy.felipecrs.com/schema/v0/config.json",
   // Defaults for every site.
   "method": "cookies",
-  "browser": "brave",
+  "browser": "chrome",
+  // `ssoxy web` on its own: the extension, in Brave.
+  "web": {"method": "extension", "browser": "brave"},
   // The sites that may use your session, with every method.
   "allow": ["app.example.org", "teamcity.example.org"],
   "sites": {
@@ -59,6 +61,11 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - `command` is what `run <site>` runs when no `--` follows, by default the site's name. Its program
   is a name on `PATH`, a full path, or a path under `~/`. ssoxy refuses another relative path, which
   would run a different program in each directory you call it from.
+- `web` is the `method` and `browser` of `ssoxy web` (`--method` and `--browser`), apart from the
+  sites: `"web": {"method": "extension", "browser": "brave"}` loads web pages in Brave through the
+  extension while `run`, `mcp` and the shims keep the top-level values. A key `web` leaves out is
+  the top-level one, and then the default. Without it, `ssoxy web` takes the top-level `method` and
+  `browser`, as before. See [Which browser loads the pages](/web/browsers/).
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
 - `hook` sets what the [agent plugin's hook](/guides/agent-plugin/) stops: `"fetch": false` leaves the
   host's own page fetch alone, and `"search": true` sends its web search to ssoxy too.
@@ -119,7 +126,9 @@ own browser, so a site works the same everywhere or fails the same way:
 
 A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`. A
 variable you set with `--env` replaces the site's of that name. A site's own value wins over the
-defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
+defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`. For `ssoxy web`, `--method`
+and `--browser` win over `web`, which wins over the top-level `method` and `browser`; there is no
+environment variable for either, and the sites never read `web`.
 
 ## Format
 

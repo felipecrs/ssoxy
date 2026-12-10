@@ -193,7 +193,7 @@ impl Env {
             sites: Sites::load(&crate::cli::catalog(&paths))?,
             fetch: hook.fetch.unwrap_or(true),
             search: hook.search.unwrap_or(false),
-            extension: config.method.is_none_or(|m| m.0 == Method::Extension),
+            extension: config.web_method() == Method::Extension,
             browser: crate::cli::extension_browser(None, &config)?,
         })
     }

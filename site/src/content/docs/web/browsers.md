@@ -6,7 +6,11 @@ sidebar:
 ---
 
 The `method` in [ssoxy's config file](/reference/configuration/) picks one of two, and ssoxy never
-switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
+switches to the other. `ssoxy web` takes its own: `web.method` and `web.browser`, else the top-level
+`method` and `browser`, with `--method` and `--browser` over both. That keeps `ssoxy run` and
+`ssoxy mcp` on another method and browser without a line on each site, as in
+`{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`
+ ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
 
 - `extension` (the default): **your running browser**, through the
   [ssoxy browser extension](/getting-started/extension/), in background tabs that close once read. Sites work
@@ -16,8 +20,8 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   A site you haven't allowed in the extension fails with `site_not_allowed`, which names the host
   and the click ("Allow"), and when the extension doesn't answer the error is
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
-  extension versions. When the extension runs in more than one browser, `--browser` or the config
-  file's `browser` picks one.
+  extension versions. When the extension runs in more than one browser, `--browser`, the config
+  file's `web.browser` or its `browser` picks one.
   The one plain request left is an action's list that is a public JSON endpoint (ADR 0019): data, not
   a page, and nothing falls back to it.
 - `cookies` or `capture`: **ssoxy's own browser**,
