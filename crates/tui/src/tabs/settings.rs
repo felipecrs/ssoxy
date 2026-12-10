@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use serde_json::Value;
-use ssoxy_core::settings::{Config, Method};
+use ssoxy_core::settings::{Config, Method, WebFrom};
 
 pub const KEYS: &[(&str, &str)] = &[
     ("Enter", "change"),
@@ -129,23 +129,13 @@ fn effective(
     // Not in the file at this level: what it inherits.
     match (name.as_str(), site) {
         ("web.method", None) => {
-            let from = match (config.web.as_ref().and_then(|w| w.method), config.method) {
-                (Some(_), _) => "file",
-                (None, Some(_)) => "top-level `method`",
-                _ => "default",
-            };
-            return (config.web_method().id().to_owned(), from.to_owned());
+            let (method, from) = config.web_method_from();
+            return (method.id().to_owned(), web_from(from, "method"));
         }
         ("web.browser", None) => {
-            let from = match (config.web.as_ref().and_then(|w| w.browser), config.browser) {
-                (Some(_), _) => "file",
-                (None, Some(_)) => "top-level `browser`",
-                _ => "default",
-            };
-            let b = config
-                .web_browser()
-                .map_or("not set".to_owned(), |b| b.id().to_owned());
-            return (b, from.to_owned());
+            let (browser, from) = config.web_browser_from();
+            let b = browser.map_or("not set".to_owned(), |b| b.id().to_owned());
+            return (b, web_from(from, "browser"));
         }
         ("method", Some(s)) => {
             let from = if config.method.is_some() {
@@ -171,6 +161,15 @@ fn effective(
     match default {
         Some(d) => (d, "default".to_owned()),
         None => ("not set".to_owned(), "default".to_owned()),
+    }
+}
+
+/// Where a value of `ssoxy web` comes from, in words.
+fn web_from(from: WebFrom, key: &str) -> String {
+    match from {
+        WebFrom::Web => "file".to_owned(),
+        WebFrom::Top => format!("top-level `{key}`"),
+        WebFrom::Default => "default".to_owned(),
     }
 }
 
@@ -765,6 +764,67 @@ pub mod tests {
             ("extension", "top-level")
         );
         assert_eq!(row(&a, "ask").source, "default");
+    }
+
+    /// `ssoxy web`'s method and browser, and where each comes from, in every combination of the
+    /// top-level key and `web`'s own: the value is what the commands use, and the label is from the
+    /// same function as the value.
+    #[test]
+    fn the_source_of_a_web_key_follows_the_commands_in_every_combination() {
+        let cases = [
+            ("{}", "extension", "default", "not set", "default"),
+            (
+                r#"{"method":"cookies","browser":"edge"}"#,
+                "cookies",
+                "top-level `method`",
+                "edge",
+                "top-level `browser`",
+            ),
+            (
+                r#"{"method":"cookies","browser":"edge","web":{"method":"capture","browser":"brave"}}"#,
+                "capture",
+                "file",
+                "brave",
+                "file",
+            ),
+            (
+                r#"{"method":"cookies","web":{"browser":"brave"}}"#,
+                "cookies",
+                "top-level `method`",
+                "brave",
+                "file",
+            ),
+            (
+                r#"{"web":{"method":"capture"}}"#,
+                "capture",
+                "file",
+                "not set",
+                "default",
+            ),
+        ];
+        for (config, method, from, browser, browser_from) in cases {
+            let (_d, mut a) = app_with(config, "");
+            a.tab = crate::tabs::Tab::Settings;
+            let (m, b) = (row(&a, "web.method"), row(&a, "web.browser"));
+            assert_eq!(
+                (m.effective.as_str(), m.source.as_str()),
+                (method, from),
+                "{config}"
+            );
+            assert_eq!(
+                (b.effective.as_str(), b.source.as_str()),
+                (browser, browser_from),
+                "{config}"
+            );
+            // And it is what the commands' own function says.
+            let parsed = Config::load(&a.env.config).unwrap();
+            assert_eq!(parsed.web_method().id(), method, "{config}");
+            assert_eq!(
+                parsed.web_browser().map_or("not set", |b| b.id()),
+                browser,
+                "{config}"
+            );
+        }
     }
 
     #[test]

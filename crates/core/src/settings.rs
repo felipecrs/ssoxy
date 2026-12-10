@@ -38,6 +38,17 @@ const JSONC: ParseOptions = ParseOptions {
     allow_extended_string_escapes: false,
 };
 
+/// Which key of the file a value of `ssoxy web` comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebFrom {
+    /// `web`'s own key.
+    Web,
+    /// The top-level key of the same name.
+    Top,
+    /// Neither: the default.
+    Default,
+}
+
 /// ssoxy's config file. `sites` holds what a `run`, `mcp` or shim needs under a name to use in
 /// place of the URL. The other keys are defaults for every site and every run; a site's own value,
 /// an environment variable and a command-line flag override them, in that order.
@@ -735,15 +746,31 @@ impl Config {
     /// The method `ssoxy web` loads pages with: `web`'s `method`, else the top-level one, else the
     /// default. A `--method` flag overrides it.
     pub fn web_method(&self) -> Method {
-        let own = self.web.as_ref().and_then(|w| w.method);
-        own.or(self.method).map_or_else(Method::default, |m| m.0)
+        self.web_method_from().0
+    }
+
+    /// [`web_method`](Self::web_method) and which key of the file it comes from.
+    pub fn web_method_from(&self) -> (Method, WebFrom) {
+        match (self.web.as_ref().and_then(|w| w.method), self.method) {
+            (Some(m), _) => (m.0, WebFrom::Web),
+            (None, Some(m)) => (m.0, WebFrom::Top),
+            (None, None) => (Method::default(), WebFrom::Default),
+        }
     }
 
     /// The browser `ssoxy web` names: `web`'s `browser`, else the top-level one. A `--browser` flag
     /// overrides it.
     pub fn web_browser(&self) -> Option<Browser> {
-        let own = self.web.as_ref().and_then(|w| w.browser);
-        own.or(self.browser).map(|b| b.0)
+        self.web_browser_from().0
+    }
+
+    /// [`web_browser`](Self::web_browser) and which key of the file it comes from.
+    pub fn web_browser_from(&self) -> (Option<Browser>, WebFrom) {
+        match (self.web.as_ref().and_then(|w| w.browser), self.browser) {
+            (Some(b), _) => (Some(b.0), WebFrom::Web),
+            (None, Some(b)) => (Some(b.0), WebFrom::Top),
+            (None, None) => (None, WebFrom::Default),
+        }
     }
 
     /// Whether the extension has anything to do for this config: `ssoxy web` uses it, or some site
