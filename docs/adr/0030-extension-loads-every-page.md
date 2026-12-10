@@ -43,9 +43,13 @@ subdomains (`*.kde.org` for bugs.kde.org). A redirect to another site stops ther
 loads as a page of its own, which needs its own permission, and so does the next redirect after it,
 for up to five other sites (a shortener, then a tracker, then the page). Each loads with the full
 flow of any page: a bot check there gets the same look, below. A longer chain fails as
-`unsupported`. When the browser hides where the tab went (the user didn't allow it there), the call
-fails with `site_not_allowed`, names the site that sent it on, and says to open the page and allow
-the site it ends on.
+`unsupported`. A chain that has run for the five minutes one page may wait (a bot check) starts no
+further hop and fails as `unfinished`: each hop has its own wait, so six slow ones would otherwise
+take six times as long. The time the user took to allow a site in the extension (ADR 0049) is not
+counted, as it has a wait of its own. The limit is checked when a hop escapes, so a chain can run
+about twice as long (up to one more page's wait) before it stops. When the browser hides where the
+tab went (the user didn't allow it there), the call fails with `site_not_allowed`, names the site
+that sent it on, and says to open the page and allow the site it ends on.
 
 **ADR 0026 applies to `cookies` and `capture` only.** Under `extension` ssoxy's own browser never
 starts, so the disguise doesn't come into play there. Its status line said "proposed", although
