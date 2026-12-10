@@ -9,4 +9,4 @@ description = "ssoxy project tasks: drives the end-to-end tests in a Windows VM 
 
 [dependencies]
 xshell = "0.2.7"
-serde_json = "1.0.154"
+serde_json = "1.0.156"
