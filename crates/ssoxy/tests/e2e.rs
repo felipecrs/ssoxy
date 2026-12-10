@@ -288,6 +288,60 @@ fn strips_set_cookie_from_child() {
     );
 }
 
+/// A cookie's value goes to the site and nowhere else (the site gets it: see
+/// `injects_cookie_and_rewrites_headers`): not into what the command prints, its environment, what
+/// ssoxy prints, or a file ssoxy writes.
+#[test]
+fn a_cookie_s_value_stays_out_of_every_output() {
+    const VALUE: &str = "cookie-value-that-must-not-leak";
+    fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        read.flatten()
+            .flat_map(|e| match e.path() {
+                p if p.is_dir() => files(&p),
+                p => vec![p],
+            })
+            .collect()
+    }
+    let up = common::start();
+    let seed = format!("session={VALUE}");
+
+    // A request the site answers without echoing its cookies back.
+    let (out, state) = run_probe(&up, &["--seed-cookie", &seed], &["--path", "/plant"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(has(&parse(&out).0, "STATUS 200"), "{}", stdout(&out));
+    // The command's environment, as `env` or `set` prints it.
+    #[cfg(windows)]
+    let dump = ["cmd", "/d", "/c", "set"];
+    #[cfg(unix)]
+    let dump = ["sh", "-c", "env"];
+    let env = run_command_with(&up, &["--seed-cookie", &seed], &dump)
+        .output()
+        .unwrap();
+    assert!(env.status.success(), "stderr: {}", stderr(&env));
+
+    for (what, text) in [
+        ("the command's output", stdout(&out)),
+        ("ssoxy's output", stderr(&out)),
+        ("the command's environment", stdout(&env)),
+        ("ssoxy's output with it", stderr(&env)),
+    ] {
+        assert!(!text.contains(VALUE), "{what} holds the cookie: {text}");
+    }
+    // The folders ssoxy writes to: the one `run_probe` gave it, and the one `run_command_with` did.
+    let shared = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("state");
+    for f in files(state.path()).into_iter().chain(files(&shared)) {
+        let bytes = std::fs::read(&f).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(VALUE),
+            "{} holds the cookie",
+            f.display()
+        );
+    }
+}
+
 #[test]
 fn rereads_and_retries_on_expiry() {
     // /flaky answers 401 once, then 200. The proxy re-reads cookies and retries once. The request
