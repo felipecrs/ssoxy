@@ -57,9 +57,10 @@ ADR 0038 sets it; [For agents](site/src/content/docs/reference/for-agents.md) sa
 - A command that prints data takes `--json` (`ssoxy_core::output::Json`) and prints
   `{"ok", "data" | "error", "warnings"}` through `output::emit`, with `data` the MCP tool's
   `structuredContent`. Only `--json` picks it. Text goes to stdout, messages for a person to stderr.
-- Exit codes are classes: 0, 1 (partial, `needs_user`, `declined`), 2 (usage), 70 (ssoxy failed). A
-  new failure is a `Failure` with one of the `ssoxy_core::code::Code`s; a new code needs a row in
-  `web/errors.md`, and a test fails without it. Wrong arguments are `bail_usage!`.
+- Exit codes are classes: 0, 1 (partial, `needs_user`, `site_not_allowed`, `declined`), 2 (usage),
+  70 (ssoxy failed). A new failure is a `Failure` with one of the `ssoxy_core::code::Code`s; a new
+  code needs a row in `web/errors.md`, and a test fails without it. Wrong arguments are
+  `bail_usage!`.
 - A check (captcha, sign-in, consent, subscription) is `needs_user` with a `reason`. Wait for the
   person where somebody can be asked, and otherwise stop. Never look for another way on your own.
 - Names follow the table in ADR 0038 (`<list>_total`, `<list>_first`, `more`, `warnings`, `host`).
