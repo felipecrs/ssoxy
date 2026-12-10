@@ -159,6 +159,11 @@ impl Allow {
         Self::of(&Config::load(&paths.config)?)
     }
 
+    /// How many host patterns the user allowed.
+    pub fn count(&self) -> usize {
+        self.patterns.len()
+    }
+
     /// Whether the user allowed `host`.
     pub fn allows(&self, host: &str) -> bool {
         self.patterns.iter().any(|p| matches(p, host))

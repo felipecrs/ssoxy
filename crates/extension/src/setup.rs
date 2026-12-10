@@ -28,6 +28,9 @@ pub struct Setup {
     /// What the check found missing, in the order to fix it, each as a sentence. Empty when the
     /// extension is connected and may read every site of the config file.
     pub missing: Vec<String>,
+    /// What to do once nothing is missing, each as a sentence: the first site to allow, or the
+    /// first command to try. Empty when there is nothing to suggest, and while something is missing.
+    pub next: Vec<String>,
     /// The check, as a person reads it on stdout.
     pub report: String,
 }
@@ -114,6 +117,7 @@ pub fn setup(
         registered: None,
         would: Vec::new(),
         missing: Vec::new(),
+        next: Vec::new(),
         report: String::new(),
     };
     if let Some(browser) = args.browser {
@@ -149,7 +153,7 @@ pub fn setup(
         }
     }
     let registering = args.browser.is_some();
-    let (text, missing) = report(&gather(sites, wanted, web), registering);
+    let (text, missing, next) = report(&gather(sites, wanted, web), registering);
     // Registering is what was asked for, and it worked: what is left is for the user to do. A bare
     // `setup` is the check, which fails while something is missing.
     let code = u8::from(!registering && !missing.is_empty());
@@ -159,6 +163,7 @@ pub fn setup(
     };
     data.report = text;
     data.missing = missing;
+    data.next = next;
     output::emit(
         args.json,
         code == 0,
@@ -255,6 +260,10 @@ pub(crate) struct Facts {
     pub sites: Vec<(String, Allowed)>,
     /// Whether the config file has sites at all, which the extension could not answer for.
     pub unchecked: Vec<String>,
+    /// How many hosts `allow` in the config file names, or why the file can't be read.
+    pub allow: Result<usize, String>,
+    /// Whether the log has a `web` command or an MCP tool call: the user has used `ssoxy web`.
+    pub web_used: bool,
 }
 
 /// Asks what there is to ask: the registrations on disk, each host, and the extension about each
@@ -296,6 +305,10 @@ fn gather(sites: &[(String, Url)], wanted: bool, web: Option<Option<HostBrowser>
     let mut unchecked = Vec::new();
     // `allow` first: the extension is asked about a site's cookies only once ssoxy may use them.
     let listed = ssoxy_core::allow::Allow::load();
+    let allow = match &listed {
+        Ok(list) => Ok(list.count()),
+        Err(e) => Err(config_problem(e)),
+    };
     for (name, url) in sites {
         let name = name.clone();
         match &listed {
@@ -315,7 +328,28 @@ fn gather(sites: &[(String, Url)], wanted: bool, web: Option<Option<HostBrowser>
         browsers,
         sites: checked,
         unchecked,
+        allow,
+        web_used: web_used(),
     }
+}
+
+/// Why the config file can't be read, for `missing`. The parser quotes the value it refused, and an
+/// address in it may carry a password.
+fn config_problem(e: &anyhow::Error) -> String {
+    ssoxy_core::log::redact_urls(&format!("{e:#}"))
+}
+
+/// Whether the local log says the user ran `ssoxy web`, or an MCP host called its tools.
+fn web_used() -> bool {
+    let Ok(paths) = ssoxy_core::settings::Paths::get() else {
+        return false;
+    };
+    let filter = ssoxy_core::log::view::Filter {
+        events: vec!["web".into(), "tool".into()],
+        limit: 1,
+        ..Default::default()
+    };
+    ssoxy_core::log::view::read(&ssoxy_core::log::path(&paths), &filter).entries_total > 0
 }
 
 /// Whether the extension in any of `connected` may read `url`.
@@ -332,9 +366,10 @@ fn allowed(url: &Url, connected: &[HostBrowser]) -> Allowed {
     Allowed::No(refused)
 }
 
-/// The report, and what is missing, each as a sentence the user can act on. Missing nothing means
-/// the extension is connected in a browser, and may read every site of the config file.
-pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) {
+/// The report, what is missing and what to do next, each as a sentence the user can act on. Missing
+/// nothing means the extension is connected in a browser, and may read every site of the config
+/// file; `next` is only for then.
+pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, Vec<String>) {
     let mut out = String::new();
     let mut missing = Vec::new();
     // The browser `ssoxy web` loads pages in, when the config file names one for it.
@@ -531,8 +566,41 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) 
         }
         out.push('\n');
     }
+    if let Err(e) = &facts.allow {
+        missing.push(format!(
+            "the config file can't be read: {e}: fix it, then run `ssoxy setup` again"
+        ));
+    }
+    let mut next = Vec::new();
     if missing.is_empty() {
         let _ = writeln!(out, "Everything works.");
+        let first = "Walk-through: https://ssoxy.felipecrs.com/getting-started/first-run/";
+        match facts.allow {
+            Ok(0) => next.push(format!(
+                "Allow your first site: sign in to it in your browser, click the ssoxy icon in the \
+                 toolbar and allow it (the extension method), then run `ssoxy allow add <host>`. \
+                 `run`, `mcp`, `request` and `cookies` refuse every host until one is in `allow`. \
+                 {first}"
+            )),
+            Ok(_) if facts.sites.is_empty() && facts.unchecked.is_empty() => next.push(format!(
+                "Try a site you allowed: `ssoxy run https://<host> -- <command>`. {first}"
+            )),
+            _ => {}
+        }
+        // Once the user has run it, the log says so and it is no next step.
+        if facts.web.is_some() && !facts.web_used {
+            next.push(
+                "`ssoxy web fetch <url>` loads a page through the extension; the first time for \
+                 a site, allow it in the extension's popup."
+                    .into(),
+            );
+        }
+        if !next.is_empty() {
+            let _ = writeln!(out, "\nNext:");
+            for (i, n) in next.iter().enumerate() {
+                let _ = writeln!(out, "  {}. {n}", i + 1);
+            }
+        }
     } else {
         let _ = writeln!(
             out,
@@ -547,7 +615,7 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) 
             let _ = writeln!(out, "  {}. {m}", i + 1);
         }
     }
-    (out, missing)
+    (out, missing, next)
 }
 
 #[cfg(test)]
@@ -555,7 +623,8 @@ mod tests {
     use super::*;
 
     fn report_of(f: &Facts) -> (String, Vec<String>) {
-        report(f, false)
+        let (text, missing, _) = report(f, false);
+        (text, missing)
     }
 
     /// What `setup` and `uninstall` print with `--json`, as the golden files say (ADR 0038).
@@ -572,6 +641,7 @@ mod tests {
             registered: None,
             would: Vec::new(),
             missing: vec!["Allow the site in the extension's popup.".into()],
+            next: Vec::new(),
             report: report.into(),
         };
         golden("setup", false, serde_json::to_value(bare).unwrap());
@@ -587,7 +657,8 @@ mod tests {
         let registering = Setup {
             registered: Some(installed),
             would: Vec::new(),
-            missing: vec!["Allow the site in the extension's popup.".into()],
+            missing: Vec::new(),
+            next: vec!["Try a site you allowed: `ssoxy run https://<host> -- <command>`.".into()],
             report: report.into(),
         };
         golden(
@@ -633,6 +704,8 @@ mod tests {
             browsers,
             sites,
             unchecked: Vec::new(),
+            allow: Ok(1),
+            web_used: false,
         }
     }
 
@@ -674,6 +747,103 @@ mod tests {
             text.contains("Edge\n  native messaging host: not registered"),
             "{text}"
         );
+    }
+
+    /// A Chrome that has the host and a connected extension, which `ready` facts are built on.
+    fn connected_chrome() -> BrowserFacts {
+        let exe = std::env::current_exe().unwrap();
+        let mut chrome = browser(HostBrowser::Chrome);
+        chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
+        chrome.connected = Some(Some("0.7.0".into()));
+        chrome
+    }
+
+    #[test]
+    fn a_working_setup_with_nothing_allowed_says_what_to_do_first() {
+        let mut f = facts(vec![connected_chrome()], vec![]);
+        f.allow = Ok(0);
+        let (text, missing, next) = report(&f, false);
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(
+            text.contains("Everything works.\n\nNext:\n  1. Allow your first site"),
+            "{text}"
+        );
+        assert_eq!(next.len(), 1, "{next:?}");
+        assert!(next[0].contains("`ssoxy allow add <host>`"), "{next:?}");
+        // With a host allowed and no site in the file yet, the next step is to try one.
+        f.allow = Ok(2);
+        let (_, _, next) = report(&f, false);
+        assert!(next[0].starts_with("Try a site you allowed"), "{next:?}");
+        // With `ssoxy web` on the extension, its command is a step too.
+        f.web = Some(None);
+        let (_, _, next) = report(&f, false);
+        assert!(
+            next.last().unwrap().starts_with("`ssoxy web fetch <url>`"),
+            "{next:?}"
+        );
+        // Not once the log says it ran: a healthy setup of a user of `web` has nothing next.
+        f.web_used = true;
+        f.sites = vec![("grafana".to_owned(), Allowed::Yes(HostBrowser::Chrome, 3))];
+        let (text, missing, next) = report(&f, false);
+        assert!(
+            missing.is_empty() && next.is_empty(),
+            "{missing:?} {next:?}"
+        );
+        assert!(!text.contains("Next:"), "{text}");
+    }
+
+    /// The parser quotes the value it refused, and an address in it may hold a password.
+    #[test]
+    fn the_config_error_in_missing_keeps_no_password_of_an_address() {
+        let file = std::env::temp_dir().join(format!("ssoxy-setup-{}.jsonc", std::process::id()));
+        std::fs::write(
+            &file,
+            r#"{"sites": {"a": {"url": "https://a.test", "login-url": "https://me:hunter2@"}}}"#,
+        )
+        .unwrap();
+        let e = ssoxy_core::settings::Config::load(&file).unwrap_err();
+        let _ = std::fs::remove_file(&file);
+        assert!(
+            format!("{e:#}").contains("hunter2"),
+            "the parser no longer quotes: {e:#}"
+        );
+        let mut f = facts(vec![connected_chrome()], vec![]);
+        f.allow = Err(config_problem(&e));
+        let (text, missing, _) = report(&f, false);
+        assert!(missing[0].contains("is not a URL"), "{missing:?}");
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    #[test]
+    fn nothing_is_next_while_something_is_missing_or_a_site_is_already_checked() {
+        let mut f = facts(vec![browser(HostBrowser::Chrome)], vec![]);
+        f.allow = Ok(0);
+        let (text, missing, next) = report(&f, false);
+        assert!(
+            !missing.is_empty() && next.is_empty(),
+            "{missing:?} {next:?}"
+        );
+        assert!(!text.contains("Next:"), "{text}");
+        // A site of the config file that is allowed and read is the first run, done.
+        let sites = vec![("grafana".to_owned(), Allowed::Yes(HostBrowser::Chrome, 3))];
+        let (_, missing, next) = report(&facts(vec![connected_chrome()], sites), false);
+        assert!(
+            missing.is_empty() && next.is_empty(),
+            "{missing:?} {next:?}"
+        );
+    }
+
+    #[test]
+    fn a_config_file_that_cannot_be_read_is_missing_even_when_the_extension_works() {
+        let mut f = facts(vec![connected_chrome()], vec![]);
+        f.allow = Err("expected `,` at line 3".into());
+        let (text, missing, next) = report(&f, false);
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(
+            missing[0].starts_with("the config file can't be read: expected"),
+            "{missing:?}"
+        );
+        assert!(next.is_empty() && text.contains("Missing:"), "{text}");
     }
 
     #[test]
@@ -776,7 +946,7 @@ mod tests {
             !text.contains("No browser has the ssoxy native messaging host"),
             "{text}"
         );
-        assert!(text.ends_with("Everything works.\n"), "{text}");
+        assert!(text.contains("Everything works.\n"), "{text}");
         // The same machine is missing a host for a config that does use the extension.
         let (_, missing) = report_of(&facts(vec![browser(HostBrowser::Chrome)], vec![]));
         assert_eq!(missing.len(), 1);
@@ -819,7 +989,7 @@ mod tests {
         f.browsers = vec![chrome, ready];
         let (text, missing) = report_of(&f);
         assert!(missing.is_empty(), "{missing:?}");
-        assert!(text.ends_with("Everything works.\n"), "{text}");
+        assert!(text.contains("Everything works.\n"), "{text}");
         // No browser has a host: the command to run names the browser `web` uses.
         f.browsers = vec![browser(HostBrowser::Chrome), browser(HostBrowser::Brave)];
         let (_, missing) = report_of(&f);

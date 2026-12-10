@@ -93,6 +93,14 @@ Missing:
   1. tc: open the site in Chrome, click the ssoxy icon in the toolbar (under the puzzle piece) and allow it
 ```
 
+When nothing is missing it says `Everything works.` and, if the first step is still open, what to
+do next: allow your first site (`run`, `mcp`, `request` and `cookies` refuse every host until
+one is in `allow`), try a command, or, if `ssoxy web` uses the extension and the log shows you never
+ran it, try `ssoxy web fetch`. It says nothing more once you have. With `--json`, `data.missing` and `data.next` hold the same
+sentences, so a script or an agent reads the same answer. A config file that can't be read is
+missing too, with the parser's message. `ssoxy` in a terminal shows the same check on the
+dashboard's Health tab.
+
 For each browser it says whether the native messaging host is registered and whether the extension
 is added and connected (and new enough to speak ssoxy's protocol), and for each site in your config file that uses the extension whether it
 may read it (it counts the cookies it can send and prints none). A site with `"method": "cookies"`
