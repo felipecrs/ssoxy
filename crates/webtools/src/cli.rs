@@ -1158,6 +1158,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         &config.allow,
     )
     .attended(attended)
+    .ask_never(b.ask == ssoxy_core::ask::Ask::Never)
     .saving_allow(Arc::new(save_allow))
     .with_points_value(config.points_value.clone());
     let web = match cookies {

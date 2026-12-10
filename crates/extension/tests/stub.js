@@ -1,6 +1,7 @@
 // A stand-in for the chrome.* APIs the extension's pages use, so popup.html, options.html and
 // welcome.html run in a plain browser tab (popup.rs). `window.__stub` says what the browser
-// would answer: {status, tab, granted, synced, version}, and optionally `fastClock` (Date.now jumps
+// would answer: {status, tab, granted, synced, version}, and optionally `requested` (what ssoxy
+// asked for: [{host, allow, count, agoMin}], in storage.session as background.js keeps it), `fastClock` (Date.now jumps
 // a minute per call) and `syncFails` (storage.sync.remove rejects, as over the quota).
 // permissions.request grants at once and writes the site list the way background.js does on
 // onAdded, since no worker runs here.
@@ -24,6 +25,13 @@
   window.__asked = 0;
   const granted = [...S.granted];
   const sync = Object.fromEntries(S.synced.map((p) => ["site:" + p, 1]));
+  // storage.session: the sites ssoxy asked for (`want:<host>`).
+  const session = {};
+  for (const r of S.requested ?? []) {
+    const at = Date.now() - r.agoMin * 60000;
+    session["want:" + r.host] = { host: r.host, allow: r.allow, first: at, last: at, count: r.count };
+  }
+  window.__session = session;
   window.__granted = granted;
   window.__sync = sync;
   window.chrome = {
@@ -59,6 +67,11 @@
           for (const k of keys) delete sync[k];
           changed.fire({}, "sync");
         },
+      },
+      session: {
+        get: async () => ({ ...session }),
+        set: async (o) => Object.assign(session, structuredClone(o)),
+        remove: async (keys) => [].concat(keys).forEach((k) => delete session[k]),
       },
       onChanged: changed,
     },

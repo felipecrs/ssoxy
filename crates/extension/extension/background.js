@@ -19,8 +19,9 @@
 // it could not as `page.data_error`. With `act`, a host request is a step of an action: act.js.
 
 // Which patterns a site may be allowed by: scopes.js, with the public suffix list.
-importScripts("suffixes.js", "scopes.js");
+importScripts("suffixes.js", "scopes.js", "wanted.js");
 const { wide, covers } = globalThis.ssoxyScopes;
+const wanted = globalThis.ssoxyWanted;
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 // The protocol this extension speaks, announced in `hello`, and the first ssoxy that speaks it.
@@ -181,11 +182,15 @@ async function allowed(url, what, scope) {
     (await chrome.permissions.contains({ origins: [`${u.protocol}//${u.hostname}/*`] })) &&
     (await chrome.permissions.getAll()).origins.some((p) => !wide(p) && covers(p, u.hostname));
   if (!ok) {
+    const site = grant(u.hostname, scope);
+    // The popup lists it under "Requested by ssoxy", so the user needn't open the site first. A
+    // storage failure changes nothing about the answer.
+    await wanted.ask(chrome.storage.session, u.hostname, site).catch(() => {});
     return fail(
       "site_not_allowed",
-      `the ssoxy extension is not allowed to read ${what} for ${u.hostname}. Open ` +
-        `${u.origin} in the browser, click the ssoxy extension icon and click ` +
-        `"Allow ${grant(u.hostname, scope)}".`,
+      `the ssoxy extension is not allowed to read ${what} for ${u.hostname}. Click the ssoxy ` +
+        `extension icon and click "Allow ${site}" under "Requested by ssoxy", or open ` +
+        `${u.origin} in the browser, click the icon and click "Allow ${site}".`,
     );
   }
   return { url: u };
@@ -755,6 +760,10 @@ function revokeSites(changes, area) {
   if (gone.length) chrome.permissions.remove({ origins: gone.map((k) => k.slice(SITE.length)) }).catch(() => {});
 }
 chrome.permissions.onAdded.addListener(recordSites);
+// What was granted is no longer asked for.
+chrome.permissions.onAdded.addListener(({ origins }) =>
+  wanted.granted(chrome.storage.session, (origins ?? []).filter((o) => !wide(o)), covers).catch(() => {}),
+);
 chrome.storage.onChanged.addListener(revokeSites);
 // Sites allowed before the list existed, or while this worker wasn't running, join it.
 async function keepSites() {
