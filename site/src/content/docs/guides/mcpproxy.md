@@ -39,6 +39,9 @@ Tested with mcpproxy 0.76.0.
    restart. These entries wrap Grafana's MCP server, as in the
    [Grafana recipe](/recipes/mcp-servers/grafana/).
 
+   Allow the site once, so ssoxy may use your session there: `ssoxy allow add grafana.example.org`
+   ([why](/guides/connect-a-tool/)). Without it the server's start fails with `site_not_allowed`.
+
    On Linux, the `env` block lets ssoxy open the login page on your screen. Keep only the variables
    that `env | grep -E '^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY)='` prints in your desktop session (see
    [Environment](#environment)). On macOS and Windows, leave `env` out.
@@ -68,7 +71,7 @@ Tested with mcpproxy 0.76.0.
    ```
 
    For a [remote MCP server](/guides/remote-mcp/), the arguments are
-   `["mcp", "https://app.example.org/mcp"]`. mcpproxy doesn't handle sign-in requests yet
+   `["mcp", "https://app.example.org/mcp"]`, and the site to allow is `app.example.org`. mcpproxy doesn't handle sign-in requests yet
    ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)).
    When it does, add `"client_features": ["elicitation"]` to the entry, so that mcpproxy shows ssoxy's
    sign-in page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
@@ -261,6 +264,7 @@ that explains it, such as `command not found`, so read the log too.
 | `exec ssoxy failed: No such file or directory` | Add `"isolation": { "mode": "none" }`. |
 | `mise ERROR No version is set for shim`, or `is not provided by the active` | Install with `mise use -g`, and pass your `MISE_*` variables in `env`. |
 | `Failed to resolve secret reference` (in mcpproxy's own log, `main.log`) | A variable named in the server's `env` isn't set where mcpproxy runs. Remove it from `env`. |
+| `site_not_allowed` | Allow the site once: `ssoxy allow add <host>` ([why](/guides/connect-a-tool/)). |
 | `could not reach the ssoxy browser extension` | Start the browser that has the extension, then retry. |
 | `the ssoxy extension is connected in Chrome and Brave` | Add `--browser chrome` (or `brave`) to `args`, or set `"browser"` in the ssoxy config file. |
 | `ssoxy: the session for … expired; log in at …` | Log in at that address in the browser ssoxy reads, then wait about 30 seconds with the cookies method. |
