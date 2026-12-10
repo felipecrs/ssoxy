@@ -212,7 +212,7 @@
     },
     "Web": {
       "additionalProperties": false,
-      "description": "`ssoxy web`'s own `method` and `browser` (ADR 0049).",
+      "description": "`ssoxy web`'s own `method` and `browser` (ADR 0050).",
       "properties": {
         "browser": {
           "description": "The browser `ssoxy web` uses; see the top-level `browser`. Default: the top-level one.",

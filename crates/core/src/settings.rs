@@ -136,7 +136,7 @@ pub struct Config {
     warnings: Vec<String>,
 }
 
-/// `ssoxy web`'s own `method` and `browser` (ADR 0049).
+/// `ssoxy web`'s own `method` and `browser` (ADR 0050).
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]

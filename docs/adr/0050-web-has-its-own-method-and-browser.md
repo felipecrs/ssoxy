@@ -1,4 +1,4 @@
-# ADR 0049: `ssoxy web` has its own method and browser
+# ADR 0050: `ssoxy web` has its own method and browser
 
 Status: accepted (2026-12-10). Amends [ADR 0015](0015-config-file.md) (the top-level keys) and
 [ADR 0025](0025-consolidate-the-methods.md) (one method loads every page). Comes from

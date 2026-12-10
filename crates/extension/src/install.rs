@@ -1356,12 +1356,16 @@ mod tests {
                 path(HostBrowser::Chrome),
                 Path::new("/Library/Google/Chrome/NativeMessagingHosts").join(&file)
             );
+            assert_eq!(path(HostBrowser::Brave), path(HostBrowser::Chrome));
         } else {
             assert_eq!(
                 path(HostBrowser::Edge),
                 Path::new("/etc/opt/edge/native-messaging-hosts").join(&file)
             );
-            assert_eq!(path(HostBrowser::Brave), path(HostBrowser::Chromium));
+            // brave-core overrides the machine-wide folder with Chrome's, so Brave shares Chrome's
+            // file, not Chromium's.
+            assert_eq!(path(HostBrowser::Brave), path(HostBrowser::Chrome));
+            assert_ne!(path(HostBrowser::Brave), path(HostBrowser::Chromium));
         }
     }
 
