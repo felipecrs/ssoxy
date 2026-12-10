@@ -55,9 +55,9 @@ The stores assigned these IDs, which `crates/extension/src/lib.rs` and the table
 
 The native messaging host answers only the IDs in its `allowed_origins`, so a store's copy of the
 extension reaches ssoxy only from a release that lists that store's ID. The host accepts both store
-copies, and `run`'s diagnostics and `uninstall` recognize them. `install` still writes the extension
+copies, and `run`'s diagnostics and `uninstall` recognize them. `setup` still writes the extension
 to load unpacked until `INSTALL_FROM_STORE`, in the same file, is on: turn it on once both listings
-are public, and `ssoxy install` then has the browser add the extension from its store.
+are public, and `ssoxy setup` then has the browser add the extension from its store.
 
 ## The first version, by hand
 
@@ -161,7 +161,7 @@ Edge. From the second version on, CI sends them to Edge Add-ons with each versio
 Store keeps what the tab holds.
 
 ```text
-The extension needs the ssoxy program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy install --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
+The extension needs the ssoxy program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy setup --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
 ```
 
 ## Images

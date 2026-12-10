@@ -39,8 +39,11 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 ## Keys
 
 - A site's keys are the flags of the same name: `login-url` is `--login-url`, `env` holds one
-  `--env` per variable, and `profile` or `port` go to the commands that take them. `run`, `mcp` and
-  `cookies` take a site's name in place of its URL, and so does a shim.
+  `--env` per variable, and `profile` or `port` go to the commands that take them. `run`, `mcp`,
+  `request` and `cookies` take a site's name in place of its URL, and so does a shim. A site can't
+  be named `config`: `ssoxy mcp config` is [its own command](/guides/mcp-host-config/).
+- `port` is the proxy's port for `run`. For `mcp` it makes `ssoxy mcp <site>` serve over HTTP on
+  that port, as [`--port`](/guides/remote-mcp/#over-http-ssoxy-mcp-port) does.
 - `env` takes the placeholders `--env` takes: `{token}`, `{url}`, `{proxy}` and `{ca}`. Keep a
   tool's own token out of the file, which may end up in a public repository; the tool still reads it
   from its config or your environment.
@@ -69,7 +72,7 @@ written for.
 
 ## Allowed sites
 
-`allow` is the one answer to "may this site use my session". `run`, `mcp`, `serve` and `cookies`
+`allow` is the one answer to "may this site use my session". `run`, `mcp`, `request` and `cookies`
 read it, whichever method reads the session, and `ssoxy web` reads it for the pages it loads in its
 own browser, so a site works the same everywhere or fails the same way:
 
@@ -88,7 +91,7 @@ own browser, so a site works the same everywhere or fails the same way:
 - `ssoxy allow add <host>...` adds hosts and keeps your comments and layout; `ssoxy allow remove`
   takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them. A
   URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`
-  writes the list too, which also lets `ssoxy run`, `serve` and `cookies` read that host's cookies.
+  writes the list too, which also lets `ssoxy run`, `mcp`, `request` and `cookies` read that host's cookies.
 - `ssoxy web` with the extension loads every page in your browser behind the extension's own
   permission for the site ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)),
   so `allow` doesn't gate it: that permission is a gate only you can open, so it is the one check
@@ -100,7 +103,7 @@ own browser, so a site works the same everywhere or fails the same way:
   entry, built-in or yours, names it. Until you allow it, its pages load without your session. An
   [action](/web/actions/)'s `origins` are the same kind of claim: its list reads your session only
   for a host in `allow`, and the run you confirm copies it for its own sites, for that run.
-- `allow` is read when a command starts: a running `run` or `serve` keeps the session it began with
+- `allow` is read when a command starts: a running `run` or `mcp` keeps the session it began with
   until it restarts.
 
 ## Precedence
@@ -142,12 +145,31 @@ must be full paths.
 
 See [ADR 0015](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0015-config-file.md).
 
+## The data folder
+
+Everything else ssoxy writes is in one folder, `ssoxy` in the OS's local data folder
+(`%LOCALAPPDATA%\ssoxy` on Windows, `~/.local/share/ssoxy` on Linux and macOS), or `SSOXY_HOME`:
+
+| In the folder | What it is |
+|---------------|------------|
+| `extension/` | The extension that `ssoxy setup --unpacked` writes for you to load in the browser |
+| `hosts/` | The browsers' native messaging host manifests, on Windows, where the registry points at them |
+| `shims/`, `binaries.json` | The [shims](/guides/cli-shims/) and the ssoxy each runs |
+| `state/` | Which login pages ssoxy opened lately, the screen lock of the `capture` method, and the tokens `ssoxy mcp --port` gave a host |
+| `webtools/` | What `ssoxy web actions` remembers: the actions it ran, and what it showed you as new |
+| `config.lock` | Held while a command changes the config file or the shims |
+
+Move it, and the browser still points at the old unpacked extension: run `ssoxy setup --browser
+<browser> --unpacked` again and load the new folder. `ssoxy uninstall` removes the registration
+and the extension's files, so delete the folder by hand to remove the rest. To see everything a command would
+write before it does, pass it `--dry-run`: `setup`, `uninstall` and `shim sync` take it.
+
 ## Environment variables
 
 | Variable | What it does |
 |----------|--------------|
 | `SSOXY_CONFIG` | The config file to read, as a full path. |
-| `SSOXY_HOME` | A full path to a folder for all of ssoxy's own files: `config.jsonc` (unless `SSOXY_CONFIG` names one), the shims and their lock. By default those files are in `ssoxy` in the OS's local data folder (`~/.local/share` on macOS). |
+| `SSOXY_HOME` | A full path to a folder for all of ssoxy's own files: `config.jsonc` (unless `SSOXY_CONFIG` names one) and the [data folder's](#the-data-folder) files. By default those are in `ssoxy` in the OS's local data folder (`~/.local/share` on macOS). |
 | `XDG_CONFIG_HOME` | Moves the config file to `$XDG_CONFIG_HOME/ssoxy/config.jsonc`. |
 | `SSOXY_ASK` | `--ask`: `never` (or `off`, `false`, `0`) turns [dialogs](/reference/dialogs-and-notifications/#dialogs) off. |
 | `SSOXY_NOTIFY` | `--notify`: `never` (or `off`, `false`, `0`) turns [notifications](/reference/dialogs-and-notifications/#notifications) off. |

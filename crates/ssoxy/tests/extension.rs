@@ -4,12 +4,19 @@
 //! proxies to the fake upstream from core's test harness.
 use serde_json::{Value, json};
 use ssoxy_core::testkit as common;
-use ssoxy_extension::{encode, read_frame};
+use ssoxy_extension::{PROTOCOL, encode, read_frame};
 use std::io::Write;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
+/// The version the host announces: the one of ssoxy, as this test is built with it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// What the host sends once it listens for `browser`.
+fn ready(browser: Value) -> Value {
+    json!({ "type": "ready", "protocol": PROTOCOL, "version": VERSION, "browser": browser })
+}
 
 /// A private endpoint per test, so a test never meets a real host or another test's.
 fn endpoint(dir: &tempfile::TempDir) -> String {
@@ -30,9 +37,20 @@ struct FakeExtension {
 }
 
 impl FakeExtension {
-    /// Starts the host as the browser does, `<path> chrome-extension://<id>/`, and says which
-    /// browser it runs in, as the extension does first. `None` says nothing, as 0.4.0 did.
+    /// Starts the host as the browser does, `<path> chrome-extension://<id>/`, and says hello
+    /// with the browser it runs in, as the extension does first.
     fn connect(endpoint: &str, browser: Option<&str>) -> Self {
+        Self::start(
+            endpoint,
+            Some(json!({
+                "type": "hello", "protocol": PROTOCOL, "version": "0.11.0", "browser": browser,
+            })),
+        )
+    }
+
+    /// Starts the host and says `first` to it, as an extension does. `None` says nothing, as the
+    /// store's 0.4.0 does.
+    fn start(endpoint: &str, first: Option<Value>) -> Self {
         let mut host = Command::new(BIN)
             .arg("chrome-extension://test/")
             .env("SSOXY_ENDPOINT", endpoint)
@@ -45,8 +63,8 @@ impl FakeExtension {
             from_host: host.stdout.take().unwrap(),
             host,
         };
-        if let Some(b) = browser {
-            ext.send(json!({ "browser": b }));
+        if let Some(first) = first {
+            ext.send(first);
         }
         ext
     }
@@ -92,7 +110,7 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir, more: &[&s
             "/echo",
         ])
         .env("SSOXY_ENDPOINT", endpoint)
-        .env("SSOXY_STATE_DIR", state.path())
+        .env("SSOXY_HOME", state.path())
         .env("SSOXY_CONFIG", common::allow_all(state.path()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -124,13 +142,15 @@ fn run_sends_the_cookies_the_extension_answers_with() {
     let dir = tempfile::tempdir().unwrap();
     let ep = endpoint(&dir);
     let mut ext = FakeExtension::connect(&ep, Some("chrome"));
-    assert_eq!(ext.recv(), json!({ "ready": true, "browser": "chrome" }));
+    assert_eq!(ext.recv(), ready(json!("chrome")));
 
     let run = spawn_run(&up.origin(), &ep, &dir, &[]);
     let req = ext.recv();
+    assert_eq!(req["type"], "cookies", "request: {req}");
     assert_eq!(req["url"], format!("{}/", up.origin()), "request: {req}");
     let cross_site = json!({ "topLevelSite": "https://other.test", "hasCrossSiteAncestor": false });
     ext.send(json!({
+        "type": "cookies",
         "id": req["id"],
         "cookies": [
             chrome_cookie("session", "/", None),
@@ -165,14 +185,23 @@ fn run_stops_when_the_extension_may_not_read_the_site() {
 
     let run = spawn_run(&up.origin(), &ep, &dir, &[]);
     let req = ext.recv();
+    // Said by its code: the words are the extension's, and nothing here depends on them.
     ext.send(json!({
+        "type": "error",
         "id": req["id"],
-        "error": "the ssoxy extension is not allowed to read cookies for 127.0.0.1",
+        "code": "site_not_allowed",
+        "error": "allow 127.0.0.1 in the ssoxy extension, then try again",
     }));
 
     let out = run.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(70));
-    assert!(stderr(&out).contains("not allowed to read cookies for 127.0.0.1"));
+    // Under the code `site_not_allowed`, as ssoxy's own `allow` list refuses, with the extension's words.
+    assert!(
+        stderr(&out)
+            .contains("site_not_allowed: allow 127.0.0.1 in the ssoxy extension, then try again"),
+        "{}",
+        stderr(&out)
+    );
     assert!(out.stdout.is_empty(), "the command must not start");
     ext.disconnect();
 }
@@ -214,7 +243,7 @@ fn answer_as(ext: &mut FakeExtension, browser: &str) {
     let req = ext.recv();
     let mut cookie = chrome_cookie("browser", "/", None);
     cookie["value"] = json!(browser);
-    ext.send(json!({ "id": req["id"], "cookies": [cookie] }));
+    ext.send(json!({ "type": "cookies", "id": req["id"], "cookies": [cookie] }));
 }
 
 /// The cookie header the upstream saw, from `ssoxy probe`'s output.
@@ -232,7 +261,7 @@ fn browser_picks_one_of_several_extensions_and_none_is_picked_alone() {
     let mut chrome = FakeExtension::connect(&ep, Some("chrome"));
     chrome.recv(); // ready
     let mut brave = FakeExtension::connect(&ep, Some("brave"));
-    assert_eq!(brave.recv(), json!({ "ready": true, "browser": "brave" }));
+    assert_eq!(brave.recv(), ready(json!("brave")));
 
     // Without --browser, ssoxy says how to pick one, and asks neither.
     let out = spawn_run(&up.origin(), &ep, &dir, &[])
@@ -292,19 +321,19 @@ fn browser_picks_one_of_several_extensions_and_none_is_picked_alone() {
 }
 
 #[test]
-fn an_extension_that_doesnt_say_its_browser_serves_only_without_browser() {
+fn an_extension_in_a_browser_ssoxy_does_not_know_serves_only_without_browser() {
     let up = common::start();
     let dir = tempfile::tempdir().unwrap();
     let ep = endpoint(&dir);
-    // As the store's 0.4.0 does: the host waits for it to say, then serves the shared endpoint.
-    let mut old = FakeExtension::connect(&ep, None);
-    assert_eq!(old.recv(), json!({ "ready": true, "browser": null }));
+    // A browser `browserId()` in background.js doesn't know says `"browser": null`.
+    let mut other = FakeExtension::connect(&ep, None);
+    assert_eq!(other.recv(), ready(json!(null)));
 
     let run = spawn_run(&up.origin(), &ep, &dir, &[]);
-    answer_as(&mut old, "old");
+    answer_as(&mut other, "other");
     let out = run.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(cookie_seen(&out), "browser=old");
+    assert_eq!(cookie_seen(&out), "browser=other");
 
     let out = spawn_run(&up.origin(), &ep, &dir, &["--browser", "chrome"])
         .wait_with_output()
@@ -316,7 +345,127 @@ fn an_extension_that_doesnt_say_its_browser_serves_only_without_browser() {
         "{}",
         stderr(&out)
     );
+    other.disconnect();
+}
+
+/// What `run` says when the extension in `browser` can't be served: the host told the extension
+/// what to update, and tells `ssoxy` the same, naming the browser.
+fn refused_run(
+    up: &common::FakeUpstream,
+    dir: &tempfile::TempDir,
+    ext: &mut FakeExtension,
+    more: &[&str],
+) -> String {
+    let first = ext.recv();
+    assert_eq!(first["type"], "error", "{first}");
+    assert_eq!(first["code"], "protocol_mismatch", "{first}");
+    assert_eq!(first["protocol"], PROTOCOL, "the host's own: {first}");
+    assert_eq!(first["version"], VERSION, "the host's own: {first}");
+    // An extension older than 0.11 reads `error` and nothing else, and shows it.
+    let said = first["error"].as_str().unwrap().to_owned();
+    let out = spawn_run(&up.origin(), &endpoint(dir), dir, more)
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(70), "{}", stderr(&out));
+    assert!(out.stdout.is_empty(), "the command must not start");
+    assert!(stderr(&out).contains(&said), "{} / {said}", stderr(&out));
+    said
+}
+
+#[test]
+fn an_extension_from_before_protocol_2_is_told_to_update_by_the_host_and_by_run() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    // 0.10.0 says {browser} and no type.
+    let mut old = FakeExtension::start(&endpoint(&dir), Some(json!({ "browser": "chrome" })));
+    let said = refused_run(&up, &dir, &mut old, &["--browser", "chrome"]);
+    assert!(
+        said.starts_with("the ssoxy extension in Chrome is too old for ssoxy"),
+        "{said}"
+    );
+    assert!(said.contains("`ssoxy setup --browser chrome`"), "{said}");
     old.disconnect();
+}
+
+#[test]
+fn an_extension_that_says_nothing_is_the_stores_040_and_is_told_to_update() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    // 0.4.0 sends no message first: the host waits for it, then says so, with no browser to name.
+    let started = Instant::now();
+    let mut silent = FakeExtension::start(&endpoint(&dir), None);
+    let said = refused_run(&up, &dir, &mut silent, &[]);
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "it waited for a hello"
+    );
+    assert!(
+        said.starts_with(
+            "the ssoxy extension (in a browser that doesn't say which it is) is too old for ssoxy"
+        ),
+        "{said}"
+    );
+    // With --browser chrome, ssoxy can't tell it is Chrome's, but says what it is: too old to say
+    // its browser, which an update fixes.
+    let out = spawn_run(
+        &up.origin(),
+        &endpoint(&dir),
+        &dir,
+        &["--browser", "chrome"],
+    )
+    .wait_with_output()
+    .unwrap();
+    let err = stderr(&out);
+    assert!(
+        err.contains("not connected in Chrome, only in a browser whose ssoxy extension")
+            && err.contains("That extension is too old for ssoxy")
+            && err.contains("if it is Chrome's, update it"),
+        "{err}"
+    );
+    silent.disconnect();
+}
+
+#[test]
+fn an_extension_that_speaks_a_newer_protocol_makes_ssoxy_the_one_to_update() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut newer = FakeExtension::start(
+        &endpoint(&dir),
+        Some(json!({
+            "type": "hello", "protocol": PROTOCOL + 1, "version": "0.12.0", "browser": "edge",
+        })),
+    );
+    let said = refused_run(&up, &dir, &mut newer, &["--browser", "edge"]);
+    assert!(
+        said.starts_with("the ssoxy extension 0.12.0 in Edge speaks protocol 3")
+            && said.ends_with("Update ssoxy"),
+        "{said}"
+    );
+    newer.disconnect();
+}
+
+#[test]
+fn a_request_the_extension_does_not_know_asks_for_it_to_be_updated() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    ext.recv(); // ready
+    let run = spawn_run(&up.origin(), &ep, &dir, &[]);
+    let req = ext.recv();
+    ext.send(json!({
+        "type": "error", "id": req["id"], "code": "unsupported",
+        "error": "this extension doesn't know requests of type cookies",
+    }));
+    let out = run.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(70));
+    assert!(
+        stderr(&out)
+            .contains("the ssoxy extension in Edge is too old to read the cookies: update it"),
+        "{}",
+        stderr(&out)
+    );
+    ext.disconnect();
 }
 
 #[test]
@@ -327,7 +476,7 @@ fn a_second_host_of_the_same_browser_says_the_endpoint_is_taken() {
     first.recv(); // ready
     // Another browser serves beside it.
     let mut other = FakeExtension::connect(&ep, Some("chromium"));
-    assert_eq!(other.recv()["ready"], true);
+    assert_eq!(other.recv()["type"], "ready");
 
     let mut second = FakeExtension::connect(&ep, Some("edge"));
     let msg = second.recv();
@@ -337,13 +486,15 @@ fn a_second_host_of_the_same_browser_says_the_endpoint_is_taken() {
         )),
         "message: {msg}"
     );
+    assert_eq!(msg["type"], "error");
+    assert_eq!(msg["code"], "endpoint_taken");
     assert!(!second.host.wait().unwrap().success());
     first.disconnect();
     other.disconnect();
 }
 
 /// What `run` says for each state of the setup, and what `uninstall` leaves. Unix only: on Windows
-/// `install` writes the user's own `HKCU` keys.
+/// `setup` writes the user's own `HKCU` keys.
 #[cfg(unix)]
 #[test]
 fn run_names_the_broken_registration_and_uninstall_cleans_up() {
@@ -356,8 +507,8 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             .env("XDG_CONFIG_HOME", home.join(".config")) // Linux: the host manifests
             .env("XDG_DATA_HOME", home.join(".local/share")) // Linux: the extension
             .env("SSOXY_ENDPOINT", home.join("host.sock"))
+            .env("SSOXY_HOME", home)
             .env("SSOXY_CONFIG", common::allow_all(home))
-            .env("SSOXY_STATE_DIR", home)
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ASK", "never") // nor dialogs
             .stdin(Stdio::null())
@@ -380,24 +531,17 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
         ]);
         (out.status.code(), stderr(&out))
     };
+    // `SSOXY_HOME` is `home`, so the extension is `home/extension` on every OS.
+    let extension = home.join("extension");
     #[cfg(target_os = "linux")]
-    let (chrome, chromium, extension) = {
+    let (chrome, chromium) = {
         let config = home.join(".config");
-        let data = home.join(".local/share");
-        (
-            config.join("google-chrome"),
-            config.join("chromium"),
-            data.join("ssoxy/extension"),
-        )
+        (config.join("google-chrome"), config.join("chromium"))
     };
     #[cfg(target_os = "macos")]
-    let (chrome, chromium, extension) = {
+    let (chrome, chromium) = {
         let support = home.join("Library/Application Support");
-        (
-            support.join("Google/Chrome"),
-            support.join("Chromium"),
-            support.join("ssoxy/extension"),
-        )
+        (support.join("Google/Chrome"), support.join("Chromium"))
     };
     // Points the host manifest in `browser` at a program that no longer exists.
     let break_host = |browser: &std::path::Path| {
@@ -419,7 +563,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
         "{said}"
     );
     for browser in ["chrome", "chromium"] {
-        let out = cli(&["install", "--browser", browser, "--unpacked"]);
+        let out = cli(&["setup", "--browser", browser, "--unpacked"]);
         assert!(out.status.success(), "{}", stderr(&out));
     }
     let gone = "registered for chromium starts";

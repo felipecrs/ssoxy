@@ -1,5 +1,5 @@
 //! `allow` is the one list of hosts that may use the user's session (docs/adr/0040-one-allow-list.md):
-//! `run`, `serve` and `cookies` stop at it for every method, before they read a session. The gate
+//! `run`, `mcp`, `request` and `cookies` stop at it for every method, before they read a session. The gate
 //! comes before a browser, an extension or a capture is touched, so nothing here starts one: a host
 //! on the list gets past it and fails further on, for want of a profile or an extension.
 use std::process::{Command, Output, Stdio};
@@ -84,7 +84,7 @@ fn a_host_outside_allow_is_refused_by_every_method_before_any_session_is_read() 
             "the error says the fix, for {method:?}: {e}"
         );
     }
-    // `cookies` and `serve` stop at it too.
+    // `cookies`, `request` and `mcp --port` stop at it too.
     for args in [
         &[
             "cookies",
@@ -103,7 +103,23 @@ fn a_host_outside_allow_is_refused_by_every_method_before_any_session_is_read() 
             "chrome",
         ],
         &[
-            "serve",
+            "request",
+            SITE,
+            "--method",
+            "cookies",
+            "--browser",
+            "chrome",
+        ],
+        &[
+            "request",
+            SITE,
+            "--method",
+            "extension",
+            "--browser",
+            "chrome",
+        ],
+        &[
+            "mcp",
             SITE,
             "--port",
             "0",
@@ -112,6 +128,7 @@ fn a_host_outside_allow_is_refused_by_every_method_before_any_session_is_read() 
             "--browser",
             "chrome",
         ],
+        &["mcp", SITE, "--method", "cookies", "--browser", "chrome"],
     ] {
         let o = home.ssoxy(args);
         assert!(
@@ -127,23 +144,25 @@ fn a_host_in_allow_gets_past_the_gate() {
     let home = Home::new();
     let added = home.ssoxy(&["allow", "add", "app.allow-test.example"]);
     assert!(added.status.success(), "{}", err(&added));
-    for method in [
-        &["--method", "cookies", "--browser", "chrome"][..],
-        &["--method", "extension", "--browser", "chrome"],
-    ] {
-        let o = call(&home, &run(method));
-        let e = err(&o);
-        // It fails for want of a profile or of an extension to ask, not for the list.
-        assert!(!o.status.success(), "{method:?}");
-        assert!(!e.contains("site_not_allowed"), "{method:?}: {e}");
-    }
+    // The extension method only: the cookies method would open the machine's own browser profile.
+    // It fails for want of an extension to ask, not for the list.
+    let o = call(
+        &home,
+        &run(&["--method", "extension", "--browser", "chrome"]),
+    );
+    let e = err(&o);
+    assert!(!o.status.success(), "{e}");
+    assert!(!e.contains("site_not_allowed"), "{e}");
 }
 
 #[test]
 fn a_wildcard_and_a_seeded_cookie_need_no_entry_of_their_own() {
     let home = Home::new();
     home.ssoxy(&["allow", "add", "*.allow-test.example"]);
-    let o = call(&home, &run(&["--method", "cookies", "--browser", "chrome"]));
+    let o = call(
+        &home,
+        &run(&["--method", "extension", "--browser", "chrome"]),
+    );
     assert!(!err(&o).contains("site_not_allowed"), "{}", err(&o));
 
     // A cookie the caller gives is no browser's session: no list to ask.

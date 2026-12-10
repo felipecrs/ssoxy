@@ -11,7 +11,7 @@ Until 0.11 four places decided whether a site could use the user's session, and 
 |---|---|
 | `ssoxy web`, own browser | the catalog's `session` hosts and `webtools.allow` |
 | `ssoxy web`, `extension` | the extension's per-site permission (ADR 0030, 0033) |
-| `ssoxy run`, `mcp`, `serve`, `cookies` | nothing: the site's presence in `sites` (config) or the command line |
+| `ssoxy run`, `mcp`, `request`, `cookies` | nothing: the site's presence in `sites` (config) or the command line |
 | `ssoxy run`, `capture` | the same, plus a copied request |
 
 A `run` with `--method cookies` read the user's cookies for whatever host its URL named, on the
@@ -22,7 +22,7 @@ who allowed a host for `web` could not tell whether `run` would use it.
 
 A top-level `allow` in `config.jsonc` lists the hosts that may use the user's session: the same
 patterns `webtools.allow` took (a host, `*.domain`, `*`; a public suffix, an IP wildcard, a port
-or a capital letter is refused). `run`, `mcp` (which runs a tool the same way), `serve` and
+or a capital letter is refused). `run`, `mcp` (which runs a tool the same way, or serves it over HTTP with `--port`), `request` and
 `cookies` read it for every method, before ssoxy reads a cookie or copies a session. A host
 that is not in it fails with `site_not_allowed`, whose hint says what is missing: ssoxy's list
 (`ssoxy allow add <host>`) or the extension's permission for the site (the popup).
@@ -41,7 +41,7 @@ that is not in it fails with `site_not_allowed`, whose hint says what is missing
   in `allow` loads in a private browser context without cookies, and a page that needs the session
   (a sign-in or consent page) fails with `site_not_allowed`, its hint naming `ssoxy allow add`;
   the user's answer to the question `ssoxy web` asks (**Allow once**, **Always allow**, which
-  writes `allow`) is the only other way in. `run`, `serve` and `cookies` read only `allow`, because
+  writes `allow`) is the only other way in. `run`, `mcp`, `request` and `cookies` read only `allow`, because
   they have no catalog entry: a site in the config's `sites` needs its host in `allow` too.
 - Seeded cookies (`--seed-cookie`) read no session, so they need no entry.
 - An action's `origins` are a recipe's claim, like an entry's `session`: they say where the
@@ -53,7 +53,7 @@ that is not in it fails with `site_not_allowed`, whose hint says what is missing
   allowing them for that run, as **Allow once** does for a page. At a sign-in the run copies the
   session for its origins, and the host isn't added to `allow`. Under the extension the
   extension's permission decides, for lists and runs alike.
-- `allow` is read when a command starts. A running `run` or `serve` keeps the session it was
+- `allow` is read when a command starts. A running `run` or `mcp` keeps the session it was
   started with until it restarts, and `ssoxy web mcp` reads it at start and adds what the user
   answers **Always allow** to.
 

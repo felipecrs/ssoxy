@@ -5,9 +5,9 @@ sidebar:
   order: 7
 ---
 
-<!-- Generated from crates/webtools/catalog by `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog`: edit the site files, and crates/webtools/catalog/status.json with `ssoxy web check --write-status`, not this page. -->
+<!-- Generated from crates/webtools/catalog by `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog`: edit the site files, and crates/webtools/catalog/status.json with `ssoxy web catalog check --write-status`, not this page. -->
 
-These are the sites `ssoxy web` knows without any file of yours. Each has a test case in its file, which [`ssoxy web check`](/web/check/) runs against the real site through your own browser. A site marked broken is one whose last check found its page changed: [file it](https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml), or fix its file and send a pull request. [Add a site](/web/sites/) of your own the same way.
+These are the sites `ssoxy web` knows without any file of yours. Each has a test case in its file, which [`ssoxy web catalog check`](/web/check/) runs against the real site through your own browser. A site marked broken is one whose last check found its page changed: [file it](https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml), or fix its file and send a pull request. [Add a site](/web/sites/) of your own the same way.
 
 ## Search engines
 
@@ -21,7 +21,7 @@ Tools: `search`, `ssoxy web search`.
 
 ## Stores
 
-Tools: `search_products`, `ssoxy web shop`.
+Tools: `search_products`, `ssoxy web products`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
@@ -36,7 +36,7 @@ Tools: `search_products`, `ssoxy web shop`.
 
 ## Places to stay
 
-Tools: `search_stays`, `ssoxy web stay`.
+Tools: `search_stays`, `ssoxy web stays`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
@@ -44,7 +44,7 @@ Tools: `search_stays`, `ssoxy web stay`.
 
 ## Flights
 
-Tools: `search_flights`, `ssoxy web flight`.
+Tools: `search_flights`, `ssoxy web flights`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
@@ -52,7 +52,7 @@ Tools: `search_flights`, `ssoxy web flight`.
 
 ## Points promotions
 
-Tools: `points_promos`, `ssoxy web promos`.
+Tools: `search_promos`, `ssoxy web promos`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
@@ -60,7 +60,7 @@ Tools: `points_promos`, `ssoxy web promos`.
 
 ## Cashback
 
-Tools: `cashback`, `ssoxy web cashback`.
+Tools: `search_cashback`, `ssoxy web cashback`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
@@ -68,7 +68,7 @@ Tools: `cashback`, `ssoxy web cashback`.
 
 ## Other sites
 
-Tools: `search_site`, `ssoxy web site`.
+Tools: `search_website`, `ssoxy web website`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
@@ -76,7 +76,7 @@ Tools: `search_site`, `ssoxy web site`.
 
 ## Actions only
 
-Sites with [actions](/web/actions/) and nothing to search, so `ssoxy web check` does not run them.
+Sites with [actions](/web/actions/) and nothing to search, so `ssoxy web catalog check` does not run them.
 
 | Site | Actions |
 |------|---------|

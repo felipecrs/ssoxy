@@ -18,7 +18,7 @@ build, test and release details for everyone.
 
 ## Never touch the user's desktop or session
 
-- `ssoxy web check`, like every `ssoxy web` command, loads real sites in the user's own browser:
+- `ssoxy web catalog check`, like every `ssoxy web` command, loads real sites in the user's own browser:
   leave it to them. The tests run each site's case against pages saved from it.
 - Set `SSOXY_NO_OPEN=1` for every ssoxy binary or test you run. Without it, ssoxy opens login pages
   in the user's browser. `mise run test` sets it, with its own `SSOXY_HOME`, `SSOXY_CONFIG` and

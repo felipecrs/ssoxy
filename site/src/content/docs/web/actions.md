@@ -58,6 +58,6 @@ ssoxy web actions run gog claim_free_games
 ssoxy web actions run meliuz activate_cashback --param store=cupom-magazine-luiza
 ```
 
-`ssoxy web actions check` reads every action that takes no params and sends a desktop
+`ssoxy web actions notify` reads every action that takes no params and sends a desktop
 notification when one has something new to do. It changes nothing. Run it from cron, Task
 Scheduler or your agent host's scheduled tasks.

@@ -3741,6 +3741,7 @@ dependencies = [
  "serde_json",
  "ssoxy-cdp",
  "ssoxy-core",
+ "ssoxy-extension",
  "tempfile",
  "tokio",
  "url",

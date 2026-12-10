@@ -160,29 +160,29 @@ jobs:
           # preferences, which ssoxy reads as well.
           with_policy '{"ExtensionInstallBlocklist": ["*"], "ExtensionInstallAllowlist": ["mgdfnbnppokoknjioeopghebffgomfjk"]}' \
             policy_disallowing_unpacked_extensions 1 "${prefs:+$USER}"
-          # With only machine-wide hosts allowed, `install` asks for one; once root registers it,
+          # With only machine-wide hosts allowed, `setup` asks for one; once root registers it,
           # the extension reaches ssoxy through it.
           set_policy '{"NativeMessagingUserLevelHosts": false}'
-          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
+          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" setup --browser chrome | tee "$RUNNER_TEMP/install.out"
           grep -F -- '--browser chrome --system' "$RUNNER_TEMP/install.out"
           clear_policy
           # Under a strict umask too, the browser, running as the user, must read the manifest. The
-          # host is in the runner's home, which install says others than root can change.
-          sudo sh -c 'umask 027 && exec "$0" install --browser chrome --system' "$bin" | tee "$RUNNER_TEMP/system.out"
+          # host is in the runner's home, which setup says others than root can change.
+          sudo sh -c 'umask 027 && exec "$0" setup --browser chrome --system' "$bin" | tee "$RUNNER_TEMP/system.out"
           grep -F 'Someone other than an administrator can change' "$RUNNER_TEMP/system.out"
           with_policy '{"NativeMessagingUserLevelHosts": false}' policy_disallowing_user_level_hosts 1
           sudo "$bin" uninstall --browser chrome --system
           test ! -e "$system/io.github.felipecrs.ssoxy.json"
           # A Chrome enrolled in Chrome Enterprise Core also takes policies ssoxy can't read, and
-          # `install` says so. No Chrome starts while this made-up token is in place.
+          # `setup` says so. No Chrome starts while this made-up token is in place.
           sudo mkdir -p "$(dirname "$enrollment")"
           echo ssoxy-ci-not-a-token | sudo tee "$enrollment"
-          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
+          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" setup --browser chrome | tee "$RUNNER_TEMP/install.out"
           sudo rm "$enrollment"
           grep -F 'enrolled in Chrome Enterprise Core' "$RUNNER_TEMP/install.out"
       # The extension method reads the policies Group Policy writes to the registry and an MDM profile
       # writes to /Library/Managed Preferences. Set some for Edge (machine-wide on Windows, for this
-      # user on macOS), and `install` must name each. On macOS, Chrome's UserDataDir policy must
+      # user on macOS), and `setup` must name each. On macOS, Chrome's UserDataDir policy must
       # move the host manifest with the profiles. After the test run, which refuses to replace an
       # existing setup.
       - name: Test reading enterprise policies (Windows)
@@ -194,21 +194,21 @@ jobs:
           Set-ItemProperty $key ExtensionDeveloperModeSettings 1 -Type DWord
           Set-ItemProperty $key ExtensionSettings '{"*": {"installation_mode": "blocked"}}'
           Set-ItemProperty "$key\NativeMessagingBlocklist" 1 '*'
-          $out = ./target/debug/ssoxy.exe install --browser edge --unpacked | Out-String
+          $out = ./target/debug/ssoxy.exe setup --browser edge --unpacked | Out-String
           $out
           ./target/debug/ssoxy.exe uninstall --browser edge
           Remove-Item -Recurse $key
           foreach ($want in 'ExtensionDeveloperModeSettings is 1', 'NativeMessagingBlocklist contains "*"', '"installation_mode": "blocked" for "*"') {
-            if (-not $out.Contains($want)) { throw "install did not say: $want" }
+            if (-not $out.Contains($want)) { throw "setup did not say: $want" }
           }
           # A machine-wide host: a manifest in Program Files that the HKLM key points Edge at.
-          $out = ./target/debug/ssoxy.exe install --browser edge --system | Out-String
+          $out = ./target/debug/ssoxy.exe setup --browser edge --system | Out-String
           $out
           $reg = 'HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\io.github.felipecrs.ssoxy'
           $manifest = (Get-ItemProperty $reg).'(default)'
           Get-Content $manifest
           if (-not $manifest.StartsWith($env:ProgramFiles)) { throw "the manifest is outside Program Files: $manifest" }
-          if (-not $out.Contains('Someone other than an administrator can change')) { throw 'install --system did not warn about a host outside Program Files' }
+          if (-not $out.Contains('Someone other than an administrator can change')) { throw 'setup --system did not warn about a host outside Program Files' }
           ./target/debug/ssoxy.exe uninstall --browser edge --system
           if (Test-Path $reg) { throw 'uninstall --system left the HKLM key' }
           if (Test-Path $manifest) { throw "uninstall --system left $manifest" }
@@ -224,7 +224,7 @@ jobs:
           echo '{"ExtensionDeveloperModeSettings": 0}' > "$RUNNER_TEMP/edge-machine.json"
           sudo plutil -convert binary1 -o "$prefs/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge-machine.json"
           bin=target/debug/ssoxy
-          "$bin" install --browser edge --unpacked | tee "$RUNNER_TEMP/install.out"
+          "$bin" setup --browser edge --unpacked | tee "$RUNNER_TEMP/install.out"
           "$bin" uninstall --browser edge
           sudo rm "$prefs/$USER/com.microsoft.Edge.plist" "$prefs/com.microsoft.Edge.plist"
           grep -F 'ExtensionDeveloperModeSettings is 1' "$RUNNER_TEMP/install.out"
@@ -232,14 +232,14 @@ jobs:
           grep -F '"installation_mode": "blocked" for "*"' "$RUNNER_TEMP/install.out"
           echo '{"UserDataDir": "${users}/${user_name}/ssoxy-moved-profile"}' > "$RUNNER_TEMP/chrome.json"
           sudo plutil -convert binary1 -o "$prefs/com.google.Chrome.plist" "$RUNNER_TEMP/chrome.json"
-          "$bin" install --browser chrome
+          "$bin" setup --browser chrome
           test -f "/Users/$USER/ssoxy-moved-profile/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
           "$bin" uninstall --browser chrome
           sudo rm "$prefs/com.google.Chrome.plist"
           # plutil writes no JSON for a plist with a date in it, which ssoxy must say it couldn't read.
           printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Since</key><date>2026-01-01T00:00:00Z</date></dict></plist>' > "$RUNNER_TEMP/brave.plist"
           sudo cp "$RUNNER_TEMP/brave.plist" "$prefs/com.brave.Browser.plist"
-          "$bin" install --browser brave | tee "$RUNNER_TEMP/brave.out"
+          "$bin" setup --browser brave | tee "$RUNNER_TEMP/brave.out"
           "$bin" uninstall --browser brave
           sudo rm "$prefs/com.brave.Browser.plist"
           grep -F "couldn't read Brave's policies in $prefs/com.brave.Browser.plist" "$RUNNER_TEMP/brave.out"
@@ -929,7 +929,7 @@ jobs:
           # characters at most): docs/web-store.md's test instructions, for Edge and this release.
           notes="Release notes: $RELEASE
 
-          The extension needs the ssoxy program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy install --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Run \`ssoxy allow add en.wikipedia.org\`, which lets ssoxy use your sign-in there. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
+          The extension needs the ssoxy program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy setup --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Run \`ssoxy allow add en.wikipedia.org\`, which lets ssoxy use your sign-in there. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
           operation=$(start -H 'Content-Type: application/json' -d "$(jq -n --arg notes "$notes" '{notes: $notes}')" "$api")
           finish "$api/operations/${operation##*/}" "The submission"
 

@@ -1,5 +1,5 @@
 //! The one list of sites that may use the user's session: `allow` in the config file
-//! (docs/adr/0040-one-allow-list.md). `run`, `mcp`, `serve`, `cookies` and `web` read it, whatever
+//! (docs/adr/0040-one-allow-list.md). `run`, `mcp`, `request`, `cookies` and `web` read it, whatever
 //! the method: ssoxy reads a site's cookies, or copies its session, only for a host that is in it,
 //! never on the strength of the command alone. A site that isn't in it fails with
 //! `site_not_allowed`. The extension keeps its own per-site permission, which the browser grants

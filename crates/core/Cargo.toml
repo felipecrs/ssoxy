@@ -105,8 +105,13 @@ notify-rust = { version = "4.19", default-features = false, features = ["z-with-
 testkit = []
 # Derives the config file's JSON Schema (schema/config.schema.json). Tests turn it on.
 schema = ["dep:schemars"]
+# The hooks tests drive ssoxy with: `--seed-cookie` and `SSOXY_SEED_COOKIE` put cookies in the jar
+# in place of a browser's, and the hidden `probe` client makes a request through the proxy. Off in
+# release builds, so a shipped binary has no way to take cookies from its environment; the
+# dev-dependency below and `mise run test` turn it on (docs/adr/0037-the-command-tree.md).
+test-hooks = []
 
 [dev-dependencies]
 tempfile = "3.27.0"
 # The integration tests in tests/ use the testkit too.
-ssoxy-core = { path = ".", features = ["testkit", "schema"] }
+ssoxy-core = { path = ".", features = ["testkit", "schema", "test-hooks"] }

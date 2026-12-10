@@ -648,7 +648,7 @@ fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
     Failure::new(Code::SiteNotAllowed, message)
         .site(host)
         .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
-        .user(refused.to_string())
+        .user(refused.0.clone())
         .into()
 }
 
@@ -835,7 +835,10 @@ fn check_policies_once(passed: &AtomicBool, check: impl FnOnce() -> Result<()>) 
 /// `e`, a call on a held tab that failed, as [`Gone`] when the extension let the tab go: closed
 /// by the user, or a read that failed.
 fn gone_or(e: anyhow::Error) -> anyhow::Error {
-    match format!("{e:#}").contains("does not keep that tab") {
+    let code = (e.chain())
+        .find_map(|e| e.downcast_ref::<ssoxy_extension::ExtensionFailed>())
+        .map(|f| f.code.as_str());
+    match code == Some(ssoxy_extension::code::TAB_GONE) {
         true => Gone.into(),
         false => e,
     }
@@ -1789,6 +1792,31 @@ pub(crate) mod tests {
             assert!(Instant::now() < deadline, "the profile stayed locked");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_tab_the_extension_let_go_is_gone_by_its_code_and_never_by_its_words() {
+        let failed = |code: &str, message: &str| {
+            anyhow::Error::from(ssoxy_extension::ExtensionFailed {
+                code: code.into(),
+                message: message.into(),
+                what: "read the page".into(),
+            })
+        };
+        // Any wording: the code decides.
+        let gone = gone_or(failed(
+            ssoxy_extension::code::TAB_GONE,
+            "that tab went away",
+        ));
+        assert!(gone.is::<Gone>(), "{gone:#}");
+        // The old words under another code are not the tab going.
+        let other = gone_or(failed(
+            "failed",
+            "the ssoxy extension does not keep that tab",
+        ));
+        assert!(!other.is::<Gone>(), "{other:#}");
+        let plain = gone_or(anyhow!("the ssoxy extension does not keep that tab"));
+        assert!(!plain.is::<Gone>(), "{plain:#}");
     }
 
     #[test]

@@ -1,7 +1,9 @@
 # ADR 0029: Keep ssoxy cheap to maintain
 
 Status: accepted (2026-12-09). Builds on ADR 0025 and ADR 0027, which pick the methods and the
-default. Comes from [#185](https://github.com/felipecrs/ssoxy/issues/185).
+default. Comes from [#185](https://github.com/felipecrs/ssoxy/issues/185). [ADR 0036](0036-extension-protocol-v2.md)
+replaces "The binary and the extension update apart": messages have a `type`, `protocol` is read
+and must match, and an extension that doesn't know a request answers `unsupported`.
 
 ## Context
 

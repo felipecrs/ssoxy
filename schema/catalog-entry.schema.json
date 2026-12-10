@@ -1063,7 +1063,7 @@
         },
         "sign_in": {
           "default": false,
-          "description": "Whether its results need the user signed in to it, in their browser. `ssoxy web check` and the docs' catalog say so.",
+          "description": "Whether its results need the user signed in to it, in their browser. `ssoxy web catalog check` and the docs' catalog say so.",
           "type": "boolean"
         },
         "stores": {
@@ -1083,7 +1083,7 @@
               "type": "null"
             }
           ],
-          "description": "A sample query and what a good answer to it looks like, for `ssoxy web check`."
+          "description": "A sample query and what a good answer to it looks like, for `ssoxy web catalog check`."
         },
         "thousands": {
           "default": null,

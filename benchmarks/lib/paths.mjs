@@ -32,7 +32,6 @@ export function ssoxyEnv(dir, { sandbox = false } = {}) {
     SSOXY_NOTIFY: 'never',
     SSOXY_CONFIG: join(dir, 'config.jsonc'),
     SSOXY_HOME: join(dir, 'home'),
-    SSOXY_STATE_DIR: join(dir, 'home', 'state'),
     SSOXY_ENDPOINT: process.platform === 'win32' ? '\\\\.\\pipe\\ssoxy-bench-none' : join(dir, 'none.sock'),
   };
   if (sandbox) {

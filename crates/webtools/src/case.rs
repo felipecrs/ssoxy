@@ -1,4 +1,4 @@
-//! A site's test case, in its file: the sample query `ssoxy web check` runs, and what a good
+//! A site's test case, in its file: the sample query `ssoxy web catalog check` runs, and what a good
 //! answer to it looks like (docs/adr/0034-site-checks.md). Data, like the rest of the site.
 use crate::dom;
 use crate::sites::{ARTICLE, Item, Items, Journey, Kind, PRODUCT, Site, Trip, hidden};

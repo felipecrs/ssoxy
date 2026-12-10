@@ -1,5 +1,5 @@
 // Actions (docs/adr/0022-extension-actions.md): `ssoxy web` drives tabs of this browser through
-// `act` ops, one per host request ({id, act}). `open` starts a run: a tab in the ssoxy group whose
+// `act` ops, one per host request ({type: "act", id, act}). `open` starts a run: a tab in the ssoxy group whose
 // top-level loads can't leave the run's sites. Each tab of a run has a declarativeNetRequest
 // session rule that blocks its main_frame requests to any other host, redirects included; while a
 // run is open, one more rule blocks POST/PUT/PATCH/DELETE without a tab (a service worker passing
@@ -88,14 +88,14 @@ async function act(a) {
     if (a.op === "open") return await actOpen(a);
     const r = runs.get(a.run);
     // A run a hand-off ended (its last tab went to the user) has nothing left to close.
-    if (!r) return a.op === "close" ? {} : { error: "the action's tab is gone" };
+    if (!r) return a.op === "close" ? {} : fail("tab_gone", "the action's tab is gone");
     lease(a.run, r);
     if (a.op === "close") {
       await endRun(a.run, a.keep);
       return {};
     }
-    if (r.handed.has(a.tab)) return { error: "ssoxy handed this tab to the user, so it no longer drives it" };
-    if (!r.tabs.has(a.tab)) return { error: "the action's tab is gone" };
+    if (r.handed.has(a.tab)) return fail("tab_handed", "ssoxy handed this tab to the user, so it no longer drives it");
+    if (!r.tabs.has(a.tab)) return fail("tab_gone", "the action's tab is gone");
     switch (a.op) {
       case "goto":
         return await actGoto(r, a);
@@ -110,16 +110,16 @@ async function act(a) {
       case "click":
         return await actClick(r, a);
     }
-    return { error: `unknown action op: ${a.op}` };
+    return fail("unsupported", `unknown action op: ${a.op}`);
   } catch (e) {
-    return { error: e.message };
+    return fail("failed", e.message);
   }
 }
 
 async function actOpen(a) {
   const scope = (a.scope ?? []).map((p) => String(p).toLowerCase());
   if (!scope.length || scope.some((p) => !/^(\*\.)?[^*/:]+$/.test(p))) {
-    return { error: "an action needs the sites it may use, as hosts or *.domain" };
+    return fail("bad_request", "an action needs the sites it may use, as hosts or *.domain");
   }
   const tab = await makeTab({ url: "about:blank", active: false });
   const r = {
@@ -287,9 +287,10 @@ function loaded(tabId, start, ms = LOAD_MS, begun = false) {
 }
 
 async function actGoto(r, a) {
-  const { url: u, error } = await allowed(a.url, "pages", r.scope);
-  if (error) return { error };
-  if (!inScope(r.scope, u.href)) return { error: `${u.hostname} is not one of the action's sites` };
+  const checked = await allowed(a.url, "pages", r.scope);
+  if (checked.error) return checked;
+  const u = checked.url;
+  if (!inScope(r.scope, u.href)) return fail("out_of_scope", `${u.hostname} is not one of the action's sites`);
   await loaded(a.tab, () => edit(() => chrome.tabs.update(a.tab, { url: u.href })));
   return { page: await actRead(r, a.tab, null, a.challenge) };
 }
@@ -336,12 +337,12 @@ async function actFrame(a) {
       e.contentWindow.postMessage(k, "*");
       return {};
     }, [a.css, key]);
-    if (posted.error) return posted;
+    if (posted.error) return fail("frame_missing", posted.error);
     await sleep(100);
     const got = (await each((k) => globalThis[k] === true)).find((r) => r.result === true && r.frameId !== 0);
     if (got) return { frame: got.frameId };
   }
-  return { error: `the frame \`${a.css}\` shows has not loaded, or is on a site the user didn't allow` };
+  return fail("frame_missing", `the frame \`${a.css}\` shows has not loaded, or is on a site the user didn't allow`);
 }
 
 // Aims at `a.target`, in frame `a.frame` when given, whose iframe `a.frame_css` locates in the
@@ -410,8 +411,8 @@ async function actClick(r, a) {
     await Promise.all(native.map(closeTab));
     await dropClick(rule);
     rule = null;
-    if (native.length) return { error: "the page opened a tab ssoxy could not guard, so ssoxy closed it" };
-    if (runs.get(a.run) !== r) return { error: "the action's tab is gone" };
+    if (native.length) return fail("tab_unguarded", "the page opened a tab ssoxy could not guard, so ssoxy closed it");
+    if (runs.get(a.run) !== r) return fail("tab_gone", "the action's tab is gone");
     if (!got.urls.length) {
       // A hand-off that moved this tab: it is the user's from here, with no rule, out of the run
       // and the group.
@@ -437,14 +438,14 @@ async function actClick(r, a) {
     // The page gave the address, so it is checked as any other: a web page, and unless the click
     // hands off, on the run's sites and allowed. One that isn't opens nothing.
     const url = got.urls[0];
-    if (!/^https?:/.test(url)) return { error: `the page tried to open ${url}, which is not a web page` };
+    if (!/^https?:/.test(url)) return fail("not_a_web_page", `the page tried to open ${url}, which is not a web page`);
     if (!a.leaves && (!inScope(r.scope, url) || (await allowed(url, "pages", r.scope)).error)) {
       return { opened: null, blocked: true, url };
     }
     const tab = await makeTab({ url: "about:blank", active: false, openerTabId: a.tab });
     if (runs.get(a.run) !== r) {
       await closeTab(tab.id);
-      return { error: "the action's tab is gone" };
+      return fail("tab_gone", "the action's tab is gone");
     }
     if (a.leaves) {
       // The hand-off's tab is the user's too.

@@ -193,7 +193,7 @@ impl<B: Browse + 'static> Web<B> {
         per_site: usize,
     ) -> Result<Flown> {
         self.in_call(async {
-            at_least_one("per_site", per_site)?;
+            at_least_one("per_source", per_site)?;
             let (chosen, skipped) = self.chosen(Kind::Flight, Some(sites)).await?;
             if chosen.is_empty() {
                 let code = match skipped.is_empty() {

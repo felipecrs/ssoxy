@@ -70,7 +70,7 @@ as it starts. Requests other than the tab's top-level loads (the page's images, 
 go out as on any visit.
 
 To let more hosts use your session, list them in `allow` in ssoxy's config file, the one list
-`run`, `mcp` and `serve` read too ([Allowed sites](/reference/configuration/#allowed-sites)), or add
+`run`, `mcp`, `request` and `cookies` read too ([Allowed sites](/reference/configuration/#allowed-sites)), or add
 one with `ssoxy allow add intranet.example.org`:
 
 ```jsonc
@@ -90,7 +90,7 @@ run `ssoxy allow add`, as it can edit any of your files; the MCP tools can't. Wh
 sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
 adds it to `allow` in your config file, keeping its comments and layout, and uses it at once; that also lets `ssoxy run`,
-`serve` and `cookies` read that host's cookies) or
+`mcp`, `request` and `cookies` read that host's cookies) or
 **No** (not asked again until `ssoxy web` restarts). Only your answer in the host counts, never
 anything the agent passes. Other hosts tell the agent to ask you, and so does HTTP 401; a bare 403
 from an API host doesn't.

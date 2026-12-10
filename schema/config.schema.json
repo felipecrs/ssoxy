@@ -40,7 +40,7 @@
     },
     "Site": {
       "additionalProperties": false,
-      "description": "A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
+      "description": "A site: what `run`, `mcp`, `request`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
       "properties": {
         "allow-anonymous": {
           "description": "Pass on requests that carry no `Authorization`, without your session.",
@@ -138,7 +138,7 @@
           ]
         },
         "port": {
-          "description": "The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.",
+          "description": "The local port: of the proxy `run` starts (default: a free one), or of the HTTP endpoint `mcp` serves with it.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -200,7 +200,7 @@
       ]
     },
     "allow": {
-      "description": "The hosts whose pages may use your session: the one answer to \"may this site use my session\", read by `run`, `mcp`, `serve`, `cookies` and `web` for every method. A host is written as a URL writes it, `www.example.com` or `*.example.com` for a domain and its subdomains; `*` allows every host, and no command adds it: write it yourself. `ssoxy allow add` and **Always allow** in `ssoxy web` write the list. A catalog entry's `session` hosts never give it your session. A host that isn't allowed fails with `site_not_allowed`, except in `ssoxy web`, where its page loads in a private browser context with no cookies, or, with the `extension` method, in your running browser if you allowed its site in the extension. Read when a command starts. A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).",
+      "description": "The hosts whose pages may use your session: the one answer to \"may this site use my session\", read by `run`, `mcp`, `request`, `cookies` and `web` for every method. A host is written as a URL writes it, `www.example.com` or `*.example.com` for a domain and its subdomains; `*` allows every host, and no command adds it: write it yourself. `ssoxy allow add` and **Always allow** in `ssoxy web` write the list. A catalog entry's `session` hosts never give it your session. A host that isn't allowed fails with `site_not_allowed`, except in `ssoxy web`, where its page loads in a private browser context with no cookies, or, with the `extension` method, in your running browser if you allowed its site in the extension. Read when a command starts. A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).",
       "items": {
         "type": "string"
       },

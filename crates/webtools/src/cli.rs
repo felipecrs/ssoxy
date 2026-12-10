@@ -22,7 +22,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use url::Url;
 
-/// `ssoxy web`'s subcommands.
+/// `ssoxy web`'s subcommands. Each search is the MCP tool `search_<name>` and takes the tool's
+/// arguments as flags (ADR 0037).
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Serve the tools on stdio, for any MCP host.
@@ -30,8 +31,8 @@ pub enum Command {
     /// Search the web.
     Search {
         query: String,
-        /// An engine's id in the site catalog. Without it, the first default engine that
-        /// answers.
+        /// An engine's id in the catalog (`ssoxy web catalog list`). Without it, the first default
+        /// engine that answers.
         #[arg(long)]
         engine: Option<String>,
         /// The results page, from 1.
@@ -56,26 +57,26 @@ pub enum Command {
         out: Out,
     },
     /// Search stores for a product.
-    Shop {
+    Products {
         query: String,
-        /// A store to search, by its id in the site catalog. Repeatable. Without it, the default
+        /// A store to search, by its id in the catalog. Repeatable. Without it, the default
         /// stores.
-        #[arg(long = "store")]
-        stores: Vec<String>,
-        /// Sort by price, cheapest first, instead of each store's own order.
-        #[arg(long)]
-        by_price: bool,
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        /// The order of the products: each store's own, or the cheapest first.
+        #[arg(long, value_enum, default_value_t)]
+        sort: Sort,
         /// The most products from each store.
         #[arg(long, default_value_t = mcp::PER_STORE)]
-        per_store: usize,
-        /// Also print each product's seller, brand, units sold, shipping and installments.
-        #[arg(long)]
-        full: bool,
+        per_source: usize,
+        /// How much of each product to print.
+        #[arg(long, value_enum, default_value_t)]
+        detail: Detail,
         #[command(flatten)]
         out: Out,
     },
     /// Search hotels and other places to stay for a trip's dates.
-    Stay {
+    Stays {
         /// Where: a city, a neighborhood or a landmark.
         place: String,
         /// The first night, as yyyy-mm-dd.
@@ -88,16 +89,16 @@ pub enum Command {
         /// for its own number, and says so when you name another.
         #[arg(long)]
         adults: Option<u8>,
-        /// A lodging site to search, by its id in the site catalog. Repeatable. Without it, the
-        /// default ones.
-        #[arg(long = "site")]
-        sites: Vec<String>,
-        /// Sort by the price of a night, cheapest first, instead of each site's own order.
-        #[arg(long)]
-        by_price: bool,
-        /// The most places from each site.
+        /// A lodging search to use, by its id in the catalog. Repeatable. Without it, the default
+        /// ones.
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        /// The order of the places: each source's own, or the cheapest night first.
+        #[arg(long, value_enum, default_value_t)]
+        sort: Sort,
+        /// The most places from each source.
         #[arg(long, default_value_t = mcp::PER_SITE)]
-        per_site: usize,
+        per_source: usize,
         /// How many places, from the first, to open on their own page for their address and
         /// every provider's offer: one more page load each. 0 for none.
         #[arg(long, default_value_t = mcp::OFFERS)]
@@ -106,7 +107,7 @@ pub enum Command {
         out: Out,
     },
     /// Search flights between two airports on a date, one way or with a return.
-    Flight {
+    Flights {
         /// The airport you leave from, by its IATA code (CNF).
         from: String,
         /// The airport you fly to, by its IATA code (GRU).
@@ -121,16 +122,16 @@ pub enum Command {
         /// for its own number, and says so when you name another.
         #[arg(long)]
         adults: Option<u8>,
-        /// A flight search site, by its id in the site catalog. Repeatable. Without it, the
-        /// default ones.
-        #[arg(long = "site")]
-        sites: Vec<String>,
-        /// Sort by price, cheapest first, instead of each site's own order.
-        #[arg(long)]
-        by_price: bool,
-        /// The most flights from each site.
+        /// A flight search to use, by its id in the catalog. Repeatable. Without it, the default
+        /// ones.
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        /// The order of the flights: each source's own, or the cheapest first.
+        #[arg(long, value_enum, default_value_t)]
+        sort: Sort,
+        /// The most flights from each source.
         #[arg(long, default_value_t = mcp::PER_SITE)]
-        per_site: usize,
+        per_source: usize,
         #[command(flatten)]
         out: Out,
     },
@@ -138,35 +139,12 @@ pub enum Command {
     Promos {
         /// Only those that name this program or bank (Smiles, Livelo).
         program: Option<String>,
-        /// A promotions site, by its id in the site catalog. Repeatable. Without it, the
+        /// A promotions page to read, by its id in the catalog. Repeatable. Without it, the
         /// default ones.
-        #[arg(long = "site")]
-        sites: Vec<String>,
+        #[arg(long = "source")]
+        sources: Vec<String>,
         #[command(flatten)]
         out: Out,
-    },
-    /// Search one website with its own search: a domain or URL, or the id of a site with a
-    /// definition, such as `booking` (built in) or one in the catalog folder next to ssoxy's config file.
-    Site {
-        site: String,
-        query: String,
-        /// Ten results per page, from 1.
-        #[arg(long, default_value_t = 1)]
-        page: u32,
-        #[command(flatten)]
-        out: Out,
-    },
-    /// Add a site definition to your catalog, from a file or an https URL, after checking it.
-    /// See https://ssoxy.felipecrs.com/web/sites/ for the format.
-    Add {
-        /// A path, or an https URL such as a file's raw link on GitHub.
-        source: String,
-        /// Replace a file of the same name in the catalog.
-        #[arg(long)]
-        force: bool,
-        /// Add it without asking: its sites get your signed-in session on the hosts it lists.
-        #[arg(long)]
-        yes: bool,
     },
     /// What cashback sites and points programs pay at a store.
     Cashback {
@@ -174,27 +152,22 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Run each site's test case for real, in your own browser, and say which sites work, which
-    /// are broken and which need you. Try it first when a search comes back empty. It loads
-    /// one page per site, one site at a time, and only the way the config picks: never another.
-    /// Exit code: 0 every site works, 1 one is broken, 3 none is broken but some need you (a
-    /// sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130
-    /// Ctrl-C. With --report: 0 it printed a report, 3 the site needs you, 4 it works, so a
-    /// script files an issue only after a 0. See https://ssoxy.felipecrs.com/web/check/.
-    Check {
-        /// The sites to check, by id. Without any, every site that has a test case.
-        sites: Vec<String>,
-        /// Print a GitHub issue body for the one broken site named, with nothing from your
-        /// session in it, to file as a "Broken site" issue.
-        #[arg(long, requires = "sites", conflicts_with = "json")]
-        report: bool,
-        /// Record the sites that work and the ones that are broken, with today's date, in this
-        /// JSON file, keeping what it holds of the others. The docs' catalog page is made from
-        /// it.
-        #[arg(long, value_name = "FILE")]
-        write_status: Option<std::path::PathBuf>,
+    /// Search one website with its own search: a domain or URL, or the id of a catalog entry that
+    /// defines its search, such as `booking` (built in) or one you added.
+    Website {
+        website: String,
+        query: String,
+        /// Ten results per page, from 1.
+        #[arg(long, default_value_t = 1)]
+        page: u32,
         #[command(flatten)]
         out: Out,
+    },
+    /// The catalog: the entries that tell `ssoxy web` how to search a store, a lodging site or a
+    /// flight search, and what to do on a site.
+    Catalog {
+        #[command(subcommand)]
+        command: CatalogCommand,
     },
     /// Act for yourself on a site, as an agent would through `list_actions` and `run_action`:
     /// claim a free game, turn on cashback at a store.
@@ -205,12 +178,55 @@ pub enum Command {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum CatalogCommand {
+    /// List the entries: the built-in ones and yours, with what each searches and where it comes
+    /// from.
+    List,
+    /// Add an entry file to your catalog, from a file or an https URL, after checking it. See
+    /// https://ssoxy.felipecrs.com/web/sites/ for the format.
+    Add {
+        /// A path, or an https URL such as a file's raw link on GitHub.
+        file: String,
+        /// Replace a file of the same name in the catalog.
+        #[arg(long)]
+        force: bool,
+        /// Add it without asking: its entries load the hosts they list, and its actions can act on
+        /// them, once you confirm a run. Your session only goes to a host in `allow`.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Run each entry's test case for real, in your own browser, and say which entries work, which
+    /// are broken and which need you. Try it first when a search comes back empty. It loads one
+    /// page per entry, one entry at a time, and only the way the config picks: never another.
+    /// Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a
+    /// sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130
+    /// Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a
+    /// script files an issue only after a 0. See https://ssoxy.felipecrs.com/web/check/.
+    Check {
+        /// The entries to check, by id. Without any, every entry that has a test case.
+        entries: Vec<String>,
+        /// Print a GitHub issue body for the one broken entry named, with nothing from your
+        /// session in it, to file as a "Broken site" issue.
+        #[arg(long, requires = "entries", conflicts_with = "json")]
+        report: bool,
+        /// Record the entries that work and the ones that are broken, with today's date, in this
+        /// JSON file, keeping what it holds of the others. The docs' catalog page is made from
+        /// it.
+        #[arg(long, value_name = "FILE")]
+        write_status: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        out: Out,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum ActionsCommand {
-    /// Every site's actions, or what a site's actions could be done to now.
+    /// Every entry's actions, or what an entry's actions could be done to now.
     List {
-        /// A site with actions, such as gog or meliuz. Without it, every action, and no page loads.
-        site: Option<String>,
-        /// Only this action of the site.
+        /// A catalog entry with actions, such as gog or meliuz. Without it, every action, and no
+        /// page loads.
+        entry: Option<String>,
+        /// Only this action of the entry.
         action: Option<String>,
         /// A value for one of the action's params, as NAME=VALUE. Repeatable.
         #[arg(long = "param", value_parser = param)]
@@ -218,15 +234,16 @@ pub enum ActionsCommand {
         #[command(flatten)]
         out: Out,
     },
-    /// Read every action that needs no params, and notify about what is new since the last check.
+    /// Read every action that needs no params, and notify about what is new since the last run.
     /// Changes nothing: run it from cron or Task Scheduler, then act with `actions run`.
-    Check {
+    Notify {
         #[command(flatten)]
         out: Out,
     },
     /// Run an action after you confirm it here, or in ssoxy's dialog when this is no terminal.
     Run {
-        site: String,
+        /// The catalog entry that has the action.
+        entry: String,
         action: String,
         /// A value for one of the action's params, as NAME=VALUE. Repeatable.
         #[arg(long = "param", value_parser = param)]
@@ -306,26 +323,33 @@ fn save_allow(host: &str) -> Result<()> {
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
-    if let Command::Add { source, force, yes } = &command {
-        return add(source, *force, *yes).await;
+    if let Command::Catalog { command } = &command {
+        match command {
+            CatalogCommand::List => return list(),
+            CatalogCommand::Add { file, force, yes } => return add(file, *force, *yes).await,
+            // Loads pages: it goes on to the browser below.
+            CatalogCommand::Check { .. } => {}
+        }
     }
     let args = match &command {
         Command::Mcp(b) => b,
         Command::Search { out, .. }
         | Command::Fetch { out, .. }
-        | Command::Shop { out, .. }
-        | Command::Stay { out, .. }
-        | Command::Flight { out, .. }
+        | Command::Products { out, .. }
+        | Command::Stays { out, .. }
+        | Command::Flights { out, .. }
         | Command::Promos { out, .. }
-        | Command::Site { out, .. }
+        | Command::Website { out, .. }
         | Command::Cashback { out, .. }
-        | Command::Check { out, .. } => &out.browser,
+        | Command::Catalog {
+            command: CatalogCommand::Check { out, .. },
+        } => &out.browser,
         Command::Actions { command } => match command {
             ActionsCommand::List { out, .. }
-            | ActionsCommand::Check { out }
+            | ActionsCommand::Notify { out }
             | ActionsCommand::Run { out, .. } => &out.browser,
         },
-        Command::Add { .. } => unreachable!("handled above"),
+        Command::Catalog { .. } => unreachable!("handled above"),
     };
     let (web, browser) = web(args)?;
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
@@ -415,114 +439,108 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             let got = web.fetch(&url, extract, start_index, max_length).await?;
             print(&out, &got, got.markdown())
         }
-        Command::Shop {
+        Command::Products {
             query,
-            stores,
-            by_price,
-            per_store,
-            full,
+            sources,
+            sort,
+            per_source,
+            detail,
             out,
         } => {
-            let sort = if by_price {
-                Sort::Price
-            } else {
-                Sort::Relevance
-            };
             let got = web
-                .shop(&query, &stores, sort, per_store.max(1))
+                .shop(&query, &sources, sort, per_source.max(1))
                 .await?
-                .at(if full { Detail::Full } else { Detail::Brief });
+                .at(detail);
             let code = print(&out, &got, got.markdown())?;
             Ok(if got.failed() { 1 } else { code })
         }
-        Command::Stay {
+        Command::Stays {
             place,
             checkin,
             checkout,
             adults,
-            sites,
-            by_price,
-            per_site,
+            sources,
+            sort,
+            per_source,
             offers,
             out,
         } => {
-            let sort = if by_price {
-                Sort::Price
-            } else {
-                Sort::Relevance
-            };
             let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
             let got = web
                 .stays(
                     &place,
                     &trip,
                     adults.is_some(),
-                    &sites,
+                    &sources,
                     sort,
-                    per_site.max(1),
+                    per_source.max(1),
                     offers,
                 )
                 .await?;
             let code = print(&out, &got, got.markdown())?;
             Ok(if got.failed() { 1 } else { code })
         }
-        Command::Flight {
+        Command::Flights {
             from,
             to,
             depart,
             ret,
             adults,
-            sites,
-            by_price,
-            per_site,
+            sources,
+            sort,
+            per_source,
             out,
         } => {
-            let sort = if by_price {
-                Sort::Price
-            } else {
-                Sort::Relevance
-            };
             let journey =
                 crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
-            let got =
-                (web.flights(&journey, adults.is_some(), &sites, sort, per_site.max(1))).await?;
+            let got = (web.flights(
+                &journey,
+                adults.is_some(),
+                &sources,
+                sort,
+                per_source.max(1),
+            ))
+            .await?;
             let code = print(&out, &got, got.markdown())?;
             Ok(if got.failed() { 1 } else { code })
         }
         Command::Promos {
             program,
-            sites,
+            sources,
             out,
         } => {
-            let got = web.promos(program.as_deref(), &sites).await?;
+            let got = web.promos(program.as_deref(), &sources).await?;
             let code = print(&out, &got, got.markdown())?;
             Ok(if got.failed() { 1 } else { code })
         }
-        Command::Site {
-            site,
+        Command::Website {
+            website,
             query,
             page,
             out,
         } => {
-            let got = web.search_site(&site, &query, page.max(1)).await?;
+            let got = web.search_site(&website, &query, page.max(1)).await?;
             print(&out, &got, got.markdown())
         }
         Command::Cashback { store, out } => {
             let got = web.cashback(&store).await?;
             print(&out, &got, got.markdown())
         }
-        Command::Check {
-            sites,
-            report,
-            write_status,
-            out,
-        } => check(&web, &sites, report, write_status.as_deref(), &out).await,
+        Command::Catalog {
+            command:
+                CatalogCommand::Check {
+                    entries,
+                    report,
+                    write_status,
+                    out,
+                },
+        } => check(&web, &entries, report, write_status.as_deref(), &out).await,
         Command::Actions { command } => actions(command, web).await,
-        Command::Add { .. } => unreachable!("handled before"),
+        Command::Catalog { .. } => unreachable!("handled before"),
     }
 }
 
-/// The sites `ids` name, or every site with a test case, as `check` takes them.
+/// The catalog entries `ids` name, or every entry with a test case, as `check` takes them.
 fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
     if ids.is_empty() {
         return Ok(sites.iter().filter(|s| s.test.is_some()).collect());
@@ -534,7 +552,7 @@ fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
                 .filter(|s| s.test.is_some())
                 .map(|s| s.id.as_str())
                 .collect();
-            bail!("no site `{id}`: use {}", known.join(", "));
+            bail!("no catalog entry `{id}`: use {}", known.join(", "));
         };
         if site.test.is_none() {
             bail!(
@@ -548,8 +566,8 @@ fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
     Ok(chosen)
 }
 
-/// `ssoxy web check`: each chosen site's case, one at a time, then how the run went as `--json`,
-/// `--report` or text asks.
+/// `ssoxy web catalog check`: each chosen entry's case, one at a time, then how the run went as
+/// `--json`, `--report` or text asks.
 async fn check(
     web: &Web<Browser>,
     ids: &[String],
@@ -560,13 +578,13 @@ async fn check(
     let chosen = chosen(web.sites(), ids)?;
     if report && let Some(own) = chosen.iter().find(|s| s.source.is_some()) {
         bail!(
-            "`{}` is defined in your own sites folder: a report is for the built-in sites. \
+            "`{}` is defined in your own catalog folder: a report is for the built-in entries. \
              Fix your file, or remove it to check the built-in one",
             own.id
         );
     }
     if report && chosen.len() != 1 {
-        bail!("--report takes one site: `ssoxy web check <site> --report`");
+        bail!("--report takes one entry: `ssoxy web catalog check <entry> --report`");
     }
     if let Some(why) = web.browser_problem().await {
         bail!("ssoxy can't reach your browser, so nothing was checked: {why}");
@@ -595,7 +613,7 @@ async fn check(
         print!("{}", printable(&reported.stdout));
         eprintln!(
             "File it at https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml, \
-             or save the report with `ssoxy web check {id} --report > report.md` and run `gh \
+             or save the report with `ssoxy web catalog check {id} --report > report.md` and run `gh \
              issue create --repo felipecrs/ssoxy --title \"Broken site: {id}\" --body-file \
              report.md`."
         );
@@ -614,21 +632,21 @@ async fn check(
 async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
     match command {
         ActionsCommand::List {
-            site,
+            entry,
             action,
             params,
             out,
         } => {
-            let got = match site {
+            let got = match entry {
                 None => web.catalog(None)?,
-                Some(site) => {
+                Some(entry) => {
                     let params = params.into_iter().collect();
-                    web.list_actions(&site, action.as_deref(), &params).await?
+                    web.list_actions(&entry, action.as_deref(), &params).await?
                 }
             };
             print(&out, &got, listed(&got))
         }
-        ActionsCommand::Check { out } => {
+        ActionsCommand::Notify { out } => {
             let (mut all, mut notes) = (Vec::new(), Vec::new());
             for a in web.catalog(None)?.actions {
                 if a.params.is_empty() {
@@ -647,14 +665,14 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             print(&out, &got, listed(&got))
         }
         ActionsCommand::Run {
-            site,
+            entry,
             action,
             params,
             items,
             out,
         } => {
             let params = params.into_iter().collect();
-            let plan = web.plan_action(&site, &action, &params, &items).await?;
+            let plan = web.plan_action(&entry, &action, &params, &items).await?;
             let confirmed = match confirm_here(&plan).await? {
                 Some(how) => how,
                 None => {
@@ -794,8 +812,15 @@ fn catalog(paths: &Paths) -> std::path::PathBuf {
     paths.config.with_file_name("catalog")
 }
 
-/// Saves the site file at `source`, a path or an https URL, in the user's catalog, once the
-/// user has seen which hosts its sites load with their session and said yes (or passed `yes`).
+/// Prints the catalog's entries: the built-in ones, then the user's.
+fn list() -> Result<u8> {
+    let sites = Sites::load(&catalog(&Paths::get()?))?;
+    println!("{}", printable(&sites.listing()));
+    Ok(0)
+}
+
+/// Saves the entry file at `source`, a path or an https URL, in the user's catalog, once the
+/// user has seen which hosts its entries load with their session and said yes (or passed `yes`).
 async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
     let text = if let Some(url) = source.strip_prefix("https://") {
         let url = format!("https://{url}");
@@ -1114,7 +1139,10 @@ mod tests {
         // Once each, in the order asked.
         assert_eq!(ids(&["kabum", "bing", "kabum"]).unwrap(), ["kabum", "bing"]);
         let e = ids(&["nope"]).unwrap_err().to_string();
-        assert!(e.starts_with("no site `nope`: use google, bing,"), "{e}");
+        assert!(
+            e.starts_with("no catalog entry `nope`: use google, bing,"),
+            "{e}"
+        );
         let e = ids(&["gog"]).unwrap_err().to_string();
         assert!(e.starts_with("`gog` has no `test`"), "{e}");
         let mine = Sites::parse(
