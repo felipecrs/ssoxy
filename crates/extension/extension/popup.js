@@ -4,7 +4,7 @@ import { NOT_SYNCED, allow, connection, covers, forget, h, label, pattern, scope
 
 const $ = (id) => document.getElementById(id);
 
-chrome.runtime.sendMessage("status").then((reply) => $("status").replaceChildren(statusLine(connection(reply, "Then click the ssoxy icon again."))));
+chrome.runtime.sendMessage({ type: "status" }).then((reply) => $("status").replaceChildren(statusLine(connection(reply, "Then click the ssoxy icon again."))));
 
 $("options").onclick = (e) => {
   e.preventDefault();

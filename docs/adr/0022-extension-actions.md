@@ -43,7 +43,9 @@ and `storage`, which has no install warning
 
 No `debugger`, `webNavigation` or `tabs`. The protocol is in `crates/extension/extension/act.js`'s
 header and in `ssoxy_extension::act`: a run (`open`), then `goto`, `read`, `url`, `frame`, `aim`,
-`click`, and `close`, one host request each.
+`click`, and `close`, one host request each, `{type: "act", id, act}` since
+[ADR 0036](0036-extension-protocol-v2.md), whose error `code`s (`tab_gone`, `tab_handed`) `ssoxy`
+matches in place of the extension's words.
 
 ssoxy's own headless Chrome stays as an explicit, configured webtools backend, driven over
 DevTools as before. This ADR covers the extension backend only.
