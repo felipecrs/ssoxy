@@ -23,6 +23,30 @@ pub struct Note {
     allows: bool,
 }
 
+/// What the command that began says of itself, for [`running`].
+static BEGUN: std::sync::OnceLock<(Timestamp, String, Option<String>)> = std::sync::OnceLock::new();
+
+/// Writes the line that says a command that keeps running (`run`, `mcp`, `web mcp`) has begun, with
+/// this process's id, for the dashboard's list of what is in use now (ADR 0050). Call it where the
+/// command starts its work, after the gates that stop it at once, so that a command that fails
+/// there still writes the one line it always did.
+pub fn running() {
+    let Some((at, command, host)) = BEGUN.get() else {
+        return;
+    };
+    let line = log::Running {
+        at: *at,
+        command,
+        host: host.clone(),
+        outcome: Outcome::Running,
+        pid: std::process::id(),
+    };
+    let written = Paths::get().and_then(|paths| line.write(&log::path(&paths)));
+    if let Err(e) = written {
+        ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+    }
+}
+
 /// The host of the site's URL.
 fn host_of(url: &Url) -> Option<String> {
     url.host_str().map(str::to_owned)
@@ -59,10 +83,13 @@ pub fn begin(cli: &Cli) -> Option<Note> {
             None,
         ),
         // The host's own hook: it runs before every page fetch and must stay quick and silent.
-        Command::Schema(_) | Command::Log(_) | Command::Hook(_) => return None,
+        // The dashboard reads ssoxy's own state; what it changes it writes as `tui` lines itself.
+        Command::Schema(_) | Command::Log(_) | Command::Hook(_) | Command::Tui => return None,
     };
+    let at = Timestamp::now();
+    let _ = BEGUN.set((at, command.clone(), host.clone()));
     Some(Note {
-        at: Timestamp::now(),
+        at,
         began: Instant::now(),
         allows: command.starts_with("allow "),
         command,

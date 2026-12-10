@@ -201,6 +201,8 @@ pub enum Outcome {
     /// It ended with a code other than 0 and no error of ssoxy's: a command's own code, or a
     /// partial answer's 1.
     Exited,
+    /// It has begun and keeps running: the line of [`Running`], which the line of its end follows.
+    Running,
 }
 
 impl Outcome {
@@ -239,6 +241,28 @@ pub struct Command<'a> {
 }
 
 impl Command<'_> {
+    /// Writes the line, named after the command's first word.
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let name = self.command.split(' ').next().unwrap_or(self.command);
+        append(path, name, self)
+    }
+}
+
+/// The line a command that keeps running (`run`, `mcp`, `web mcp`) writes once it has begun, so
+/// that what is in use right now can be told from what ended: the same words and host as the line
+/// it writes when it ends, with the same `at`, and the process's id. A process that is gone and
+/// wrote no end line was killed.
+#[derive(Debug, Serialize)]
+pub struct Running<'a> {
+    pub at: Timestamp,
+    pub command: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub outcome: Outcome,
+    pub pid: u32,
+}
+
+impl Running<'_> {
     /// Writes the line, named after the command's first word.
     pub fn write(&self, path: &Path) -> Result<()> {
         let name = self.command.split(' ').next().unwrap_or(self.command);

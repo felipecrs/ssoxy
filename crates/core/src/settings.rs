@@ -670,6 +670,11 @@ impl Config {
         Ok(config)
     }
 
+    /// The keys reading the file skipped, each as a sentence that says where it is.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
     /// Say on stderr which keys reading the file skipped.
     pub fn warn(&self) {
         for warning in &self.warnings {

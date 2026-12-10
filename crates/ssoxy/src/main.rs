@@ -75,6 +75,13 @@ enum Command {
     /// machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated
     /// from the commands themselves, so it is never out of date. Name a command to see one.
     Schema(SchemaCmd),
+    /// Open the terminal dashboard, which `ssoxy` with no command opens in a terminal: what is in
+    /// use now, the sites and the allow list, the log and the health checks.
+    ///
+    /// It has keys to allow a host and to set a site's method and browser, as `ssoxy allow` and
+    /// the config file do. For a person only: without a terminal on stdin and stdout it is a usage
+    /// error (exit 2), and a script or an agent runs `ssoxy` with no command to get the help.
+    Tui,
     /// Show what ssoxy did for you, from its local log: the commands it ran, the pages and tools
     /// agents used, and the actions it took, with the site, how each ended and how long it took.
     /// It holds no cookie, no query string and no page content. Newest last.
@@ -292,6 +299,15 @@ fn main() -> std::process::ExitCode {
     let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
     // After the shim's name is resolved: `tool probe ...` is `ssoxy run tool -- ... probe ...`.
     ssoxy_core::probe_if_asked(&args);
+    // No command, at a terminal: the dashboard. In a pipe or a script, the help as ever.
+    if args.len() == 1 && ssoxy_tui::interactive() {
+        let result = ssoxy_tui::run();
+        return ssoxy_core::run::exit_as(
+            result,
+            Json::default(),
+            ssoxy_webtools::failure::Failure::report,
+        );
+    }
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(e) => return usage_error(&e, &args),
@@ -342,6 +358,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             allowed(&run.target, &run.seed_cookie)?;
             starts_unallowed(&run);
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
+            record::running();
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Mcp(McpCmd {
@@ -358,6 +375,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             // take the screen.
             allowed(mcp.site()?, &[])?;
             let source = method_source_no_screen(&method, mcp.site()?, "mcp --port")?;
+            record::running();
             let serve = ssoxy_core::serve::ServeArgs {
                 url: mcp.site()?.clone(),
                 port,
@@ -378,6 +396,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             allowed(&run.target, &run.seed_cookie)?;
             starts_unallowed(&run);
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
+            record::running();
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Cookies(cmd) => {
@@ -403,7 +422,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let run = request.into_run()?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
-        Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
+        Command::Web(cmd) => {
+            if cmd.words() == "web mcp" {
+                record::running();
+            }
+            ssoxy_webtools::cli::run(cmd)
+        }
         Command::Allow(cmd) => ssoxy_core::allow::command(cmd),
         Command::Hook(cmd) => ssoxy_webtools::hook::run(cmd),
         Command::Setup(SetupCmd { setup: args }) => {
@@ -411,6 +435,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             setup(args, &sites, wanted)
         }
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
+        Command::Tui => ssoxy_tui::run(),
         Command::Log(args) => ssoxy_core::log::view::command(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Schema(cmd) => {

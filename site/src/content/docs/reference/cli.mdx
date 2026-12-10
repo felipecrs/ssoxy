@@ -27,6 +27,7 @@ Commands:
   shim       Answer to another name, such as `teamcity`, and run that command through ssoxy when started under it. See `shim add --help`
   hook       What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit codes, not `--json`'s: it exits 0 whatever happens, even for arguments it can't read, and fails open
   schema     Print what each command takes, changes and answers: its flags, what it does to your machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated from the commands themselves, so it is never out of date. Name a command to see one
+  tui        Open the terminal dashboard, which `ssoxy` with no command opens in a terminal: what is in use now, the sites and the allow list, the log and the health checks
   log        Show what ssoxy did for you, from its local log: the commands it ran, the pages and tools agents used, and the actions it took, with the site, how each ended and how long it took. It holds no cookie, no query string and no page content. Newest last
   help       Print this message or the help of the given subcommand(s)
 
@@ -1481,6 +1482,20 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `ssoxy tui`
+
+```text
+Open the terminal dashboard, which `ssoxy` with no command opens in a terminal: what is in use now, the sites and the allow list, the log and the health checks.
+
+It has keys to allow a host and to set a site's method and browser, as `ssoxy allow` and the config file do. For a person only: without a terminal on stdin and stdout it is a usage error (exit 2), and a script or an agent runs `ssoxy` with no command to get the help.
+
+Usage: ssoxy tui
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `ssoxy log`

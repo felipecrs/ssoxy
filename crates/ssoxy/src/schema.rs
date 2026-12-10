@@ -103,6 +103,12 @@ pub const CONTRACTS: &[Contract] = &[
         effects: &[],
         data: None,
     },
+    // The dashboard (ADR 0050): it prints no data. Without a terminal it is a usage error.
+    Contract {
+        command: "tui",
+        effects: &[WritesFiles],
+        data: None,
+    },
     Contract {
         command: "web mcp",
         effects: &[LoadsPages, ChangesAccounts, Serves, AsksUser],

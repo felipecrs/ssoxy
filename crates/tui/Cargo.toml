@@ -1,0 +1,21 @@
+[package]
+name = "ssoxy-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The terminal dashboard `ssoxy` opens with no command: what is in use, the sites and the allow list, the log and the health checks"
+
+[dependencies]
+ssoxy-core = { path = "../core" }
+ssoxy-extension = { path = "../extension" }
+anyhow = "1.0.105"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.156"
+url = "2.5.9"
+# ADR 0050: ratatui 0.30 with its crossterm backend and nothing else (no widget crate, no macros,
+# no layout cache, no termwiz).
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "underline-color"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
