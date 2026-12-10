@@ -4,7 +4,7 @@ use crate::{
     ask,
     code::Code,
     config::RunArgs,
-    cookie::{CookieSource, NoCookies, NotReady, anonymous_note},
+    cookie::{CookieSource, Found, NoCookies, NotReady, anonymous_note},
     expiry::login,
     notify,
     output::{self, Json, Report},
@@ -178,16 +178,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
         match loaded {
             Ok(found) => {
                 if !seeded && !args.quiet {
-                    let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
-                    eprintln!(
-                        "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
-                        names.len(),
-                        found.profile,
-                        names.join(", ")
-                    );
-                    let flags = source.reports_flags();
-                    if let Some(note) = anonymous_note(&origin, &found.cookies, flags) {
-                        eprintln!("ssoxy: {note}");
+                    for line in sending_lines(&found, &origin, source.reports_flags()) {
+                        eprintln!("{line}");
                     }
                 }
                 found.cookies
@@ -243,6 +235,23 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
         upstream = upstream.started(Some(outcome)).await;
     }
     serve(args, upstream, sign_in).await
+}
+
+/// What ssoxy prints at start about the session it read: the cookies it sends, by name, and the note
+/// of ADR 0053 when none looks like a login.
+fn sending_lines(found: &Found, origin: &str, flags: bool) -> Vec<String> {
+    let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
+    let sending = format!(
+        "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
+        names.len(),
+        found.profile,
+        names.join(", ")
+    );
+    let note = anonymous_note(origin, &found.cookies, flags);
+    [sending]
+        .into_iter()
+        .chain(note.map(|n| format!("ssoxy: {n}")))
+        .collect()
 }
 
 /// Start the proxy, spawn the child pointed at it, and wait for it to exit or for a shutdown signal.
@@ -829,7 +838,60 @@ pub fn random_secret() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_child, ensure_target_reachable, loopback_no_proxy, with_loopback};
+    use super::{
+        build_child, ensure_target_reachable, loopback_no_proxy, sending_lines, with_loopback,
+    };
+    use crate::cookie::{Cookie, CookieSource, Found};
+
+    /// A source that gives only a tracker, with or without the flags a browser stores.
+    struct Guest(bool);
+
+    impl CookieSource for Guest {
+        fn load(&self, target: &url::Url) -> anyhow::Result<Found> {
+            Ok(Found {
+                profile: "test".into(),
+                cookies: vec![Cookie {
+                    name: "_ga".into(),
+                    value: "never-printed".into(),
+                    domain: target.host_str().unwrap().into(),
+                    path: "/".into(),
+                    secure: false,
+                    http_only: false,
+                    expires: None,
+                    partition_key: None,
+                }],
+            })
+        }
+
+        fn reports_flags(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn the_start_up_lines_add_the_note_when_the_session_holds_no_login() {
+        let target = url::Url::parse("https://app.test/").unwrap();
+        for (flags, lines) in [(true, 2), (false, 1)] {
+            let source = Guest(flags);
+            let found = source.load(&target).unwrap();
+            let said = sending_lines(&found, "https://app.test", source.reports_flags());
+            assert_eq!(said.len(), lines, "{said:?}");
+            assert_eq!(
+                said[0],
+                "ssoxy: sending 1 cookie(s) from test to https://app.test: _ga"
+            );
+            if flags {
+                assert!(
+                    said[1].starts_with("ssoxy: None of the 1 cookie(s)"),
+                    "{said:?}"
+                );
+            }
+            assert!(
+                said.iter().all(|l| !l.contains("never-printed")),
+                "{said:?}"
+            );
+        }
+    }
 
     /// The command is looked up on the `PATH` it will get: `tool.cmd` is found by `tool`, `.exe`
     /// before `.cmd` in the same folder, and the first folder wins. A name that isn't there goes on

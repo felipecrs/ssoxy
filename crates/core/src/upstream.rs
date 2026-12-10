@@ -392,6 +392,19 @@ pub(crate) fn streamed(resp: reqwest::Response) -> UpstreamResponse {
     }
 }
 
+/// What ssoxy prints after reading the session again: that it did, and the note of ADR 0053 when
+/// none of the cookies looks like a login.
+fn reread_lines(found: &crate::cookie::Found, origin: &str, flags: bool) -> Vec<String> {
+    let (from, n) = (&found.profile, found.cookies.len());
+    let read =
+        format!("ssoxy: re-read the session for {origin} from {from} ({n} cookies), retrying");
+    let note = crate::cookie::anonymous_note(origin, &found.cookies, flags);
+    [read]
+        .into_iter()
+        .chain(note.map(|n| format!("ssoxy: {n}")))
+        .collect()
+}
+
 /// What a [`CookieSource`] gave last.
 struct Seen {
     /// The cookies of the last read that worked. A read after the user signed in must find others.
@@ -424,16 +437,11 @@ async fn read_session(
             }
             seen.cookies.clone_from(&found.cookies);
             drop(seen);
-            let n = found.cookies.len();
-            let note = crate::cookie::anonymous_note(origin, &found.cookies, flags);
+            let lines = reread_lines(&found, origin, flags);
             jar.lock().unwrap().reseed(found.cookies);
             if !quiet {
-                let from = found.profile;
-                eprintln!(
-                    "ssoxy: re-read the session for {origin} from {from} ({n} cookies), retrying"
-                );
-                if let Some(note) = note {
-                    eprintln!("ssoxy: {note}");
+                for line in lines {
+                    eprintln!("{line}");
                 }
             }
             Refresh::Renewed
@@ -574,6 +582,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_re_read_says_when_it_found_no_login() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let tracker = Cookie {
+            name: "_ga".into(),
+            http_only: false,
+            ..sid(&target, "x")
+        };
+        let found = |cookies| crate::cookie::Found {
+            profile: "Brave, profile Default".into(),
+            cookies,
+        };
+        let lines = reread_lines(&found(vec![tracker]), "https://app.test", true);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "ssoxy: re-read the session for https://app.test from Brave, profile Default (1 cookies), retrying"
+        );
+        assert!(
+            lines[1].starts_with("ssoxy: None of the 1 cookie(s)"),
+            "{lines:?}"
+        );
+        // A login among them, or no flags to judge by: the one line it always was.
+        assert_eq!(
+            reread_lines(&found(vec![sid(&target, "x")]), "https://app.test", true).len(),
+            1
+        );
+        assert_eq!(
+            reread_lines(&found(vec![]), "https://app.test", true).len(),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn the_upstream_says_when_what_it_holds_is_no_login() {
         let target = Url::parse("https://app.test/").unwrap();
@@ -586,7 +627,7 @@ mod tests {
         let upstream =
             CookieReplayUpstream::new(target.clone(), vec![tracker], browser.clone()).unwrap();
         let note = upstream.anonymous().expect("only a tracker in the jar");
-        assert!(note.contains("none of the 1 cookie(s)"), "{note}");
+        assert!(note.contains("None of the 1 cookie(s)"), "{note}");
         // The user signs in, and the next read finds a session: nothing to say any more.
         assert_eq!(upstream.reread().await, Refresh::Renewed);
         assert_eq!(upstream.anonymous(), None);

@@ -2364,12 +2364,12 @@ mod tests {
             resp.text().await.unwrap()
         };
         let mut guest = Fake::new(401);
-        guest.anonymous = Some("none of the 2 cookie(s) looks like a login".into());
+        guest.anonymous = Some("None of the 2 cookie(s) looks like a login".into());
         let body = ask(guest).await;
         assert!(body.contains(r#""error":"session_expired""#), "{body}");
         assert!(body.contains("log in at http://app.test/"), "{body}");
         assert!(
-            body.contains("none of the 2 cookie(s) looks like a login"),
+            body.contains("None of the 2 cookie(s) looks like a login"),
             "{body}"
         );
         let body = ask(Fake::new(401)).await;

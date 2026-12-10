@@ -56,14 +56,18 @@ ssoxy can't know that a 200 is a guest's answer, but it can see when the cookies
 nothing that looks like a login. `ssoxy cookies https://youtrack.jetbrains.com` then prints a warning
 ([When no cookie looks like a login](/reference/browsers/#when-no-cookie-looks-like-a-login)). It
 says that the site probably sees a guest, and that either the browser and profile ssoxy reads are not
-the ones you signed in with, or the site keeps its session where ssoxy can't read it.
+the ones you signed in with, or the site keeps its session where ssoxy can't read it. If one of the
+cookies is your login after all, `--login-cookie NAME` stops it.
 
 ## A check that would settle it
 
 If you use YouTrack in a browser, this tells whether the session has a cookie ssoxy could send.
-Send back the answers marked **Send**; none of them includes a cookie value.
+Post the answers marked **Send** on [felipecrs/ssoxy#192](https://github.com/felipecrs/ssoxy/issues/192);
+none of them includes a cookie value.
 
-1. Run `ssoxy cookies https://youtrack.jetbrains.com --method cookies --browser chrome`, with
+1. Allow the site once, so ssoxy may read your session there: `ssoxy allow add youtrack.jetbrains.com`
+   ([why](/guides/connect-a-tool/)). With the `extension` method, allow it in the extension's popup
+   as well. Then run `ssoxy cookies https://youtrack.jetbrains.com --method cookies --browser chrome`, with
    your own browser's name in place of `chrome`. **Send**: whether it printed the warning, and the names it listed.
 2. In the browser's developer tools, open Application (Storage in Firefox), Cookies, and look at
    `youtrack.jetbrains.com`, `hub.jetbrains.com` and `account.jetbrains.com`. **Send**: for each

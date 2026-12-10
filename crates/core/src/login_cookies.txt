@@ -1,22 +1,21 @@
 # What ssoxy takes for a login among the cookies it sends (ADR 0053). Read by `cookie.rs`; edit this
 # file, not the code. A line is `login NAME` or `not NAME`. NAME is lowercase, with a `*` at its
-# start or end for "any beginning" or "any ending".
+# start or at its end (not both) for "any beginning" or "any ending".
 #
 # A cookie counts as a login when its name is `login` below, or when it is HttpOnly (page script
-# can't read it, which is how frameworks set a session cookie: ADR 0007) and its name is not `not`
-# below. The check errs towards silence: one cookie that counts is enough to say nothing.
+# can't read it, which is how frameworks set a session cookie: ADR 0007). A `not` name never
+# counts, whatever its flags and whatever else matches it. The check errs towards silence: one
+# cookie that counts is enough to say nothing. A user names more with `login-cookie` (a flag, and a
+# key of a site in the config file).
 
-# Names that keep a login even where page script can read the cookie: the defaults of PHP and of
-# older servlet containers, and tokens a page copies into a header.
-login session
+# Names that keep a login even where page script can read the cookie: the default of Django, a
+# token a page copies into a header, and the like.
 login sessionid
+login session
 login session_id
 login sid
-login phpsessid
-login jsessionid
 login *sessionid
 login *_session
-login connect.sid
 login auth
 login token
 login *.token
@@ -24,8 +23,17 @@ login access_token
 login id_token
 login jwt
 
-# HttpOnly cookies that carry no login: Cloudflare's, set on every site it fronts
-# (https://developers.cloudflare.com/fundamentals/reference/policies-compliances/cloudflare-cookies/).
+# Servers hand these to anyone who visits, signed in or not, so they say nothing about a login.
+not jsessionid
+not tcsessionid
+not phpsessid
+not connect.sid
+not asp.net_sessionid
+not _gitlab_session
+not laravel_session
+
+# Cookies of a WAF, a bot manager or a load balancer, often HttpOnly, and none a login.
+# Cloudflare: https://developers.cloudflare.com/fundamentals/reference/policies-compliances/cloudflare-cookies/
 not __cf_bm
 not __cfruid
 not __cflb
@@ -34,3 +42,15 @@ not __cfwaitingroom
 not _cfuvid
 not cf_clearance
 not cf_chl_*
+# AWS load balancers: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/sticky-sessions.html
+not awsalb*
+not awselb*
+# Akamai Bot Manager.
+not ak_bmsc
+not bm_mi
+not bm_sv
+not bm_sz
+not _abck
+# Imperva.
+not incap_ses_*
+not visid_incap_*

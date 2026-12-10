@@ -52,22 +52,28 @@ that looks like a login, `ssoxy cookies` and `ssoxy run` say so, and so does the
 expired session, with the number of cookies and never their names or values:
 
 ```text
-ssoxy: none of the 3 cookie(s) ssoxy sends to https://app.example.org looks like a login, so the
+ssoxy: None of the 3 cookie(s) ssoxy sends to https://app.example.org looks like a login, so the
 site probably sees a guest (a 200 can be a guest's answer). If you are signed in there, check that
 ssoxy reads the browser and profile you signed in with (--browser, --profile): some sites keep
-their session where ssoxy can't read it
+their session where ssoxy can't read it. If one of the cookies is your login, name it with
+--login-cookie NAME, or `login-cookie` on the site in the config file, and ssoxy stops saying this
 ```
 
 With `--json`, `ssoxy cookies` has it in `warnings`. A cookie looks like a login when its name is
-one of the usual ones for a session or a token (`session`, `JSESSIONID`, `grafana_session`,
-`argocd.token`, ...), or when it is `HttpOnly`, which is how frameworks set a session cookie so that
-page script can't read it, and it is not one of Cloudflare's. The names are in
-[`login_cookies.txt`](https://github.com/felipecrs/ssoxy/blob/master/crates/core/src/login_cookies.txt).
-It is a guess from names and flags: it says nothing when one cookie fits, so a site whose login has
-another name goes unremarked, and it can't tell a session that has expired. The lines at start
-and after a re-read are left out for `--quiet` runs and shims, which would repeat them on every
-call, and nothing is said for the `capture` method, which copies a request's header and so sees no
-flags
+one of the usual ones for a session or a token (`sessionid`, `grafana_session`, `argocd.token`,
+...), or when it is `HttpOnly`, which is how frameworks set a session cookie so that page script
+can't read it. Some names never count, whatever their flags: the cookies a web application firewall,
+a bot manager or a load balancer sets (Cloudflare's, AWS's `AWSALB`, Akamai's, Imperva's), and the
+session cookies that servers start for every visitor, signed in or not (`JSESSIONID`, `PHPSESSID`,
+`connect.sid`). The names are in
+[`login_cookies.txt`](https://github.com/felipecrs/ssoxy/blob/master/crates/core/src/login_cookies.txt),
+and `login-cookie` adds yours.
+
+It is a guess from names and flags, and it leans towards saying nothing: one cookie that fits is
+enough, so a site whose login has another name is not remarked on when it sets another `HttpOnly`
+cookie, and it can't tell a session that has expired. The lines at start and after a re-read are left
+out for `--quiet` runs and shims, which would repeat them on every call, and nothing is said for the
+`capture` method, which copies a request's header and so sees no flags
 ([ADR 0053](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0053-say-when-no-cookie-looks-like-a-login.md)).
 
 ### Firefox

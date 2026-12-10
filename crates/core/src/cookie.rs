@@ -54,9 +54,16 @@ pub struct Names {
 impl Found {
     /// What a method's `cookies` subcommand prints: the profile on stderr, then each cookie's name
     /// (never its value) on stdout, or the envelope with `--json`, with [`anonymous_note`] as a
-    /// warning when none of them looks like a login.
-    pub fn print_names(&self, target: &Url, json: crate::output::Json) {
+    /// warning when none of them looks like a login. `flags` is [`CookieSource::reports_flags`]
+    /// for the source that read them.
+    pub fn print_names(&self, target: &Url, json: crate::output::Json, flags: bool) {
         eprintln!("ssoxy: from {}", self.profile);
+        let (data, text, warnings) = self.report(target, flags);
+        crate::output::emit(json, true, &data, &warnings, &text);
+    }
+
+    /// What [`print_names`](Self::print_names) emits: the `data`, the text, and the `warnings`.
+    fn report(&self, target: &Url, flags: bool) -> (serde_json::Value, String, Vec<String>) {
         let names = Names {
             target: target.as_str().to_owned(),
             from: self.profile.clone(),
@@ -65,13 +72,22 @@ impl Found {
         let data = serde_json::to_value(&names).unwrap_or_default();
         let text = crate::output::printable(&names.names.join("\n"));
         let origin = target.origin().ascii_serialization();
-        let note = anonymous_note(&origin, &self.cookies, true);
-        crate::output::emit(json, true, &data, note.as_slice(), &text);
+        let note = anonymous_note(&origin, &self.cookies, flags);
+        (data, text, note.into_iter().collect())
     }
 }
 
 /// The words of ADR 0053, as data: which names and shapes count as a login.
 const LOGIN_NAMES: &str = include_str!("login_cookies.txt");
+
+/// The names the user says are a login, from `--login-cookie` and a site's `login-cookie`: set once,
+/// at start, by the command that reads the session.
+static TAUGHT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Records the names the user gave as a login, lowercase. Only the first call counts.
+pub fn teach_login_names(names: &[String]) {
+    let _ = TAUGHT.set(names.iter().map(|n| n.to_ascii_lowercase()).collect());
+}
 
 /// Whether `pattern` (`name`, `*ending` or `beginning*`, lowercase) is `name`.
 fn named(pattern: &str, name: &str) -> bool {
@@ -82,10 +98,10 @@ fn named(pattern: &str, name: &str) -> bool {
     }
 }
 
-/// Whether `cookie` looks like what keeps a login: named like one in `login_cookies.txt`, or
-/// HttpOnly and not named there as one that is not. Judged on the name and flags only; the value
-/// is never read.
-pub fn looks_like_login(cookie: &Cookie) -> bool {
+/// Whether `cookie` looks like what keeps a login: a name in a `not` line of `login_cookies.txt`
+/// never does; one the user gave (`taught`) or a `login` line names does; and an HttpOnly one does.
+/// Judged on the name and flags only; the value is never read.
+fn looks_like_login(cookie: &Cookie, taught: &[String]) -> bool {
     let name = cookie.name.to_ascii_lowercase();
     let listed = |kind: &str| {
         LOGIN_NAMES
@@ -93,7 +109,7 @@ pub fn looks_like_login(cookie: &Cookie) -> bool {
             .filter_map(|l| l.strip_prefix(kind)?.strip_prefix(' '))
             .any(|pattern| named(pattern.trim(), &name))
     };
-    listed("login") || (cookie.http_only && !listed("not"))
+    !listed("not") && (taught.contains(&name) || listed("login") || cookie.http_only)
 }
 
 /// What to tell the user when `cookies`, the ones ssoxy sends to `origin`, hold none that
@@ -103,14 +119,21 @@ pub fn looks_like_login(cookie: &Cookie) -> bool {
 /// source reads each cookie's flags ([`CookieSource::reports_flags`]), as a check on HttpOnly
 /// needs them. Names only, never a value.
 pub fn anonymous_note(origin: &str, cookies: &[Cookie], flags: bool) -> Option<String> {
-    if !flags || cookies.is_empty() || cookies.iter().any(looks_like_login) {
+    let taught = TAUGHT.get().map(Vec::as_slice).unwrap_or_default();
+    note_for(origin, cookies, flags, taught)
+}
+
+fn note_for(origin: &str, cookies: &[Cookie], flags: bool, taught: &[String]) -> Option<String> {
+    if !flags || cookies.is_empty() || cookies.iter().any(|c| looks_like_login(c, taught)) {
         return None;
     }
     Some(format!(
-        "none of the {} cookie(s) ssoxy sends to {origin} looks like a login, so the site probably \
+        "None of the {} cookie(s) ssoxy sends to {origin} looks like a login, so the site probably \
          sees a guest (a 200 can be a guest's answer). If you are signed in there, check that ssoxy \
          reads the browser and profile you signed in with (--browser, --profile): some sites keep \
-         their session where ssoxy can't read it",
+         their session where ssoxy can't read it. If one of the cookies is your login, name it \
+         with --login-cookie NAME, or `login-cookie` on the site in the config file, and ssoxy \
+         stops saying this",
         cookies.len()
     ))
 }
@@ -308,28 +331,23 @@ mod tests {
         // Sessions as the frameworks and the tested sites name them, script-readable or not.
         for name in [
             "grafana_session",
-            "JSESSIONID",
-            "TCSESSIONID",
-            "PHPSESSID",
-            "ASP.NET_SessionId",
             "sessionid",
-            "connect.sid",
-            "_gitlab_session",
             "argocd.token",
             "JWT",
+            "access_token",
         ] {
-            assert!(looks_like_login(&cookie(name, false)), "{name}");
+            assert!(looks_like_login(&cookie(name, false), &[]), "{name}");
         }
         // Any other name counts when page script can't read the cookie.
-        assert!(looks_like_login(&cookie("kc_identity", true)));
-        assert!(looks_like_login(&cookie(
-            "__Host-GCP_IAP_AUTH_TOKEN_1A",
-            true
-        )));
+        assert!(looks_like_login(&cookie("kc_identity", true), &[]));
+        assert!(looks_like_login(
+            &cookie("__Host-GCP_IAP_AUTH_TOKEN_1A", true),
+            &[]
+        ));
     }
 
     #[test]
-    fn trackers_csrf_tokens_and_cloudflare_s_cookies_do_not() {
+    fn trackers_csrf_tokens_and_what_servers_hand_to_guests_do_not() {
         // The three the reporter of #192 saw, the common script-set ones with "session" or
         // "sid" in the name, and double-submit CSRF tokens: the names alone say no.
         for name in [
@@ -343,18 +361,63 @@ mod tests {
             "csrftoken",
             "_ga",
         ] {
-            assert!(!looks_like_login(&cookie(name, false)), "{name}");
+            assert!(!looks_like_login(&cookie(name, false), &[]), "{name}");
         }
-        // Cloudflare sets these HttpOnly on every site it fronts.
+        // Servers start these for anyone, signed in or not, with any flags: `*sessionid` matches
+        // two of them, and the `not` line wins.
+        for name in [
+            "JSESSIONID",
+            "TCSESSIONID",
+            "PHPSESSID",
+            "connect.sid",
+            "ASP.NET_SessionId",
+            "_gitlab_session",
+            "laravel_session",
+        ] {
+            for http_only in [false, true] {
+                assert!(!looks_like_login(&cookie(name, http_only), &[]), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_waf_a_bot_manager_or_a_load_balancer_s_cookie_does_not_even_when_http_only() {
         for name in [
             "__cf_bm",
             "cf_clearance",
             "_cfuvid",
             "__cflb",
             "cf_chl_rc_i",
+            "AWSALB",
+            "AWSALBCORS",
+            "AWSALBTG",
+            "AWSELB",
+            "ak_bmsc",
+            "bm_sz",
+            "_abck",
+            "incap_ses_123_456",
+            "visid_incap_456",
         ] {
-            assert!(!looks_like_login(&cookie(name, true)), "{name}");
+            assert!(!looks_like_login(&cookie(name, true), &[]), "{name}");
         }
+    }
+
+    #[test]
+    fn a_name_the_user_gave_counts_whatever_its_flags_and_case() {
+        let taught = vec!["myauthcookie".to_owned()];
+        assert!(!looks_like_login(&cookie("MyAuthCookie", false), &[]));
+        assert!(looks_like_login(&cookie("MyAuthCookie", false), &taught));
+        // Not a name that says nothing about a login: that stays what the file says.
+        assert!(!looks_like_login(
+            &cookie("optimizelySession", false),
+            &taught
+        ));
+        let jar = [
+            cookie("optimizelySession", false),
+            cookie("MyAuthCookie", false),
+        ];
+        assert_eq!(note_for("https://app.test", &jar, true, &taught), None);
+        assert!(note_for("https://app.test", &jar, true, &[]).is_some());
     }
 
     #[test]
@@ -365,18 +428,54 @@ mod tests {
             cookie("optimizelyEndUserId", false),
             cookie("__cf_bm", true),
         ];
-        let note = anonymous_note(origin, &jar, true).expect("no login in the jar");
-        assert!(note.contains("none of the 3 cookie(s)"), "{note}");
+        let note = note_for(origin, &jar, true, &[]).expect("no login in the jar");
+        assert!(note.starts_with("None of the 3 cookie(s)"), "{note}");
         assert!(note.contains(origin), "{note}");
+        // It says how to teach it, in the words of the flag and of the site's key.
+        assert!(note.contains("--login-cookie NAME"), "{note}");
+        assert!(note.contains("`login-cookie`"), "{note}");
         assert!(!note.contains("never-printed"), "{note}");
+        assert!(!note.contains("cf_country-region"), "{note}");
 
         let mut with_login = jar.clone();
         with_login.push(cookie("session", false));
-        assert_eq!(anonymous_note(origin, &with_login, true), None);
+        assert_eq!(note_for(origin, &with_login, true, &[]), None);
         // Nothing to judge: no cookie at all is the logged-out case, which says so already. And a
         // source that reads no flags (a request's header) can't tell an HttpOnly one.
-        assert_eq!(anonymous_note(origin, &[], true), None);
-        assert_eq!(anonymous_note(origin, &jar, false), None);
+        assert_eq!(note_for(origin, &[], true, &[]), None);
+        assert_eq!(note_for(origin, &jar, false, &[]), None);
+    }
+
+    #[test]
+    fn cookies_says_it_as_a_warning_and_leaves_the_data_alone() {
+        let target = Url::parse("https://youtrack.test/api").unwrap();
+        let found = |cookies| Found {
+            profile: "Chrome, profile Default".into(),
+            cookies,
+        };
+        let guest = found(vec![
+            cookie("_ga", false),
+            cookie("optimizelySession", false),
+        ]);
+        let (data, text, warnings) = guest.report(&target, true);
+        assert_eq!(
+            data["names"],
+            serde_json::json!(["_ga", "optimizelySession"])
+        );
+        assert_eq!(text, "_ga\noptimizelySession");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("None of the 2 cookie(s)"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[0].contains("https://youtrack.test "),
+            "{warnings:?}"
+        );
+        // With the flags unknown, or a login among the cookies, there is none.
+        assert!(guest.report(&target, false).2.is_empty());
+        let signed_in = found(vec![cookie("_ga", false), cookie("grafana_session", true)]);
+        assert!(signed_in.report(&target, true).2.is_empty());
     }
 
     #[test]
@@ -390,6 +489,15 @@ mod tests {
             assert_eq!(name, name.to_ascii_lowercase(), "{line}");
             assert!(!name.contains(' '), "{line}");
             assert!(!name.trim_matches('*').is_empty(), "{line}");
+            // `*` at one end: `*x*` would be read as an ending, which is not what it says.
+            assert!(
+                !(name.starts_with('*') && name.ends_with('*')),
+                "{line}: a `*` at both ends is not supported"
+            );
+            assert!(
+                !name[1..name.len().saturating_sub(1)].contains('*'),
+                "{line}"
+            );
         }
     }
 }

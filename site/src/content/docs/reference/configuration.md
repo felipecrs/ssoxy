@@ -46,6 +46,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   be named `config`: `ssoxy mcp config` is [its own command](/guides/mcp-host-config/).
 - `port` is the proxy's port for `run`. For `mcp` it makes `ssoxy mcp <site>` serve over HTTP on
   that port, as [`--port`](/guides/remote-mcp/#over-http-ssoxy-mcp-port) does.
+- `login-cookie` lists the names of cookies that are your login (`--login-cookie`, repeatable).
+  ssoxy [says so](/reference/browsers/#when-no-cookie-looks-like-a-login) when none of the cookies it
+  sends to a site looks like one; a name here counts as one for that site, so it stops.
 - `env` takes the placeholders `--env` takes: `{token}`, `{url}`, `{proxy}` and `{ca}`. Keep a
   tool's own token out of the file, which may end up in a public repository; the tool still reads it
   from its config or your environment.
