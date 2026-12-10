@@ -213,6 +213,11 @@ pub const CONTRACTS: &[Contract] = &[
         data: None,
     },
     Contract {
+        command: "log",
+        effects: &[],
+        data: data!(ssoxy_core::log::view::Entries),
+    },
+    Contract {
         command: "schema",
         effects: &[],
         data: data!(Schema),

@@ -1,40 +1,72 @@
-//! The local log (ADR 0042): one file in ssoxy's data folder, `log.jsonl`, with one JSON object
-//! per line. Every line has an `event` that says what kind it is and an `at` timestamp; the other
-//! fields belong to the event. Today there is one event, `action`: the audit log of what
-//! `ssoxy web` did on a site for you. The folder is `SSOXY_HOME`, or ssoxy's folder in the OS's
-//! local data folder, as for the shims.
+//! The local log (ADR 0042, ADR 0044): one file in ssoxy's data folder, `log.jsonl`, with one JSON
+//! object per line. Every line has an `event` that says what kind it is and an `at` timestamp; the
+//! other fields belong to the event. `action` is the audit log of what `ssoxy web` did on a site
+//! for you; a command writes a line named after it (`run`, `web`, `allow`, ...), and an MCP tool
+//! call a `tool` line. The folder is `SSOXY_HOME`, or ssoxy's folder in the OS's local data
+//! folder, as for the shims.
 //!
-//! The log holds no cookies and no secret of any kind. A line is written whole, with one write,
-//! before the work it records goes on.
+//! The log holds no cookies and no secret of any kind, and no page content: addresses lose their
+//! query ([`redact_url`]) before they are written. A line is written whole, with one write, before
+//! the work it records goes on, and past [`MAX_BYTES`] the file becomes `log.jsonl.1`, so the
+//! newest lines are always kept.
 use crate::settings::Paths;
 use anyhow::{Context, Result};
+pub use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+pub mod view;
+
 /// The log's file name in the data folder.
 pub const FILE: &str = "log.jsonl";
+
+/// The size past which the log is set aside as `log.jsonl.1`, which replaces the one before it:
+/// the log keeps between this and twice this, the newest lines.
+pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Where the log is for `paths`.
 pub fn path(paths: &Paths) -> PathBuf {
     paths.data.join(FILE)
 }
 
+/// The older half of the log at `path`: what it was before the last rotation.
+pub fn older(path: &Path) -> PathBuf {
+    sibling(path, ".1")
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// Appends one line to the log at `path`: the JSON object `fields` serialize to, with `event`
 /// first. `fields` must serialize as an object.
 pub fn append(path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
-    let Value::Object(fields) = serde_json::to_value(fields)? else {
+    append_capped(path, event, fields, MAX_BYTES)
+}
+
+fn append_capped(path: &Path, event: &str, fields: &impl Serialize, max: u64) -> Result<()> {
+    if !may_write(path) {
+        return Ok(());
+    }
+    // Written by hand so that `event` is first whatever the order of a JSON object's keys is.
+    let body = serde_json::to_string(fields)?;
+    let Some(rest) = body.strip_prefix('{') else {
         anyhow::bail!("a log line is a JSON object");
     };
-    let mut line = serde_json::Map::new();
-    line.insert("event".into(), event.into());
-    line.extend(fields);
-    let mut line = serde_json::to_string(&Value::Object(line))?;
+    let mut line = format!(r#"{{"event":{}"#, serde_json::to_string(event)?);
+    if rest != "}" {
+        line.push(',');
+    }
+    line.push_str(rest);
     line.push('\n');
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
+    rotate(path, max);
     let mut file = std::fs::OpenOptions::new();
     file.create(true).append(true);
     // What the user did, and where: for the user alone.
@@ -45,12 +77,199 @@ pub fn append(path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
+/// Whether this process may create or write the log at `path`. Not as root, on Unix: a root run
+/// (`sudo ssoxy setup --system`) is the machine's, not the user's, and a folder or file it made in
+/// the user's own data folder would belong to root and lock the user out of it. A data folder that
+/// already is root's (a root-only install) is root's to write.
+#[cfg(unix)]
+fn may_write(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let dir = path.parent().and_then(|d| std::fs::metadata(d).ok());
+    root_may_write(euid, dir.map(|m| m.uid()))
+}
+
+#[cfg(not(unix))]
+fn may_write(_: &Path) -> bool {
+    true
+}
+
+/// [`may_write`]'s rule: anyone but root may; root only into a folder that already belongs to it.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn root_may_write(euid: u32, dir_owner: Option<u32>) -> bool {
+    euid != 0 || dir_owner == Some(0)
+}
+
+/// Sets the log aside as `log.jsonl.1` when it has passed `max`. It runs before the line is
+/// written, which then goes to a fresh file, and a process that opened the old one first writes
+/// into `.1`, which is kept: no line is lost. Under a lock, and looking again once it is held, so
+/// that two processes don't set aside the same file twice (the second would replace `.1` with the
+/// fresh file). When it can't, the log just grows: a failed rotation is never a failed line.
+fn rotate(path: &Path, max: u64) {
+    let big = || std::fs::metadata(path).is_ok_and(|m| m.len() >= max);
+    if !big() {
+        return;
+    }
+    let Ok(lock) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(sibling(path, ".lock"))
+    else {
+        return;
+    };
+    if lock.lock().is_ok() && big() {
+        let _ = std::fs::rename(path, older(path));
+    }
+}
+
 /// The `event` of a log line, when it is a JSON object that has one.
 pub fn event(line: &str) -> Option<String> {
     let Value::Object(o) = serde_json::from_str(line).ok()? else {
         return None;
     };
     Some(o.get("event")?.as_str()?.to_owned())
+}
+
+/// `url` as the log keeps it: the scheme, host and path, with the query and fragment cut (`?…`
+/// says there was a query) and no user name or password. A query is where a page puts its tokens
+/// and the codes it mails; the path stays, because it says which page it was. What isn't an
+/// address becomes nothing.
+pub fn redact_url(url: &str) -> String {
+    let Ok(mut u) = url::Url::parse(url) else {
+        return String::new();
+    };
+    let query = u.query().is_some_and(|q| !q.is_empty());
+    let _ = (u.set_username(""), u.set_password(None));
+    u.set_query(None);
+    u.set_fragment(None);
+    let mut out: String = u.into();
+    if query {
+        out.push_str("?…");
+    }
+    out
+}
+
+/// `text` with the address in each word that holds one run through [`redact_url`]: a note about
+/// what a page said may quote where it was.
+pub fn redact_urls(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|word| {
+            let Some(colon) = word.find("://") else {
+                return word.to_owned();
+            };
+            let start = word[..colon]
+                .rfind(|c: char| !c.is_ascii_alphabetic())
+                .map_or(0, |i| i + 1);
+            let after = &word[colon..];
+            let end = (after.find(|c: char| c.is_whitespace() || "`\"'<>".contains(c)))
+                .map_or(word.len(), |n| colon + n);
+            // Punctuation after an address belongs to the sentence.
+            let end = word[..end]
+                .trim_end_matches(['.', ',', ';', ':', ')', ']'])
+                .len();
+            let url = match redact_url(&word[start..end]) {
+                url if url.is_empty() => "…".to_owned(),
+                url => url,
+            };
+            format!("{}{url}{}", &word[..start], &word[end..])
+        })
+        .collect()
+}
+
+/// `text` cut to `max` characters: a note about what a page said is not a copy of it.
+pub fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+/// How a command or a tool call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// It did all of its job (exit code 0).
+    Done,
+    /// A site wants you first (a check, a sign-in, or a host you haven't allowed).
+    NeedsUser,
+    /// You said no, or nobody could be asked.
+    Declined,
+    /// ssoxy, or a site or the browser it reads through, failed; or the arguments were wrong.
+    Failed,
+    /// It ended with a code other than 0 and no error of ssoxy's: a command's own code, or a
+    /// partial answer's 1.
+    Exited,
+}
+
+impl Outcome {
+    /// How a command ended, from its exit code and the code of its failure, if it had one.
+    pub fn of(exit: u8, error: Option<&str>) -> Outcome {
+        match (error, exit) {
+            (Some("needs_user" | "site_not_allowed"), _) => Outcome::NeedsUser,
+            (Some("declined"), _) => Outcome::Declined,
+            (Some(_), _) => Outcome::Failed,
+            (None, 0) => Outcome::Done,
+            (None, _) => Outcome::Exited,
+        }
+    }
+}
+
+/// The `command`-shaped event of a command that ended: written once, when it ends, named after
+/// its first word (`run`, `mcp`, `web`, `allow`, `setup`, ...). `at` is when it began.
+#[derive(Debug, Serialize)]
+pub struct Command<'a> {
+    pub at: Timestamp,
+    /// Its words: `web search`, `allow add`.
+    pub command: &'a str,
+    /// The site's host it used your session for, when it has one site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The hosts it added to or took from `allow`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    pub outcome: Outcome,
+    /// The [`crate::code::Code`] of the failure, such as `site_not_allowed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<&'a str>,
+    /// The exit code.
+    pub exit: u8,
+    pub duration_ms: u64,
+}
+
+impl Command<'_> {
+    /// Writes the line, named after the command's first word.
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let name = self.command.split(' ').next().unwrap_or(self.command);
+        append(path, name, self)
+    }
+}
+
+/// The `tool` event: one call of an MCP tool of `ssoxy web mcp`, written when it ends.
+#[derive(Debug, Serialize)]
+pub struct Tool<'a> {
+    pub at: Timestamp,
+    pub tool: &'a str,
+    /// The MCP host's name, when it gave one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<&'a str>,
+    /// The host of the page it was asked for, when the call names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The catalog id of the site it was asked about, when the call names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<&'a str>,
+    pub outcome: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<&'a str>,
+    pub duration_ms: u64,
+}
+
+impl Tool<'_> {
+    pub fn write(&self, path: &Path) -> Result<()> {
+        append(path, "tool", self)
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +304,135 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn past_the_cap_the_log_is_set_aside_and_no_line_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let line = |n: usize| serde_json::json!({"at": "t", "n": n});
+        // A line is 29 bytes: a cap of 85 holds three, so the fourth starts a new file.
+        for n in 0..4 {
+            append_capped(&file, "x", &line(n), 85).unwrap();
+        }
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        assert_eq!(read(&file).lines().count(), 1, "{}", read(&file));
+        assert_eq!(read(&older(&file)).lines().count(), 3);
+        // The next rotation replaces the old half: only the newest lines are kept.
+        for n in 4..9 {
+            append_capped(&file, "x", &line(n), 85).unwrap();
+        }
+        let both = format!("{}{}", read(&older(&file)), read(&file));
+        let kept: Vec<u64> = both
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["n"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(kept.last(), Some(&8), "the line just written is there");
+        assert!(
+            kept.windows(2).all(|w| w[0] + 1 == w[1]),
+            "{kept:?}: no gap"
+        );
+        assert!(!kept.contains(&0), "{kept:?}: the oldest went");
+        // A log that can't be set aside (the old half is a folder) still takes the line.
+        let stuck = dir.path().join("stuck").join(FILE);
+        std::fs::create_dir_all(older(&stuck)).unwrap();
+        std::fs::write(&stuck, "x".repeat(200)).unwrap();
+        append_capped(&stuck, "x", &line(1), 85).unwrap();
+        assert!(read(&stuck).ends_with("\"n\":1}\n"));
+    }
+
+    #[test]
+    fn root_writes_no_log_in_a_folder_that_is_not_its_own() {
+        // A user writes anywhere they could; root, in the user's folder or in one that isn't there
+        // yet, would leave a folder or file the user can't use.
+        assert!(root_may_write(1000, Some(1000)));
+        assert!(root_may_write(1000, None));
+        assert!(!root_may_write(0, Some(1000)));
+        assert!(!root_may_write(0, None));
+        // A data folder root already owns is root's to write in.
+        assert!(root_may_write(0, Some(0)));
+    }
+
+    #[test]
+    fn an_address_loses_its_query_fragment_and_password() {
+        let r = redact_url;
+        assert_eq!(r("https://www.gog.com/a/b"), "https://www.gog.com/a/b");
+        assert_eq!(
+            r("https://www.gog.com/a?token=s3cret&x=1#frag"),
+            "https://www.gog.com/a?…"
+        );
+        assert_eq!(
+            r("https://user:pw@h.example:8443/p?q"),
+            "https://h.example:8443/p?…"
+        );
+        assert_eq!(r("https://h.example/p?"), "https://h.example/p");
+        assert_eq!(r("not an address"), "");
+        assert_eq!(r(""), "");
+        assert_eq!(
+            redact_urls(
+                "mark `sign-in` on https://a.example/p?t=SECRET, then <https://b.example/x#y>."
+            ),
+            "mark `sign-in` on https://a.example/p?…, then <https://b.example/x>."
+        );
+        assert_eq!(redact_urls("no address here"), "no address here");
+        assert_eq!(clip("abcdef", 3), "abc…");
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("ééé", 2), "éé…");
+    }
+
+    #[test]
+    fn an_outcome_comes_from_the_exit_code_and_the_error() {
+        assert_eq!(Outcome::of(0, None), Outcome::Done);
+        assert_eq!(Outcome::of(3, None), Outcome::Exited);
+        assert_eq!(Outcome::of(1, Some("needs_user")), Outcome::NeedsUser);
+        assert_eq!(Outcome::of(1, Some("site_not_allowed")), Outcome::NeedsUser);
+        assert_eq!(Outcome::of(1, Some("declined")), Outcome::Declined);
+        assert_eq!(Outcome::of(70, Some("http_status")), Outcome::Failed);
+    }
+
+    #[test]
+    fn a_command_line_is_named_after_its_first_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let at = "2026-12-10T10:00:00Z".parse().unwrap();
+        Command {
+            at,
+            command: "allow add",
+            host: None,
+            hosts: vec!["a.example".into()],
+            outcome: Outcome::Done,
+            error: None,
+            exit: 0,
+            duration_ms: 12,
+        }
+        .write(&file)
+        .unwrap();
+        Tool {
+            at,
+            tool: "fetch",
+            client: Some("claude-code"),
+            host: Some("www.example.com".into()),
+            site: None,
+            outcome: Outcome::NeedsUser,
+            error: Some("needs_user"),
+            duration_ms: 3,
+        }
+        .write(&file)
+        .unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            r#"{"event":"allow","at":"2026-12-10T10:00:00Z","command":"allow add","hosts":["a.example"],"outcome":"done","exit":0,"duration_ms":12}"#
+        );
+        assert_eq!(
+            lines[1],
+            r#"{"event":"tool","at":"2026-12-10T10:00:00Z","tool":"fetch","client":"claude-code","host":"www.example.com","outcome":"needs_user","error":"needs_user","duration_ms":3}"#
+        );
     }
 
     #[test]

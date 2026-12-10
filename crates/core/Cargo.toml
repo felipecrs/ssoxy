@@ -26,6 +26,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
+# Timestamps in the local log (src/log.rs); already in the tree through ssoxy-webtools.
+jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 open = "5.4.5"
 getrandom = "0.4.3"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.
