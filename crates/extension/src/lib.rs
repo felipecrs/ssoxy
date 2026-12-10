@@ -191,27 +191,9 @@ pub fn load_for(target: &Url) -> Result<Found> {
     let reply: Reply = match said {
         Said::Answer(reply) => serde_json::from_value(reply)
             .context("the ssoxy native host sent a malformed answer")?,
-        // The extension is too old to answer, or can't be served: no browser policy is the cause.
-        Said::Error { code: c, text } if c == code::PROTOCOL_MISMATCH || c == code::UNSUPPORTED => {
-            return Err(refusal(&c, text, "read the cookies", browser));
+        Said::Error { code: c, text } => {
+            return Err(read_error(&c, text, browser, || policy_blocks(host)));
         }
-        // The user hasn't allowed the site in the extension, unless a browser policy keeps the
-        // extension from the site at all: then the policy is what to tell them.
-        Said::Error { code: c, text }
-            if c == code::SITE_NOT_ALLOWED && policy_blocks(host).is_none() =>
-        {
-            return Err(refusal(&c, text, "read the cookies", browser));
-        }
-        Said::Error { text, .. } => match policy_blocks(host) {
-            Some(Blocked {
-                everywhere: true,
-                why,
-            }) => bail!("{why}."),
-            Some(Blocked { why, .. }) => {
-                bail!("the ssoxy browser extension could not read the cookies: {text}. {why}.")
-            }
-            None => bail!("the ssoxy browser extension could not read the cookies: {text}"),
-        },
     };
     let mapped = reply
         .cookies
@@ -239,6 +221,36 @@ pub fn load_for(target: &Url) -> Result<Found> {
         profile: "the ssoxy browser extension".to_owned(),
         cookies: selected,
     })
+}
+
+/// [`load_for`]'s error for the extension's error answer `code` with `text`. `policy` finds the
+/// browser policy that keeps the extension from the site, and is asked only where it matters.
+fn read_error(
+    code: &str,
+    text: String,
+    browser: Option<HostBrowser>,
+    policy: impl FnOnce() -> Option<Blocked>,
+) -> anyhow::Error {
+    // The extension is too old to answer, or can't be served: no browser policy is the cause.
+    if code == code::PROTOCOL_MISMATCH || code == code::UNSUPPORTED {
+        return refusal(code, text, "read the cookies", browser);
+    }
+    let blocked = policy();
+    // The user hasn't allowed the site in the extension, unless a browser policy keeps the
+    // extension from the site at all: then the policy is what to tell them.
+    if code == code::SITE_NOT_ALLOWED && blocked.is_none() {
+        return refusal(code, text, "read the cookies", browser);
+    }
+    match blocked {
+        Some(Blocked {
+            everywhere: true,
+            why,
+        }) => anyhow::anyhow!("{why}."),
+        Some(Blocked { why, .. }) => anyhow::anyhow!(
+            "the ssoxy browser extension could not read the cookies: {text}. {why}."
+        ),
+        None => anyhow::anyhow!("the ssoxy browser extension could not read the cookies: {text}"),
+    }
 }
 
 /// Whether the extension in the browser [`use_browser`] named may read `target`, for `ssoxy
@@ -1221,6 +1233,41 @@ mod tests {
         assert!(map("ci.example.com", pk("https://other.test", false)).is_none());
         assert!(map("ci.example.com", pk("https://example.com", true)).is_none());
         assert!(map("ci.example.com", pk("https://ample.com", false)).is_none());
+    }
+
+    /// A `site_not_allowed` answer for a host that a browser policy keeps from the extension tells
+    /// the user the policy, not "click Allow": the click can't help (`policy_blocks` comes first).
+    #[test]
+    fn a_blocking_policy_comes_before_the_click_that_allows_the_site() {
+        let click = || "allow ci.example.com in the extension".to_owned();
+        let policy = |everywhere| {
+            Some(Blocked {
+                everywhere,
+                why: "your organization keeps browser extensions away from ci.example.com".into(),
+            })
+        };
+        // No policy: it is the user's click, and the answer is `NotAllowed`.
+        let e = read_error(code::SITE_NOT_ALLOWED, click(), None, || None);
+        assert!(e.downcast_ref::<NotAllowed>().is_some(), "{e:#}");
+        // A policy in every browser: that alone, with no click and not `NotAllowed`.
+        let e = read_error(code::SITE_NOT_ALLOWED, click(), None, || policy(true));
+        assert!(e.downcast_ref::<NotAllowed>().is_none(), "{e:#}");
+        assert_eq!(
+            e.to_string(),
+            "your organization keeps browser extensions away from ci.example.com."
+        );
+        // A policy in some: the policy is said next to the extension's own words.
+        let e = read_error(code::SITE_NOT_ALLOWED, click(), None, || policy(false));
+        assert!(e.downcast_ref::<NotAllowed>().is_none(), "{e:#}");
+        assert!(
+            e.to_string().ends_with("away from ci.example.com."),
+            "{e:#}"
+        );
+        // An extension too old to answer says so, and no policy is looked for.
+        let e = read_error(code::UNSUPPORTED, "no".into(), None, || {
+            panic!("a policy is no cause of an old extension")
+        });
+        assert!(e.to_string().contains("update it"), "{e:#}");
     }
 
     #[test]

@@ -192,7 +192,7 @@ with the user's session, and saves it only once the user says yes on a terminal 
 otherwise). A definition gives the results
 URL, what to wait for, how far to scroll, what a result is (a CSS selector, schema.org items, or
 a list in data one of the page's scripts holds) and how to read each field (selector, attribute, regular expression, template, URL clean-ups).
-ssoxy checks every selector and regular expression when it loads the file. The format is in [Add a site](https://ssoxy.felipecrs.com/web-tools/sites/). Three generic readers need
+ssoxy checks every selector and regular expression when it loads the file. The format is in [Add a site](https://ssoxy.felipecrs.com/web/sites/). Three generic readers need
 no definition at all: Markdown of any page, schema.org `Product` and `ItemList` on any page
 (KaBuM, with only `"items": {"schema": "Product"}`, returned priced products on the first try),
 and any site's own search through the OpenSearch description its home page links (Wikipedia,
