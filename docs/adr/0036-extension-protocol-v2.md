@@ -78,8 +78,10 @@ When they differ, the older one updates:
   than this ADR), serves nothing and answers each request with `protocol_mismatch`. A host that is
   older than the extension keeps running until its port closes, so the extension lets it go at its
   next connect, when the popup opens or the minute alarm fires: that starts the binary on disk,
-  which an update of ssoxy has replaced, and no browser restart is needed. A host that is newer
-  stays connected, to tell `ssoxy` to update the extension. The popup says
+  which an update of ssoxy has replaced, and no browser restart is needed. It does so once a
+  minute at most: the welcome page asks for the status every three seconds, and an ssoxy that isn't
+  updated yet would be started and stopped each time. A host that is newer stays connected, to tell
+  `ssoxy` to update the extension. The popup says
   "Update ssoxy" when the host is older than it supports, or announced nothing, and "Update the
   extension" when it is newer: that is the side that has to change, and the extension can't change
   itself. Both give the version that comes with the other side.
@@ -131,9 +133,11 @@ Nothing in a silent extension tells them apart, and the update fixes both.
 One thing is kept for exactly one release: `said()` in `crates/extension/src/lib.rs` still reads an
 answer with no `type`, and an `error` in it with no `code` as `site_not_allowed` when its text
 starts with the old sentence. That is what an extension and a host older than this ADR say to an
-`ssoxy` that was updated while the browser kept running (a host started before the update, with an
-extension that speaks it, not the 0.4.0 of the stores, which is refused above), and it is a TODO
-with the number of the issue that removes it when the stores serve the 0.11 extension.
+`ssoxy` that was updated while the browser kept running: an extension from 0.5 to 0.10 behind a
+host that started before the update. It is not for the store's 0.4.0, which is refused above. The
+same shim reads the old text of a kept tab the extension no longer has as `tab_gone`. It is a TODO
+to remove in the release after 0.11, when no browser still runs a host from before the update; the
+number of the issue is on it.
 
 ## Consequences
 

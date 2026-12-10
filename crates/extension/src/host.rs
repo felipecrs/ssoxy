@@ -391,8 +391,14 @@ impl Listener {
         {
             return Err(taken(browser));
         }
-        // A socket file left by a host that was killed.
-        let _ = fs::remove_file(path);
+        // A socket file left by a host that was killed. One that can't be removed is why the bind
+        // fails, not another host holding the endpoint.
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", path.display()));
+            }
+            _ => {}
+        }
         let listener = tokio::net::UnixListener::bind(path)
             .with_context(|| format!("listening on {}", path.display()))?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;

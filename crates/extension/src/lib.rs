@@ -344,15 +344,20 @@ fn said(reply: serde_json::Value) -> Said {
             code: reply["code"].as_str().unwrap_or("failed").to_owned(),
             text: text.unwrap_or_else(|| "the ssoxy extension failed".to_owned()),
         },
-        // TODO: remove once the stores serve extension 0.11 or newer (https://github.com/felipecrs/ssoxy/issues/217)
-        // Before protocol 2 an answer had no `type` and an error no `code`: an extension (0.4.0 is
-        // still in the stores) behind a host the browser started before ssoxy was updated. Only a
-        // site the user hasn't allowed needs a code from its text, as `allowed()` in
-        // background.js worded it then.
+        // TODO: remove in the release after 0.11 (https://github.com/felipecrs/ssoxy/issues/217), when
+        // no browser still runs a host that started before ssoxy was updated to 0.11.
+        // Before protocol 2 an answer had no `type` and an error no `code`. That is an extension
+        // from 0.5 to 0.10 behind a host the browser started before ssoxy was updated, and only
+        // that: the store's 0.4.0 is refused (ADR 0036). Two of its errors are matched by their
+        // text, as background.js worded them then: a site the user hasn't allowed, and a kept tab
+        // it no longer has.
         (None, Some(text)) => Said::Error {
-            code: match text.starts_with("the ssoxy extension is not allowed to read ") {
-                true => code::SITE_NOT_ALLOWED,
-                false => "failed",
+            code: match &text {
+                t if t.starts_with("the ssoxy extension is not allowed to read ") => {
+                    code::SITE_NOT_ALLOWED
+                }
+                t if t.contains("does not keep that tab") => code::TAB_GONE,
+                _ => "failed",
             }
             .to_owned(),
             text,
@@ -1374,6 +1379,10 @@ mod tests {
             "error": "the ssoxy extension is not allowed to read cookies for a.test"
         }));
         assert!(matches!(&refused, Said::Error { code, .. } if code == code::SITE_NOT_ALLOWED));
+        let gone = said(serde_json::json!({
+            "error": "the ssoxy extension does not keep that tab any more: No tab with id: 3"
+        }));
+        assert!(matches!(&gone, Said::Error { code, .. } if code == code::TAB_GONE));
         let other = said(serde_json::json!({ "error": "not a URL: x" }));
         assert!(matches!(&other, Said::Error { code, .. } if code == "failed"));
     }

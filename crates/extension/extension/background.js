@@ -49,6 +49,11 @@ let host = null;
 // browser `browserId` doesn't know).
 let servedAs = null;
 
+// When a host older than this extension was last let go: at most one a minute, as the welcome page
+// asks for the status every 3 seconds, and an ssoxy that isn't updated yet would be started and
+// stopped again each time.
+let letGoAt = 0;
+
 function connect() {
   if (port) {
     // A host older than this extension keeps running until its port closes, so an update of ssoxy
@@ -56,6 +61,8 @@ function connect() {
     // far with what to update. One newer than this extension stays, so `ssoxy` can ask for the
     // extension to be updated.
     if (statusCode !== "protocol_mismatch" || host?.protocol > PROTOCOL) return;
+    if (Date.now() - letGoAt < 60000) return;
+    letGoAt = Date.now();
     port.disconnect();
     port = null;
   }

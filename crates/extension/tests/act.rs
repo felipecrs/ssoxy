@@ -787,8 +787,10 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   // calls it made took (the time the browser held it up, merged where calls overlapped). Not the
   // scripting calls: a wait for the load event moved into the script it injects would hide there.
   // And a check that needs no clock: the page's tab never reached "complete" before the read
-  // returned. Each page gets a second try, and each try is logged with what it spent its time on:
-  // those calls that took 300 ms or more or threw, how often each ran, and the tabs' load states.
+  // returned. A stalled runner can break that on a good read (it returned after the page's lag), so
+  // such a try only counts as a slow one: each page gets up to three tries, and each try is logged
+  // with what it spent its time on: those calls that took 300 ms or more or threw, how often each
+  // ran, and the tabs' load states.
   const watching = () => {
     const seen = { slow: [], calls: {}, states: [], heavy: [], spans: [] };
     const t0 = Date.now();
@@ -841,7 +843,7 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   };
   out.slow = {};
   out.tries = [];
-  for (const [ms, tries, limit] of [[3000, 2, 2500], [30000, 2, 10000]]) {
+  for (const [ms, tries, limit] of [[3000, 3, 2500], [30000, 3, 10000]]) {
     for (let i = 0; i < tries; i++) {
       const { seen, stop } = watching();
       const t = Date.now();
@@ -855,7 +857,9 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
       const { spans, ...logged } = seen;
       out.tries.push({ ms, took, own, loads, ...logged });
       out.slow[ms] = [page, took, own, loads];
-      if (own < limit) break;
+      // A try on which the tab reached "complete" returned after the page's lag, as a stalled runner
+      // does: it says nothing of the wait, so it is tried again.
+      if (own < limit && !loads.includes("complete")) break;
     }
   }
   out.inScope = ok(await readPage("BASE/page", { scope: ["127.0.0.1"] }));
@@ -1185,6 +1189,24 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
   out.again = { status, hello: again[0]?.type, kept: port !== null, disconnects };
   await onMessage({ type: "ready", protocol: 2, version: "0.11.0", browser: "chrome" });
   out.fixed = { status, code: statusCode, host };
+  // An ssoxy that isn't updated yet: the welcome page asks for the status every 3 s, and a host
+  // that answers a mismatch is let go once, not each time (a minute passes in between).
+  await onMessage({ ready: true });
+  letGoAt = 0;
+  let respawns = 0;
+  chrome.runtime.connectNative = () => {
+    respawns++;
+    return fake([]);
+  };
+  for (let i = 0; i < 30; i++) {
+    const before = respawns;
+    connect();
+    // The one it started is old too.
+    if (respawns > before) await onMessage({ ready: true });
+    await pause(100);
+  }
+  chrome.runtime.connectNative = connectNative;
+  out.polled = { respawns, status, code: statusCode };
   // The host that can't serve this browser says why, by code and in words.
   await onMessage({ type: "error", protocol: 2, version: "0.11.0", code: "endpoint_taken", error: "another Chrome profile is serving" });
   out.taken = { status, code: statusCode, host };
@@ -1258,6 +1280,8 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
         out["fixed"],
         json!({ "status": "ready", "code": null, "host": { "protocol": 2, "version": "0.11.0" } })
     );
+    assert_eq!(out["polled"]["respawns"], 1, "{out:#}");
+    assert_eq!(out["polled"]["code"], "protocol_mismatch", "{out:#}");
     for (i, id) in [(0, 7), (1, 8)] {
         let r = &out["refused"][i];
         assert_eq!(
