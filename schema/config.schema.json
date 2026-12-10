@@ -209,6 +209,42 @@
         "url"
       ],
       "type": "object"
+    },
+    "Web": {
+      "additionalProperties": false,
+      "description": "`ssoxy web`'s own `method` and `browser` (ADR 0050).",
+      "properties": {
+        "browser": {
+          "description": "The browser `ssoxy web` uses; see the top-level `browser`. Default: the top-level one.",
+          "enum": [
+            "chrome",
+            "edge",
+            "brave",
+            "chromium",
+            "vivaldi",
+            "firefox",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "description": "How `ssoxy web` loads pages; see the top-level `method`. Default: the top-level one.",
+          "enum": [
+            "cookies",
+            "extension",
+            "capture",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     }
   },
   "description": "ssoxy's config file. `sites` holds what a `run`, `mcp` or shim needs under a name to use in place of the URL. The other keys are defaults for every site and every run; a site's own value, an environment variable and a command-line flag override them, in that order.\n\nA key this version doesn't know is skipped with a warning, not refused: machines that share the file may run different versions. The schema still refuses it, so editors flag a typo.",
@@ -241,7 +277,7 @@
       ]
     },
     "browser": {
-      "description": "The browser for every site that doesn't name its own: the one `cookies` reads and `capture` drives, and the one whose extension `extension` asks when it runs in more than one.",
+      "description": "The browser for every site that doesn't name its own: the one `cookies` reads and `capture` drives, and the one whose extension `extension` asks when it runs in more than one. Also the one for `ssoxy web` unless `web` names another.",
       "enum": [
         "chrome",
         "edge",
@@ -275,7 +311,7 @@
       ]
     },
     "method": {
-      "description": "How ssoxy reads your session for the sites without a `method` of their own, and for `web`: `extension` when not set.",
+      "description": "How ssoxy reads your session for the sites without a `method` of their own, and for `ssoxy web` unless `web` names another: `extension` when not set.",
       "enum": [
         "cookies",
         "extension",
@@ -324,6 +360,17 @@
         "pattern": "^(?!ssoxy)[A-Za-z0-9_][A-Za-z0-9._-]*$"
       },
       "type": "object"
+    },
+    "web": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Web"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The `method` and `browser` of `ssoxy web`, apart from the sites: `{\"method\": \"extension\", \"browser\": \"brave\"}` loads web pages in Brave through the extension while `run`, `mcp` and the shims keep the top-level values. A key left out takes the top-level one. `--method` and `--browser` on a `web` command override it."
     }
   },
   "title": "ssoxy config file",

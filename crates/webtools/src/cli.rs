@@ -287,10 +287,15 @@ fn param(s: &str) -> Result<(String, String), String> {
 
 #[derive(Args, Debug)]
 pub struct BrowserArgs {
+    /// How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file,
+    /// else `method`, else `extension`.
+    #[arg(long, value_enum)]
+    method: Option<Method>,
     /// ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods.
-    /// Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of
-    /// these that is installed. Under the `extension` method, pages load in the browser that
-    /// runs the extension: this one, or the config file's, when it runs in more than one.
+    /// Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based,
+    /// else the first of these that is installed. Under the `extension` method, pages load in the
+    /// browser that runs the extension: this one, or the config file's, when it runs in more
+    /// than one.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
     /// Desktop notifications, such as the one saying a page needs you. `auto` turns them off when
@@ -1122,7 +1127,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     config.warn();
     crate::browser::check_allow(&config.allow)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
-    let method = config.method.map_or_else(Method::default, |m| m.0);
+    let method = b.method.unwrap_or_else(|| config.web_method());
     // Only ssoxy's own browser needs one installed: the extension's loads the pages, so `kind`
     // goes unused there.
     let kind = match method {
@@ -1138,7 +1143,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
             let src = ssoxy_cookies::SourceArgs {
                 // Unread: each read names its own target.
                 target: Url::parse("about:blank")?,
-                browser: config.browser.map_or(AnyBrowser::Chromium(kind), |b| b.0),
+                browser: cookies_browser(b.browser, kind, &config),
                 profile: None,
             };
             (
@@ -1227,15 +1232,24 @@ fn exit_of(got: &impl Answer) -> u8 {
     u8::from(got.failed() || got.partial())
 }
 
-/// The browser whose extension loads the pages: `--browser`, else the config file's `browser` when
-/// the extension runs in it, else none, for the one that is connected. Never the first installed.
-pub(crate) fn extension_browser(
+/// The browser whose cookie store `ssoxy web` reads: `--browser`, else the config file's
+/// `web.browser` or `browser`, which may be Firefox, else `kind`, the one `pick` found.
+fn cookies_browser(flag: Option<BrowserKind>, kind: BrowserKind, config: &Config) -> AnyBrowser {
+    let flag = flag.map(AnyBrowser::Chromium);
+    flag.or_else(|| config.web_browser())
+        .unwrap_or(AnyBrowser::Chromium(kind))
+}
+
+/// The browser whose extension loads the pages: `--browser`, else the config file's `web.browser`
+/// or `browser` when the extension runs in it, else none, for the one that is connected. Never the
+/// first installed.
+pub fn extension_browser(
     flag: Option<BrowserKind>,
     config: &Config,
 ) -> Result<Option<ssoxy_extension::HostBrowser>> {
     use ssoxy_extension::HostBrowser;
     let Some(kind) = flag else {
-        return Ok(match config.browser.map(|b| b.0) {
+        return Ok(match config.web_browser() {
             Some(AnyBrowser::Chromium(kind)) => HostBrowser::of(kind),
             _ => None,
         });
@@ -1254,15 +1268,13 @@ pub(crate) fn extension_browser(
     })
 }
 
-/// `--browser`, else the config file's `browser` when it is Chromium-based, else the first
-/// Chromium-based browser installed.
+/// `--browser`, else the config file's `web.browser` or `browser` when it is Chromium-based, else
+/// the first Chromium-based browser installed.
 fn pick(flag: Option<BrowserKind>, config: &Config) -> Result<BrowserKind> {
     if let Some(b) = flag {
         return Ok(b);
     }
-    if let Some(choice) = config.browser
-        && let AnyBrowser::Chromium(b) = choice.0
-    {
+    if let Some(AnyBrowser::Chromium(b)) = config.web_browser() {
         return Ok(b);
     }
     BrowserKind::value_variants()
@@ -1407,6 +1419,67 @@ mod tests {
         // The config's Firefox is for the cookies method.
         let firefox = config(Some(AnyBrowser::Firefox));
         assert_eq!(extension_browser(None, &firefox).unwrap(), None);
+    }
+
+    /// `ssoxy web` takes its browser from `--browser`, else the config's `web.browser`, else its
+    /// top-level `browser`, for the extension, the cookies method and the pick of ssoxy's own.
+    #[test]
+    fn web_browser_is_the_flag_then_the_web_object_then_the_top() {
+        use ssoxy_core::settings::{Choice, Web};
+        use ssoxy_extension::HostBrowser;
+        let config = |top: Option<AnyBrowser>, web: Option<AnyBrowser>| {
+            let mut c = Config::default();
+            c.browser = top.map(Choice);
+            c.web = web.map(|b| Web {
+                method: Some(Choice(Method::Extension)),
+                browser: Some(Choice(b)),
+            });
+            c
+        };
+        let (chrome, brave, edge) = (BrowserKind::Chrome, BrowserKind::Brave, BrowserKind::Edge);
+        let split = config(
+            Some(AnyBrowser::Chromium(chrome)),
+            Some(AnyBrowser::Chromium(brave)),
+        );
+        assert_eq!(
+            extension_browser(None, &split).unwrap(),
+            Some(HostBrowser::Brave)
+        );
+        assert_eq!(
+            extension_browser(Some(edge), &split).unwrap(),
+            Some(HostBrowser::Edge)
+        );
+        assert_eq!(pick(None, &split).unwrap(), brave);
+        assert_eq!(pick(Some(edge), &split).unwrap(), edge);
+        let cookies = |flag, config: &Config| cookies_browser(flag, chrome, config);
+        assert_eq!(cookies(None, &split), AnyBrowser::Chromium(brave));
+        assert_eq!(cookies(Some(edge), &split), AnyBrowser::Chromium(edge));
+        // With no `web`, the top-level browser, which may be Firefox, is the cookies method's.
+        let top = config(Some(AnyBrowser::Firefox), None);
+        assert_eq!(cookies(None, &top), AnyBrowser::Firefox);
+        assert_eq!(cookies(Some(edge), &top), AnyBrowser::Chromium(edge));
+        assert_eq!(
+            cookies(None, &Config::default()),
+            AnyBrowser::Chromium(chrome)
+        );
+    }
+
+    /// `--method` is on every `web` command that loads pages, beside `--browser`, and takes the
+    /// three methods.
+    #[test]
+    fn every_web_command_that_loads_pages_takes_method_beside_browser() {
+        use clap::Subcommand;
+        let mut web = Command::augment_subcommands(clap::Command::new("web"));
+        web.build();
+        let mut seen = 0;
+        let mut each = vec![&web];
+        while let Some(cmd) = each.pop() {
+            each.extend(cmd.get_subcommands());
+            let has = |long: &str| cmd.get_arguments().any(|a| a.get_long() == Some(long));
+            assert_eq!(has("browser"), has("method"), "{}", cmd.get_name());
+            seen += usize::from(has("method"));
+        }
+        assert!(seen > 5, "{seen}");
     }
 
     #[test]
