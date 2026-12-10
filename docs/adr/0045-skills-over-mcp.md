@@ -40,17 +40,25 @@ Instructions") and which reaches hosts that never call `skills/list`.
   No YAML parser is in the dependency tree, so `value()` refuses any other form (single quotes,
   escapes, folded blocks) and the tests fail on it, instead of serving a wrong value.
 - `the_commands_the_skills_teach_parse_and_can_run` (crate `ssoxy`) reads every `ssoxy` command line
-  in the skill's files: shell blocks (also under a list item, minus a `$`, `>` or `PS>` prompt, cut
-  at `&&`, `||`, `;` and `|`), `"command": "ssoxy"` host entries, and inline code. Each goes
-  through clap. A `shim add` takes its tail as free arguments, so the tail is parsed again as
-  `ssoxy run URL OPTIONS -- NAME`, as `shim add` does. Each `run` also passes `run`'s own check
-  (`{url}` in the environment or arguments, `{token}` in an `--env`), which found three lines of
-  the first version of the skill that exit 2. A JSON block that names ssoxy must parse, and a shell
-  segment that names ssoxy but doesn't start with it fails unless `NOT_COMMANDS` lists it with the
-  reason. Inline code in prose may name a command without its arguments. Each of these was shown to
-  fail by changing the copy: `--env` to `--envv` in a `shim add`, `--max-length` to `--max-lenght`
-  in an indented fence, a comma removed from a JSON block, `{url}` removed, `x=$(ssoxy ...)`, and
-  `cd x && ssoxy ... --hostt`.
+  in the skill's files: shell blocks (also under a list item or in a `~~~` fence; a block with no
+  language is text), `"command": "ssoxy"` host entries (also `ssoxy.exe` or a path), and inline code.
+  A command is a line, or a segment of one cut at `&&`, `||`, `;` and `|`, that starts with `ssoxy`
+  after an optional `$`, `>` or `PS>` prompt; a quote left open goes on to the next lines. Other
+  lines are text and are not read, except that one that runs ssoxy inside something else
+  (`x=$(ssoxy ...)`) fails unless `NOT_COMMANDS` lists it with the reason. Each command goes
+  through clap. A site's name where the URL goes (`ssoxy run app -- app`) is read as a URL, since the
+  binary resolves it from the config file. A `shim add` takes its tail as free arguments, so the tail
+  is parsed again as `ssoxy run URL OPTIONS -- NAME`, as `shim add` does. Each `run` also passes
+  `run`'s own check (`{url}` in the environment or arguments, `{token}` in an `--env`), which found
+  three lines of the first version of the skill that exit 2. A JSON or JSONC block that names ssoxy
+  must parse (`//` comments are dropped first). Inline code in prose may name a command without its
+  arguments. Each of these was shown to fail by changing the copy: `--env` to `--envv` in a
+  `shim add`, `--max-length` to `--max-lenght` in an indented fence, a comma removed from a JSON
+  block, `{url}` removed, `x=$(ssoxy ...)`, `cd x && ssoxy ... --hostt`, a `PS>` line, and a bad flag
+  in a `~~~` fence, in an `ssoxy.exe` host entry and after a multi-line quoted argument.
+- MCPProxy quarantines a new server until the user approves it. `SKILL.md` says to leave that to
+  the user, and the copy of the MCPProxy guide opens with a note that its approval step and
+  `"quarantined": false` are not for the agent.
 - An unknown resource answers -32602, as the 2026-07-28 spec and SEP-2640 say (-32002 is the older
   code), and the test asserts it.
 

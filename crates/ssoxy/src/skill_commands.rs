@@ -8,21 +8,16 @@ use clap::error::ErrorKind::{
     DisplayHelp, DisplayHelpOnMissingArgumentOrSubcommand, DisplayVersion, InvalidValue,
     MissingRequiredArgument,
 };
+use clap::error::{ContextKind, ContextValue};
 use std::path::{Path, PathBuf};
 
 /// Text of a shell segment that names ssoxy without being a command of its own, with the reason. Any
 /// other segment of a shell line that names it but doesn't start with `ssoxy` fails the test: a
-/// line like `PATH=... ssoxy run ...` or `x=$(ssoxy ...)` would otherwise go unchecked.
-const NOT_COMMANDS: &[(&str, &str)] = &[
-    (
-        "command -v ssoxy",
-        "install-tools.md checks what a login shell finds",
-    ),
-    (
-        "mise use -g packslip:github.com/felipecrs/ssoxy",
-        "mcpproxy.md installs ssoxy",
-    ),
-];
+/// line like `x=$(ssoxy ...)` would otherwise go unchecked.
+const NOT_COMMANDS: &[(&str, &str)] = &[(
+    "command -v ssoxy",
+    "install-tools.md checks what a login shell finds",
+)];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -49,11 +44,20 @@ fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether a host entry's `command` is ssoxy: `ssoxy`, `ssoxy.exe`, or a path to either.
+fn is_ssoxy(command: &str) -> bool {
+    let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    name.strip_suffix(".exe").unwrap_or(name) == "ssoxy"
+}
+
 /// The argument lists of `{"command": "ssoxy", "args": [...]}` anywhere in `value`.
 fn host_entries(value: &serde_json::Value, out: &mut Vec<Vec<String>>) {
     match value {
         serde_json::Value::Object(map) => {
-            if map.get("command").is_some_and(|c| c == "ssoxy")
+            if map
+                .get("command")
+                .and_then(|c| c.as_str())
+                .is_some_and(is_ssoxy)
                 && let Some(args) = map.get("args").and_then(|a| a.as_array())
             {
                 let args = args.iter().filter_map(|a| a.as_str());
@@ -72,24 +76,71 @@ fn host_entries(value: &serde_json::Value, out: &mut Vec<Vec<String>>) {
     }
 }
 
-/// Whether `token` is, or ends or starts, with the word `ssoxy` (not `ssoxy.invalid` or
-/// `ssoxy-connect`).
-fn names_ssoxy(token: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
-    token.split(|c| !word(c)).any(|w| w == "ssoxy")
+/// `text` without `//` comments, as JSONC has them: not those inside a string.
+fn without_comments(text: &str) -> String {
+    let mut out = String::new();
+    let (mut in_string, mut escaped, mut chars) = (false, false, text.chars().peekable());
+    while let Some(c) = chars.next() {
+        match (in_string, c) {
+            (true, _) if escaped => escaped = false,
+            (true, '\\') => escaped = true,
+            (true, '"') => in_string = false,
+            (false, '"') => in_string = true,
+            (false, '/') if chars.peek() == Some(&'/') => {
+                while chars.next_if(|&n| n != '\n').is_some() {}
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
 }
 
-/// The commands of a shell block: its lines, continued with `\` or a backtick, minus a prompt, cut
-/// at `&&`, `||`, `;` and `|`.
+/// Whether `token` puts ssoxy where a command goes inside something else: `x=$(ssoxy`, `` `ssoxy ``.
+fn runs_ssoxy(token: &str) -> bool {
+    token == "ssoxy"
+        || token
+            .strip_suffix("ssoxy")
+            .is_some_and(|rest| rest.ends_with(['=', '(', '`']))
+}
+
+/// The commands of a shell block: a line that starts with `ssoxy` (after a `$`, `>` or `PS>`
+/// prompt), or a segment of one cut at `&&`, `||`, `;` and `|`. A line continues with `\` or a
+/// backtick, and a command with a quote left open goes on to the next lines. Other lines are text
+/// (output, `export PATH=...`, prose with an apostrophe) and not read, except that a segment that
+/// runs ssoxy inside something else, as `x=$(ssoxy ...)` does, can't be checked and fails unless
+/// `NOT_COMMANDS` lists it.
 fn shell_commands(file: &str, body: &str, out: &mut Vec<Line>) {
-    let joined = body.replace("\\\n", " ").replace("`\n", " ");
-    for line in joined.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let mut text = lines[i].trim().to_owned();
+        i += 1;
+        while text.ends_with(['\\', '`']) && i < lines.len() {
+            text.pop();
+            text.push(' ');
+            text.push_str(lines[i].trim());
+            i += 1;
+        }
+        if text.is_empty() || text.starts_with('#') {
             continue;
         }
-        let tokens =
-            shlex::split(line).unwrap_or_else(|| panic!("{file}: unbalanced quotes: {line}"));
+        let command = |t: &str| {
+            let t = t.trim_start_matches("PS>").trim_start_matches(['$', '>']);
+            t.trim_start().starts_with("ssoxy ")
+        };
+        let mut tokens = shlex::split(&text);
+        while tokens.is_none() && command(&text) && i < lines.len() {
+            text.push('\n');
+            text.push_str(lines[i]);
+            i += 1;
+            tokens = shlex::split(&text);
+        }
+        let Some(tokens) = tokens else {
+            assert!(!command(&text), "{file}: unbalanced quotes: {text}");
+            continue;
+        };
         let mut tokens = tokens.as_slice();
         while let [first, rest @ ..] = tokens
             && matches!(first.as_str(), "$" | ">" | "PS>")
@@ -106,14 +157,13 @@ fn shell_commands(file: &str, body: &str, out: &mut Vec<Line>) {
                     argv: segment.to_vec(),
                     kind: Kind::Whole,
                 });
-            } else if segment.iter().any(|t| names_ssoxy(t)) {
+            } else if segment.iter().any(|t| runs_ssoxy(t)) {
                 let text = segment.join(" ");
                 let allowed = NOT_COMMANDS.iter().any(|(part, _)| text.contains(part));
                 assert!(
                     allowed,
-                    "{file}: `{}` names ssoxy but doesn't start with it, so it can't be checked: \
-                     write the command on its own line, or list it in NOT_COMMANDS",
-                    segment.join(" ")
+                    "{file}: `{text}` runs ssoxy inside something else, so it can't be checked: \
+                     write the command on its own line, or list it in NOT_COMMANDS"
                 );
             }
         }
@@ -135,21 +185,28 @@ fn lines(root: &Path) -> Vec<Line> {
             .to_string()
             .replace('\\', "/");
         let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
-        // The language and the lines of the fence being read: a fence may sit under a list item.
-        let mut block: Option<(String, String)> = None;
+        // The fence being read: its marker, its language and its lines. A fence may sit under a
+        // list item, and `~~~` fences too; one with no language is text.
+        let mut block: Option<(&str, String, String)> = None;
         for line in text.lines() {
-            let fence = line.trim_start().strip_prefix("```");
+            let trimmed = line.trim_start();
+            let fence = ["```", "~~~"]
+                .into_iter()
+                .find_map(|m| Some((m, trimmed.strip_prefix(m)?)));
             match (&mut block, fence) {
-                (None, Some(lang)) => block = Some((lang.trim().to_owned(), String::new())),
-                (Some((lang, body)), Some(_)) => {
+                (None, Some((marker, lang))) => {
+                    block = Some((marker, lang.trim().to_owned(), String::new()))
+                }
+                (Some((marker, lang, body)), Some((m, _))) if *marker == m => {
                     match lang.as_str() {
                         "json" | "jsonc" => {
                             if body.contains("ssoxy") {
-                                let json = serde_json::from_str(body).unwrap_or_else(|e| {
-                                    panic!(
-                                        "{file}: a block that names ssoxy isn't JSON ({e}):\n{body}"
-                                    )
-                                });
+                                let json = serde_json::from_str(&without_comments(body))
+                                    .unwrap_or_else(|e| {
+                                        panic!(
+                                            "{file}: a block that names ssoxy isn't JSON ({e}):\n{body}"
+                                        )
+                                    });
                                 let mut found = Vec::new();
                                 host_entries(&json, &mut found);
                                 out.extend(found.into_iter().map(|argv| Line {
@@ -159,13 +216,14 @@ fn lines(root: &Path) -> Vec<Line> {
                                 }));
                             }
                         }
-                        "" | "sh" | "bash" | "zsh" | "shell" | "powershell" | "pwsh"
-                        | "console" => shell_commands(&file, body, &mut out),
+                        "sh" | "bash" | "zsh" | "shell" | "powershell" | "pwsh" | "console" => {
+                            shell_commands(&file, body, &mut out)
+                        }
                         _ => {}
                     }
                     block = None;
                 }
-                (Some((_, body)), None) => {
+                (Some((_, _, body)), _) => {
                     body.push_str(line);
                     body.push('\n');
                 }
@@ -205,10 +263,28 @@ fn check(line: &Line) -> Result<(), String> {
             || (kind == InvalidValue && e.to_string().contains("a value is required for"));
         [DisplayHelp, DisplayVersion].contains(&kind) || (line.kind == Kind::Mention && unfinished)
     };
+    // A site's name stands where the URL goes (`ssoxy run app -- app`), and the binary reads its
+    // settings from the config file before clap parses. Here the name becomes a URL, and what the
+    // site's settings would give (`{url}` in its environment) can't be checked.
+    let by_name = std::cell::Cell::new(false);
     let parse = |argv: &[String]| match Cli::try_parse_from(argv) {
         Ok(cli) => Ok(Some(cli)),
         Err(e) if tolerated(&e) => Ok(None),
-        Err(e) => Err(format!("{at} doesn't parse: {e}")),
+        Err(e) => {
+            let name = match e.get(ContextKind::InvalidValue) {
+                Some(ContextValue::String(name)) if e.to_string().contains("<SITE>") => name,
+                _ => return Err(format!("{at} doesn't parse: {e}")),
+            };
+            let url = format!("https://{name}.example.org");
+            let argv: Vec<String> = argv
+                .iter()
+                .map(|a| if a == name { url.clone() } else { a.clone() })
+                .collect();
+            by_name.set(true);
+            Cli::try_parse_from(argv)
+                .map(Some)
+                .map_err(|e| format!("{at} doesn't parse: {e}"))
+        }
     };
     let Some(cli) = parse(&line.argv)? else {
         return Ok(());
@@ -235,9 +311,9 @@ fn check(line: &Line) -> Result<(), String> {
     // The checks `run` makes before it starts: `{url}` and `{token}` in the right places.
     // A mention that parsed in full is held to it as well: the skill's table is mentions.
     match run {
-        Some(run) => ssoxy_core::run::ensure_target_reachable(&run)
+        Some(run) if !by_name.get() => ssoxy_core::run::ensure_target_reachable(&run)
             .map_err(|e| format!("{at} can't run: {e:#}")),
-        None => Ok(()),
+        _ => Ok(()),
     }
 }
 

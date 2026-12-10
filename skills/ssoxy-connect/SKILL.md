@@ -58,7 +58,7 @@ ssoxy replaces these in `--env` values (and `{url}` and `{ca}` in the command's 
 |-------------|---------|------------------------|
 | `{url}` | `http://127.0.0.1:<port>`, no trailing slash | The tool's base URL: `--env 'APP_URL={url}'`. A site at `https://example.org/grafana` is `'{url}/grafana'`. |
 | `{token}` | A random per-run secret | The token the tool sends in `Authorization` (`Bearer`, another scheme, or the Basic password): `--env 'APP_TOKEN={token}'`. Never in arguments: ssoxy refuses it there. |
-| `{proxy}` | `http://ssoxy:<token>@127.0.0.1:<port>` | For a tool that can't set a header: `HTTP_PROXY={proxy}`, with `http://ssoxy.invalid` as the site's URL (not `{url}`), or `HTTPS_PROXY={proxy}` with the site's own `https://` URL and `{ca}` trusted. Clear `NO_PROXY` and `no_proxy` (`--env NO_PROXY=`). |
+| `{proxy}` | `http://ssoxy:<token>@127.0.0.1:<port>` | For a tool that can't set a header: `HTTP_PROXY={proxy}`, with `http://ssoxy.invalid` as the site's URL (not `{url}`), or `HTTPS_PROXY={proxy}` with the site's own `https://` URL and `{ca}` trusted. Clear `NO_PROXY` and `no_proxy`: `--env NO_PROXY= --env no_proxy=`. |
 | `{ca}` | The path of the run's CA certificate | `SSL_CERT_FILE` or `NODE_EXTRA_CA_CERTS`: required for a tool that goes through `HTTPS_PROXY={proxy}`. |
 
 - The tool must send `{token}` on every request. When it sends its own `Authorization` (an API
@@ -96,7 +96,9 @@ app). For a local MCP server, copy the recipe's JSON entry. For a CLI, run the r
 
 `ssoxy mcp config` has no format for MCPProxy. If the user runs MCPProxy, add the server to its
 `mcp_config.json` instead, as [mcpproxy](references/mcpproxy.md) shows: `"protocol": "stdio"`,
-`"command": "ssoxy"`, the same `args`, and `"isolation": {"mode": "none"}`.
+`"command": "ssoxy"`, the same `args`, and `"isolation": {"mode": "none"}`. MCPProxy quarantines a
+new server until the user approves it: leave that to the user. Don't run `mcpproxy review approve`
+or set `"quarantined": false` yourself, and tell the user the entry turns Docker isolation off.
 
 ## 6. Check that it works
 

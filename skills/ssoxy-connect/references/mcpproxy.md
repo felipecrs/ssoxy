@@ -2,6 +2,8 @@
 
 <!-- Copied from site/src/content/docs/guides/mcpproxy.md: edit that page, then run `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills`. -->
 
+> **For the agent:** the guide's approval step (`mcpproxy review approve`, `--all` and `"quarantined": false`) is for the user. Don't run it, don't set it, and don't turn a quarantine off: tell the user the server waits for their approval.
+
 [MCPProxy](https://mcpproxy.app) keeps your MCP servers running in the background and gives your
 agents one endpoint for all of them. ssoxy runs there as a stdio server, but mcpproxy does three
 things that get in its way unless you set the server up for them: it may run servers in Docker, it
@@ -72,7 +74,7 @@ Tested with mcpproxy 0.76.0.
    When it does, add `"client_features": ["elicitation"]` to the entry, so that mcpproxy shows ssoxy's
    sign-in page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
 
-   4. Approve the server. mcpproxy quarantines a server it first finds in the config file
+4. Approve the server. mcpproxy quarantines a server it first finds in the config file
    ([Security quarantine](https://docs.mcpproxy.app/features/security-quarantine/)).
    `mcpproxy review approve grafana --yes` approves the tools marked read-only whose scan came back
    clean and keeps the others blocked; add `--all` to approve every tool, or pick them in the Web
@@ -220,7 +222,7 @@ signed-out start shows "Sign-in required" instead of failing and retrying.
    [Environment](#environment) apply as for a stdio server, and `isolation` keeps ssoxy out of
    Docker, where it can't read your browser.
 
-      No mcpproxy release starts a `command` for an HTTP `url` yet
+   No mcpproxy release starts a `command` for an HTTP `url` yet
    ([smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136)).
    Until then, leave `command`, `args` and `isolation` out, and start ssoxy yourself, in a
    terminal or as a program that starts when you sign in:

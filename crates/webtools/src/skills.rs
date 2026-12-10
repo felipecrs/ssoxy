@@ -66,13 +66,8 @@ fn from_page(page: &str, text: &str, copy: &str) -> String {
     let title = value(front, "title").unwrap_or_else(|e| panic!("{page}: {e}"));
     let depth = copy.matches('/').count();
     static COMMENT: OnceLock<Regex> = OnceLock::new();
-    let comment = COMMENT.get_or_init(|| {
-        Regex::new(
-            r"(?s)<!--.*?-->
-*",
-        )
-        .unwrap()
-    });
+    // The comment's own indentation goes with it, or a list item turns into a nested one.
+    let comment = COMMENT.get_or_init(|| Regex::new(r"(?s)[ \t]*<!--.*?-->\n*").unwrap());
     let body = comment.replace_all(body.trim_start(), "");
     let body = link.replace_all(&body, |c: &regex::Captures| {
         let target = &c[1];
@@ -81,11 +76,20 @@ fn from_page(page: &str, text: &str, copy: &str) -> String {
             None => format!("]({SITE}{target})"),
         }
     });
+    let note = match copy {
+        "references/mcpproxy.md" => MCPPROXY_NOTE,
+        _ => "",
+    };
     format!(
         "# {title}\n\n<!-- Copied from site/src/content/docs/{page}: edit that page, then run \
-         `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills`. -->\n\n{body}"
+         `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills`. -->\n\n{note}{body}"
     )
 }
+
+/// Said above the MCPProxy guide, whose approval step is the user's and which offers shortcuts.
+const MCPPROXY_NOTE: &str = "> **For the agent:** the guide's approval step (`mcpproxy review \
+approve`, `--all` and `\"quarantined\": false`) is for the user. Don't run it, don't set it, and \
+don't turn a quarantine off: tell the user the server waits for their approval.\n\n";
 
 /// The text between the leading `---` lines, and what follows.
 fn split_front_matter(text: &str) -> Option<(&str, &str)> {
