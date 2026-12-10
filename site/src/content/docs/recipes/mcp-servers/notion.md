@@ -6,8 +6,8 @@ description: "Read Notion pages as a workspace guest with your browser's sign-in
 A Notion guest reads the pages shared with them in the browser, and Notion's own routes for tools
 and agents refuse them. Your browser is signed in, though, and ssoxy lends that session to a
 program. This page covers two ways to use it. `ssoxy web fetch` and the web API calls that the
-unofficial MCP server makes were tried with a guest account on 2026-12-09. The MCP server itself
-has not run: what was tested, and the check a guest can run, are at the end.
+unofficial MCP server makes were tried with a guest account on 2026-12-09, and the MCP server itself
+on 2026-12-10: what was tested, and the check a guest can run, are at the end.
 
 ## What a guest can't use
 
@@ -172,17 +172,19 @@ Earlier that day, with a development build of ssoxy on Windows 11:
 - notion-private-mcp 0.2.0, read before anything ran it (no install scripts; its two dependencies are `@modelcontextprotocol/sdk` and `zod`): its one network call is a `fetch` to the
   base URL, and its one file read is a Markdown file you name.
 
-On 2026-12-10, with a development build of ssoxy on Windows 11 and Brave, signed in to a regular
-(not guest) account, `notion-private-mcp` 0.2.0 ran through ssoxy with the configuration above
-(`ssoxy run ... --mcp`, `node` on its `server.js`), driven over stdio by a small script. It listed its
-eleven tools, and `get_page` on Notion's default "Getting Started" page returned the page's ID, its title
-and `"source": "private_api"`. ssoxy sent 14 of the browser's cookies, `token_v2` among
-them, to `app.notion.com`. No write tool was called.
+On 2026-12-10, with a development build of ssoxy on Windows 11 and Brave, signed in as a guest (the
+account's role on the page was `comment_only`, through an invite), `notion-private-mcp` 0.2.0 ran
+through ssoxy with the configuration above (`ssoxy run ... --mcp`, `node` on its `server.js`), driven
+over stdio by a small script. It listed its eleven tools. `get_page`, `get_block` and
+`get_block_children` on Notion's default "Getting Started" page returned its title and blocks, with
+`"source": "private_api"`, and `markdown_to_blocks` and `get_style_documentation` answered. ssoxy
+sent 14 of the browser's cookies, `token_v2` among them, to `app.notion.com`. The write tools
+(`create_page`, `append_blocks`, `replace_page_content`, `delete_blocks`, `sync_markdown_file`) all
+answered `400 ValidationError`: the guest can only comment on that page, and Notion refused the
+change. Reading the page's children afterwards showed nothing had been written.
 
-Not tested: the official open-source server and `ntn`, which need a token that a guest can't create
-and call an API that answered `401` above. Writing to a page, searching, a database, a guest of
-another workspace with this server, and any system other than Windows 11 with Brave were not tried.
-`token_v2` is among the cookies ssoxy sent to `app.notion.com`; whether it is set on that host alone
+Not tested: a write that Notion allows (it needs an account that can edit a page), a database,
+and any system other than Windows 11 with Brave. Searching is not a tool of this server. `token_v2` is among the cookies ssoxy sent to `app.notion.com`; whether it is set on that host alone
 or on `notion.com` is second-hand: [CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md) say
 the web app takes it from `app.notion.com`.
 
