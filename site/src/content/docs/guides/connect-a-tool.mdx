@@ -21,6 +21,11 @@ reach the proxy and prove it is the command ssoxy started. Placeholders in its a
 ssoxy changes nothing else in the command's arguments and environment, so the site's own URL there
 would bypass the proxy. A site at `https://example.org/grafana` is `'{url}/grafana'`.
 
+Every command that uses your session, `ssoxy run` included, needs the site in your
+[`allow` list](/reference/configuration/#allowed-sites) first. Add it once with
+`ssoxy allow add app.example.org`; without it the command stops with `site_not_allowed` and says so,
+before ssoxy reads a cookie.
+
 ## Send the token
 
 The command has to send the token on every request, the way it would send an API token: as

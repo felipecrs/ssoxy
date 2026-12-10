@@ -27,7 +27,7 @@ ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
 
 - `{url}` becomes the proxy's address, and `{token}` a random token the command must send.
 - The ssoxy browser extension hands ssoxy the cookies of the sites you allowed, from your running
-  browser. ssoxy can also read the browser's cookie store directly, Firefox's included.
+  browser, and only for sites in your `allow` list (`ssoxy allow add <host>`). ssoxy can also read the browser's cookie store directly, Firefox's included.
 - When the session expires, ssoxy opens the login page and asks you to sign in, then carries on
   with no restart.
 
@@ -110,8 +110,9 @@ and it covers company machines.
 
 ## Try it
 
-Sign in at [en.wikipedia.org](https://en.wikipedia.org), allow the site in the extension, and ask
-the API who you are:
+Sign in at [en.wikipedia.org](https://en.wikipedia.org), allow the site in the extension, tell
+ssoxy once that it may use your session (`ssoxy allow add en.wikipedia.org`), and ask the API who
+you are:
 
 ```sh
 ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'

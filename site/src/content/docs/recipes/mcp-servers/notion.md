@@ -201,7 +201,12 @@ send back the answers marked **Send**. None of them needs you to send a page's c
    **Send**: which it is. *Good*: the answer starts with the page's title and text. *Bad*: only the
    sidebar's words (Search, Home, Inbox, Settings), or an error: send its `code`. Run it again
    after ten seconds and send whether the answer changed.
-3. Check that your session reaches Notion's web API through ssoxy, with `curl`:
+3. Check that your session reaches Notion's web API through ssoxy, with `curl`. `ssoxy run` reads
+   your session only for a host in your `allow` list, so add it first, once:
+
+   ```sh
+   ssoxy allow add app.notion.com
+   ```
 
    ```sh
    ssoxy run https://app.notion.com --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' -X POST https://app.notion.com/api/v3/getSpaces -H 'content-type: application/json' -d '{}' -w '\nHTTP %{http_code}\n'

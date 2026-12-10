@@ -17,7 +17,13 @@ so it is a quick way to check that ssoxy works.
 2. Sign in at [en.wikipedia.org](https://en.wikipedia.org) in your browser, and allow the site in
    the ssoxy extension: click its icon and click Allow.
 
-3. Ask the API who you are. curl 8.3 or later can read the token from the environment:
+3. Tell ssoxy once that the site may use your session. It never reads a site's cookies otherwise:
+
+   ```sh
+   ssoxy allow add en.wikipedia.org
+   ```
+
+4. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
    ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'
