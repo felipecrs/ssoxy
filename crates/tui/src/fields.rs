@@ -1,0 +1,218 @@
+//! The config file's fields, read from its JSON Schema (`schema/config.schema.json`, which a test
+//! of `ssoxy-core` keeps equal to the structs), so a key added to the config shows in the Settings
+//! tab without a line here (ADR 0052). Only what the dashboard must never show is named: a site's
+//! `env` and `command`.
+use serde_json::{Map, Value};
+use std::sync::OnceLock;
+
+const SCHEMA: &str = include_str!("../../../schema/config.schema.json");
+
+/// Keys the dashboard never draws or edits: their values are secrets or commands (AGENTS.md).
+const HIDDEN: &[&str] = &["env", "command"];
+
+/// What a field holds, and so how it is edited.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Bool,
+    /// One of these names.
+    Choice(Vec<String>),
+    Text,
+    Int {
+        min: u64,
+        max: u64,
+    },
+    /// A list or a map: shown as a summary, edited in its own tab or in the file.
+    Summary,
+    /// Never shown: a site's `env` and `command`.
+    Hidden,
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    /// The keys that lead to it: `["web", "method"]`.
+    pub path: Vec<String>,
+    pub doc: String,
+    pub kind: Kind,
+    /// The key is needed: it cannot be taken out.
+    pub required: bool,
+}
+
+impl Field {
+    /// `web.method`.
+    pub fn name(&self) -> String {
+        self.path.join(".")
+    }
+
+    /// The value the schema's description gives as the default (`Default: `true``), if it does.
+    pub fn default_in_doc(&self) -> Option<String> {
+        let at = self.doc.find("Default: `")? + "Default: `".len();
+        let rest = &self.doc[at..];
+        Some(rest[..rest.find('`')?].to_owned())
+    }
+}
+
+/// The fields of the top level of the file: the file's own keys and those of its objects (`web`,
+/// `hook`). `sites` and `$schema` are not among them.
+pub fn global() -> &'static [Field] {
+    static F: OnceLock<(Vec<Field>, Vec<Field>)> = OnceLock::new();
+    &F.get_or_init(parse).0
+}
+
+/// The fields of a site.
+pub fn site() -> &'static [Field] {
+    static F: OnceLock<(Vec<Field>, Vec<Field>)> = OnceLock::new();
+    &F.get_or_init(parse).1
+}
+
+fn parse() -> (Vec<Field>, Vec<Field>) {
+    let root: Value = serde_json::from_str(SCHEMA).expect("schema/config.schema.json parses");
+    let defs = root["definitions"].as_object().cloned().unwrap_or_default();
+    let top = root["properties"].as_object().cloned().unwrap_or_default();
+    let mut global = Vec::new();
+    walk(&top, &[], &[], &defs, &mut global, &["$schema", "sites"]);
+    let site_def = defs
+        .get("Site")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let props = site_def["properties"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let required: Vec<&str> = site_def["required"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut site = Vec::new();
+    walk(&props, &[], &required, &defs, &mut site, &[]);
+    (global, site)
+}
+
+fn walk(
+    props: &Map<String, Value>,
+    prefix: &[String],
+    required: &[&str],
+    defs: &Map<String, Value>,
+    out: &mut Vec<Field>,
+    skip: &[&str],
+) {
+    // Sorted by name by the schema; the file's own order is what a person reads, but the
+    // schema's is stable: scalars first, then the objects' keys under them.
+    for (name, schema) in props {
+        if skip.contains(&name.as_str()) {
+            continue;
+        }
+        let mut path = prefix.to_vec();
+        path.push(name.clone());
+        if let Some(def) = object_def(schema, defs) {
+            let inner = def["properties"].as_object().cloned().unwrap_or_default();
+            walk(&inner, &path, &[], defs, out, &[]);
+            continue;
+        }
+        out.push(Field {
+            doc: schema["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            kind: kind(name, schema),
+            required: required.contains(&name.as_str()),
+            path,
+        });
+    }
+}
+
+/// The definition `schema` points to, when it is an object with properties of its own.
+fn object_def<'a>(schema: &'a Value, defs: &'a Map<String, Value>) -> Option<&'a Value> {
+    let r = schema
+        .get("$ref")
+        .or_else(|| {
+            schema["anyOf"]
+                .as_array()?
+                .iter()
+                .find_map(|s| s.get("$ref"))
+        })?
+        .as_str()?;
+    defs.get(r.strip_prefix("#/definitions/")?)
+}
+
+fn kind(name: &str, schema: &Value) -> Kind {
+    if HIDDEN.contains(&name) {
+        return Kind::Hidden;
+    }
+    if let Some(values) = schema["enum"].as_array() {
+        return Kind::Choice(
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        );
+    }
+    let types: Vec<&str> = match &schema["type"] {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    if types.contains(&"boolean") {
+        Kind::Bool
+    } else if types.contains(&"integer") {
+        Kind::Int {
+            min: schema["minimum"].as_u64().unwrap_or(0),
+            max: schema["maximum"].as_u64().unwrap_or(u64::MAX),
+        }
+    } else if types.contains(&"string") {
+        Kind::Text
+    } else {
+        Kind::Summary
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find<'a>(fields: &'a [Field], name: &str) -> &'a Field {
+        fields
+            .iter()
+            .find(|f| f.name() == name)
+            .unwrap_or_else(|| panic!("no field {name}"))
+    }
+
+    #[test]
+    fn the_fields_are_those_of_the_schema() {
+        let g = global();
+        assert!(
+            matches!(&find(g, "method").kind, Kind::Choice(v) if v == &["cookies", "extension", "capture"])
+        );
+        assert!(matches!(&find(g, "ask").kind, Kind::Choice(v) if v[0] == "auto"));
+        assert_eq!(find(g, "quiet").kind, Kind::Bool);
+        assert_eq!(find(g, "lang").kind, Kind::Text);
+        assert_eq!(find(g, "web.browser").path, ["web", "browser"]);
+        assert_eq!(find(g, "hook.fetch").kind, Kind::Bool);
+        assert_eq!(find(g, "allow").kind, Kind::Summary);
+        assert_eq!(find(g, "points-value").kind, Kind::Summary);
+        assert!(
+            g.iter()
+                .all(|f| f.name() != "sites" && f.name() != "$schema")
+        );
+        let s = site();
+        assert_eq!(find(s, "port").kind, Kind::Int { min: 0, max: 65535 });
+        assert!(find(s, "url").required);
+        assert_eq!(find(s, "capture.attach").kind, Kind::Bool);
+        assert_eq!(find(s, "env").kind, Kind::Hidden);
+        assert_eq!(find(s, "command").kind, Kind::Hidden);
+    }
+
+    #[test]
+    fn a_default_is_read_from_the_description() {
+        assert_eq!(
+            find(global(), "hook.fetch").default_in_doc().as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            find(global(), "hook.search").default_in_doc().as_deref(),
+            Some("false")
+        );
+        assert_eq!(find(global(), "method").default_in_doc(), None);
+    }
+}

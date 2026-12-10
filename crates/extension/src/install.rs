@@ -282,7 +282,7 @@ impl HostBrowser {
     /// [`user_hosts_dir`](Self::user_hosts_dir). On Windows it can go anywhere, so under ssoxy's
     /// own data folder (`SSOXY_HOME`), with the registry pointing at it, or in Program Files for
     /// `--system`, which only administrators can change.
-    fn manifest_path(self, system: bool) -> Result<PathBuf> {
+    pub(crate) fn manifest_path(self, system: bool) -> Result<PathBuf> {
         let file = format!("{HOST_NAME}.json");
         if system {
             return Ok(self.system_dir()?.join(file));

@@ -55,7 +55,8 @@ With `extension`, the extension's own permission is the gate. Your browser is yo
 with the session it holds, and only on a site you allowed in the extension: for a site outside the
 catalog, the tab may roam that site's own domain and its subdomains and nothing else, and a redirect
 to another site loads as a page of its own, which needs its own permission. A link shortener or a
-tracker in front of a page works that way, through up to five other sites; past that, the call
+tracker in front of a page works that way, through up to five other sites; past that, or when the
+chain has gone on for five minutes (each page may wait that long for a check or for you), the call
 fails. If your browser doesn't say where the tab went (you didn't allow that site), the call fails
 as `site_not_allowed` and says which site sent it on. `allow` changes nothing there but
 where a tab may go.

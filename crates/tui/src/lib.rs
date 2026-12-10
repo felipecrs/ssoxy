@@ -7,9 +7,12 @@
 //! `Snapshot` from files, [`state`] turns keys into changes, [`view`] draws and changes nothing,
 //! and [`tabs`] has one module for each tab with those three parts. [`edit`] is the only place
 //! that writes.
+mod child;
 mod data;
 mod edit;
+mod fields;
 mod fmt;
+mod keys;
 mod state;
 mod tabs;
 mod theme;
@@ -132,14 +135,14 @@ fn handle(app: &mut App, event: Event) {
 }
 
 /// Opens the dashboard and returns when it is closed.
-pub fn run() -> Result<Opened> {
+pub fn run(cli: fn() -> clap::Command) -> Result<Opened> {
     if let Some(why) = refusal(
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     ) {
         return Ok(Opened::NoTerminal(why));
     }
-    let env = Env::real()?;
+    let env = Env::real(cli)?;
     // `try_init` starts the alternate screen and raw mode, and installs the panic hook that puts
     // the terminal back; `restore` puts it back when the loop ends.
     let mut terminal = match ratatui::try_init() {
@@ -189,6 +192,7 @@ pub fn run() -> Result<Opened> {
     })();
     done.store(true, Ordering::Relaxed);
     tabs::health::stop(&mut app);
+    tabs::extension::stop(&mut app);
     drop(worker);
     let _ = ratatui::crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();

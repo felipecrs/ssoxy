@@ -58,6 +58,27 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Tell how a page can be read, by its structure: the requests it makes, the shape of the
+    /// JSON it carries, the names of its cookies and what CSS selectors match, never a value.
+    /// For finding where a site's data comes from before writing its catalog entry. Needs the
+    /// extension: the page loads in your browser.
+    Probe {
+        url: String,
+        /// A CSS selector to try on the page's HTML: how many elements match, and the tag and
+        /// attribute names of the first. Repeatable, at most 10. Structural only (tags, #ids,
+        /// .classes, `[attr]` being there, combinators, :not() :is() :where() :has(),
+        /// :nth-child()): one that tests a text or a value would tell it, a guess at a time.
+        #[arg(long = "select")]
+        selects: Vec<String>,
+        /// A URL path, such as `/api/v4/search`: the shape of what the page's own request to a
+        /// path ending with it answers, as JSON, never a value. ssoxy calls that request again
+        /// in the page, once, with your session, as a `page_request` of a catalog entry does: a
+        /// `GET`, which a page that changes something on a `GET` would do again.
+        #[arg(long)]
+        request: Option<String>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Search stores for a product.
     Products {
         query: String,
@@ -333,6 +354,7 @@ impl Command {
             Command::Mcp(_) => "web mcp",
             Command::Search { .. } => "web search",
             Command::Fetch { .. } => "web fetch",
+            Command::Probe { .. } => "web probe",
             Command::Products { .. } => "web products",
             Command::Stays { .. } => "web stays",
             Command::Flights { .. } => "web flights",
@@ -356,7 +378,7 @@ impl Command {
     /// search, which loads the engine's.
     pub fn host(&self) -> Option<String> {
         let address = match self {
-            Command::Fetch { url, .. } => url,
+            Command::Fetch { url, .. } | Command::Probe { url, .. } => url,
             // A domain or URL, or the id of a catalog entry, which names no host.
             Command::Website { website, .. } if website.contains(['.', ':']) => website,
             _ => return None,
@@ -375,6 +397,7 @@ impl Command {
             },
             Command::Search { out, .. }
             | Command::Fetch { out, .. }
+            | Command::Probe { out, .. }
             | Command::Products { out, .. }
             | Command::Stays { out, .. }
             | Command::Flights { out, .. }
@@ -452,6 +475,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         Command::Mcp(b) => b,
         Command::Search { out, .. }
         | Command::Fetch { out, .. }
+        | Command::Probe { out, .. }
         | Command::Products { out, .. }
         | Command::Stays { out, .. }
         | Command::Flights { out, .. }
@@ -561,6 +585,15 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 ExtractArg::Page => Extract::Page,
             };
             let got = web.fetch(&url, extract, start_index, max_length).await?;
+            answer(&out, &got)
+        }
+        Command::Probe {
+            url,
+            selects,
+            request,
+            out,
+        } => {
+            let got = web.probe(&url, &selects, request.as_deref()).await?;
             answer(&out, &got)
         }
         Command::Products {

@@ -53,8 +53,9 @@ build, test and release details for everyone.
 - Cookie values never go to disk, logs, error messages or the child command, and never to the
   dashboard's screen. What the dashboard shows from a file goes through `crates/tui/src/fmt.rs`
   (control characters escaped) and, from the log, `data::scrub`; it never draws a site's `env` or
-  the arguments of its `command`. It writes only through `crates/tui/src/edit.rs`, which calls the
-  functions of the commands.
+  the arguments of its `command`. It writes the config file and the allow list only through `crates/tui/src/edit.rs`, which calls the
+  functions of the commands, and a browser's registration only by running `ssoxy setup` and
+  `ssoxy uninstall` as a child after a question.
 - ssoxy is before 1.0: prefer the better design over compatibility. No migrations are owed.
 - A decision a later contributor would question gets an ADR in `docs/adr/`, with its evidence.
 

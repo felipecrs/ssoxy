@@ -27,7 +27,7 @@ mod win;
 
 pub use install::{Changes, HostBrowser, Installed, SetupArgs, UninstallArgs, Uninstalled};
 pub use protocol::{PROTOCOL, code};
-pub use setup::{Setup, setup, uninstall};
+pub use setup::{BrowserStatus, HostManifest, Setup, browsers, setup, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;

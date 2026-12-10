@@ -1,7 +1,7 @@
 //! Drawing: the frame around the tabs (header, tab bar, footer, help) and the helpers the tabs share.
 //! It reads the [`App`] and changes nothing, so a test draws it into a buffer and reads the screen
 //! (ADR 0051). Every string that came from a file was cleaned when it was loaded.
-use crate::state::{App, Confirm, Prompt};
+use crate::state::{App, Prompt};
 use crate::tabs::{self, Tab};
 use crate::theme::Theme;
 use ratatui::Frame;
@@ -32,9 +32,70 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
     tab_bar(f, tabs_bar, app, t);
     tabs::draw(f, body, app, t);
     footer(f, foot, app, t);
-    if app.help {
-        help(f, area, t);
+    if let Some(pick) = &app.pick {
+        pick_list(f, area, pick, t);
     }
+    if let Some(confirm) = &app.confirm {
+        question(f, area, &confirm.question(), t);
+    }
+    if app.help {
+        help(f, area, app, t);
+    }
+}
+
+/// A question in a box in the middle of the screen, wrapped, so that it is read whole at any width.
+fn question(f: &mut Frame, area: Rect, text: &str, t: &Theme) {
+    let w = area.width.min(72);
+    let inner = usize::from(w.saturating_sub(2)).max(1);
+    let rows = text.chars().count().div_ceil(inner) as u16 + 1;
+    let h = (rows + 2).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(crate::fmt::clean(text))
+            .wrap(Wrap { trim: true })
+            .style(t.warn())
+            .block(t.block(" Confirm ")),
+        rect,
+    );
+}
+
+/// The values of a key, in a box in the middle of the screen, with the cursor on one.
+fn pick_list(f: &mut Frame, area: Rect, pick: &crate::state::Pick, t: &Theme) {
+    let labels: Vec<String> = pick.options.iter().map(crate::state::Pick::label).collect();
+    let title = format!(" {} ", crate::fmt::clean(&pick.title));
+    let wide = labels
+        .iter()
+        .map(|l| l.chars().count() + 4)
+        .max()
+        .unwrap_or(0);
+    let w = (wide.max(title.chars().count() + 2) as u16).min(area.width);
+    let h = (labels.len() as u16 + 2).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    let rows = usize::from(h.saturating_sub(2));
+    let from = crate::view::window(pick.sel, labels.len(), rows);
+    let lines: Vec<Line> = labels
+        .iter()
+        .enumerate()
+        .skip(from)
+        .take(rows)
+        .map(|(i, l)| match i == pick.sel {
+            true => Line::styled(format!("> {l}"), t.selected()),
+            false => Line::raw(format!("  {l}")),
+        })
+        .collect();
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(t.block(title)), rect);
 }
 
 fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
@@ -62,10 +123,21 @@ fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
 }
 
 fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    // Every title when they fit; else only the open tab's, and the others as their number.
+    let full: usize = Tab::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| format!(" {} {} ", i + 1, tab.title()).chars().count() + 1)
+        .sum();
+    let short = usize::from(area.width) < full;
     let mut spans = Vec::new();
     for (i, tab) in Tab::ALL.iter().enumerate() {
-        let label = format!(" {} {} ", i + 1, tab.title());
-        spans.push(match *tab == app.tab {
+        let on = *tab == app.tab;
+        let label = match (short, on) {
+            (true, false) => format!(" {} ", i + 1),
+            _ => format!(" {} {} ", i + 1, tab.title()),
+        };
+        spans.push(match on {
             true => Span::styled(label, t.selected()),
             false => Span::styled(label, t.faint()),
         });
@@ -79,20 +151,33 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         let what = match input.prompt {
             Prompt::Filter => "Filter",
             Prompt::AllowHost => "Allow host",
+            Prompt::Setting => "Value",
         };
         let hint = match input.prompt {
             Prompt::Filter => "Enter keeps it, Esc drops it",
             Prompt::AllowHost => "Enter allows it, Esc cancels",
+            Prompt::Setting => "Enter saves it, Esc cancels (`d` unsets a key)",
         };
         Line::from(vec![
             Span::styled(format!("{what}: "), t.accent()),
             Span::raw(format!("{}▏", input.text)),
             Span::styled(format!("   {hint}"), t.faint()),
         ])
-    } else if let Some(Confirm::RemoveHost(host)) = &app.confirm {
+    } else if app.pick.is_some() {
         Line::from(vec![
-            Span::styled(format!("Take {host} out of `allow`? "), t.warn()),
-            Span::styled("y/Enter yes, any other key no", t.faint()),
+            Span::styled(" ↑↓ ", t.selected()),
+            Span::styled("choose ", t.faint()),
+            Span::styled(" Enter ", t.selected()),
+            Span::styled("writes the value to the file ", t.faint()),
+            Span::styled(" Esc ", t.selected()),
+            Span::styled("cancels", t.faint()),
+        ])
+    } else if app.confirm.is_some() {
+        Line::from(vec![
+            Span::styled(" y ", t.selected()),
+            Span::styled("yes (Enter too) ", t.faint()),
+            Span::styled(" any other key ", t.selected()),
+            Span::styled("no", t.faint()),
         ])
     } else if let Some(toast) = app.toast() {
         Line::styled(
@@ -147,30 +232,40 @@ pub fn window(sel: usize, len: usize, height: usize) -> usize {
     sel.saturating_sub(height / 2).min(len - height)
 }
 
-fn help(f: &mut Frame, area: Rect, t: &Theme) {
-    let mut lines = vec![
-        Line::styled("Every tab", t.bold()),
-        Line::raw("  1-4, Tab, Shift-Tab   switch tab        / filter the list      ? this help"),
-        Line::raw(
-            "  ↑ ↓ j k PgUp PgDn g G  move               r read the files again q or Ctrl-C quit",
-        ),
-        Line::raw(""),
-    ];
-    for tab in Tab::ALL {
-        lines.push(Line::styled(
-            format!("{}: {}", tab.title(), tabs::about(tab)),
-            t.bold(),
-        ));
-        let keys: Vec<String> = tab.keys().iter().map(|(k, w)| format!("{k} {w}")).collect();
-        lines.push(Line::raw(format!("  {}", keys.join("   "))));
+/// The keys of the tab that is open, and those of every tab, from the one table the docs page is
+/// checked against ([`crate::keys`]).
+fn help(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let plain = |keys: &str| keys.replace('`', "");
+    let mut lines: Vec<Line> = vec![Line::styled("Every tab", t.bold())];
+    for (keys, what) in crate::keys::every() {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {}  ", plain(&keys)), t.accent()),
+            Span::raw(what),
+        ]));
     }
     lines.push(Line::raw(""));
     lines.push(Line::styled(
-        "It reads ssoxy's own files. It changes the allow list and a site's method and browser, the way `ssoxy allow` does, and logs each change.",
+        format!("{}: {}", app.tab.title(), tabs::about(app.tab)),
+        t.bold(),
+    ));
+    for (keys, what) in crate::keys::of(app.tab) {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {}  ", plain(&keys)), t.accent()),
+            Span::raw(what),
+        ]));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "It reads ssoxy's own files and changes only what a key above says, the way the commands do, logging each change as a `tui` line.",
         t.faint(),
     ));
-    let h = (lines.len() as u16 + 2).min(area.height);
     let w = area.width.min(100);
+    // Lines wrap inside the box: count the rows they take.
+    let rows: usize = lines
+        .iter()
+        .map(|l| (l.width().max(1)).div_ceil(usize::from(w.saturating_sub(2)).max(1)))
+        .sum();
+    let h = (rows as u16 + 2).min(area.height);
     let rect = Rect {
         x: area.x + (area.width - w) / 2,
         y: area.y + (area.height - h) / 2,
@@ -229,6 +324,7 @@ mod tests {
             "How each session is read",
             "brave",
             "Used in the last hour",
+            "most 2/min",
             "www.example.com",
         ] {
             assert!(services.contains(want), "{want}\n{services}");
@@ -267,12 +363,73 @@ mod tests {
         ] {
             assert!(health.contains(want), "{want}\n{health}");
         }
+        a.key(press(KeyCode::Char('5')));
+        let settings = screen(&a, 120, 40, &theme());
+        for want in [
+            "Settings: the top of the file",
+            "web.method",
+            "top-level `method`",
+            "hook.fetch",
+            "In effect:",
+        ] {
+            assert!(settings.contains(want), "{want}\n{settings}");
+        }
+        a.key(press(KeyCode::Char('6')));
+        let extension = screen(&a, 120, 40, &theme());
+        for want in [
+            "Extension",
+            "chrome",
+            "host registered (your user)",
+            "not installed",
+            "also read by",
+            "What ssoxy may use a session for",
+        ] {
+            assert!(extension.contains(want), "{want}\n{extension}");
+        }
+        a.key(press(KeyCode::Char('7')));
+        let catalog = screen(&a, 120, 40, &theme());
+        for want in ["Catalog:", "Built in", "www.gog.com", "not allowed", "done"] {
+            assert!(catalog.contains(want), "{want}\n{catalog}");
+        }
+        a.key(press(KeyCode::Char('8')));
+        let actions = screen(&a, 120, 40, &theme());
+        for want in [
+            "Actions:",
+            "claim_free_games",
+            "ssoxy web actions run mercadolivre",
+            "never run",
+        ] {
+            assert!(actions.contains(want), "{want}\n{actions}");
+        }
         a.key(press(KeyCode::Char('?')));
         let help = screen(&a, 120, 40, &theme());
         assert!(
-            help.contains("Help (any key closes)") && help.contains("a allow"),
+            help.contains("Help (any key closes)")
+                && help.contains("Switch tab")
+                && help.contains("Actions:"),
             "{help}"
         );
+    }
+
+    #[test]
+    fn the_help_lists_the_keys_of_the_tab_that_is_open() {
+        let (_d, mut a) = app();
+        for (key, tab_keys) in [
+            ('2', ["Allow a host", "Take the host"]),
+            ('5', ["Change the key", "Take the key out"]),
+        ] {
+            a.key(press(KeyCode::Char(key)));
+            a.key(press(KeyCode::Char('?')));
+            let help = screen(&a, 120, 40, &theme());
+            for want in tab_keys {
+                assert!(help.contains(want), "{want}\n{help}");
+            }
+            a.key(press(KeyCode::Char('x'))); // any key closes it
+            assert!(!a.help);
+        }
+        // On a small screen it still draws, cut to the box, and closes.
+        a.key(press(KeyCode::Char('?')));
+        assert!(screen(&a, 60, 12, &theme()).contains("Help"));
     }
 
     #[test]
@@ -334,12 +491,14 @@ mod tests {
             .position(|i| matches!(i, crate::tabs::sites::Item::Allow(_)))
             .unwrap();
         a.key(press(KeyCode::Char('x')));
+        let asked = screen(&a, 120, 30, &theme());
         assert!(
-            screen(&a, 120, 30, &theme())
-                .lines()
-                .last()
-                .unwrap()
-                .contains("Take grafana.example.com out of `allow`?")
+            asked.contains("Take grafana.example.com out of `allow`?"),
+            "{asked}"
+        );
+        assert!(
+            asked.lines().last().unwrap().contains("any other key"),
+            "{asked}"
         );
     }
 
@@ -371,6 +530,13 @@ mod tests {
                 a.key(press(KeyCode::Down));
             }
             all.push_str(&screen(&a, 80, 24, &theme()));
+        }
+        // The site's own keys, in the Settings tab: its address, and `env` and `command`.
+        a.tab = Tab::Settings;
+        a.key(press(KeyCode::Char('s')));
+        for _ in 0..30 {
+            all.push_str(&screen(&a, 200, 60, &theme()));
+            a.key(press(KeyCode::Down));
         }
         a.key(press(KeyCode::Char('?')));
         all.push_str(&screen(&a, 200, 60, &theme()));
@@ -430,6 +596,72 @@ mod tests {
             all.contains("[2J"),
             "the hostile values never reached a tab"
         );
+    }
+
+    /// The catalog's files and the browsers' manifests are text somebody else may have written. The
+    /// catalog's own loader leaves out a file with a control character in a name, title or effect;
+    /// what it lets through (a key it does not know, the folder's path) and the manifests' paths and
+    /// programs are drawn escaped.
+    #[test]
+    fn what_a_catalog_or_a_manifest_says_never_drives_the_terminal() {
+        let bad = "\u{1b}[2J\u{202e}\u{7}\r";
+        let json = serde_json::to_string(bad).unwrap();
+        let hostile_title = include_str!("../../webtools/catalog/gog.jsonc")
+            .replace("\"id\": \"gog\"", "\"id\": \"gogx\"")
+            .replace("Claim the free game on GOG", &json[1..json.len() - 1]);
+        let unknown_key = format!(
+            r#"{{ "entries": [ {{ "id": "mywiki", "name": "My wiki", "kind": "site", "url": "https://wiki.example.com/search?q={{query}}", "each": "li", "fields": {{ "title": "a" }}, {json}: 1 }} ] }}"#
+        );
+        let (_d, mut a) = app_with_catalog(
+            CONFIG,
+            crate::data::tests::LOG,
+            &[("gogx.jsonc", &hostile_title), ("mine.jsonc", &unknown_key)],
+        );
+        let _ = ssoxy_core::take_held();
+        // The loader's refusal is the first line of defense: this entry is not in the list.
+        assert!(!a.snap.catalog.entries.list.iter().any(|e| e.id == "gogx"));
+        let mine = a
+            .snap
+            .catalog
+            .entries
+            .list
+            .iter()
+            .find(|e| e.id == "mywiki");
+        assert!(mine.is_some(), "{:?}", a.snap.catalog.entries.error);
+        assert!(
+            a.snap
+                .catalog
+                .entries
+                .warnings
+                .iter()
+                .any(|w| w.contains("[2J")),
+            "{:?}",
+            a.snap.catalog.entries.warnings
+        );
+        a.env.browsers = crate::data::tests::hostile_browsers;
+        a.reload();
+        let mut all = String::new();
+        for tab in Tab::ALL {
+            a.tab = tab;
+            for (w, h) in [(160, 50), (80, 24)] {
+                let text = screen(&a, w, h, &theme());
+                all.push_str(&text);
+                assert!(
+                    !text.chars().any(|c| c.is_control() && c != '\n'),
+                    "{tab:?} {w}x{h}: a control character is on the screen"
+                );
+                assert!(
+                    !text.contains(['\u{202e}', '\u{2066}', '\u{200f}']),
+                    "{tab:?} {w}x{h}: a bidi override is on the screen"
+                );
+            }
+        }
+        // The Extension tab's manifest and program paths were drawn, escaped.
+        assert!(all.contains("[2J"), "{all}");
+        // What a bad file says goes to a toast, which is escaped too.
+        a.say(format!("left out {bad}: {bad}"), true);
+        let text = screen(&a, 160, 50, &theme());
+        assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
     }
 
     #[test]

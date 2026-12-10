@@ -12,15 +12,19 @@
 //!
 //! `view::tests` draws every tab at several sizes, so a new one is covered by adding it to
 //! [`Tab::ALL`].
-use crate::state::{App, Confirm};
+use crate::state::{App, Confirm, Prompt};
 use crate::theme::Theme;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 
+pub mod actions;
+pub mod catalog;
+pub mod extension;
 pub mod health;
 pub mod log;
 pub mod services;
+pub mod settings;
 pub mod sites;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,10 +33,23 @@ pub enum Tab {
     Sites,
     Log,
     Health,
+    Settings,
+    Extension,
+    Catalog,
+    Actions,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Services, Tab::Sites, Tab::Log, Tab::Health];
+    pub const ALL: [Tab; 8] = [
+        Tab::Services,
+        Tab::Sites,
+        Tab::Log,
+        Tab::Health,
+        Tab::Settings,
+        Tab::Extension,
+        Tab::Catalog,
+        Tab::Actions,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -40,6 +57,10 @@ impl Tab {
             Tab::Sites => "Sites",
             Tab::Log => "Log",
             Tab::Health => "Health",
+            Tab::Settings => "Settings",
+            Tab::Extension => "Extension",
+            Tab::Catalog => "Catalog",
+            Tab::Actions => "Actions",
         }
     }
 
@@ -61,6 +82,10 @@ impl Tab {
             Tab::Sites => sites::KEYS,
             Tab::Log => log::KEYS,
             Tab::Health => health::KEYS,
+            Tab::Settings => settings::KEYS,
+            Tab::Extension => extension::KEYS,
+            Tab::Catalog => catalog::KEYS,
+            Tab::Actions => actions::KEYS,
         }
     }
 }
@@ -72,6 +97,10 @@ pub fn key(app: &mut App, k: KeyEvent) {
         Tab::Sites => sites::key(app, k),
         Tab::Log => log::key(app, k),
         Tab::Health => health::key(app, k),
+        Tab::Settings => settings::key(app, k),
+        Tab::Extension => extension::key(app, k),
+        Tab::Catalog => catalog::key(app, k),
+        Tab::Actions => actions::key(app, k),
     }
 }
 
@@ -81,6 +110,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Tab::Sites => sites::draw(f, area, app, t),
         Tab::Log => log::draw(f, area, app, t),
         Tab::Health => health::draw(f, area, app, t),
+        Tab::Settings => settings::draw(f, area, app, t),
+        Tab::Extension => extension::draw(f, area, app, t),
+        Tab::Catalog => catalog::draw(f, area, app, t),
+        Tab::Actions => actions::draw(f, area, app, t),
     }
 }
 
@@ -100,19 +133,30 @@ pub fn filtered(app: &mut App) {
             app.log.sel = 0;
             app.log.sel_key = None;
         }
+        Tab::Settings => app.settings.sel = 0,
+        Tab::Extension => app.ext.sel = 0,
+        Tab::Catalog => app.catalog.sel = 0,
+        Tab::Actions => app.actions.sel = 0,
         Tab::Health => {}
     }
 }
 
-/// A host was typed in the allow prompt and confirmed with Enter.
-pub fn submitted(app: &mut App, text: &str) {
-    sites::add_host(app, text);
+/// A line was typed in a prompt and confirmed with Enter.
+pub fn submitted(app: &mut App, prompt: Prompt, text: &str) {
+    match prompt {
+        Prompt::AllowHost => sites::add_host(app, text),
+        Prompt::Setting => settings::submitted(app, text),
+        Prompt::Filter => {}
+    }
 }
 
 /// A change waiting for `y` was confirmed.
 pub fn confirmed(app: &mut App, what: Confirm) {
     match what {
         Confirm::RemoveHost(host) => sites::remove_host(app, &host),
+        Confirm::AllowHost { host, .. } => catalog::allow_host(app, &host),
+        Confirm::Setup { id, .. } => extension::confirmed(app, "setup", id),
+        Confirm::Uninstall { id, .. } => extension::confirmed(app, "uninstall", id),
     }
 }
 
@@ -123,5 +167,15 @@ pub fn about(tab: Tab) -> &'static str {
         Tab::Sites => "the config file's sites and `allow`: changes them like `ssoxy allow`",
         Tab::Log => "log.jsonl, the audit of what ssoxy did (reads only)",
         Tab::Health => "the checks of `ssoxy setup` (reads only)",
+        Tab::Catalog => "the sites `ssoxy web` reads, built in and yours; `a` allows a site's host",
+        Tab::Actions => {
+            "what ssoxy can do on a site, and the command to run it (nothing runs here)"
+        }
+        Tab::Extension => {
+            "each browser's host registration and extension; `i` and `u` run `ssoxy setup` and `ssoxy uninstall`"
+        }
+        Tab::Settings => {
+            "every key of the config file, at the top and for each site: changes them like editing the file"
+        }
     }
 }
