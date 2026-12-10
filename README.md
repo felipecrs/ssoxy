@@ -28,8 +28,9 @@ ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
 - `{url}` becomes the proxy's address, and `{token}` a random token the command must send.
 - The ssoxy browser extension hands ssoxy the cookies of the sites you allowed, from your running
   browser, and only for sites in your `allow` list (`ssoxy allow add <host>`). ssoxy can also read the browser's cookie store directly, Firefox's included.
-- When the session expires, ssoxy opens the login page and asks you to sign in, then carries on
-  with no restart.
+- When the session expires, ssoxy opens the site and waits for it to renew the session by itself
+  (single sign-on sites do), and asks you to sign in only if it does not, then carries on with no
+  restart.
 
 ## When to use it
 
@@ -55,7 +56,7 @@ and [Alternatives](https://ssoxy.felipecrs.com/why/alternatives/) compares it wi
 | | Copy the cookie (an exporter, `yt-dlp --cookies-from-browser`) | Agent drives a browser (Claude in Chrome, Playwright MCP, Chrome DevTools MCP) | ssoxy |
 |-|-----------------------------|--------------------------------|-------|
 | The tool sees your cookie | Yes, in a file or config | No | No |
-| When the session ends | Copy it again by hand | The agent signs in again, or you do | ssoxy asks you to sign in once and goes on |
+| When the session ends | Copy it again by hand | The agent signs in again, or you do | ssoxy opens the site to renew it, asks you to sign in only if that fails, and goes on |
 | Works with existing MCP servers and CLIs | Yes | No, the agent clicks through pages | Yes |
 | Speed | API calls | Page loads | API calls |
 

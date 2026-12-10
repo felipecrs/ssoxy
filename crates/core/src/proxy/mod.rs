@@ -87,6 +87,9 @@ struct State<U> {
     /// Whether this process's sign-in dialog is open, from the moment it is claimed: requests
     /// that wait for it ([`hold`]) watch it close.
     signing: tokio::sync::watch::Sender<bool>,
+    /// Whether ssoxy opened the site to let it renew its own session ([`login::renew`]), which
+    /// comes before the dialog: requests wait for it to end, whatever runs them.
+    renewing: tokio::sync::watch::Sender<bool>,
     /// Whether `serve` fronts the proxy ([`start_for_serve`]).
     serve: bool,
     /// What answers a `CONNECT` to the site's host, for a site on HTTPS ([`tunnel`]).
@@ -166,6 +169,7 @@ async fn start_as<U: Upstream>(
         csrf: Default::default(),
         quiet_reads: Default::default(),
         signing: tokio::sync::watch::Sender::new(false),
+        renewing: tokio::sync::watch::Sender::new(false),
         serve,
         mitm,
         page: (args.bridge && !serve)
@@ -207,8 +211,9 @@ async fn start_as<U: Upstream>(
     })
 }
 
-/// When dialogs are on, opens the login page and guides the user through signing in, on a thread
-/// of its own ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
+/// When dialogs are on, opens the login page, lets the site renew its own session if the method
+/// can read it meanwhile, and otherwise guides the user through signing in, on a thread of its own
+/// ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
 /// open. When they are off, or when a dialog closed within the cooldown, it returns false, and the
 /// caller tells the user as before. `fallback` is that notice, for a dialog that could not show.
 fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
@@ -219,12 +224,17 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
     // that comes in between waits with the dialog instead of finding the lock held elsewhere.
     // With this process's dialog already open, `start` stays `Elsewhere`: a dialog is under way.
     let mut start = login::Start::Elsewhere;
+    let how = state.upstream.sign_in();
     state.signing.send_if_modified(|open| {
         if *open {
             return false;
         }
         start = login::start(&state.target, state.args.state_dir.as_deref());
         *open = matches!(start, login::Start::Here(_));
+        if *open {
+            let renews = !state.args.no_open && !how.renews_within.is_zero();
+            state.renewing.send_replace(renews);
+        }
         *open
     });
     let held = match start {
@@ -243,9 +253,12 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
             login_url,
             args.state_dir.as_deref(),
             args.no_open,
-            &state.upstream.sign_in(),
+            &how,
             || state.upstream.open_login(login_url),
             || runtime.block_on(state.upstream.reread()),
+            || {
+                state.renewing.send_replace(false);
+            },
         );
         state.signing.send_replace(false);
         if guided == login::Guide::Unshown {
@@ -260,6 +273,67 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
 /// host, which gives a call less time than a sign-in takes, and not for the `mcp` bridge.
 fn hold<U>(state: &State<U>) -> bool {
     state.args.terminal && !state.args.bridge && *state.signing.borrow()
+}
+
+/// What to add to a failed attempt's message when reading the session failed.
+fn unreadable(found: &login::Renew) -> String {
+    match found {
+        login::Renew::Failed(why) => {
+            format!(
+                "; ssoxy could not read your session meanwhile: {}",
+                why.trim_end_matches('.')
+            )
+        }
+        _ => String::new(),
+    }
+}
+
+/// The longest a request waits for the site to renew its own session when the caller is not a
+/// terminal: MCP hosts give a call about 30 seconds, and the attempt itself runs on.
+const RENEWAL_HOLD: Duration = if cfg!(test) {
+    Duration::from_millis(150)
+} else {
+    Duration::from_secs(25)
+};
+
+/// Waits for this process's attempt to let the site renew its session ([`login::renew`]) to end.
+/// A terminal waits for as long as it takes; others give up after [`RENEWAL_HOLD`], and get ssoxy's
+/// answer for it, since the attempt carries on and a retry finds the session.
+async fn renewal_wait<U>(state: &State<U>, json: Json) -> Option<Response<RespBody>> {
+    let mut over = state.renewing.subscribe();
+    let wait = over.wait_for(|on| !on);
+    if state.args.terminal {
+        let _ = wait.await;
+        return None;
+    }
+    let late = tokio::time::timeout(RENEWAL_HOLD, wait).await.is_err();
+    late.then(|| renewing_answer(state, json))
+}
+
+/// The 401 for a request that came while ssoxy, or another wrapper, lets the site renew its
+/// session, or that stopped waiting for it. It is the answer of an expired session as it always
+/// was (the same code and the same words, which clients and the lab's checks match), with the
+/// attempt added: the site may renew it, so a retry in a moment may work without logging in.
+fn renewing_answer<U>(state: &State<U>, json: Json) -> Response<RespBody> {
+    let login_url = state.args.login_url.as_ref().unwrap_or(&state.target);
+    eprintln!(
+        "ssoxy: session for {} expired: log in in your browser, then retry; ssoxy also opened the \
+         site to renew the session itself, so retry in a moment first",
+        state.target_origin
+    );
+    let msg = format!(
+        "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry. \
+         ssoxy also opened the site in your browser to renew the session itself: retry in a \
+         moment, and log in only if that still fails",
+        state.target_origin
+    );
+    sign_in_answer(
+        state,
+        json,
+        StatusCode::UNAUTHORIZED,
+        "session_expired",
+        &msg,
+    )
 }
 
 /// After the session was read again, a write may need the site's CSRF token again: returns
@@ -865,6 +939,7 @@ async fn handle<U: Upstream>(
     }
 
     let (mut retried, mut rotated, mut tokened, mut held) = (false, false, false, false);
+    let mut waited = false;
     loop {
         let sent = Instant::now();
         let mut resp = match state.upstream.send(request.clone()).await {
@@ -948,6 +1023,18 @@ async fn handle<U: Upstream>(
                     continue;
                 }
             }
+        }
+
+        // While ssoxy lets the site renew the session by itself, a read now would only repeat the
+        // attempt's. Wait for it, once, and go again with what it read.
+        if !host_signs_in && !waited && *state.renewing.borrow() {
+            waited = true;
+            drop(resp);
+            if let Some(late) = renewal_wait(&state, json).await {
+                return Ok(late);
+            }
+            (retried, tokened) = (true, new_session(&state, tokened));
+            continue;
         }
 
         // The upstream backend re-reads its session once before we give up, but not for the
@@ -1052,6 +1139,19 @@ async fn handle<U: Upstream>(
             )
         };
         if !host_signs_in && guide(&state, notice(!state.args.no_open)) {
+            // The site may renew its own session now that it is open: wait for that, once. It is
+            // bounded by the method's own time ([`login::SignIn::renews_within`]), unlike a
+            // sign-in, and the session read meanwhile reseeded the jar. If it did not work, the
+            // request goes on to the dialog as before.
+            if !waited && *state.renewing.borrow() {
+                waited = true;
+                drop(resp);
+                if let Some(late) = renewal_wait(&state, json).await {
+                    return Ok(late);
+                }
+                (retried, tokened) = (true, new_session(&state, tokened));
+                continue;
+            }
             // Once, so a dialog closed without a session ends in the 401 below.
             if !held && hold(&state) {
                 held = true;
@@ -1065,6 +1165,10 @@ async fn handle<U: Upstream>(
                 let _ = state.signing.subscribe().wait_for(|open| !open).await;
                 (retried, tokened) = (true, new_session(&state, tokened));
                 continue;
+            }
+            // Another wrapper's attempt to let the site renew itself is no dialog yet.
+            if login::renewing_elsewhere(&state.target, dir) {
+                return Ok(renewing_answer(&state, json));
             }
             eprintln!(
                 "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, then retry",
@@ -1131,24 +1235,104 @@ async fn handle<U: Upstream>(
             );
             return Ok(retry_after(resp));
         }
-        let expired = format!(
+        let mut expired = format!(
             "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry{}",
             state.target_origin,
             after.map(|s| format!(" in {s}s")).unwrap_or_default()
         );
-        let opened = login::open_once(&state.target, dir, state.args.no_open, || {
-            // Opening a browser can block (xdg-open waits on some desktops), so it runs off
-            // the async workers, and the client gets its answer meanwhile.
-            let state = Arc::clone(&state);
-            tokio::task::spawn_blocking(move || state.upstream.open_login(&login_url));
-        });
+        // Without a dialog, opening the site is the whole attempt: this wrapper opens it, gives it
+        // the time to renew the session by itself, and says to log in as before if it did not.
+        let how = state.upstream.sign_in();
+        let (mut told, mut meanwhile) = (false, String::new());
+        let opened = if !state.args.no_open && !how.renews_within.is_zero() {
+            let mut start = login::Start::Elsewhere;
+            state.renewing.send_if_modified(|on| {
+                if *on {
+                    return false;
+                }
+                start = login::start(&state.target, dir);
+                *on = matches!(start, login::Start::Here(_));
+                *on
+            });
+            match start {
+                login::Start::Here(held) => {
+                    let (site, runtime) = (Arc::clone(&state), tokio::runtime::Handle::current());
+                    let (url, msg) = (login_url.clone(), notice(true));
+                    // On a thread of its own, which goes on after a caller that is not a terminal
+                    // stops waiting for it: it tells the user the outcome.
+                    let task = tokio::task::spawn_blocking(move || {
+                        let found = login::renew_alone(
+                            held,
+                            &site.target,
+                            &url,
+                            site.args.state_dir.as_deref(),
+                            &how,
+                            || site.upstream.open_login(&url),
+                            || runtime.block_on(site.upstream.reread()),
+                        );
+                        site.renewing.send_replace(false);
+                        if found != login::Renew::Back {
+                            notify::tell("needs you to log in", &{
+                                let why = unreadable(&found);
+                                format!("{msg}{why}")
+                            });
+                        }
+                        found
+                    });
+                    drop(resp);
+                    let found = if state.args.terminal {
+                        task.await.ok()
+                    } else {
+                        tokio::time::timeout(RENEWAL_HOLD, task)
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                    };
+                    match found {
+                        None => return Ok(renewing_answer(&state, json)),
+                        Some(login::Renew::Back) => {
+                            (retried, tokened) = (true, new_session(&state, tokened));
+                            continue;
+                        }
+                        Some(found) => {
+                            (told, meanwhile) = (true, unreadable(&found));
+                            true
+                        }
+                    }
+                }
+                // Another request of this process started it between the check above and here.
+                login::Start::Elsewhere if !waited && *state.renewing.borrow() => {
+                    waited = true;
+                    drop(resp);
+                    if let Some(late) = renewal_wait(&state, json).await {
+                        return Ok(late);
+                    }
+                    (retried, tokened) = (true, new_session(&state, tokened));
+                    continue;
+                }
+                login::Start::Elsewhere if login::renewing_elsewhere(&state.target, dir) => {
+                    return Ok(renewing_answer(&state, json));
+                }
+                _ => false,
+            }
+        } else {
+            login::open_once(&state.target, dir, state.args.no_open, || {
+                // Opening a browser can block (xdg-open waits on some desktops), so it runs off
+                // the async workers, and the client gets its answer meanwhile.
+                let state = Arc::clone(&state);
+                tokio::task::spawn_blocking(move || state.upstream.open_login(&login_url));
+            })
+        };
+        expired.push_str(&meanwhile);
         let msg = notice(opened);
         // Only the wrapper that won the login dedupe notifies, so one expiry is one
         // notification however many requests and wrappers hit it.
-        if opened {
-            notify::tell("needs you to log in", &msg);
-        } else {
-            eprintln!("ssoxy: {msg}");
+        if !told {
+            if opened {
+                notify::tell("needs you to log in", &msg);
+            } else {
+                eprintln!("ssoxy: {msg}");
+            }
         }
         let resp = sign_in_answer(
             &state,
@@ -1764,6 +1948,224 @@ mod tests {
                 assert_eq!(request.await.unwrap().unwrap().status(), 200);
             }
         });
+    }
+
+    /// A site that renews its own session once the browser opens it, which the Nth read of the
+    /// session finds: 401 until then. Counts the pages opened and the reads.
+    struct Renews {
+        renews_at: usize,
+        within: Duration,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+        opened: Arc<std::sync::atomic::AtomicUsize>,
+        /// Ends the attempt, as a read that fails does, once a test has what it needs.
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Renews {
+        fn new(renews_at: usize) -> Self {
+            Self {
+                renews_at,
+                within: Duration::from_secs(30),
+                reads: Arc::default(),
+                opened: Arc::default(),
+                stop: Arc::default(),
+            }
+        }
+    }
+
+    impl Upstream for Renews {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+            let renewed = self.reads.load(SeqCst) >= self.renews_at;
+            Fake::new(if renewed { 200 } else { 401 }).send(req).await
+        }
+
+        fn open_login(&self, _: &Url) {
+            self.opened.fetch_add(1, SeqCst);
+        }
+
+        fn sign_in(&self) -> login::SignIn {
+            login::SignIn {
+                renews_within: self.within,
+                ..Default::default()
+            }
+        }
+
+        async fn reread(&self) -> Refresh {
+            if self.stop.load(SeqCst) {
+                return Refresh::Declined("stopped".into());
+            }
+            if self.reads.fetch_add(1, SeqCst) + 1 >= self.renews_at {
+                Refresh::Renewed
+            } else {
+                Refresh::LoggedOut
+            }
+        }
+    }
+
+    async fn get_data(proxy: &Proxy) -> reqwest::Response {
+        client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// A request to a site that renews its own session when the browser opens it: the request
+    /// waits for that, the browser opens once, and the answer is the renewed session's.
+    async fn renewed_without_a_word() {
+        let site = Renews::new(2);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_at("http://app.test", site).await;
+        assert_eq!(get_data(&proxy).await.status(), 200);
+        assert_eq!((reads.load(SeqCst), opened.load(SeqCst)), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_the_site_renews_itself_goes_unnoticed() {
+        renewed_without_a_word().await;
+    }
+
+    #[tokio::test]
+    async fn so_it_does_with_a_dialog_ready_to_show() {
+        // The dialog never shows: no answer is queued for it.
+        crate::ask::tests::answering(&[]);
+        renewed_without_a_word().await;
+    }
+
+    #[tokio::test]
+    async fn a_site_that_does_not_renew_costs_the_wait_and_then_the_usual_answer() {
+        let mut site = Renews::new(usize::MAX);
+        site.within = Duration::from_millis(30);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_at("http://app.test", site).await;
+        let started = Instant::now();
+        let resp = get_data(&proxy).await;
+        assert_eq!(resp.status(), 401);
+        assert!(
+            resp.text()
+                .await
+                .unwrap()
+                .contains("log in at http://app.test/")
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!((1..=31).contains(&reads.load(SeqCst)));
+        assert_eq!(opened.load(SeqCst), 1);
+    }
+
+    /// What the lab's checks and every client match in the answer of an expired session, which a
+    /// request that stopped waiting for the site to renew it gets too.
+    fn assert_still_the_expired_answer(body: &str) {
+        assert!(body.contains(r#""error":"session_expired""#), "{body}");
+        assert!(
+            body.contains("the session for http://app.test expired; log in at http://app.test/"),
+            "{body}"
+        );
+    }
+
+    /// `GET /data` from every one of `n` clients at once.
+    async fn get_all(proxy: &Proxy, n: usize) -> Vec<reqwest::Response> {
+        let each: Vec<_> = (0..n).map(|_| get_data(proxy)).collect();
+        futures_util::future::join_all(each).await
+    }
+
+    #[tokio::test]
+    async fn requests_that_come_while_the_site_renews_wait_for_it_with_the_one_that_opened_it() {
+        // No dialog: only the first opens the site and reads, and the others wait for it too.
+        let site = Renews::new(3);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_at("http://app.test", site).await;
+        for resp in get_all(&proxy, 4).await {
+            assert_eq!(resp.status(), 200);
+        }
+        assert_eq!(opened.load(SeqCst), 1);
+        assert_eq!(reads.load(SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_site_that_needs_a_real_sign_in_is_opened_once_a_minute_not_once_a_wait() {
+        let mut site = Renews::new(usize::MAX);
+        site.within = Duration::from_millis(60);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_at("http://app.test", site).await;
+        for resp in get_all(&proxy, 3).await {
+            assert_eq!(resp.status(), 401);
+        }
+        let (read, tabs) = (reads.load(SeqCst), opened.load(SeqCst));
+        assert_eq!(tabs, 1, "one tab however many requests");
+        assert!(read >= 1, "{read} reads: it waited");
+        // The cooldown counts from the end of the wait: the next request is answered with no
+        // wait (no read) and no tab.
+        assert_eq!(get_data(&proxy).await.status(), 401);
+        assert_eq!((reads.load(SeqCst), opened.load(SeqCst)), (read, tabs));
+    }
+
+    #[tokio::test]
+    async fn a_failed_renewal_goes_on_to_the_dialog_s_answer_after_one_wait() {
+        crate::ask::tests::answering(&[]);
+        let mut site = Renews::new(usize::MAX);
+        site.within = Duration::from_millis(60);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_at("http://app.test", site).await;
+        let resp = get_data(&proxy).await;
+        assert_eq!(resp.status(), 401);
+        let body = resp.text().await.unwrap();
+        // Which 401 depends on whether the dialog, which cannot show here, has closed by the time
+        // the request goes again (sign in as it asks, or log in as before); both say the session
+        // expired, and the site was opened once, and read, before either.
+        assert!(body.contains(r#""error":"session_expired""#), "{body}");
+        assert!(
+            body.contains("dialog asks") || body.contains("log in at http://app.test/"),
+            "{body}"
+        );
+        assert_eq!(opened.load(SeqCst), 1);
+        assert!(reads.load(SeqCst) >= 1, "it waited for the site");
+    }
+
+    #[tokio::test]
+    async fn outside_a_terminal_a_request_waits_less_than_a_host_gives_a_call() {
+        // The attempt has an hour, and ends when the test says: so the answer came while it ran.
+        let mut site = Renews::new(usize::MAX);
+        site.within = Duration::from_secs(3600);
+        let stop = site.stop.clone();
+        let (proxy, _dir) = serve_at("http://app.test", site).await;
+        let resp = get_data(&proxy).await;
+        assert_eq!(resp.status(), 401);
+        let body = resp.text().await.unwrap();
+        assert_still_the_expired_answer(&body);
+        assert!(body.contains("retry in a moment"), "{body}");
+        stop.store(true, SeqCst);
+    }
+
+    #[tokio::test]
+    async fn another_wrapper_waiting_for_the_site_is_told_to_retry_not_to_sign_in() {
+        let site = Renews::new(1);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, dir) = serve_at("http://app.test", site).await;
+        let target = Url::parse("http://app.test").unwrap();
+        // The other wrapper holds the site's lock and says it is waiting.
+        let login::Start::Here(_held) = login::start(&target, Some(dir.path())) else {
+            panic!("nothing else holds the site");
+        };
+        let marker = login::path(&target, Some(dir.path()), "renewing").unwrap();
+        std::fs::write(marker, "99999999999").unwrap();
+        let resp = get_data(&proxy).await;
+        assert_eq!(resp.status(), 401);
+        let body = resp.text().await.unwrap();
+        assert_still_the_expired_answer(&body);
+        assert!(body.contains("retry in a moment"), "{body}");
+        assert!(!body.contains("dialog asks"), "{body}");
+        assert_eq!((reads.load(SeqCst), opened.load(SeqCst)), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_opens_no_page_waits_for_nothing() {
+        let site = Renews::new(1);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_with("http://app.test", site, &["--no-open"]).await;
+        assert_eq!(get_data(&proxy).await.status(), 401);
+        assert_eq!((reads.load(SeqCst), opened.load(SeqCst)), (0, 0));
     }
 
     #[tokio::test]
