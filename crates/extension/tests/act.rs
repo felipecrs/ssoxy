@@ -958,6 +958,83 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
 }
 
+/// ADR 0043: `open` takes the run's id from the host, so a `close` ends a run whose answer was
+/// lost (even one still opening), and `hold` frees a tab's rule for the user and keeps it for the
+/// kept-tab ops until the next load or click guards it again.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_run_has_the_id_the_host_chose_and_a_held_tab_is_guarded_again_by_the_next_load() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  // A close that arrives while the run is still opening waits for it, and ends it.
+  const opening = act({ op: "open", run: 987654321, scope: ["127.0.0.1"] });
+  const closing = act({ op: "close", run: 987654321 });
+  out.opened = await opening;
+  out.closed = await closing;
+  await until(async () => (await rules()).length === 0);
+  out.endedAtOnce = { rules: await rules(), tab: await exists(out.opened.tab) };
+  out.badId = await act({ op: "open", run: 0, scope: ["127.0.0.1"] });
+  const taken = await act({ op: "open", run: 5, scope: ["127.0.0.1"] });
+  out.taken = await act({ op: "open", run: 5, scope: ["127.0.0.1"] });
+  await act({ op: "close", run: 5 });
+  out.afterTaken = taken.run;
+
+  // A held tab has no rule of its own, and the kept-tab ops reach it; the next load guards it.
+  const { run, tab } = await act({ op: "open", run: 77, scope: ["127.0.0.1"] });
+  await act({ op: "goto", run, tab, url: "BASE/page", challenge: "" });
+  const guarded = (await rules()).length;
+  out.held = await act({ op: "hold", run, tab });
+  out.freed = guarded - (await rules()).length;
+  out.front = await readPage("BASE/page", { tab, op: "front" });
+  await act({ op: "goto", run, tab, url: "BASE/page", challenge: "" });
+  out.guardedAgain = (await rules()).length - guarded;
+  // The hold's alarm must not close the run's tab six minutes after the hold.
+  out.keptAgain = { alarm: !!(await chrome.alarms.get(`keep:${tab}`)), entry: `keep:${tab}` in (await chrome.storage.session.get(`keep:${tab}`)) };
+  await act({ op: "close", run });
+  out.afterClose = { tab: await exists(tab), rules: await rules() };
+
+  // Handed over from a hold: no alarm of the hold closes the user's tab.
+  const gift = await act({ op: "open", run: 78, scope: ["127.0.0.1"] });
+  await act({ op: "hold", run: gift.run, tab: gift.tab });
+  await act({ op: "close", run: gift.run, keep: gift.tab });
+  out.alarm = !!(await chrome.alarms.get(`keep:${gift.tab}`));
+  out.giftOpen = await exists(gift.tab);
+  await chrome.tabs.remove(gift.tab);
+  return out;
+"##,
+        )
+        .await;
+    assert_eq!(out["opened"]["run"], 987654321, "{out:#}");
+    assert_eq!(out["closed"], json!({}), "{out:#}");
+    assert_eq!(
+        out["endedAtOnce"],
+        json!({ "rules": [], "tab": false }),
+        "{out:#}"
+    );
+    assert_eq!(out["badId"]["code"], "bad_request", "{out:#}");
+    assert_eq!(out["afterTaken"], 5, "{out:#}");
+    assert_eq!(out["taken"]["code"], "bad_request", "{out:#}");
+    assert_eq!(out["held"], json!({ "held": true }), "{out:#}");
+    assert_eq!(out["freed"], 1, "{out:#}");
+    assert_eq!(out["front"], json!({ "page": {} }), "{out:#}");
+    assert_eq!(out["guardedAgain"], 0, "{out:#}");
+    assert_eq!(
+        out["keptAgain"],
+        json!({ "alarm": false, "entry": false }),
+        "{out:#}"
+    );
+    assert_eq!(
+        out["afterClose"],
+        json!({ "tab": false, "rules": [] }),
+        "{out:#}"
+    );
+    assert_eq!(out["alarm"], false, "{out:#}");
+    assert_eq!(out["giftOpen"], true, "{out:#}");
+}
+
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn the_extension_names_the_browser_it_runs_in() {

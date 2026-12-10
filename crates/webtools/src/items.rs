@@ -973,6 +973,27 @@ mod tests {
     }
 
     #[test]
+    fn shopee_reads_only_the_cards_it_drew() {
+        // A background tab reads Shopee before it draws most of its cards: 10 with a link among
+        // 49 empty ones here (synthetic, shaped as the live page of 2026-12-10 was). Only the
+        // drawn cards are results; the empty ones are skipped.
+        let got = shop(
+            "shopee",
+            "shopee-lazy.html",
+            "https://shopee.com.br/search?keyword=carregador",
+            "carregador",
+        );
+        assert_eq!(got.len(), 10, "{got:#?}");
+        assert_eq!(got[0].title, "Carregador Exemplo 1 Super Rápido USB Tipo C");
+        assert_eq!(got[0].price, Some(20.99));
+        assert_eq!(got[0].sold, None);
+        assert_eq!(
+            got[9].url,
+            "https://shopee.com.br/Carregador-Exemplo-10-i.100009.2000009"
+        );
+    }
+
+    #[test]
     fn booking() {
         // Hand-written from the markup Booking.com documents, not saved from the site.
         let (items, _) = read(

@@ -507,7 +507,7 @@ impl<B: Acts> Web<B> {
         match blocked {
             None => Ok(held),
             Some(why) => {
-                self.browser.unhold(held);
+                self.browser.unhold(held).await;
                 Err(Unanswered {
                     why: Some(why),
                     left: true,
@@ -933,7 +933,7 @@ pub(crate) mod tests {
                 async fn hold(&self, _: &NoTab) -> Option<u64> {
                     None
                 }
-                fn unhold(&self, _: u64) {}
+                async fn unhold(&self, _: u64) {}
                 fn forget_hold(&self, _: u64) {}
                 async fn ready(&self, _: Via) -> Result<()> {
                     // As the user's browser reports its Allow dialog, to a host that asked.
@@ -1352,7 +1352,7 @@ pub(crate) mod tests {
         async fn hold(&self, _: &NoTab) -> Option<u64> {
             None
         }
-        fn unhold(&self, _: u64) {}
+        async fn unhold(&self, _: u64) {}
         fn forget_hold(&self, _: u64) {}
         async fn ready(&self, via: Via) -> Result<()> {
             self.asked.lock().unwrap().push(via);
@@ -1556,7 +1556,7 @@ pub(crate) mod tests {
         async fn hold(&self, _: &SignInTab) -> Option<u64> {
             Some(7)
         }
-        fn unhold(&self, id: u64) {
+        async fn unhold(&self, id: u64) {
             self.held.lock().unwrap().push(format!("unhold {id}"));
         }
         fn forget_hold(&self, id: u64) {

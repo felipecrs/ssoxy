@@ -208,6 +208,41 @@ fn run_stops_when_the_extension_may_not_read_the_site() {
     ext.disconnect();
 }
 
+/// An MCP server starts while the extension may not read the site, as one does when signed out
+/// (ADR 0043): its host can't restart it after the user clicks Allow, and a server that exits is
+/// shown as failed. The command runs, and its request is answered with the extension's own words.
+#[test]
+fn an_mcp_server_starts_while_the_extension_may_not_read_the_site() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    ext.recv(); // ready
+
+    let run = spawn_run(&up.origin(), &ep, &dir, &["--mcp"]);
+    let req = ext.recv();
+    ext.send(json!({
+        "type": "error",
+        "id": req["id"],
+        "code": "site_not_allowed",
+        "error": "click Allow 127.0.0.1 in the ssoxy extension",
+    }));
+
+    let out = run.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("401"),
+        "the site is never reached: {stdout}"
+    );
+    assert!(
+        stderr(&out).contains("click Allow 127.0.0.1 in the ssoxy extension"),
+        "{}",
+        stderr(&out)
+    );
+    ext.disconnect();
+}
+
 /// `ssoxy setup` asks the extension about a site only once the site is in `allow`: ssoxy would
 /// not use its session otherwise, so "allowed in Chrome" would be no answer to "what is missing".
 #[test]
