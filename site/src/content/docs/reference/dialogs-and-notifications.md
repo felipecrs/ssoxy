@@ -32,9 +32,9 @@ sign in:
   measured), not measured from opening a live single sign-on site: a renewal slower than the wait
   falls through to the dialog, which is safe. If you sign in during the wait, ssoxy finds that too.
   A first read that fails ends the wait at once, and the dialog says why. Requests of the same
-  process wait for it; under an MCP host a request waits 25 seconds at most and then gets a `401`
-  that says to retry in a moment, while the wait goes on. Other ssoxy processes answer `401` the
-  same way. With `--ask never` the open and the wait are the whole attempt, then the `401` and
+  process wait for it; under an MCP host a request waits 25 seconds at most and then gets the usual
+  expired-session `401`, with a note to retry in a moment, while the wait goes on. Other ssoxy
+  processes answer `401` the same way. With `--ask never` the open and the wait are the whole attempt, then the `401` and
   notification as before. With `SSOXY_NO_OPEN` set, or for the capture method, which takes the
   screen only after you click Continue, there is no such wait.
 - When you must sign in, at start or when your session expired and the site did not renew it, it

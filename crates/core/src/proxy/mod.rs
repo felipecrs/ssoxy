@@ -310,14 +310,23 @@ async fn renewal_wait<U>(state: &State<U>, json: Json) -> Option<Response<RespBo
     late.then(|| renewing_answer(state, json))
 }
 
-/// The 401 for a request that came while ssoxy, or another wrapper, let the site renew its session.
+/// The 401 for a request that came while ssoxy, or another wrapper, lets the site renew its
+/// session, or that stopped waiting for it. It is the answer of an expired session as it always
+/// was (the same code and the same words, which clients and the lab's checks match), with the
+/// attempt added: the site may renew it, so a retry in a moment may work without logging in.
 fn renewing_answer<U>(state: &State<U>, json: Json) -> Response<RespBody> {
-    let msg = format!(
-        "ssoxy: the session for {} expired, and ssoxy opened the site in your browser to renew it: \
-         retry in a moment (a sign-in dialog follows only if that does not work)",
+    let login_url = state.args.login_url.as_ref().unwrap_or(&state.target);
+    eprintln!(
+        "ssoxy: session for {} expired: log in in your browser, then retry; ssoxy also opened the \
+         site to renew the session itself, so retry in a moment first",
         state.target_origin
     );
-    eprintln!("{msg}");
+    let msg = format!(
+        "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry. \
+         ssoxy also opened the site in your browser to renew the session itself: retry in a \
+         moment, and log in only if that still fails",
+        state.target_origin
+    );
     sign_in_answer(
         state,
         json,
@@ -2039,6 +2048,16 @@ mod tests {
         assert_eq!(opened.load(SeqCst), 1);
     }
 
+    /// What the lab's checks and every client match in the answer of an expired session, which a
+    /// request that stopped waiting for the site to renew it gets too.
+    fn assert_still_the_expired_answer(body: &str) {
+        assert!(body.contains(r#""error":"session_expired""#), "{body}");
+        assert!(
+            body.contains("the session for http://app.test expired; log in at http://app.test/"),
+            "{body}"
+        );
+    }
+
     /// `GET /data` from every one of `n` clients at once.
     async fn get_all(proxy: &Proxy, n: usize) -> Vec<reqwest::Response> {
         let each: Vec<_> = (0..n).map(|_| get_data(proxy)).collect();
@@ -2103,6 +2122,7 @@ mod tests {
         let resp = get_data(&proxy).await;
         assert_eq!(resp.status(), 401);
         let body = resp.text().await.unwrap();
+        assert_still_the_expired_answer(&body);
         assert!(body.contains("retry in a moment"), "{body}");
         assert!(
             started.elapsed() < Duration::from_secs(1),
@@ -2126,6 +2146,7 @@ mod tests {
         let resp = get_data(&proxy).await;
         assert_eq!(resp.status(), 401);
         let body = resp.text().await.unwrap();
+        assert_still_the_expired_answer(&body);
         assert!(body.contains("retry in a moment"), "{body}");
         assert!(!body.contains("dialog asks"), "{body}");
         assert_eq!((reads.load(SeqCst), opened.load(SeqCst)), (0, 0));

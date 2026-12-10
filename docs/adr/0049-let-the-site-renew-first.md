@@ -1,4 +1,4 @@
-# ADR 0048: Open the site and let it renew its own session before asking the user to sign in
+# ADR 0049: Open the site and let it renew its own session before asking the user to sign in
 
 Status: accepted (2026-12-10). Comes from [#244](https://github.com/felipecrs/ssoxy/issues/244).
 Amends ADR 0011: the sign-in dialog now comes after this attempt. Notifications are ADR 0008's.
@@ -49,12 +49,16 @@ why.
   of the process that finds the session expired meanwhile waits for the same attempt (a `renewing`
   state, checked before it reads the session itself), then goes again with what the attempt read.
   A terminal waits as long as it takes. Anything else waits at most 25 seconds, under the
-  roughly 30 seconds MCP hosts give a call, and then gets a `401` that says to retry in a moment;
-  the attempt carries on, and the retry finds the session. At the dialog, ADR 0011's rules apply
+  roughly 30 seconds MCP hosts give a call, and then gets the answer of an expired session as it
+  always was (`401`, `session_expired`, "the session for X expired; log in at ..."), with a note
+  that ssoxy opened the site to renew it and a retry in a moment may work. Clients, the e2e lab's
+  checks and ADR 0038's contract match that answer, so it stays the same words; the Chromium wait
+  (35 seconds) is longer than the cap, so there the answer comes first and the attempt carries on,
+  and the retry finds the session. At the dialog, ADR 0011's rules apply
   (a 401 at once, except in a terminal).
 - **Other wrappers** see a marker file (`renewing`, holding the time the wait ends, so one left by
-  a crash runs out) and answer the same `401` that says to retry, not "sign in as the dialog
-  asks", since no dialog is up.
+  a crash runs out) and answer that same `401`, not "sign in as the dialog asks", since no dialog
+  is up.
 - **Without a dialog (`--ask never`, no desktop session, CI)** the open and the wait are the whole
   attempt, under the same site lock and cooldown as the dialog (`login::start`), then the old 401
   and notification, with the reason a read failed if one did.
