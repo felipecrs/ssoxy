@@ -2,10 +2,20 @@
 //! before it is drawn: a log line or a config value must not drive the terminal.
 use ssoxy_core::log::Timestamp;
 
-/// `text` on one line, its control characters escaped (ADR 0050: what a file says never drives the
+/// `text` on one line, its control characters escaped (ADR 0051: what a file says never drives the
 /// terminal).
 pub fn clean(text: &str) -> String {
-    ssoxy_core::output::printable(text).replace(['\n', '\t'], " ")
+    ssoxy_core::output::printable(text)
+        .chars()
+        .map(|c| match c {
+            '\n' | '\t' => " ".to_owned(),
+            // Bidirectional overrides and isolates would reorder what is drawn around them.
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                c.escape_unicode().to_string()
+            }
+            c => c.to_string(),
+        })
+        .collect()
 }
 
 /// `text` cut to `max` characters, with `…`.
@@ -60,6 +70,7 @@ mod tests {
         assert_eq!(took(1200), "1.2s");
         assert_eq!(took(180_000), "3m");
         assert_eq!(clean("a\x1b[31mb\nc"), "a\\u{1b}[31mb c");
+        assert_eq!(clean("a\u{202e}b"), "a\\u{202e}b");
         assert_eq!(clip("abcdefgh", 5), "abcde…");
     }
 }

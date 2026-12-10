@@ -26,7 +26,8 @@ build, test and release details for everyone.
   extension endpoint.
 - Never start the dashboard (`ssoxy` with no command at a terminal, `ssoxy tui`, `crates/tui`'s
   `run`): it takes the terminal. Its tests draw it into a buffer. It must keep refusing without a
-  terminal on stdin and stdout, so that an agent can never drive the allow list through it.
+  terminal on stdin and stdout, so that an agent that runs ssoxy through pipes gets no screen to
+  drive (a pseudo-terminal it controls could, as it could run `ssoxy allow add`: ADR 0051).
 - Don't run anything that opens a window, a dialog or a browser tab on the user's desktop. Pass
   `--ask never --notify never` when you must run ssoxy by hand.
 - Never run the capture method's end-to-end tests outside CI or the VM and containers that

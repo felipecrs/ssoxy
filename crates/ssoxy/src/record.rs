@@ -27,7 +27,7 @@ pub struct Note {
 static BEGUN: std::sync::OnceLock<(Timestamp, String, Option<String>)> = std::sync::OnceLock::new();
 
 /// Writes the line that says a command that keeps running (`run`, `mcp`, `web mcp`) has begun, with
-/// this process's id, for the dashboard's list of what is in use now (ADR 0050). Call it where the
+/// this process's id, for the dashboard's list of what is in use now (ADR 0051). Call it where the
 /// command starts its work, after the gates that stop it at once, so that a command that fails
 /// there still writes the one line it always did.
 pub fn running() {

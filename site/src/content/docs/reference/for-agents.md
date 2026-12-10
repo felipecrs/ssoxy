@@ -29,8 +29,10 @@ ssoxy web search "rust html to markdown" --json
 | `warnings` | Anything to know about the run, said once: a list of strings, always there. |
 
 `ssoxy` with no command opens [a dashboard](/guides/dashboard/) at a terminal, and only there: an
-agent has no terminal on stdin and stdout, so it gets the help, and `ssoxy tui` is a usage error
-that says so. Nothing an agent can run drives it, so it can't allow itself a site.
+agent that runs `ssoxy` through pipes has no terminal on stdin and stdout, so it gets the help, and
+`ssoxy tui` is a usage error that says so. An agent in a pseudo-terminal it controls (tmux, `script`)
+could still open it, which is no more than it can do with `ssoxy allow add` or the config file: the
+permission its host asks for a shell command or a file write is what guards the allow list.
 
 `--json` is the only thing that chooses. A pipe doesn't turn it on, and a terminal doesn't turn it
 off. Without it, the data is plain text on stdout, and every message for a person goes to stderr.

@@ -31,7 +31,7 @@ pub struct State {
     pub filter: String,
     pub detail: bool,
     /// What the cursor is on, to find it again when lines are added above it.
-    sel_key: Option<String>,
+    pub sel_key: Option<String>,
 }
 
 impl Default for State {
@@ -70,7 +70,7 @@ pub fn shown(app: &App) -> Vec<&Event> {
         .collect()
 }
 
-/// The kinds of line the log has, for the `k` key.
+/// The kinds of line the log has, for the `t` key.
 fn kinds(app: &App) -> Vec<String> {
     let mut kinds: Vec<String> = app.snap.events.iter().map(|e| e.kind.clone()).collect();
     kinds.sort();
@@ -172,7 +172,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         ) {
             (true, _) => "The log is empty: nothing has used ssoxy yet, or the log was deleted.",
             (false, _) => {
-                "No line matches the filters. `/` changes the word, `e` and `k` the rest."
+                "No line matches the filters. `/` changes the word, `e` and `t` the rest."
             }
         };
         return empty(f, area, &title, text, t);

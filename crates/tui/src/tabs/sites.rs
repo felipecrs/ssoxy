@@ -18,8 +18,8 @@ use ssoxy_core::log::Timestamp;
 use ssoxy_core::settings::{Config, Method};
 
 pub const KEYS: &[(&str, &str)] = &[
-    ("a", "allow a host"),
-    ("x", "remove from allow"),
+    ("a", "allow"),
+    ("x", "remove"),
     ("m", "method"),
     ("b", "browser"),
     ("/", "filter"),
@@ -264,24 +264,39 @@ pub fn key(app: &mut App, k: KeyEvent) {
 
 fn cycle(app: &mut App, site: usize, key: Key) {
     let row = &app.snap.sites.sites[site];
-    let current = match key {
-        Key::Method => row.method_set.as_deref(),
-        Key::Browser => row.browser_set.as_deref(),
+    let name = row.name.clone();
+    let mut at = match key {
+        Key::Method => row.method_set.clone(),
+        Key::Browser => row.browser_set.clone(),
     };
-    let (name, to) = (row.name.clone(), key.next(current));
-    match edit::site_set(&app.env, &name, key, to) {
-        Ok(()) => {
-            app.say(
-                format!(
-                    "{name}: {} is now {}",
-                    key.name(),
-                    to.unwrap_or("not set (the default)")
-                ),
-                false,
-            );
-            app.reload();
+    // A value the config refuses for this site (Firefox without `cookies`, a `profile` without
+    // it) is skipped, so the key never sticks on one; the first refusal is what is said if none fits.
+    let mut first_error = None;
+    for _ in 0..=key.values().len() {
+        let to = key.next(at.as_deref());
+        match edit::site_set(&app.env, &name, key, to) {
+            Ok(()) => {
+                app.say(
+                    format!(
+                        "{name}: {} is now {}",
+                        key.name(),
+                        to.unwrap_or("not set (the default)")
+                    ),
+                    false,
+                );
+                return app.reload();
+            }
+            Err(e) => {
+                first_error.get_or_insert(e);
+                at = to.map(str::to_owned);
+                if to.is_none() {
+                    break;
+                }
+            }
         }
-        Err(e) => app.say(clean(&format!("{e:#}")), true),
+    }
+    if let Some(e) = first_error {
+        app.say(clean(&format!("{e:#}")), true);
     }
 }
 
@@ -656,5 +671,37 @@ mod tests {
         typed(&mut a, "wiki");
         assert_eq!(items(&a), vec![Item::Site(1)]);
         assert!(all > 1);
+    }
+
+    #[test]
+    fn a_key_skips_a_value_the_config_refuses_instead_of_sticking() {
+        let config = r#"{ "allow": ["w.example"], "sites": { "w": { "url": "https://w.example", "browser": "vivaldi" } } }"#;
+        let (_dir, mut a) = app_with(config, "");
+        a.key(press(KeyCode::Char('2')));
+        // After vivaldi comes firefox, which only `cookies` reads: skipped, so the browser is unset.
+        a.key(press(KeyCode::Char('b')));
+        assert_eq!(
+            a.snap.sites.sites[0].browser_set,
+            None,
+            "{:?}",
+            a.toast().map(|t| &t.text)
+        );
+        assert!(!a.toast().unwrap().error);
+    }
+
+    #[test]
+    fn keys_with_control_or_alt_do_nothing() {
+        let (_dir, mut a) = app();
+        a.key(press(KeyCode::Char('2')));
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        for code in ['b', 'm', 'a', 'q'] {
+            let mut k = press(KeyCode::Char(code));
+            k.modifiers = ratatui::crossterm::event::KeyModifiers::CONTROL;
+            a.key(k);
+            k.modifiers = ratatui::crossterm::event::KeyModifiers::ALT;
+            a.key(k);
+        }
+        assert!(a.input.is_none() && !a.quit);
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
     }
 }

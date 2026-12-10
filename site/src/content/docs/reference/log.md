@@ -51,7 +51,7 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `cookies` | `ssoxy cookies` | the same |
 | `web` | every `ssoxy web …` command that does something (not `web catalog list`) | the same; `host` for `web fetch` and `web website`, else none |
 | `allow` | `ssoxy allow add` and `remove`, and "Allow always" in a dialog | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
-| `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui site set` | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
+| `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui site set method`, `tui site set browser` | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tool` | each call of an MCP tool of `ssoxy web mcp` | `tool`, `client`, `host`, `site`, `outcome`, `error`, `duration_ms` |
 | `action` | [an action](/web/actions/) | see below |

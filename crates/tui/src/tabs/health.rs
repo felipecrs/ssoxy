@@ -2,7 +2,7 @@
 //! list, the log, the browsers' profile folders); the slow one is `ssoxy setup --json`, which asks
 //! each browser's host whether the extension is connected and may read your sites. It runs in a
 //! hidden child, once when the tab is first opened and again on `r`, so the dashboard adds no
-//! second implementation of the check (ADR 0050). It only reads; registering a browser stays
+//! second implementation of the check (ADR 0051). It only reads; registering a browser stays
 //! `ssoxy setup --browser`.
 use crate::data::{Env, Event};
 use crate::fmt::{clean, clip};

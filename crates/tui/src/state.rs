@@ -153,7 +153,9 @@ impl App {
 
     /// Reads the files again now, as after a change.
     pub fn reload(&mut self) {
-        let snap = self.loader.load(&self.env, (self.env.now)());
+        let mut snap = self.loader.load(&self.env, (self.env.now)());
+        // The extension is the worker's to ask: it is another process.
+        snap.services.ext = self.snap.services.ext.clone();
         self.msg(Msg::Snapshot(Box::new(snap)));
     }
 
@@ -176,6 +178,13 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && k.code == KeyCode::Char('c') {
             self.quit = true;
+            return;
+        }
+        // Ctrl and Alt keys are not the dashboard's: only Ctrl-C, above, quits.
+        if self.input.is_none()
+            && k.modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
             return;
         }
         if self.help {

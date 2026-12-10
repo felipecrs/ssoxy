@@ -1,6 +1,6 @@
 //! The colors, which fall back to what the terminal can show: 24-bit, the 256-color cube, or none
 //! at all with `NO_COLOR` (<https://no-color.org>), where weight and underline say what color
-//! would (ADR 0050).
+//! would (ADR 0051).
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, BorderType};
 

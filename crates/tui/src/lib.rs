@@ -1,5 +1,5 @@
 //! The terminal dashboard `ssoxy` opens with no command, when stdin and stdout are terminals
-//! (ADR 0050): what is in use now, the sites and the allow list, the log, and the health checks.
+//! (ADR 0051): what is in use now, the sites and the allow list, the log, and the health checks.
 //! In a pipe or a script `ssoxy` prints its help as before, and `ssoxy tui` without a terminal is a
 //! usage error, so an agent never gets it.
 //!
@@ -107,6 +107,14 @@ mod tests {
         let (_d, mut a) = app();
         // What the temp folder would show, in place of its path.
         a.snap.sites.path = "~/.config/ssoxy/config.jsonc".into();
+        let folder = _d.path().display().to_string();
+        for c in &mut a.snap.checks {
+            c.detail = c.detail.replace(
+                &format!("{folder}\\config.jsonc"),
+                "~/.config/ssoxy/config.jsonc",
+            );
+            c.detail = c.detail.replace(&folder, "~/.local/share/ssoxy");
+        }
         let theme = theme::Theme::new(true, false);
         let mut text = String::new();
         for (i, tab) in Tab::ALL.iter().enumerate() {

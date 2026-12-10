@@ -1,6 +1,6 @@
 //! What the dashboard shows, read from ssoxy's own files: the config file, `log.jsonl`, the allow
 //! list in the config, and what the extension's host says of itself. No drawing and no keys in here
-//! (ADR 0050). A [`Snapshot`] is built by [`Loader::load`] on a worker thread once a second and
+//! (ADR 0051). A [`Snapshot`] is built by [`Loader::load`] on a worker thread once a second and
 //! replaces the one on screen; nothing in it holds a cookie.
 use crate::fmt::{clean, clip};
 use crate::tabs::{health, services, sites};
@@ -235,6 +235,8 @@ pub struct Loader {
     /// The extension is asked every few loads: it is a round trip to another process.
     ext: Vec<services::Ext>,
     ext_age: usize,
+    /// Never asks the extension.
+    quiet: bool,
 }
 
 fn stamp(path: &std::path::Path) -> Option<(u64, SystemTime)> {
@@ -247,6 +249,7 @@ impl Loader {
     /// change the person made.
     pub fn quiet() -> Loader {
         Loader {
+            quiet: true,
             ext_age: 1,
             ..Loader::default()
         }
@@ -276,7 +279,7 @@ impl Loader {
             self.unreadable = all.unreadable;
             self.stamp = Some(now_stamp);
         }
-        if self.ext_age == 0 {
+        if self.ext_age == 0 && !self.quiet {
             self.ext = (env.extension)();
         }
         self.ext_age = (self.ext_age + 1) % 5;

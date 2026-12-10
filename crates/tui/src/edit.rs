@@ -1,4 +1,4 @@
-//! The dashboard's writes: the one place it changes ssoxy's state (ADR 0050). Each goes through the
+//! The dashboard's writes: the one place it changes ssoxy's state (ADR 0051). Each goes through the
 //! code the commands use, so a comment in the config file stays, a value the config would refuse is
 //! refused before anything is written, and the result is the same as typing the command:
 //! `ssoxy allow add|remove` for the allow list and [`settings::update`] for a site's keys. Every
@@ -137,7 +137,13 @@ pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<
         .site(site)
         .and_then(|(_, s)| url::Url::parse(&s.url).ok())
         .and_then(|u| u.host_str().map(str::to_owned));
-    audit(env, "tui site set", host, Vec::new(), began);
+    audit(
+        env,
+        &format!("tui site set {}", key.name()),
+        host,
+        Vec::new(),
+        began,
+    );
     Ok(())
 }
 

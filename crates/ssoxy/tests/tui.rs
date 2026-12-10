@@ -1,5 +1,5 @@
 //! `ssoxy` with no command, and `ssoxy tui`, through the real binary with piped stdio, as a script
-//! or an agent runs it: the dashboard never opens (ADR 0050), the help is what it was, and the
+//! or an agent runs it: the dashboard never opens (ADR 0051), the help is what it was, and the
 //! commands that keep running write the line the dashboard reads. Nothing here opens a terminal, a
 //! browser or a window.
 use serde_json::Value;

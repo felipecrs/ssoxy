@@ -1,7 +1,7 @@
 //! **Services**: what ssoxy is doing for you right now and lately. The commands that keep running
 //! (`run`, `mcp`, `web mcp`), the extension in each browser, how each site's session is read, and
 //! the sites and MCP clients that used ssoxy in the last few minutes, with how it ended. Read from
-//! the log (ADR 0042, 0050), the config file and the extension's host; nothing here asks a site.
+//! the log (ADR 0042, 0051), the config file and the extension's host; nothing here asks a site.
 use super::sites;
 use crate::data::{Env, Event};
 use crate::fmt::{ago, clip};
@@ -264,7 +264,11 @@ pub fn key(app: &mut App, k: KeyEvent) {
                     app.tab = Tab::Log;
                     app.log.filter = host;
                     app.log.sel = 0;
+                    app.log.sel_key = None;
                     app.log.follow = false;
+                    // The filters of the Log tab would hide the host's lines.
+                    app.log.errors = false;
+                    app.log.kind = None;
                 }
             }
         }

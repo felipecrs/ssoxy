@@ -1,4 +1,4 @@
-//! The tabs. One module each, with three parts the way the whole dashboard is split (ADR 0050):
+//! The tabs. One module each, with three parts the way the whole dashboard is split (ADR 0051):
 //! the data it shows (`Data`, built from files by `load`), the state of its cursor and filter
 //! (`State`, changed by `key`), and its drawing (`draw`, which changes nothing).
 //!
@@ -96,7 +96,10 @@ pub fn filtered(app: &mut App) {
     match app.tab {
         Tab::Services => app.services.sel = 0,
         Tab::Sites => app.sites.sel = 0,
-        Tab::Log => app.log.sel = 0,
+        Tab::Log => {
+            app.log.sel = 0;
+            app.log.sel_key = None;
+        }
         Tab::Health => {}
     }
 }

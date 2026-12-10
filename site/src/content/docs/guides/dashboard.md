@@ -9,8 +9,7 @@ Run `ssoxy` with no command in a terminal and it opens a dashboard: what ssoxy i
 now, which sites may use your session, what it did, and whether it is set up. It is for you at a
 keyboard. In a pipe or a script `ssoxy` with no command prints its help, as it always did, and
 `ssoxy tui` without a terminal on stdin and stdout is a usage error (exit code 2). An
-[agent](/reference/for-agents/) never gets the dashboard, so it can't change the
-[allow list](/reference/configuration/) from it.
+[agent](/reference/for-agents/) that runs commands through pipes never gets the dashboard.
 
 ```powershell
 ssoxy          # in a terminal: the dashboard
@@ -54,6 +53,7 @@ a sample config file and log.
 │Health explains what is missing.           ││auto       extension  ssoxy web, wiki                │
 │                                           ││brave      cookies    grafana                        │
 │                                           ││                                                     │
+│                                           ││                                                     │
 ╰───────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Used in the last hour ───────────────────────────────────────────────────────────────────────────╮
 │  SITE                            USES PROBLEMS  LAST     HOW IT ENDED                            │
@@ -62,6 +62,7 @@ a sample config file and log.
 │  nope.example                       1        1  5m ago   run needs_user                          │
 │  grafana.example.com                1        0  10m ago  run done                                │
 │  old.example.com                    1        1  20m ago  run exited                              │
+│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  w window 5m/1h/24h  Enter see it in the Log  / filter  Tab next  ? help  q quit
 ```
@@ -99,7 +100,7 @@ Every site of the config file, the `allow` list, and the hosts turned away in th
 │  nope.example                             1×                                                     │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- a allow a host  x remove from allow  m method  b browser  / filter  r reload  Tab next  ? help  q q
+ a allow  x remove  m method  b browser  / filter  r reload  Tab next  ? help  q quit
 ```
 
 A site with `✓` has a host that `allow` lets use your session; `✗` says every command for it fails

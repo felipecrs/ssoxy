@@ -77,7 +77,7 @@ place that writes.
   longer reads cookies, `capture` options on another method, Firefox with a method that cannot read
   it).
 - Each change that was made is written to the log as the `tui` event (`tui allow add`,
-  `tui allow remove`, `tui site set`, with the hosts, never a typed argument), so the audit tells a
+  `tui allow remove`, `tui site set method`, `tui site set browser`, with the hosts, never a typed argument), so the audit tells a
   change in the dashboard from one made by a command. A refused change writes nothing.
 - A warning the config reader says on stderr would tear the screen, so `ssoxy_core::hold_stderr`
   keeps stderr lines while the dashboard runs and shows them in the footer.
@@ -186,9 +186,15 @@ underline and dimming say what color would; without 24-bit color the palette fal
 - `ssoxy log` shows a `running` line for every `run`, `mcp` and `web mcp` while it runs, and one more
   line, its ending, as always. A `running` line without an ending is a command that was killed.
 - `ssoxy tui` is in `ssoxy schema` and the CLI reference, with the effect "writes files".
-- The `tui` event is in the log: `command` (`tui allow add`, `tui allow remove`, `tui site set`),
+- The `tui` event is in the log: `command` (`tui allow add`, `tui allow remove`, `tui site set method`, `tui site set browser`),
   `host` for a site, `hosts` for the allow list.
 - One more dependency tree in the binary.
+- `run` writes two lines instead of one, so a shim that is called often fills the 4 MiB of the log
+  sooner and the log keeps a shorter history. The ending line is the one that counts for `ssoxy log`
+  users; the `running` line is only for the dashboard. If that cost shows, write the `running` line
+  only for a command that has run longer than a second.
+- A change made in the dashboard reads the log again on the UI thread, which takes as long as the
+  parse above for a full log.
 - An agent that runs `ssoxy` inside a pseudo-terminal it controls (a tmux session, `script`) has a
   terminal and gets the dashboard. That is not a new power: such an agent can already run
   `ssoxy allow add` or edit the config file, and what stops it is the permission its host asks of

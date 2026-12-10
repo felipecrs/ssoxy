@@ -1,6 +1,6 @@
 //! Drawing: the frame around the tabs (header, tab bar, footer, help) and the helpers the tabs share.
 //! It reads the [`App`] and changes nothing, so a test draws it into a buffer and reads the screen
-//! (ADR 0050). Every string that came from a file was cleaned when it was loaded.
+//! (ADR 0051). Every string that came from a file was cleaned when it was loaded.
 use crate::state::{App, Confirm, Prompt};
 use crate::tabs::{self, Tab};
 use crate::theme::Theme;
@@ -270,7 +270,7 @@ mod tests {
         a.key(press(KeyCode::Char('?')));
         let help = screen(&a, 120, 40, &theme());
         assert!(
-            help.contains("Help (any key closes)") && help.contains("allow a host"),
+            help.contains("Help (any key closes)") && help.contains("a allow"),
             "{help}"
         );
     }
@@ -317,7 +317,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .contains("allow a host")
+                .contains("a allow")
         );
         a.key(press(KeyCode::Char('a')));
         typed(&mut a, "foo.example");
