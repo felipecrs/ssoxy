@@ -183,8 +183,18 @@ sent 14 of the browser's cookies, `token_v2` among them, to `app.notion.com`. Th
 answered `400 ValidationError`: the guest can only comment on that page, and Notion refused the
 change. Reading the page's children afterwards showed nothing had been written.
 
-Not tested: a write that Notion allows (it needs an account that can edit a page), a database,
-and any system other than Windows 11 with Brave. Searching is not a tool of this server. `token_v2` is among the cookies ssoxy sent to `app.notion.com`; whether it is set on that host alone
+The same day, the real tools behind Notion's own routes ran through ssoxy with the same session and
+a placeholder token (`NOTION_TOKEN` or `NOTION_API_TOKEN`), and each answered `401`: the official
+open-source server (`@notionhq/notion-mcp-server` 2.6.1), calling `API-get-self` and `API-post-search`
+over stdio; `ntn` 0.23.36, calling `ntn api v1/users/me`; and a hosted-server `initialize` request to
+`https://mcp.notion.com/mcp`. ssoxy sent seven cookies to each host, and `token_v2` was not among them:
+it isn't set on `api.notion.com` or `mcp.notion.com`. Without ssoxy, the same server and `ntn` call
+answered `401 API token is invalid`. `ntn`'s own `login` was not run: it needs a browser sign-in,
+and Notion's docs say a guest can't.
+
+Not tested: a write that Notion allows (it needs an account that can edit a page), a database, an
+integration token or an OAuth login (a guest can't create either), and any system other than
+Windows 11 with Brave. Searching is not a tool of the unofficial server. `token_v2` is among the cookies ssoxy sent to `app.notion.com`; whether it is set on that host alone
 or on `notion.com` is second-hand: [CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md) say
 the web app takes it from `app.notion.com`.
 
