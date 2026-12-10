@@ -44,6 +44,9 @@ pub enum Cmd {
     Sync {
         #[command(flatten)]
         json: Json,
+        /// List every file that would be written or removed, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Remove a shim, and `"shim": true` from its site.
     Remove {
@@ -415,7 +418,7 @@ pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     match cmd {
         Cmd::Add(add) => self::add(&paths, own, add, cli),
         Cmd::List { json } => list(&paths, own, json),
-        Cmd::Sync { json } => sync(&paths, own, cli, json),
+        Cmd::Sync { json, dry_run } => sync(&paths, own, cli, json, dry_run),
         Cmd::Remove { name } => remove(&paths, &name),
     }
 }
@@ -825,7 +828,8 @@ fn path_hint(dir: &Path) -> String {
 }
 
 /// Make the shims the config file asks for, linked to this ssoxy. A shim that runs it already
-/// stays. Files in the shim directory that no site asks for go.
+/// stays. Files in the shim directory that no site asks for go. With `dry_run`, it lists what it
+/// would write or remove and changes nothing, the lock file included.
 /// What `shim sync` answers (`data`).
 #[derive(serde::Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -836,6 +840,9 @@ pub struct Synced {
     pub removed: Vec<String>,
     /// Files no site asks for that stayed: there is no config file to say they should go.
     pub kept: Vec<String>,
+    /// With `--dry-run`, each change `shim sync` would make, and none was made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub would: Vec<String>,
 }
 
 /// One shim of [`Synced`].
@@ -843,31 +850,47 @@ pub struct Synced {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SyncedShim {
     pub name: String,
-    /// `linked` (made now), `current` (ran this ssoxy already) or `failed`.
+    /// `linked` (made now), `would_link` (with `--dry-run`), `current` (ran this ssoxy already) or
+    /// `failed`.
     pub state: &'static str,
     /// Why, with `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command, json: Json) -> Result<u8> {
-    let _lock = paths.lock()?;
+fn sync(
+    paths: &Paths,
+    own: &str,
+    cli: fn() -> clap::Command,
+    json: Json,
+    dry_run: bool,
+) -> Result<u8> {
+    let _lock = (!dry_run).then(|| paths.lock()).transpose()?;
     let config = Config::load(&paths.config)?;
     config.warn();
     let mut binaries = load_binaries(paths)?;
+    let before = binaries.clone();
     let exe = stable_exe(&std::env::current_exe().context("finding the ssoxy executable")?);
     binaries.insert(own.to_owned(), exe);
-    save_binaries(paths, &binaries)?;
+    match dry_run {
+        false => save_binaries(paths, &binaries)?,
+        true if binaries != before => {
+            output::would(format!("would write {}", binaries_file(paths).display()));
+        }
+        true => {}
+    }
     let mut failed = false;
     let mut data = Synced {
         shims: Vec::new(),
         removed: Vec::new(),
         kept: Vec::new(),
+        would: Vec::new(),
     };
     for (name, site) in shims(&config) {
-        let made =
-            check(own, cli, &config, name, site).and_then(|()| make(paths, name, &binaries[own]));
+        let made = check(own, cli, &config, name, site)
+            .and_then(|()| make(paths, name, &binaries[own], dry_run));
         let (state, error) = match made {
+            Ok(true) if dry_run => ("would_link", None),
             Ok(true) => ("linked", None),
             Ok(false) => ("current", None),
             Err(e) => {
@@ -891,10 +914,24 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command, json: Json) -> Res
             shims_dir(paths).display()
         );
         data.kept = orphans.iter().map(|o| o.display().to_string()).collect();
-        output::emit(json, false, &serde_json::to_value(&data)?, &[], "");
+        data.would = output::take_would();
+        output::emit(
+            json,
+            false,
+            &serde_json::to_value(&data)?,
+            &[],
+            &data.would.join(
+                "
+",
+            ),
+        );
         return Ok(1);
     }
     for orphan in orphans {
+        if dry_run {
+            output::would(format!("would remove {}", orphan.display()));
+            continue;
+        }
         match std::fs::remove_file(&orphan) {
             Ok(()) => {
                 eprintln!(
@@ -913,12 +950,18 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command, json: Json) -> Res
     if let Some((name, _)) = shims(&config).next() {
         path_warning(paths, name);
     }
-    output::emit(json, !failed, &serde_json::to_value(&data)?, &[], "");
+    data.would = output::take_would();
+    let text = data.would.join(
+        "
+",
+    );
+    output::emit(json, !failed, &serde_json::to_value(&data)?, &[], &text);
     Ok(u8::from(failed))
 }
 
-/// Make the shim `name` run `source`, unless it does already: whether it was made now.
-fn make(paths: &Paths, name: &str, source: &Path) -> Result<bool> {
+/// Make the shim `name` run `source`, unless it does already: whether it was made now, or with
+/// `dry_run`, would be (which it says with [`output::would`]).
+fn make(paths: &Paths, name: &str, source: &Path, dry_run: bool) -> Result<bool> {
     let shim = shim_file(paths, name);
     if current(&shim, source) {
         eprintln!(
@@ -933,6 +976,14 @@ fn make(paths: &Paths, name: &str, source: &Path) -> Result<bool> {
             "{} is gone: run its `shim sync` where it is now",
             source.display()
         );
+    }
+    if dry_run {
+        output::would(format!(
+            "would link {} to {}",
+            shim.display(),
+            source.display()
+        ));
+        return Ok(true);
     }
     let how = link(source, &shim)?;
     eprintln!(

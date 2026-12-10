@@ -16,6 +16,16 @@ macro_rules! eprintln {
     };
 }
 
+/// Runs the hidden `probe` client and exits when `args` (the process's, after a shim's name has
+/// been resolved) make it the command, in a build with the `test-hooks` feature; does nothing in
+/// any other.
+pub fn probe_if_asked(args: &[std::ffi::OsString]) {
+    #[cfg(feature = "test-hooks")]
+    probe::serve_if_asked(args);
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = args;
+}
+
 /// Set while ssoxy's stderr is a terminal that ssoxy made raw for the command's own pseudo-terminal
 /// (`rewrite`): the terminal then starts no new line at a `\n` by itself.
 #[cfg(unix)]
@@ -41,11 +51,14 @@ pub mod cookie;
 pub mod expiry;
 pub mod jar;
 pub mod log;
+pub mod mcp_config;
 pub mod notify;
 pub mod output;
 pub mod policy;
+#[cfg(feature = "test-hooks")]
 pub mod probe;
 pub mod proxy;
+pub mod request;
 mod rewrite;
 pub mod run;
 pub mod serve;

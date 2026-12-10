@@ -347,7 +347,7 @@ impl<B: Browse + 'static> Web<B> {
     ) -> Result<Stayed> {
         self.in_call(async {
             given(place)?;
-            at_least_one("per_site", per_site)?;
+            at_least_one("per_source", per_site)?;
             let (chosen, skipped) = self.chosen(Kind::Stay, Some(sites)).await?;
             if chosen.is_empty() {
                 let none = "no lodging site is defined";
@@ -541,7 +541,7 @@ mod tests {
         let got = (w.stays("Belo Horizonte", &three, false, &[], Sort::Price, 10, 0))
             .await
             .unwrap();
-        golden_answer("web_stay", &got);
+        golden_answer("web_stays", &got);
         let prices: Vec<f64> = got.stays.iter().filter_map(|s| s.price).collect();
         assert_eq!(prices, [115.0, 192.0, 343.0, 396.0]);
         // The ad alone, unpriced, last.

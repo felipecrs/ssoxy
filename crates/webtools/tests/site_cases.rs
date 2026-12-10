@@ -1,6 +1,6 @@
 //! Every built-in site carries a test case (`test` in its file), and the page saved from the
 //! site (`tests/fixtures`) meets it: the case says what a good answer is, and the fixture is the
-//! last time one was seen. `ssoxy web check` runs the same case against the real site.
+//! last time one was seen. `ssoxy web catalog check` runs the same case against the real site.
 use ssoxy_webtools::case::Verdict;
 use ssoxy_webtools::page::Page;
 use ssoxy_webtools::sites::Sites;

@@ -154,8 +154,8 @@ pub(crate) struct Problems {
 
 /// What `browser`'s policies block for the extension `id`. `store` is the extension's page in the
 /// store the browser has it from and the update URL that store gives it, `None` when it is loaded
-/// unpacked. `entry` says whether `install` has the browser add it from there through an entry: one
-/// it just wrote, or with `--system` the one each user's `install` writes. `system_host` says whether a machine-wide host is registered, and `cloud` whether the
+/// unpacked. `entry` says whether `setup` has the browser add it from there through an entry: one
+/// it just wrote, or with `--system` the one each user's `setup` writes. `system_host` says whether a machine-wide host is registered, and `cloud` whether the
 /// browser also takes policies from its vendor's cloud, which ssoxy can't read.
 pub(crate) fn problems(
     p: &Policies,
@@ -335,7 +335,7 @@ pub(crate) fn problems(
         out.sure.push(format!(
             "{browser}'s policy allows only native messaging hosts registered for the whole \
              machine (NativeMessagingUserLevelHosts is false), and ssoxy's is registered for this \
-             user. An administrator can register it machine-wide with `ssoxy install \
+             user. An administrator can register it machine-wide with `ssoxy setup \
              --browser {} --system`.",
             browser.to_lowercase()
         ));

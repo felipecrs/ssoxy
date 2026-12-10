@@ -22,8 +22,8 @@ use url::Url;
 /// The extension's native host, which carries one act op to the extension and its answer back:
 /// [`NativeHost`] in use, a scripted fake or the headless lab in tests.
 pub trait ActHost: Send + Sync {
-    /// Sends `op` (a [`wire::Op`]) and gives the extension's answer: the op's object, or
-    /// `{"error": "…"}`.
+    /// Sends `op` (a [`wire::Op`]) and gives the extension's answer: the op's object, or the
+    /// error it answered, as [`ssoxy_extension::ExtensionFailed`].
     fn act(&self, op: Value) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>>;
     /// Whether the host of a browser with the extension is listening, asking it nothing.
     fn reachable(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
@@ -158,11 +158,6 @@ pub mod wire {
         pub stayed: bool,
     }
 
-    /// How an op on a run that has ended fails: its last tab closed, or it sat `idle_ms`
-    /// without an op.
-    pub const GONE: &str = "the action's tab is gone";
-    /// How an op on a tab a hand-off gave the user fails.
-    pub const HANDED: &str = "ssoxy handed this tab to the user";
     /// How long a run lives without an op, when `open` doesn't say: act.js `IDLE_MS`.
     pub const IDLE_MIN: u64 = 6;
 }
@@ -203,37 +198,29 @@ impl Drop for ExtTab {
     }
 }
 
-/// Sends `op` and reads its answer as `T`; an `error` answer is the error, as the extension
-/// says it, but for a run that ended under it, which says why that can happen.
+/// Sends `op` and reads its answer as `T`; an error answer is the error, as the extension says
+/// it, but for a run that ended under it, which says why that can happen.
 async fn send<T: DeserializeOwned>(host: &dyn ActHost, op: &wire::Op<'_>) -> Result<T> {
-    let v = match host.act(serde_json::to_value(op)?).await {
-        Ok(v) => v,
-        Err(e) => return Err(ended(e)),
-    };
-    if let Some(e) = v.get("error") {
-        let e = anyhow::anyhow!("{}", e.as_str().unwrap_or("the ssoxy extension failed"));
-        return Err(ended(e));
-    }
+    let v = host.act(serde_json::to_value(op)?).await.map_err(ended)?;
     serde_json::from_value(v).context("the ssoxy extension sent a malformed answer")
 }
 
-/// `e`, or what to tell the user when it says the run ended: the native host puts its own words
-/// before the extension's.
+/// `e`, or what to tell the user when its code says the run ended.
 fn ended(e: anyhow::Error) -> anyhow::Error {
-    let said = e.to_string();
-    if said.contains(wire::GONE) {
-        return anyhow::anyhow!(
+    let code = (e.chain())
+        .find_map(|e| e.downcast_ref::<ssoxy_extension::ExtensionFailed>())
+        .map(|f| f.code.as_str());
+    match code {
+        Some(ssoxy_extension::code::TAB_GONE) => anyhow::anyhow!(
             "the action's tab in your browser is gone: it was closed, or the action sat idle for \
              {} minutes. Nothing more was done",
             wire::IDLE_MIN
-        );
-    }
-    if said.contains(wire::HANDED) {
-        return anyhow::anyhow!(
+        ),
+        Some(ssoxy_extension::code::TAB_HANDED) => anyhow::anyhow!(
             "the action's page was handed to you in your browser, so ssoxy no longer drives it"
-        );
+        ),
+        _ => e,
     }
-    e
 }
 
 /// The page's address; [`guard::UNSEEN`] when the extension can't see it.

@@ -217,7 +217,7 @@ impl<B: Browse + 'static> Web<B> {
         per_site: usize,
     ) -> Result<Flown> {
         self.in_call(async {
-            at_least_one("per_site", per_site)?;
+            at_least_one("per_source", per_site)?;
             let (chosen, skipped) = self.chosen(Kind::Flight, Some(sites)).await?;
             if chosen.is_empty() {
                 let none = "no flight search site is defined";
@@ -319,7 +319,7 @@ mod tests {
         let got = (w.flights(&trip, false, &[], Sort::Price, 10))
             .await
             .unwrap();
-        golden_answer("web_flight", &got);
+        golden_answer("web_flights", &got);
         let site = &got.sites[0];
         assert_eq!(
             (site.site.as_str(), site.flights_total),

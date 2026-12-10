@@ -11,7 +11,7 @@ more. It defends against callers that don't share your access:
 - Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). At ssoxy's
   own names, a loopback `Host` or `ssoxy.invalid` as the command's proxy, ssoxy rejects any request
   that carries a browser `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page,
-  which has its own checks ([`serve`](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#serve)),
+  which has its own checks ([`mcp --port`](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#serving-over-http)),
   and it refuses a request for any other host unless it comes through `{proxy}` with the token.
   Inside the HTTPS tunnel to the site, those headers decide whether a request gets your session, and
   an `http://` request through `{proxy}` to another host goes out as it came, without your session,
@@ -49,5 +49,5 @@ into Chrome to get around App-Bound Encryption on Windows
 
 [SECURITY.md](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md) covers every threat and
 protection in full: the HTTPS tunnel and its CA, calls without the token, CSRF tokens, the screen
-and the clipboard for the capture method, macOS Keychain prompts, `serve`, `ssoxy web`, and how to
+and the clipboard for the capture method, macOS Keychain prompts, `mcp --port`, `ssoxy web`, and how to
 verify a release. It also says how to report a vulnerability.

@@ -201,11 +201,11 @@ pub struct Site {
     /// store it was asked for has no page of that name.
     #[serde(default)]
     pub index: Option<Index>,
-    /// Whether its results need the user signed in to it, in their browser. `ssoxy web check` and
+    /// Whether its results need the user signed in to it, in their browser. `ssoxy web catalog check` and
     /// the docs' catalog say so.
     #[serde(default)]
     pub sign_in: bool,
-    /// A sample query and what a good answer to it looks like, for `ssoxy web check`.
+    /// A sample query and what a good answer to it looks like, for `ssoxy web catalog check`.
     #[serde(default)]
     pub test: Option<Case>,
 }
@@ -840,6 +840,36 @@ impl Sites {
                     s.name,
                     s.kind.map_or("actions", Kind::noun)
                 )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Each entry for `catalog list --json`, in the order of [`Sites::listing`].
+    pub fn entries(&self) -> Vec<crate::cli::ListedEntry> {
+        (self.0.iter())
+            .map(|s| crate::cli::ListedEntry {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                kind: s.kind.map_or("actions", Kind::noun).to_owned(),
+                file: s.source.as_ref().map(|f| f.display().to_string()),
+            })
+            .collect()
+    }
+
+    /// One line per entry for `catalog list`: its id, what it is for, its name, and where it comes
+    /// from: built in, or the file of the user's catalog.
+    pub fn listing(&self) -> String {
+        let width = self.0.iter().map(|s| s.id.len()).max().unwrap_or(0);
+        self.0
+            .iter()
+            .map(|s| {
+                let from = match &s.source {
+                    Some(file) => file.display().to_string(),
+                    None => "built in".to_owned(),
+                };
+                let what = s.kind.map_or("actions", Kind::noun);
+                format!("{:width$}  {what}, {}, {from}", s.id, s.name)
             })
             .collect::<Vec<_>>()
             .join("\n")

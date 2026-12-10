@@ -31,7 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - run: mise exec -- cargo build --package ssoxy --release --locked
+      # The capture cases run the probe client, which only a build with `test-hooks` has.
+      - run: mise exec -- cargo build --package ssoxy --release --features test-hooks --locked
       - name: Build the tests and collect the binaries
         shell: bash
         run: |

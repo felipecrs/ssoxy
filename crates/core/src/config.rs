@@ -95,8 +95,9 @@ impl ValueEnum for Browser {
 /// mode, ...) alongside it.
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
-    /// Target origin, e.g. https://app.example.org
-    #[arg(value_parser = parse_target)]
+    /// The site: a name in the config file, or its URL, e.g. https://app.example.org. Its session
+    /// goes to this site and no other.
+    #[arg(value_name = "SITE", value_parser = parse_target)]
     pub target: Url,
     /// Set an env var for the child. Repeatable. ssoxy replaces `{token}` in VALUE with a random
     /// per-run secret, which the command must send on every request in `Authorization`: as
@@ -173,20 +174,27 @@ pub struct RunArgs {
     /// in. `auto` turns them off when `CI` is set or no dialog can show; then ssoxy notifies instead.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
     pub ask: Ask,
-    /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable.
-    /// The variable is for a shim's run, whose line the test doesn't write. Hidden.
-    #[arg(
-        long = "seed-cookie",
-        value_name = "NAME=VALUE",
-        hide = true,
-        env = "SSOXY_SEED_COOKIE"
+    /// Test hook, only in a build with the `test-hooks` feature: seed the jar with `name=value`
+    /// directly instead of reading a browser. Repeatable. The variable is for a shim's run, whose
+    /// line the test doesn't write. Hidden.
+    #[cfg_attr(
+        feature = "test-hooks",
+        arg(
+            long = "seed-cookie",
+            value_name = "NAME=VALUE",
+            hide = true,
+            env = "SSOXY_SEED_COOKIE"
+        )
     )]
+    #[cfg_attr(not(feature = "test-hooks"), arg(skip))]
     pub seed_cookie: Vec<String>,
     /// Test hook: open no login page, as `SSOXY_NO_OPEN` does. Hidden.
     #[arg(long, hide = true, env = crate::browser::NO_OPEN_ENV, value_parser = crate::browser::no_open_parser())]
     pub no_open: bool,
-    /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
-    #[arg(long, hide = true, env = crate::expiry::login::STATE_DIR_ENV)]
+    /// Where the login dedupe files, the screen lock and `serve`'s tokens go, for core's own tests
+    /// to name; not a flag: ssoxy keeps them in `state` under its data folder, which `SSOXY_HOME`
+    /// moves.
+    #[arg(skip)]
     pub state_dir: Option<std::path::PathBuf>,
     /// The command to run, after `--`. ssoxy replaces `{url}` in its arguments with the local
     /// proxy's URL, `http://127.0.0.1:<port>`: put it where the command takes the site's URL, such
@@ -196,7 +204,9 @@ pub struct RunArgs {
     pub command: Vec<String>,
 }
 
-/// Hidden diagnostic client used by the end-to-end tests (and handy for manual debugging).
+/// Hidden diagnostic client used by the end-to-end tests (and handy for manual debugging). Only in
+/// a build with the `test-hooks` feature.
+#[cfg(feature = "test-hooks")]
 #[derive(Args, Debug, Clone)]
 pub struct ProbeArgs {
     /// Base URL of the proxy to talk to (usually injected via `ssoxy run --env`).

@@ -7,7 +7,7 @@ ADR 0019. Part of the pre-1.0 batch (ADR 0038).
 ## Context
 
 At `c4139b58` ssoxy wrote its record of what an action did to `webtools/actions.jsonl` in its data
-folder, and the open items `ssoxy web actions check` had told the user about to
+folder, and the open items `ssoxy web actions notify` had told the user about to
 `webtools/actions-seen.json`. Each was a file with a name and a format of its own, found by reading
 the code, in a `webtools` subfolder that only the web tools knew. The second thing to record (a
 viewer for #182, or the next audit) would have been a third file.

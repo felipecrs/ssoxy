@@ -5,6 +5,28 @@
 use crate::config::ProbeArgs;
 use anyhow::{Context, Result};
 
+/// Runs `ssoxy probe ...` and exits when that is the command line: the client is no subcommand of
+/// the binary, so a build without `test-hooks` has none and `--help` lists none.
+pub(crate) fn serve_if_asked(args: &[std::ffi::OsString]) {
+    #[derive(clap::Parser)]
+    #[command(name = "ssoxy probe")]
+    struct Probe {
+        #[command(flatten)]
+        args: ProbeArgs,
+    }
+    if args.get(1).is_none_or(|a| a != "probe") {
+        return;
+    }
+    let args = <Probe as clap::Parser>::parse_from(&args[1..]).args;
+    let code = crate::run::runtime()
+        .and_then(|rt| rt.block_on(run(args)))
+        .unwrap_or_else(|e| {
+            eprintln!("ssoxy: {e:#}");
+            70
+        });
+    std::process::exit(code.into());
+}
+
 pub async fn run(args: ProbeArgs) -> Result<u8> {
     if let Some(secs) = args.sleep_secs {
         // Used by the signal-propagation test: say we are running, then block until killed.

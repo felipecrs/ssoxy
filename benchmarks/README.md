@@ -44,7 +44,9 @@ the agent already knows the address, which an agent using the API tool does not 
 Every server starts headless on a throwaway profile (`--isolated`, ssoxy's own temporary profile).
 Nothing touches your browser or its sessions, your ssoxy config or the extension: ssoxy runs with
 `SSOXY_NO_OPEN=1`, its own `SSOXY_HOME`, `SSOXY_CONFIG` and an `SSOXY_ENDPOINT` nobody listens
-on, and `ssoxy run` gets `--seed-cookie` in place of a browser's cookie store.
+on, and `ssoxy run` gets `--seed-cookie` in place of a browser's cookie store. That flag is in a
+build with the `test-hooks` feature only: put one first on `PATH` (`cargo build --release --features
+test-hooks`).
 
 `ssoxy web` could read your browser's cookies if a site in its catalog showed it a sign-in page. So
 it runs with `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and the XDG folders pointing at an

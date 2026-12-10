@@ -140,6 +140,28 @@ pub fn json_printable(value: &impl Serialize) -> String {
         .collect()
 }
 
+/// What a `--dry-run` says it would change, one line each: a file written, a link made, a value
+/// removed. It is the answer of a dry run, so it goes where an answer does: [`take_would`] hands it
+/// to the command, which puts it in its `data` and its text.
+static WOULD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Says that a dry run would `line`, such as `would write /path`.
+pub fn would(line: impl Into<String>) {
+    WOULD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(line.into());
+}
+
+/// What was said with [`would`] so far, taken.
+pub fn take_would() -> Vec<String> {
+    std::mem::take(
+        &mut *WOULD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
 /// A failure as the end of a command reports it: the `error` object, the run's `warnings`, what a
 /// person reads on stderr, and the exit code.
 pub struct Report {
@@ -211,6 +233,7 @@ mod tests {
             ],
             removed: vec!["old".into()],
             kept: Vec::new(),
+            would: Vec::new(),
         };
         golden("shim_sync", false, &synced);
         // A failure is `error` and no `data`.

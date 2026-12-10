@@ -8,9 +8,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 use ssoxy_core::output::CONTRACT;
-use ssoxy_extension::{Installed, Uninstalled};
+use ssoxy_extension::{Setup, Uninstalled};
 use ssoxy_webtools::check::Run;
-use ssoxy_webtools::cli::Added;
+use ssoxy_webtools::cli::{Added, Listed};
 use ssoxy_webtools::tools::actions::{Actions, Ran};
 use ssoxy_webtools::tools::{
     Cashback, Fetched, Flown, Promos, Searched, Shopped, SiteSearched, Stayed,
@@ -76,14 +76,21 @@ pub const CONTRACTS: &[Contract] = &[
         data: None,
     },
     Contract {
-        command: "serve",
-        effects: &[ReadsSession, Serves, AsksUser],
-        data: None,
+        command: "mcp config",
+        effects: &[],
+        data: data!(ssoxy_core::mcp_config::Printed),
     },
     Contract {
         command: "cookies",
         effects: &[ReadsSession],
         data: data!(ssoxy_core::cookie::Names),
+    },
+    // `curl` for a site: the body is the site's, as it sent it, and `--json` is curl's (a body to
+    // send). Its own failures are text on stderr with the exit codes of the contract.
+    Contract {
+        command: "request",
+        effects: &[ReadsSession, AsksUser],
+        data: None,
     },
     Contract {
         command: "web mcp",
@@ -101,17 +108,17 @@ pub const CONTRACTS: &[Contract] = &[
         data: data!(Fetched),
     },
     Contract {
-        command: "web shop",
+        command: "web products",
         effects: &[LoadsPages, AsksUser],
         data: data!(Shopped),
     },
     Contract {
-        command: "web stay",
+        command: "web stays",
         effects: &[LoadsPages, AsksUser],
         data: data!(Stayed),
     },
     Contract {
-        command: "web flight",
+        command: "web flights",
         effects: &[LoadsPages, AsksUser],
         data: data!(Flown),
     },
@@ -121,7 +128,7 @@ pub const CONTRACTS: &[Contract] = &[
         data: data!(Promos),
     },
     Contract {
-        command: "web site",
+        command: "web website",
         effects: &[LoadsPages, AsksUser],
         data: data!(SiteSearched),
     },
@@ -131,14 +138,19 @@ pub const CONTRACTS: &[Contract] = &[
         data: data!(Cashback),
     },
     Contract {
-        command: "web check",
-        effects: &[LoadsPages, WritesFiles],
-        data: data!(Run),
+        command: "web catalog list",
+        effects: &[],
+        data: data!(Listed),
     },
     Contract {
-        command: "web add",
+        command: "web catalog add",
         effects: &[WritesFiles, AsksUser],
         data: data!(Added),
+    },
+    Contract {
+        command: "web catalog check",
+        effects: &[LoadsPages, WritesFiles],
+        data: data!(Run),
     },
     Contract {
         command: "web actions list",
@@ -146,7 +158,7 @@ pub const CONTRACTS: &[Contract] = &[
         data: data!(Actions),
     },
     Contract {
-        command: "web actions check",
+        command: "web actions notify",
         effects: &[LoadsPages, WritesFiles, AsksUser],
         data: data!(Actions),
     },
@@ -156,9 +168,9 @@ pub const CONTRACTS: &[Contract] = &[
         data: data!(Ran),
     },
     Contract {
-        command: "install",
+        command: "setup",
         effects: &[WritesFiles],
-        data: data!(Installed),
+        data: data!(Setup),
     },
     Contract {
         command: "uninstall",
@@ -280,6 +292,10 @@ pub fn leaves(cli: &Command) -> Vec<(String, &Command)> {
                 true => sub.get_name().to_owned(),
                 false => format!("{words} {}", sub.get_name()),
             };
+            // `mcp` is a command of its own and the group of `mcp config`.
+            if sub.has_subcommands() && sub.is_args_conflicts_with_subcommands_set() {
+                out.push((words.clone(), sub));
+            }
             match sub.has_subcommands() {
                 true => walk(sub, &words, out),
                 false => out.push((words, sub)),
@@ -407,7 +423,8 @@ mod tests {
     fn json_is_a_flag_of_exactly_the_commands_with_an_envelope() {
         let all = build(&cli(), &[]).unwrap();
         for c in &all.commands {
-            let has = c.args.iter().any(|a| a.name == "--json");
+            // `request`'s `--json` is curl's, a body to send: it takes a value.
+            let has = c.args.iter().any(|a| a.name == "--json" && a.switch);
             assert_eq!(
                 has, c.envelope,
                 "`ssoxy {}`: --json and its envelope",

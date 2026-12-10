@@ -37,13 +37,13 @@ With it, stdout has the one object and nothing else.
 `0` success, `1` the answer is partial or the user has to act or said no, `2` the arguments are
 wrong, `70` ssoxy itself failed. The same for every command, with or without `--json`, and the same
 as `ok`: [Exit codes](/reference/exit-codes/). The reason is in `error.code`, never in the exit
-code. Partial means a store or site of `web shop`, `stay`, `flight` or `promos` failed or was left
+code. Partial means a store or site of `web products`, `stays`, `flights` or `promos` failed or was left
 out, or an action of `web actions list` could not be read: `ok` is `false`, `data` holds the answers
 of the others, and each failed one has its own `error`. (The MCP tools set `isError` only for an
 answer that failed as a whole.) A usage error under `--json` is the same object, `invalid_input`, on
 stdout; clap's text stays on stderr. The flag takes no value: `--json=true` is a usage error too,
 with the envelope. The one command with codes of its own is
-[`web check`](/reference/exit-codes/#web-check), which says which sites work.
+[`web catalog check`](/reference/exit-codes/#web-catalog-check), which says which sites work.
 
 ## When the user has to act
 

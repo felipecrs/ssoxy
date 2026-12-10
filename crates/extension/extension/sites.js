@@ -76,7 +76,7 @@ export const NOT_SYNCED = "Removed here, but the sync storage refused the change
  * What background.js's answer to "status" means to the user: a dot color, a title, the reason with
  * what to do (`detail`, a command to run in `command`) and how the user sees the fix (`after`).
  */
-export function connection({ status, browser, name }, after) {
+export function connection({ status, code, host, protocol, needs, browser, name }, after) {
   if (status === "ready") {
     return {
       state: "ok",
@@ -87,13 +87,14 @@ export function connection({ status, browser, name }, after) {
     };
   }
   if (status === "connecting") return { state: "wait", title: "Connecting…", detail: ["Waiting for ssoxy to answer."] };
+  if (code === "protocol_mismatch") return mismatch(host, protocol, needs, after);
   // The browser says so when no host is registered for this extension.
   if (/not found|forbidden/i.test(status)) {
     return {
       state: "bad",
       title: "Not connected",
       detail: ["ssoxy isn't set up for this browser. Run this:"],
-      command: `ssoxy install --browser ${name ?? "<browser>"}`,
+      command: `ssoxy setup --browser ${name ?? "<browser>"}`,
       after,
     };
   }
@@ -102,6 +103,26 @@ export function connection({ status, browser, name }, after) {
     state: "bad",
     title: "Not connected",
     detail: [`${why[0].toUpperCase()}${why.slice(1).replace(/\.?$/, ".")} This extension tries again every minute.`],
+  };
+}
+
+// ssoxy and this extension speak different protocols (docs/adr/0036-extension-protocol-v2.md): the
+// older one updates. A host that announced no protocol, or an older one, is ssoxy to update.
+function mismatch(host, protocol, needs, after) {
+  const version = host?.version ? ` ${host.version}` : "";
+  if (Number.isInteger(host?.protocol) && host.protocol > protocol) {
+    return {
+      state: "bad",
+      title: "Update the extension",
+      detail: [`ssoxy${version} is newer than this extension supports. Update the extension on the browser's extensions page, or install the ssoxy that matches it.`],
+      after,
+    };
+  }
+  return {
+    state: "bad",
+    title: "Update ssoxy",
+    detail: [`ssoxy${version || ", which is too old to say its version,"} is older than this extension supports. Update ssoxy to ${needs} or later: `, h("a", { href: `${DOCS}/getting-started/install/#update-or-remove`, target: "_blank", rel: "noopener" }, "how"), "."],
+    after,
   };
 }
 

@@ -86,7 +86,7 @@ pub struct ProductArgs {
     /// Stores to search, by the ids in this tool's description. Leave it out to search the
     /// default stores.
     #[serde(default)]
-    pub stores: Vec<String>,
+    pub sources: Vec<String>,
     /// `relevance` (each store's order, taking turns) or `price` (cheapest first, by the PIX
     /// price where a store shows one).
     #[serde(default)]
@@ -94,7 +94,7 @@ pub struct ProductArgs {
     /// The most products from each store, of its first results page.
     #[serde(default = "per_store")]
     #[schemars(range(min = 1))]
-    pub per_store: usize,
+    pub per_source: usize,
     /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, brand, units
     /// sold, shipping and installments.
     #[serde(default)]
@@ -117,14 +117,14 @@ pub struct StayArgs {
     /// Lodging sites to search, by the ids in this tool's description. Leave it out to search
     /// the default ones.
     #[serde(default)]
-    pub sites: Vec<String>,
+    pub sources: Vec<String>,
     /// `relevance` (each site's order, taking turns) or `price` (cheapest night first).
     #[serde(default)]
     pub sort: Sort,
     /// The most places from each site, of its first results page: those with a price first.
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
-    pub per_site: usize,
+    pub per_source: usize,
     /// How many places, from the first, to open on their own page for their address and every
     /// provider's offer, which checks the price: one more page load each. 0 for none.
     #[serde(default = "offers")]
@@ -152,14 +152,14 @@ pub struct FlightArgs {
     /// Flight search sites to search, by the ids in this tool's description. Leave it out to
     /// search the default ones.
     #[serde(default)]
-    pub sites: Vec<String>,
+    pub sources: Vec<String>,
     /// `relevance` (each site's order, taking turns) or `price` (cheapest first).
     #[serde(default)]
     pub sort: Sort,
     /// The most flights from each site, of its first results page.
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
-    pub per_site: usize,
+    pub per_source: usize,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -170,14 +170,14 @@ pub struct PromoArgs {
     /// Promotions sites to read, by the ids in this tool's description. Leave it out to read
     /// the default ones.
     #[serde(default)]
-    pub sites: Vec<String>,
+    pub sources: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct SiteArgs {
-    /// The site: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a site with a
-    /// definition (`booking`, or one the user defined).
-    pub site: String,
+pub struct WebsiteArgs {
+    /// The website: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a catalog
+    /// entry that defines its search (`booking`, or one the user added).
+    pub website: String,
     /// What to search for on it.
     pub query: String,
     /// Ten results per page, from 1.
@@ -457,7 +457,7 @@ impl<B: Acts + 'static> Server<B> {
                 "search_products",
                 format!(
                     "Search stores for a product and compare offers side by side: {} by \
-                     default. Stores (`stores`): {}. Reads each store's first results page.",
+                     default. Stores (`sources`): {}. Reads each store's first results page.",
                     sites.names(Kind::Shop),
                     sites.ids(Kind::Shop)
                 ),
@@ -472,7 +472,7 @@ impl<B: Acts + 'static> Server<B> {
                      `offers` places also come with their address, every provider's price \
                      (`offers`) and `warnings` when the cheapest is far below the others. An ad \
                      for a place the results don't list comes without a price, and names its \
-                     provider. Lodging sites (`sites`): {}. Reads each site's first results \
+                     provider. Lodging sites (`sources`): {}. Reads each site's first results \
                      page.",
                     sites.names(Kind::Stay),
                     sites.ids(Kind::Stay)
@@ -483,24 +483,24 @@ impl<B: Acts + 'static> Server<B> {
                 format!(
                     "Search flights between two airports on a date, one way or with a return, \
                      with each flight's airline, times, stops and price, and how today's prices \
-                     compare with the usual: {} by default. Flight search sites (`sites`): {}. \
+                     compare with the usual: {} by default. Flight search sites (`sources`): {}. \
                      Reads each site's first results page.",
                     sites.names(Kind::Flight),
                     sites.ids(Kind::Flight)
                 ),
             ),
             (
-                "points_promos",
+                "search_promos",
                 format!(
                     "Points promotions that still run, such as a bonus for moving bank points to \
                      an airline program, with the most each pays and its last day: {} by \
-                     default. Sites (`sites`): {}.",
+                     default. Promotions sites (`sources`): {}.",
                     sites.names(Kind::Promo),
                     sites.ids(Kind::Promo)
                 ),
             ),
             (
-                "search_site",
+                "search_website",
                 format!(
                     "Search one website with its own search box: any site that describes its \
                      search (OpenSearch), such as most wikis, or a defined site ({}) by its id or domain. \
@@ -513,7 +513,7 @@ impl<B: Acts + 'static> Server<B> {
                 ),
             ),
             (
-                "cashback",
+                "search_cashback",
                 format!(
                     "What each cashback site and points program pays at a store, best first, \
                      from {}.",
@@ -615,7 +615,7 @@ impl<B: Acts + 'static> Server<B> {
         let call = async {
             let shopped = self
                 .web
-                .shop(&a.query, &a.stores, a.sort, a.per_store)
+                .shop(&a.query, &a.sources, a.sort, a.per_source)
                 .await?;
             Ok(shopped.at(a.detail))
         };
@@ -647,7 +647,13 @@ impl<B: Acts + 'static> Server<B> {
             let named = a.adults.is_some();
             (self.web)
                 .stays(
-                    &a.place, &trip, named, &a.sites, a.sort, a.per_site, a.offers,
+                    &a.place,
+                    &trip,
+                    named,
+                    &a.sources,
+                    a.sort,
+                    a.per_source,
+                    a.offers,
                 )
                 .await
         };
@@ -682,7 +688,13 @@ impl<B: Acts + 'static> Server<B> {
                 a.adults.unwrap_or(1),
             )?;
             (self.web)
-                .flights(&journey, a.adults.is_some(), &a.sites, a.sort, a.per_site)
+                .flights(
+                    &journey,
+                    a.adults.is_some(),
+                    &a.sources,
+                    a.sort,
+                    a.per_source,
+                )
                 .await
         };
         // Every site failed: still their answers, flagged as an error, as `search_products` does.
@@ -702,12 +714,12 @@ impl<B: Acts + 'static> Server<B> {
         // A gift.
         icons = glyph(r#"<rect x="3" y="8" width="18" height="4"/><path d="M5 12v9h14v-9M12 8v13M12 8C9 8 7 4 9 3s3 5 3 5c0 0 1-6 3-5s0 5-3 5"/>"#)
     )]
-    async fn points_promos(
+    async fn search_promos(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<PromoArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let call = self.web.promos(a.program.as_deref(), &a.sites);
+        let call = self.web.promos(a.program.as_deref(), &a.sources);
         run(cx, call, Promos::failed).await
     }
 
@@ -724,12 +736,12 @@ impl<B: Acts + 'static> Server<B> {
         // A globe.
         icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#)
     )]
-    async fn search_site(
+    async fn search_website(
         &self,
         cx: RequestContext<RoleServer>,
-        Parameters(a): Parameters<SiteArgs>,
+        Parameters(a): Parameters<WebsiteArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let call = self.web.search_site(&a.site, &a.query, a.page.max(1));
+        let call = self.web.search_site(&a.website, &a.query, a.page.max(1));
         run(cx, call, |_| false).await
     }
 
@@ -746,7 +758,7 @@ impl<B: Acts + 'static> Server<B> {
         // A coin.
         icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M15 9h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v2M12 16v2"/>"#)
     )]
-    async fn cashback(
+    async fn search_cashback(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<CashbackArgs>,
@@ -763,9 +775,9 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     product page's `products`. Compare a product's prices across stores with `search_products`, \
     not `search`, hotels for a trip's dates with `search_stays`, and flights with \
     `search_flights`. Search inside one website \
-    with `search_site`: the stores and engines of the other tools are searched there instead. \
-    Check what cashback sites pay at a store with `cashback`, and which points promotions run \
-    with `points_promos`. To act for the user on a site (claim a free game, turn on cashback), \
+    with `search_website`: the stores and engines of the other tools are searched there instead. \
+    Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
+    with `search_promos`. To act for the user on a site (claim a free game, turn on cashback), \
     call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
     the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
     consent page in the user's browser, ssoxy brings its tab to the front, says which site and \
@@ -786,7 +798,7 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
             .enable_completions()
             .enable_tasks()
             .build();
-        let server = rmcp::model::Implementation::new("ssoxy-web", env!("CARGO_PKG_VERSION"))
+        let server = rmcp::model::Implementation::new("ssoxy", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
         rmcp::model::ServerConfig::new(tools)
             .with_server_info(server)
@@ -957,7 +969,7 @@ mod tests {
         let search = tools.iter().find(|t| t.name == "search").unwrap();
         let text = search.description.as_deref().unwrap();
         assert!(text.contains("Google, Bing and DuckDuckGo"), "{text}");
-        let cashback = tools.iter().find(|t| t.name == "cashback").unwrap();
+        let cashback = tools.iter().find(|t| t.name == "search_cashback").unwrap();
         assert!(
             cashback
                 .description
@@ -1125,16 +1137,16 @@ mod tests {
         assert_eq!(
             names,
             [
-                "cashback",
                 "fetch",
                 "list_actions",
-                "points_promos",
                 "run_action",
                 "search",
+                "search_cashback",
                 "search_flights",
                 "search_products",
-                "search_site",
-                "search_stays"
+                "search_promos",
+                "search_stays",
+                "search_website"
             ]
         );
         assert!(
@@ -1147,15 +1159,15 @@ mod tests {
             t.description.as_deref().unwrap().to_owned()
         };
         assert!(described("search").contains("use `search_products`"));
-        assert!(described("search_site").contains("`mercadolivre`"));
-        assert!(described("search_site").contains("`booking`"));
+        assert!(described("search_website").contains("`mercadolivre`"));
+        assert!(described("search_website").contains("`booking`"));
         assert!(described("search_products").contains("`shopee`"));
         assert!(described("fetch").contains("`products` gives"));
         assert!(described("list_actions").contains("with `run_action`"));
         assert!(described("run_action").contains("from `list_actions`"));
         assert!(described("search_stays").contains("`google_hotels`"));
         assert!(described("search_flights").contains("`google_flights`"));
-        assert!(described("points_promos").contains("`comparemania_promos`"));
+        assert!(described("search_promos").contains("`comparemania_promos`"));
         // A string continued without its `\` keeps the next line's indent.
         for t in &tools {
             assert!(!described(&t.name).contains("  "), "{}", t.name);
@@ -1163,9 +1175,9 @@ mod tests {
         let fetch = tools.iter().find(|t| t.name == "fetch").unwrap();
         assert_eq!(fetch.input_schema["properties"]["max_length"]["minimum"], 1);
         let shop = tools.iter().find(|t| t.name == "search_products").unwrap();
-        assert_eq!(shop.input_schema["properties"]["per_store"]["minimum"], 1);
+        assert_eq!(shop.input_schema["properties"]["per_source"]["minimum"], 1);
         let stays = tools.iter().find(|t| t.name == "search_stays").unwrap();
-        assert_eq!(stays.input_schema["properties"]["per_site"]["minimum"], 1);
+        assert_eq!(stays.input_schema["properties"]["per_source"]["minimum"], 1);
         let info = server.get_info();
         assert!(info.server_info.icons.is_some());
         let said = info.instructions.unwrap();

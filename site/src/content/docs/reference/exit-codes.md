@@ -6,8 +6,9 @@ sidebar:
 ---
 
 Four exit codes are ssoxy's own, and they mean the same for every command, with `--json` or
-without (`web check` adds two, [below](#web-check)). They are classes, not reasons: the reason is the error's `code` (see
-[When a site says no](/web-tools/errors/) and [For agents](/reference/for-agents/)).
+without (`web catalog check` adds two, [below](#web-catalog-check)). They are classes, not reasons: the
+reason is the error's `code` (see [When a site says no](/web-tools/errors/) and
+[For agents](/reference/for-agents/)).
 
 | Code | Meaning |
 |------|---------|
@@ -16,10 +17,10 @@ without (`web check` adds two, [below](#web-check)). They are classes, not reaso
 | `2` | The arguments to ssoxy are wrong (`invalid_input`; usage on stderr). |
 | `70` | ssoxy itself failed, before or while running (details on stderr; with `--json`, the `error`). |
 
-Without the extension (the `cookies` or `capture` method), `web shop`, `stay`, `flight` and `promos`
+Without the extension (the `cookies` or `capture` method), `web products`, `stays`, `flights` and `promos`
 leave out by default the sites that load only in your own browser, and say so in `skipped`. That is
 a partial answer, so such a run exits `1` with `ok: false` until you name the sites to search
-(`--store`, `--site`).
+(`--source`).
 
 `ssoxy run` and a shim also pass on the command's own code, which is not ssoxy's to say anything about:
 
@@ -34,22 +35,34 @@ A `web` command that is stopped before it is done, by Ctrl-C or a signal, exits 
 code for it: `130` for Ctrl-C, `143` for SIGTERM and `129` for SIGHUP. With `--json` stdout still
 gets its one object, `{"ok": false, "error": {"code": "other", …}}`, before it exits.
 
-## `web check`
+## `web catalog check`
 
-[`ssoxy web check`](/web-tools/check/) says which sites work, so it has two codes more, which a
-script can tell apart from `1`:
+[`ssoxy web catalog check`](/web-tools/check/) says which entries work, so it has two codes more,
+which a script can tell apart from `1`:
 
 | Code | Meaning |
 |------|---------|
-| `0` | Every site works. |
-| `1` | A site is broken. |
-| `3` | No site is broken, but some need you: a sign-in, allowing the site in the extension, a captcha. |
-| `2` | A name is not a site with a test case, or a flag is wrong. |
+| `0` | Every entry works. |
+| `1` | An entry is broken. |
+| `3` | No entry is broken, but some need you: a sign-in, allowing the site in the extension, a captcha. |
+| `2` | A name is not an entry with a test case, or a flag is wrong. |
 | `70` | ssoxy itself failed, such as when it can't reach the browser. |
 
-With `--report`, which prints the body of an issue for one broken site: `0` it printed a report,
-`3` the site needs you, `4` it works, so a script files an issue only after a `0`. With `--json`,
+With `--report`, which prints the body of an issue for one broken entry: `0` it printed a report,
+`3` the entry needs you, `4` it works, so a script files an issue only after a `0`. With `--json`,
 `ok` is `true` exactly when the code is `0`.
+
+## `request` and `setup`
+
+`ssoxy request` has its own, since its "command" is one HTTP request: `0` for a status below 400,
+`1` when the session expired and you have to sign in, `22` for 400 or more (curl's `--fail` code),
+`2` for wrong arguments and `70` when ssoxy fails. See
+[Make one request](/guides/request/#exit-codes). Its stdout is the site's answer as it sent it, and
+its `--json` is curl's (a JSON body to send), so it prints no envelope: ssoxy's own failures are
+text on stderr.
+
+`ssoxy setup` exits `0` when it found nothing missing, or after it registered a browser, and `1`
+when something is missing: with `--json`, `ok` is then `false`, and `data.missing` says what.
 
 ## Stopping
 

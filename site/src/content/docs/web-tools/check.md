@@ -1,17 +1,17 @@
 ---
 title: Check that sites work
-description: "ssoxy web check runs each site's test case in your own browser and says which sites work, which are broken and which need you."
+description: "ssoxy web catalog check runs each site's test case in your own browser and says which sites work, which are broken and which need you."
 sidebar:
   order: 6
 ---
 
-A site changes its page, and its definition quietly stops reading it. `ssoxy web check` is the
+A site changes its page, and its definition quietly stops reading it. `ssoxy web catalog check` is the
 first thing to try when a search comes back empty: it runs each site's test case for real and says
 which sites work, which are broken and why.
 
 ```sh
-ssoxy web check              # every site that has a test case
-ssoxy web check bing kabum   # these two
+ssoxy web catalog check              # every site that has a test case
+ssoxy web catalog check bing kabum   # these two
 ```
 
 Each [site definition](/web-tools/sites/) holds a `test`: a sample query, and what a good answer to
@@ -48,7 +48,7 @@ and nothing was learned about the site.
 The exit code says the same: **0** every site works, **1** a site is broken, **3** none is broken
 but some need you, **70** ssoxy itself failed (it reached no browser), **2** a name is not a site
 with a test case, or a flag is mistyped, as for every ssoxy command, **130** you pressed Ctrl-C.
-`3` and `4` are `web check`'s own; [Exit codes](/reference/exit-codes/#web-check) has them with the
+`3` and `4` are `web catalog check`'s own; [Exit codes](/reference/exit-codes/#web-catalog-check) has them with the
 rest.
 
 ## For scripts
@@ -89,7 +89,7 @@ token: `why` is a fixed sentence for the cause. It is safe to paste into an issu
 ## Report a broken site
 
 ```sh
-ssoxy web check kabum --report
+ssoxy web catalog check kabum --report
 ```
 
 prints the body of a GitHub issue for one broken site, in the sections of the
@@ -100,7 +100,7 @@ account. It can't name the browser's version, which the extension doesn't tell s
 file it from the shell:
 
 ```sh
-ssoxy web check kabum --report > report.md && gh issue create --repo felipecrs/ssoxy --title "Broken site: kabum" --body-file report.md
+ssoxy web catalog check kabum --report > report.md && gh issue create --repo felipecrs/ssoxy --title "Broken site: kabum" --body-file report.md
 ```
 
 `--report` checks the site again, so the report is for what it finds now. When the site works or
@@ -117,7 +117,7 @@ with the day of the run and ssoxy's version. A site that needs you keeps its las
 `crates/webtools/sites/status.json`:
 
 ```sh
-ssoxy web check --write-status crates/webtools/sites/status.json
+ssoxy web catalog check --write-status crates/webtools/sites/status.json
 SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog
 ```
 

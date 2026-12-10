@@ -1188,7 +1188,7 @@ pub(crate) mod tests {
         assert_eq!(plan.name, "Méliuz");
         // What `actions check` and `actions run` print.
         let open = (magalu.list_actions("meliuz", None, &store("cupom-magazine-luiza"))).await;
-        crate::tools::tests::golden("web_actions_check", true, &open.unwrap(), &[]);
+        crate::tools::tests::golden("web_actions_notify", true, &open.unwrap(), &[]);
         let acted = |outcome| Acted {
             id: "0".into(),
             title: "Magazine Luiza".into(),

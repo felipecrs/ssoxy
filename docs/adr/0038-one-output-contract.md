@@ -46,9 +46,14 @@ else there:
   A tool's own `warnings` (omitted from `data` when empty) is repeated there.
 - Without `--json` the data is plain text on stdout and every message for a person goes to
   stderr. Nothing turns JSON on by itself: a pipe is not a request.
-- It covers `web search|fetch|shop|stay|flight|promos|site|cashback|add`, `web actions
-  list|check|run`, `cookies`, `install`, `uninstall`, `shim list|sync` and `schema`. `run`, `mcp`,
-  `serve` and `web mcp` print their own output or the child's, and `shim add|remove` print a line.
+- It covers `web search|fetch|products|stays|flights|promos|website|cashback`, `web catalog
+  list|add|check`, `web actions list|notify|run`, `cookies`, `setup`, `uninstall`, `mcp config`,
+  `shim list|sync` and `schema`. `run`, `mcp` and `web mcp` print their own output or the
+  child's, and `shim add|remove` print a line.
+- `request` is `curl` for a site: its stdout is the site's answer as it sent it, and its `--json`
+  is curl's (a JSON body to send), so it has no envelope and the flag doesn't choose one. Its own
+  failures follow the exit codes below (`1` when the session expired and the user must sign in,
+  `22` for a status of 400 or more, `2`, `70`) with the message on stderr.
 
 The envelope is version `1` (`CONTRACT` in `ssoxy-core`). A field may be added in any release;
 none is removed, renamed or given another meaning within a version. `ssoxy schema` reports it.
@@ -62,13 +67,14 @@ none is removed, renamed or given another meaning within a version. `ssoxy schem
 | `2` | Usage: the arguments are wrong (`invalid_input`; clap's own errors too). |
 | `70` | ssoxy itself failed. |
 
-`run` and the shims pass the child's own code through. `web check` (ADR 0034) keeps the codes it
+`run` and the shims pass the child's own code through. `web catalog check` (ADR 0034) keeps the
+codes it
 had, which say which sites work, and adds nothing else: `0` every site works, `1` one is broken, `3`
 none is but some need the user, `4` with `--report` the site works; `ok` is still `true` only for
 `0`. A `web` command stopped by Ctrl-C or a signal exits with the shell's code (130, 143, 129) and
 prints its envelope first under `--json`. A partial answer (a store or site failed or was left out)
-is `ok: false` with `data` and exit code 1 on the command line: `web shop`, `web stay`,
-`web flight`, `web promos`, and `web actions list` and `check` when an action's own list failed.
+is `ok: false` with `data` and exit code 1 on the command line: `web products`, `web stays`,
+`web flights`, `web promos`, and `web actions list` and `notify` when an action's own list failed.
 `web search` is whole when one engine answered. The MCP tools have no such rule: their `isError` is
 `true` only for an answer that failed as a whole, and each store's `error` is in `structuredContent`
 for the agent to read. The classes are few on purpose: an agent reads `error.code` for the reason,
@@ -173,5 +179,5 @@ be left out is not required.
   `--show-challenges` and `SSOXY_SHOW_CHALLENGES`, and the stdout of `install`, `uninstall` and
   `cookies` (now stderr, or `--json`).
 - The MCP tools answer the new names, and their instructions say how to read `needs_user`.
-- The commands' words are other sessions' to rename; `crates/ssoxy/src/schema.rs`'s table follows
-  them.
+- The commands' words are ADR 0037's; `crates/ssoxy/src/schema.rs`'s table follows them, and a test
+  fails for a command that has no entry.

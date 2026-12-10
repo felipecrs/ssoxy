@@ -1,4 +1,4 @@
-//! `ssoxy web check`: what each site's test case found on the real web, how a run reads as text,
+//! `ssoxy web catalog check`: what each site's test case found on the real web, how a run reads as text,
 //! JSON and an issue, the file of results the docs publish, and the docs' catalog page
 //! (docs/adr/0034-site-checks.md).
 use crate::failure::{Code, Failure, Reason};
@@ -500,9 +500,9 @@ pub fn catalog(results: &Results) -> Result<String> {
          and whether it still works.\"\nsidebar:\n  order: 7\n---\n\n\
          <!-- Generated from crates/webtools/sites by `SSOXY_WRITE_CATALOG=1 cargo test -p \
          ssoxy-webtools catalog`: edit the site files, and crates/webtools/sites/status.json \
-         with `ssoxy web check --write-status`, not this page. -->\n\n\
+         with `ssoxy web catalog check --write-status`, not this page. -->\n\n\
          These are the sites `ssoxy web` knows without any file of yours. Each has a test case \
-         in its file, which [`ssoxy web check`](/web-tools/check/) runs against the real site \
+         in its file, which [`ssoxy web catalog check`](/web-tools/check/) runs against the real site \
          through your own browser. A site marked broken is one whose last check found its page \
          changed: [file it](https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml), \
          or fix its file and send a pull request. [Add a site](/web-tools/sites/) of your own \
@@ -514,28 +514,36 @@ pub fn catalog(results: &Results) -> Result<String> {
             "Search engines",
             "`search`, `ssoxy web search`",
         ),
-        (Kind::Shop, "Stores", "`search_products`, `ssoxy web shop`"),
+        (
+            Kind::Shop,
+            "Stores",
+            "`search_products`, `ssoxy web products`",
+        ),
         (
             Kind::Stay,
             "Places to stay",
-            "`search_stays`, `ssoxy web stay`",
+            "`search_stays`, `ssoxy web stays`",
         ),
         (
             Kind::Flight,
             "Flights",
-            "`search_flights`, `ssoxy web flight`",
+            "`search_flights`, `ssoxy web flights`",
         ),
         (
             Kind::Promo,
             "Points promotions",
-            "`points_promos`, `ssoxy web promos`",
+            "`search_promos`, `ssoxy web promos`",
         ),
         (
             Kind::Cashback,
             "Cashback",
-            "`cashback`, `ssoxy web cashback`",
+            "`search_cashback`, `ssoxy web cashback`",
         ),
-        (Kind::Site, "Other sites", "`search_site`, `ssoxy web site`"),
+        (
+            Kind::Site,
+            "Other sites",
+            "`search_website`, `ssoxy web website`",
+        ),
     ];
     for (kind, heading, tools) in kinds {
         let rows: Vec<_> = files
@@ -573,7 +581,7 @@ pub fn catalog(results: &Results) -> Result<String> {
         .collect();
     if !rows.is_empty() {
         page += "\n## Actions only\n\nSites with [actions](/web-tools/actions/) and nothing to \
-                 search, so `ssoxy web check` does not run them.\n\n\
+                 search, so `ssoxy web catalog check` does not run them.\n\n\
                  | Site | Actions |\n|------|---------|\n";
         for (file, s) in rows {
             let actions: Vec<_> = s.actions.keys().map(|a| format!("`{a}`")).collect();
@@ -636,7 +644,7 @@ mod tests {
         let data = serde_json::to_value(&run).unwrap();
         let ok = run.exit_code() == 0;
         let out = ssoxy_core::output::render(json, ok, &data, &[], "");
-        ssoxy_core::testkit::golden("web_check", &out);
+        ssoxy_core::testkit::golden("web_catalog_check", &out);
         assert!(!ok);
     }
 
