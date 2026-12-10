@@ -41,7 +41,7 @@ impl<B: Browse> Web<B> {
         };
         checked.took_ms = started.elapsed().as_millis() as u64;
         Ok(match read {
-            Ok((items, about, _)) => judged(checked, site, case, &items, &about),
+            Ok((items, about, ..)) => judged(checked, site, case, &items, &about),
             Err(e) => checked.failed(&Failure::of(&e)),
         })
     }

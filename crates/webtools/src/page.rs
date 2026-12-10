@@ -24,6 +24,10 @@ pub struct Page {
     pub html: String,
     /// The text of [`Load::linked`](crate::browser::Load)'s target, when the page fetched it.
     pub linked: Option<String>,
+    /// What replaying [`Load::page_request`](crate::browser::Load) in the page gave: the body of
+    /// the site's own request as text, or why the browser couldn't. `None` when it was not asked,
+    /// or the browser did not answer it (an older extension).
+    pub request: Option<Result<String, String>>,
     /// The tab, left open in the user's browser because the page needs them: see
     /// [`Browse::front`](crate::browser::Browse::front).
     pub held: Option<u64>,
@@ -42,6 +46,7 @@ impl Page {
             content_type: "text/html".into(),
             html: html.into(),
             linked: None,
+            request: None,
             held: None,
             state: String::new(),
         }

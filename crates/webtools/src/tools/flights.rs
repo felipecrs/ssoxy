@@ -236,14 +236,20 @@ impl<B: Browse + 'static> Web<B> {
                         .agent("Search each way as a one-way flight.");
                         return anyhow::Ok((*s, None, Err(f.into())));
                     };
-                    let got = self.read(s, &url, route).await.map(|(items, about, _)| {
-                        // A flight with no page of its own is on the results page.
-                        let items = items.into_iter().map(|mut i| {
-                            i.entry("url".into()).or_insert_with(|| url.to_string());
-                            i
-                        });
-                        (items::flights(items.collect(), &s.id, s.style()), about)
-                    });
+                    let got =
+                        self.read(s, &url, route)
+                            .await
+                            .map(|(items, about, _, requested)| {
+                                // A flight with no page of its own is on the results page.
+                                let items = items.into_iter().map(|mut i| {
+                                    i.entry("url".into()).or_insert_with(|| url.to_string());
+                                    i
+                                });
+                                (
+                                    items::flights(items.collect(), &s.id, s.style_for(requested)),
+                                    about,
+                                )
+                            });
                     anyhow::Ok((*s, Some(url), got))
                 }
             }))
