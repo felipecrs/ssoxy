@@ -3604,6 +3604,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "shlex",
  "ssoxy-capture",
  "ssoxy-cdp",
  "ssoxy-cookies",
