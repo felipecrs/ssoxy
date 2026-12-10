@@ -572,6 +572,9 @@ Options:
           
           [default: brief]
 
+      --cashback
+          Price each result after the best cashback or points program pays back at its store, from the cashback site: one more page load per seller, at most 6. `--sort price` then sorts by that price
+
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
@@ -649,6 +652,9 @@ Options:
           
           [default: 3]
 
+      --cashback
+          Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read, from the cashback site: one more page load per seller, at most 6. The places keep their order
+
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
@@ -723,6 +729,9 @@ Options:
           The most flights from each source
           
           [default: 10]
+
+      --cashback
+          Price each result after the best cashback or points program pays back at who sells it (the airline when the site names no one else), from the cashback site: one more page load per seller, at most 6. `--sort price` then sorts by that price
 
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
