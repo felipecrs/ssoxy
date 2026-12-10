@@ -1069,6 +1069,9 @@ impl<B: Browse> Web<B> {
         let mut once = ForgetOnDrop(None);
         let mut at = given.clone();
         let mut trail = vec![given.clone()];
+        // Each hop is a page of its own with its own wait for a bot check or the user: this
+        // keeps six of them from taking six times as long.
+        let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
@@ -1084,6 +1087,9 @@ impl<B: Browse> Web<B> {
                 // browser is sent to a page it has already been to.
                 if trail.len() > MAX_HOPS {
                     break Err(too_many_sites(given, &to, trail.contains(&to)).into());
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    break Err(hops_too_slow(given, &to).into());
                 }
                 trail.push(to.clone());
                 at = to;
@@ -2664,6 +2670,24 @@ fn too_many_sites(given: &Url, last: &Url, looped: bool) -> Failure {
     Failure::new(Code::Unsupported, why).host(site).agent(agent)
 }
 
+/// The user's browser went from `given` through other sites for as long as one page may take to
+/// answer ([`ANSWER_WITHIN`]), and ssoxy stopped before `next`.
+fn hops_too_slow(given: &Url, next: &Url) -> Failure {
+    let minutes = ANSWER_WITHIN.as_secs() / 60;
+    let (site, short) = (given.host_str().unwrap_or_default(), crate::page::short);
+    Failure::new(
+        Code::Unfinished,
+        format!(
+            "{} sent the browser through other sites for {minutes} minutes, and ssoxy stopped \
+             before {}",
+            short(given.as_str()),
+            short(next.as_str())
+        ),
+    )
+    .host(site)
+    .agent("Read the address it ends on, if you know it, or use another source.")
+}
+
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
 /// log messages for stderr, which MCP hosts keep in the server's log (ADR 0020). A failure gives
 /// its code and message, on one line of at most 300 characters: page text can't add lines.
@@ -3522,6 +3546,8 @@ pub(crate) mod tests {
         until_allowed: Option<Arc<std::sync::atomic::AtomicBool>>,
         /// The extension refuses a redirect to a site the browser doesn't name.
         hop: bool,
+        /// Every load takes this long, as one that waits for the user to answer a check does.
+        slow: Option<Duration>,
     }
 
     impl Browse for Fake {
@@ -3532,6 +3558,9 @@ pub(crate) mod tests {
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             // Another call runs meanwhile, as it would while a real page loads.
             tokio::task::yield_now().await;
+            if let Some(slow) = self.slow {
+                tokio::time::sleep(slow).await;
+            }
             if self.stall {
                 let _loading = self.gate.lock().await;
                 std::future::pending::<()>().await;
@@ -5393,6 +5422,10 @@ pub(crate) mod tests {
     /// Pages that each redirect to the next of `sites`, as the user's browser sees them, and the
     /// last page `last`: the extension stops a tab at each site's edge.
     fn chain(sites: &[&'static str], last: Page) -> Web<Fake> {
+        chain_with(sites, last, None)
+    }
+
+    fn chain_with(sites: &[&'static str], last: Page, slow: Option<Duration>) -> Web<Fake> {
         let mut pages: HashMap<&'static str, Page> = HashMap::new();
         for pair in sites.windows(2) {
             let next = Page::from_html(&format!("https://{}/next", pair[1]), "");
@@ -5402,6 +5435,7 @@ pub(crate) mod tests {
         let fake = Fake {
             pages,
             stops: true,
+            slow,
             ..Fake::default()
         };
         web_with(Via::User, fake)
@@ -5496,6 +5530,29 @@ pub(crate) mod tests {
             .map(|(_, s)| s[0].clone())
             .collect();
         assert_eq!(scopes, ["a.example", "*.b.example"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_of_slow_hops_stops_after_the_time_one_page_gets() {
+        // Each page takes 200 seconds, as one waiting for the user does: the third is the first
+        // to start after the five minutes.
+        let sites = [
+            "a.example",
+            "b.example",
+            "c.example",
+            "d.example",
+            "e.example",
+        ];
+        let end = Page::from_html("about:blank", "<main><p>End</p></main>");
+        let w = chain_with(&sites, end, Some(Duration::from_secs(200)));
+        let start = tokio::time::Instant::now();
+        let e = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::Unfinished, "{f}");
+        assert!(f.message.contains("for 5 minutes"), "{}", f.message);
+        assert!(f.message.contains("c.example"), "{}", f.message);
+        assert_eq!(start.elapsed(), Duration::from_secs(400));
+        assert_eq!(f.host.as_deref(), Some("a.example"));
     }
 
     #[tokio::test]
