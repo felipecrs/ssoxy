@@ -93,7 +93,7 @@ impl Code {
                 "The page loaded and showed no text: it may not have finished, or be a bot check ssoxy doesn't know."
             }
             Code::SiteNotAllowed => {
-                "The user hasn't allowed this site in the ssoxy extension, so the browser won't let ssoxy read it."
+                "The user hasn't allowed this site: in the ssoxy extension, so the browser won't let ssoxy read it, or in `allow` in ssoxy's config file, so ssoxy won't use their session there."
             }
             Code::ExtensionNotConnected => {
                 "ssoxy can't reach the ssoxy extension in the user's browser: the browser is closed, the extension missing or old, or the choice of browser is open."

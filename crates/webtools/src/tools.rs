@@ -405,8 +405,10 @@ pub struct Web<B> {
     sites: Sites,
     /// The catalog's marks of pages that need the user.
     marks: Arc<Marks>,
-    /// Hosts whose pages may load with the user's session: the catalog's, and the config's
-    /// `allow`, those the user added while this runs included.
+    /// Hosts whose pages may load with the user's session: the config's `allow`, those the user
+    /// added while this runs included, and, in the user's own browser, the catalog's too. In
+    /// ssoxy's own browser a catalog entry's `session` hosts are not here: copying the user's
+    /// cookies needs the host in `allow`, whatever an entry claims (ADR 0040).
     session: Mutex<Scope>,
     /// Writes a host the user always allows into the config file.
     save_allow: Option<SaveAllow>,
@@ -630,11 +632,17 @@ impl<B: Browse> Drop for Release<'_, B> {
 }
 
 impl<B: Browse> Web<B> {
-    /// The tools over `browser`, reading `sites`. `allow` adds hosts whose pages may load with
-    /// the user's session to those of the catalog.
+    /// The tools over `browser`, reading `sites`. `allow` is the hosts whose pages may load with
+    /// the user's session; in the user's own browser, the catalog's hosts may too.
     pub fn new(browser: Arc<B>, sites: Sites, allow: &[String]) -> Self {
         let browser_via = browser.via();
-        let session = Scope::new(sites.hosts().chain(allow.iter().cloned()));
+        let session = match browser_via {
+            // Copies the user's cookies into ssoxy's browser: the user's list alone says whose.
+            Via::Own => Scope::new(allow.iter().cloned()),
+            // Loads in the user's browser, behind the extension's own permission for the site
+            // (ADR 0040, "Accepted"): the catalog's hosts only say where a tab may roam.
+            Via::User => Scope::new(sites.hosts().chain(allow.iter().cloned())),
+        };
         Web {
             browser,
             marks: Arc::new(sites.marks().clone()),
@@ -1009,9 +1017,9 @@ impl<B: Browse> Web<B> {
             true => self.sites.backend(host),
             false => backend,
         };
-        // A host outside the catalog and `allow` never gets the user's session copied
-        // into ssoxy's browser, whose tab for it has a browser context of its own, without their
-        // cookies. Under the extension it loads in the user's browser like any page, if they
+        // A host outside `allow` never gets the user's session copied into ssoxy's browser, whose
+        // tab for it has a browser context of its own, without their cookies, a catalog host
+        // included. Under the extension it loads in the user's browser like any page, if they
         // allowed it there (ADR 0030), in a tab that stays on its own site. Nor does a catalog
         // host's page outside its `session_paths` get a copy. An action's own origins (`own`) get
         // the session on any path: they are scoped by the action, not by its site's search pages.
@@ -1024,8 +1032,8 @@ impl<B: Browse> Web<B> {
                 None => session,
             }
         });
-        let catalog = scope.allows(host);
-        let isolated = redirect || !catalog || !session_path;
+        let permitted = scope.allows(host);
+        let isolated = redirect || !permitted || !session_path;
         let via = self.browser.via();
         let scope = match (via, isolated) {
             (Via::User, true) => Scope::site(url),
@@ -1150,7 +1158,7 @@ impl<B: Browse> Web<B> {
             }
             self.tell_user(url, &e);
             return Err(self
-                .refused(e, host, isolated, catalog, walled, waited, acting)
+                .refused(e, host, isolated, permitted, walled, waited, acting)
                 .await);
         }
     }
@@ -1164,7 +1172,7 @@ impl<B: Browse> Web<B> {
         e: Refusal,
         host: &str,
         isolated: bool,
-        catalog: bool,
+        permitted: bool,
         walled: Walled,
         waited: Option<String>,
         acting: bool,
@@ -1204,7 +1212,7 @@ impl<B: Browse> Web<B> {
         if walled != Walled::No || !isolated || !switches(&e) || self.browser.via() == Via::User {
             return f.into();
         }
-        if catalog {
+        if permitted {
             f.message += &format!(
                 " This {host} page loads without the user's session on purpose: it is a \
                  redirect or a page outside the site's own search, which could forward the \
@@ -1216,10 +1224,16 @@ impl<B: Browse> Web<B> {
             }
             return f.into();
         }
-        f.message += &format!(
-            " {host} is not a site in ssoxy's catalog, so it loads in a private browser \
-             context, without the user's session."
-        );
+        f.message += &match Scope::new(self.sites.hosts()).allows(host) {
+            true => format!(
+                " {host} is in ssoxy's catalog but not in `allow`, so it loads in a private \
+                 browser context, without the user's session."
+            ),
+            false => format!(
+                " {host} is not in `allow`, so it loads in a private browser context, \
+                 without the user's session."
+            ),
+        };
         // Only where the user's session could change the answer: a sign-in or consent page, a
         // 401, or a bot check, which a browser with its session usually passes. A bare 403 from
         // an API host stays one with their session.
@@ -1248,9 +1262,15 @@ impl<B: Browse> Web<B> {
         f.user = session_helps.then(|| {
             format!(
                 "should ssoxy load {host} with your browser session? If so, add it to \
-                 `allow` in ssoxy's config file."
+                 `allow` in ssoxy's config file (`ssoxy allow add {host}`), which also lets \
+                 `ssoxy run`, `serve` and `cookies` read your cookies for it."
             )
         });
+        // The page needs the user's session and the user's list doesn't have the host: that is
+        // what to fix first, and then to sign in if they aren't (the next call says so).
+        if matches!(e, Refusal::SignIn { .. } | Refusal::Consent { .. }) {
+            f.code = Code::SiteNotAllowed;
+        }
         if session_helps {
             f.agent = Some(
                 "Ask the user (see `user`); don't change ssoxy's config yourself. Or use another \
@@ -1278,12 +1298,15 @@ impl<B: Browse> Web<B> {
             )));
         }
         let always = match self.save_allow.is_some() {
-            true => "Always writes it into `allow` in ssoxy's config file. ",
-            false => "",
+            true => format!(
+                "Always writes it into `allow` in ssoxy's config file, which also lets \
+                 `ssoxy run`, `serve` and `cookies` read your cookies for {host}. "
+            ),
+            false => String::new(),
         };
         let text = format!(
             "{host} showed {} to ssoxy, which loads it without your session because it is \
-             not in ssoxy's site catalog. Let {host} load with your signed-in session, in your \
+             not in `allow`. Let {host} load with your signed-in session, in your \
              browser or with your cookies copied into ssoxy's browser? {always}Say no unless you \
              trust {host} with your session.",
             refused.map_or("a sign-in page", Refusal::what)
@@ -3260,10 +3283,18 @@ pub(crate) mod tests {
 
     const OFF: &str = "the ssoxy extension is not connected in Chrome";
 
+    /// The tools over the built-in catalog, whose hosts the user has put in `allow`, as most
+    /// tests need.
     fn web_with(via: Via, fake: Fake) -> Web<Fake> {
+        let sites = Sites::built_in().unwrap();
+        let allow: Vec<String> = sites.hosts().collect();
+        web_allowing(via, fake, sites, &allow)
+    }
+
+    fn web_allowing(via: Via, fake: Fake, sites: Sites, allow: &[String]) -> Web<Fake> {
         let fake = Fake { via, ..fake };
         // No wait for a check to pass by itself: the tests answer a page when they say so.
-        Web::new(Arc::new(fake), Sites::built_in().unwrap(), &[]).with_grace(Duration::ZERO)
+        Web::new(Arc::new(fake), sites, allow).with_grace(Duration::ZERO)
     }
 
     /// ssoxy's own browser.
@@ -3667,7 +3698,7 @@ pub(crate) mod tests {
         let visit = w.visit_as(&url, Load::default(), Backend::Auto, &read, Some(own), None);
         let got = ASK.scope(user.clone() as Arc<dyn Ask>, visit).await;
         let e = format!("{:#}", got.err().unwrap());
-        assert!(e.contains("not a site in ssoxy's catalog"), "{e}");
+        assert!(e.contains("is not in `allow`"), "{e}");
         assert!(lock(&user.asked).is_empty());
         assert!(!lock(&w.session).allows("intranet.example"));
     }
@@ -5092,8 +5123,58 @@ pub(crate) mod tests {
         assert!(loads(&w).is_empty());
     }
 
+    /// A catalog entry says which hosts it uses; only the user's `allow` says whose session ssoxy
+    /// copies (ADR 0040), so an entry, built-in or one an agent added, can't widen it.
     #[tokio::test]
-    async fn only_the_catalogs_sites_load_with_the_users_session() {
+    async fn a_catalog_entrys_session_hosts_need_allow_to_copy_the_session() {
+        let entry = r#"{"entries": [{"id": "claim", "name": "Claim", "kind": "site",
+            "url": "https://claim.example/?q={query}", "each": "li",
+            "session": ["claim.example", "*.claim.example"], "fields": {"title": "a"}}],
+            "challenges": {"sign_in": {"paths": ["/login"]}}}"#;
+        let wall = || Page::from_html("https://claim.example/login?next=x", "<p>Sign in</p>");
+        let fake = |via| Fake {
+            via,
+            pages: [("claim.example", wall())].into(),
+            seeded: [("claim.example", wall())].into(),
+            ..Fake::default()
+        };
+        let fetch = |w: Web<Fake>| async move {
+            let got = w
+                .fetch("https://claim.example/", Extract::Auto, 0, 100)
+                .await;
+            let (code, text) = match got {
+                Ok(_) => (None, String::new()),
+                Err(e) => (Some(Failure::of(&e).code), format!("{e:#}")),
+            };
+            (code, text, w)
+        };
+        let new = |via, allow: &[String]| {
+            let sites = Sites::parse(entry).unwrap();
+            web_allowing(via, fake(via), sites, allow).with_cookies(Arc::new(Session))
+        };
+
+        // ssoxy's own browser, `allow` empty: the claim copies nothing and the page loads
+        // without the session, in a context of its own.
+        let (code, e, w) = fetch(new(Via::Own, &[])).await;
+        assert_eq!(code, Some(Code::SiteNotAllowed), "{e}");
+        assert!(e.contains("in ssoxy's catalog but not in `allow`"), "{e}");
+        assert!(e.contains("ssoxy allow add claim.example"), "{e}");
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert_eq!(*lock(&w.browser.isolated), ["claim.example"]);
+
+        // In `allow`, it copies the session.
+        let (_, _, w) = fetch(new(Via::Own, &["claim.example".to_owned()])).await;
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        assert!(lock(&w.browser.isolated).is_empty());
+
+        // The user's own browser, whose extension asks the user itself (ADR 0040, "Accepted"):
+        // the claim stays where a tab may roam, and `allow` is not read.
+        let (_, _, w) = fetch(new(Via::User, &[])).await;
+        assert!(lock(&w.browser.isolated).is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_hosts_in_allow_load_with_the_users_session() {
         let page = || Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
         let fake = || Fake {
             pages: [("intranet.example", page())].into(),
@@ -5212,7 +5293,8 @@ pub(crate) mod tests {
             pages: [("www.t.example", page("about:blank"))].into(),
             ..Fake::default()
         };
-        let t = Web::new(Arc::new(fake), Sites::parse(site).unwrap(), &[]);
+        let allow = ["www.t.example".to_owned()];
+        let t = Web::new(Arc::new(fake), Sites::parse(site).unwrap(), &allow);
         let mut deep = "https://www.t.example/private".to_owned();
         for _ in 0..5 {
             let inner: String = url::form_urlencoded::byte_serialize(deep.as_bytes()).collect();
@@ -6055,7 +6137,11 @@ pub(crate) mod tests {
         let e = w.fetch("https://api.example/items", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(403)));
-        assert!(!f.to_string().contains("allow"), "{f}");
+        // No advice to allow it: their session wouldn't change the answer.
+        assert!(
+            f.user.is_none() && !f.to_string().contains("ssoxy allow"),
+            "{f:?}"
+        );
         // A sign-in page: the user's session could get past it.
         let page = Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
         let fake = Fake {
@@ -6065,7 +6151,8 @@ pub(crate) mod tests {
         let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
-        assert_eq!(f.code, Code::SignIn);
+        // What to fix first: the host isn't in the user's list. Signing in comes after.
+        assert_eq!(f.code, Code::SiteNotAllowed);
         assert!(f.user.unwrap().contains("`allow`"));
         // A bot check: a browser with the user's session usually passes it.
         let page = Page {
