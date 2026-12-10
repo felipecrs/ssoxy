@@ -5,8 +5,9 @@ description: "Read Notion pages as a workspace guest with your browser's sign-in
 
 A Notion guest reads the pages shared with them in the browser, and Notion's own routes for tools
 and agents refuse them. Your browser is signed in, though, and ssoxy lends that session to a
-program. This page covers two ways to use it. **Neither has run against a signed-in Notion account
-yet**: what was tested, and the check a guest can run, are at the end.
+program. This page covers two ways to use it. Both were tried with a guest account on 2026-12-10,
+except that the unofficial MCP server itself has not run: what was tested, and the check a guest
+can run, are at the end.
 
 ## What a guest can't use
 
@@ -58,9 +59,10 @@ ssoxy web fetch 'https://app.notion.com/p/<page-id>' --max-length 5000
 Three things to expect:
 
 - Notion draws a page with scripts after it loads. ssoxy reads the page once its text stops
-  changing, which can come before Notion has drawn the page's body. A good answer starts with the
-  page's title and text. A bad one is only the sidebar (Search, Home, Inbox) or an `empty_page`
-  error. Step 2 of the [check](#live-check-for-a-guest-account) tells which you get.
+  changing, which could come before Notion has drawn the page's body. In the
+  [test](#what-was-tested) the answer held the body. A bad answer would be only the sidebar
+  (Search, Home, Inbox) or an `empty_page` error. Step 2 of the
+  [check](#live-check-for-a-guest-account) tells which you get.
 - `fetch` reads one page by link. It can't search the workspace, and it reads a database as the
   page shows it.
 - The tab opens in the background in your browser and closes once read.
@@ -69,8 +71,8 @@ Three things to expect:
 
 The website itself talks to a web API, authenticated by your session's `token_v2` cookie. Notion
 doesn't document or support that API, it can change without notice, and Notion's terms may not
-allow using it this way: read them first. Several open-source tools speak it. Whether a guest's
-session reaches the pages the guest sees in the browser is what the live check finds out.
+allow using it this way: read them first. Several open-source tools speak it. A guest's
+session did reach the pages the guest sees in the browser, in the [test](#what-was-tested).
 
 [notion-private-mcp](https://github.com/kirvigen/notion-private-api-mcp) 0.2.0 (MIT, Node.js, May
 2026) is the one that fits ssoxy: it sends `Cookie: token_v2=<NOTION_TOKEN_V2>` with Node's `fetch`
@@ -126,7 +128,34 @@ JSON, plus `markdown_to_blocks` and `get_style_documentation`. It has three catc
 
 ## What was tested
 
-On 2026-12-09, with a development build of ssoxy on Windows 11:
+On 2026-12-10, with a guest account: the browser was signed in as a guest of someone else's
+workspace (Notion's banner on a page said "You're a guest in ...'s Notion"). Windows 11, Brave
+159.1.101.63, ssoxy built from master (`0.0.0-development`) with its unpacked extension, and
+`*.notion.com` allowed in the extension's popup. Every answer is the HTTP status of a request
+through `ssoxy run`, or the output of `ssoxy web fetch`. The page was a Notion starter page
+shared with the guest.
+
+- `ssoxy web fetch` on the page's `app.notion.com/p/...` link returned the title and the body text
+  in 4.9 seconds, with the banner and the buttons of the page around it. The body was there, so
+  Notion had drawn it by the time ssoxy read the page.
+- `getSpaces` through ssoxy answered `200`, with 15 of the browser's cookies, `token_v2` among them.
+  Its answer had a user and a space view, and no space record: this guest belongs to no space. The
+  same request with no session answers `401`.
+- `loadPageChunk` for the page answered `200` and held its title and body. The same request with
+  only the placeholder cookie `token_v2=ssoxy` and no ssoxy answers `200` with an empty
+  `recordMap`, as for a page that doesn't exist, which is why step 4 of the check is read with
+  step 3 first. A request shaped as notion-private-mcp sends it (User-Agent `node`, the placeholder
+  cookie) through ssoxy answered `200` with the page too: Cloudflare didn't turn it away.
+- `getRecordValues`, the call notion-private-mcp tries first, answered `500`
+  (`MemcachedCrossCellError`) for that page. The server's own source says its fallback, which is
+  the `loadPageChunk` call above, exists for this case.
+- Notion's own routes refused the same session. `GET https://api.notion.com/v1/users/me`, which the
+  official open-source server and `ntn` call, and `POST https://mcp.notion.com/mcp` with an
+  `initialize` request, the hosted MCP server, both answered `401` through ssoxy with the browser's
+  cookies attached. The cookies don't stand in for the token or the OAuth login those routes ask
+  for.
+
+Earlier, on 2026-12-09, with a development build of ssoxy on Windows 11:
 
 - ssoxy's proxy tests, with a fake site at an `https://` address and a client that uses ssoxy as
   its HTTPS proxy, as the configuration above does: the session goes to the site, the client's own
@@ -140,17 +169,21 @@ On 2026-12-09, with a development build of ssoxy on Windows 11:
 - notion-private-mcp 0.2.0, read before anything ran it: its one network call is a `fetch` to the
   base URL, and its one file read is a Markdown file you name.
 
-Not tested: any request with a signed-in Notion session, a guest's included. `ssoxy web fetch`
-never read a Notion page. `notion-private-mcp` never ran through ssoxy, so the placeholder
-`NOTION_TOKEN_V2` and the proxy variables are the guides' recipe applied to it, and unverified. The
-cookies a guest's session holds, and whether `token_v2` sits on `notion.com` or `notion.so`, are
-second-hand: [CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md)
-say the web app takes it from `app.notion.com`.
+Not tested: `notion-private-mcp` never ran through ssoxy, so the placeholder `NOTION_TOKEN_V2`
+and the proxy variables are the guides' recipe applied to it, and unverified. The test replayed
+its requests with `curl` instead, because it is a third-party package. The official open-source
+server and `ntn` never ran either: they need a token that a guest can't create, and the API they
+call answered `401` above. Writing to a page, searching, a database, a guest of another workspace,
+and any system other than Windows 11 with Brave were not tried. `token_v2` is among the cookies
+ssoxy sent to `app.notion.com`; whether it sits on `notion.com` or `notion.so` is second-hand:
+[CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md) say the web app
+takes it from `app.notion.com`.
 
 ## Live check for a guest account
 
-Please run these in the browser and account you read Notion with, and send back the answers marked
-**Send**. None of them needs you to send a page's content.
+Steps 1 to 4 ran on 2026-12-10 with a guest account, and gave the answers above. Step 5, the MCP
+server itself, has not run. Please run these in the browser and account you read Notion with, and
+send back the answers marked **Send**. None of them needs you to send a page's content.
 
 1. [Install ssoxy](/getting-started/install/) and the extension, and allow `app.notion.com` as
    above. Pick a page that is shared with you and not published to the web: its Share menu shows
