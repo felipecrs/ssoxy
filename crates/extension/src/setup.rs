@@ -32,6 +32,23 @@ pub struct Setup {
     pub report: String,
 }
 
+/// What to tell when this process runs inside a packaged (Microsoft Store) app, such as Claude
+/// Desktop on Windows: its `%APPDATA%`, `%LOCALAPPDATA%` and `HKCU` are private copies the browser
+/// does not read, so what `setup` writes there, and what its check reads, are not the browser's.
+fn packaged_app() -> Vec<String> {
+    #[cfg(windows)]
+    if crate::win::packaged() {
+        return vec![
+            "ssoxy is running inside a packaged app (a Microsoft Store app, such as Claude \
+             Desktop). Windows gives such an app its own copy of %APPDATA%, %LOCALAPPDATA% and \
+             the HKCU registry, so what is written here is not what your browser reads. Run this \
+             command in a normal terminal."
+                .into(),
+        ];
+    }
+    Vec::new()
+}
+
 /// `ssoxy setup`: with `--browser`, registers the host (or lists what it would write), then checks
 /// the setup against `sites`, the config file's that use the extension, by name and URL. `wanted`
 /// is whether the config file uses the extension at all (or has nothing yet): when it doesn't, a
@@ -66,7 +83,14 @@ Nothing was changed: --dry-run lists what setup would write.",
 "
                 )
             );
-            output::emit(args.json, true, &serde_json::to_value(&data)?, &[], &text);
+            let warnings = packaged_app();
+            output::emit(
+                args.json,
+                true,
+                &serde_json::to_value(&data)?,
+                &warnings,
+                &text,
+            );
             return Ok(0);
         }
     }
@@ -90,7 +114,7 @@ Nothing was changed: --dry-run lists what setup would write.",
         args.json,
         code == 0,
         &serde_json::to_value(&data)?,
-        &[],
+        &packaged_app(),
         &shown,
     );
     Ok(code)
@@ -120,7 +144,14 @@ Nothing was changed: --dry-run lists what uninstall would remove.",
         ),
         false => String::new(),
     };
-    output::emit(args.json, true, &serde_json::to_value(&data)?, &[], &text);
+    let warnings = packaged_app();
+    output::emit(
+        args.json,
+        true,
+        &serde_json::to_value(&data)?,
+        &warnings,
+        &text,
+    );
     Ok(0)
 }
 
@@ -449,6 +480,14 @@ mod tests {
 
     fn report_of(f: &Facts) -> (String, Vec<String>) {
         report(f, false)
+    }
+
+    /// A test process is no packaged app, so `setup` says nothing about one.
+    #[cfg(windows)]
+    #[test]
+    fn a_plain_process_is_not_a_packaged_app() {
+        assert!(!crate::win::packaged());
+        assert!(packaged_app().is_empty());
     }
 
     /// What `setup` and `uninstall` print with `--json`, as the golden files say (ADR 0038).
