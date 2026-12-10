@@ -74,3 +74,9 @@ ssoxy-extension = { path = "../extension", features = ["test-hooks"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }
 # A paused clock, for the five-minute wait for the user.
 tokio = { version = "1.54.1", features = ["test-util"] }
+
+# A policy that reaches ssoxy's own browser after it started, against a fake browser (this test
+# binary, started as one): its own `main`.
+[[test]]
+name = "late_policy"
+harness = false

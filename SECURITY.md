@@ -404,6 +404,11 @@ other methods:
   supports (the `chromium` and `brave` snaps, and the `com.google.Chrome`, `com.microsoft.Edge`,
   `com.brave.Browser` and `org.chromium.Chromium` Flatpaks): any other snap or Flatpak app runs as
   the same user, so it could listen in its own folder and pass the same-user check.
+- When `ssoxy web` asks for a site the extension isn't allowed on, the extension keeps the site's name
+  (never an address) in the browser's session storage for a day, in memory only, so the popup can
+  list it under "Requested by ssoxy" with one click to allow it ([ADR 0049](docs/adr/0049-wait-for-the-allow.md)).
+  Any process of the same user that can run `ssoxy` can add a name to that list, and nothing is
+  allowed until the user clicks: the list is how an agent asks, never how it gets in.
 - The host gives the cookies of the sites allowed in the extension's popup to any process of the
   same user that connects. On Windows that goes around App-Bound Encryption
   ([above](#windows-app-bound-encryption)) for those sites. On Linux and macOS such a process can

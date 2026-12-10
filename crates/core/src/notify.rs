@@ -333,7 +333,7 @@ fn escape_markup(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use clap::ValueEnum;
 
@@ -354,6 +354,17 @@ mod tests {
         Ok(Shown(Box::new(move || {
             lock(&SHOWN).push(format!("taken down: {shown}"))
         })))
+    }
+
+    /// Runs `f` on this thread with notifications in `mode`, and returns what the fake desktop
+    /// showed meanwhile, as `title: body`.
+    pub(crate) fn shown_during(mode: Notify, f: impl FnOnce()) -> Vec<String> {
+        let _serial = lock(&SERIAL);
+        let before = lock(&SHOWN).len();
+        init(mode);
+        f();
+        flush_within(Duration::from_secs(5));
+        lock(&SHOWN)[before..].to_vec()
     }
 
     #[test]
