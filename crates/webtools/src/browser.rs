@@ -387,6 +387,7 @@ impl Browser {
         let mut own = self.own.lock().await;
         if let Some((m, _)) = own.take() {
             m.close(CLOSE).await;
+            self.retire(&m);
         }
         // The session cookies kept from an idle quit go with the profile.
         lock(&self.kept).clear();
@@ -489,10 +490,7 @@ impl Browser {
         // Its connection ended, but the process may still run on the profile, and a second
         // browser there would exit with "profile in use": kill it first.
         if let Some((m, _)) = own.take() {
-            m.kill();
-            if m.is_blocked() {
-                self.blocked.store(true, Ordering::Relaxed);
-            }
+            self.retire(&m);
         }
         if self.blocked.load(Ordering::Relaxed) {
             return Err(cdp::policy_blocked(self.kind));
@@ -523,7 +521,9 @@ impl Browser {
             .collect();
         if !kept.is_empty() {
             let params = json!({ "cookies": kept });
-            (m.call("Storage.setCookies", params, None, COMMAND)).await?;
+            (m.call("Storage.setCookies", params, None, COMMAND))
+                .await
+                .map_err(|e| self.verdict(e))?;
         }
         *own = Some((m.clone(), d.clone()));
         Ok((m, d))
@@ -568,6 +568,16 @@ impl Browser {
         Err(anyhow!(exited_at_once(name, code, dir)))
     }
 
+    /// Ends ssoxy's own browser `m`, taken out of [`Browser::own`]'s slot: whatever is left of
+    /// its process is killed and reaped, so it holds no profile, and a policy it reported is
+    /// remembered.
+    fn retire(&self, m: &Mux) {
+        m.kill();
+        if m.is_blocked() {
+            self.blocked.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// `e`, a failure of ssoxy's own browser, as the policy's error when the browser said a
     /// policy disallows remote debugging: remembered, so no start tries again.
     fn verdict(&self, e: anyhow::Error) -> anyhow::Error {
@@ -596,6 +606,7 @@ impl Browser {
                     .collect();
             }
             m.close(within).await;
+            self.retire(&m);
         }
     }
 
@@ -796,7 +807,8 @@ impl Browse for Browser {
             None,
             COMMAND,
         )
-        .await?;
+        .await
+        .map_err(|e| self.verdict(e))?;
         Ok(())
     }
 
@@ -1342,8 +1354,11 @@ impl Tab {
                 return Ok(());
             }
             // A navigation in flight destroys the context the probe runs in; try again.
-            let Ok(v) = self.eval(&probe).await else {
-                continue;
+            let v = match self.eval(&probe).await {
+                Ok(v) => v,
+                // The browser is gone (a policy ended it): no probe will ever answer.
+                Err(e) if self.mux.is_closed() => return Err(e),
+                Err(_) => continue,
             };
             let len = v[1].as_u64().filter(|&l| l > 0);
             // A PDF or an image has no DOM to wait for.
