@@ -572,13 +572,16 @@ fn assert_refused(out: &Output, reason: &str) {
     );
 }
 
-/// The page the attach refusal cases capture. Another app takes the front only once the capture has
-/// loaded it, so the capture stops at the check it makes between its later steps, the one these
-/// cases are about, and never earlier while it opens its window or loads the page.
+/// The page the attach refusal cases capture. The upstream holds it (`hold`) until the case has
+/// seen another app in front, so the capture, which loads it before its next check, finds the
+/// browser already displaced: left to run, it could check just before the other app took the front,
+/// type there, and stop with an error about the keys instead (DevTools not opening). Another app
+/// takes the front only once the capture has asked for the page, so the capture never stops
+/// earlier, while it opens its window.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-const STEAL_AFTER: &str = "/login?from=steal";
+const STEAL_AFTER: &str = "/login?from=steal&hold";
 
-/// Whether the capture loaded [`STEAL_AFTER`] from `up`.
+/// Whether the capture asked `up` for [`STEAL_AFTER`].
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn loaded(up: &upstream::FakeUpstream) -> impl Fn() -> bool + Send + 'static {
     let requests = up.requests.clone();
@@ -773,6 +776,18 @@ fn nudge_mouse(dx: i32) {
     CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
 }
 
+/// The name of the app in front, as Launch Services (`lsappinfo`) says: its `info` line starts
+/// with `"<name>" ASN:…`.
+#[cfg(target_os = "macos")]
+fn front_app_name() -> Option<String> {
+    let run = |args: &[&str]| {
+        let out = Command::new("lsappinfo").args(args).output().ok()?;
+        String::from_utf8(out.stdout).ok()
+    };
+    let info = run(&["info", run(&["front"])?.trim()])?;
+    Some(info.split('"').nth(1)?.to_owned())
+}
+
 /// Attach mode types into the user's browser only while it is the frontmost app, and never takes
 /// the front back. With Finder brought to the front over and over once the capture loaded its page,
 /// standing in for the user switching to a terminal, it must stop at its next check rather than send
@@ -789,7 +804,7 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let mut chrome = start_logged_in(&origin, "/login", profile.path());
     let dir = profile.path().to_str().expect("profile path is not UTF-8");
-    let loaded = loaded(&up);
+    let (loaded, release) = (loaded(&up), up.releaser());
     let finder = move || {
         if !loaded() {
             return;
@@ -799,6 +814,11 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
             opened.is_ok_and(|s| s.success()),
             "could not bring Finder to the front"
         );
+        // The page is held until Finder is the app in front (as Launch Services sees it, which
+        // `open` returning does not say), so no check of the capture's comes before.
+        if front_app_name().as_deref() == Some("Finder") {
+            release();
+        }
     };
     let out = while_repeating(Duration::from_millis(500), finder, || {
         capture_and_post(&origin, STEAL_AFTER, &["--attach", "--user-data-dir", dir])
@@ -811,8 +831,9 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
 /// Attach mode types only while its window is the active one, and Wayland lets no program take the
 /// focus back. A second Chrome on a profile of its own, started without accessibility so it is not
 /// on the bus and cannot pass for the user's, opens a new window every second once the capture
-/// loaded its page, standing in for the user switching to a terminal. The capture must stop at its
-/// next check rather than type there.
+/// asked for its page, standing in for the user switching to a terminal. The page is held until one
+/// of those windows has asked the upstream for its own page, so the capture's next check finds the
+/// browser displaced. It must stop there rather than type.
 #[cfg(target_os = "linux")]
 #[test]
 fn attach_refuses_when_the_browser_is_not_the_active_window() {
@@ -826,7 +847,7 @@ fn attach_refuses_when_the_browser_is_not_the_active_window() {
     let mut user = start_logged_in(&origin, "/login", profile.path());
     let other_profile = tempfile::tempdir().expect("make a second throwaway profile");
     let other_dir = other_profile.path().to_owned();
-    let other_chrome = move || {
+    let other_chrome = move |page: &str| {
         let mut cmd = Command::new(chrome());
         cmd.env_remove("ACCESSIBILITY_ENABLED")
             .args([
@@ -835,27 +856,36 @@ fn attach_refuses_when_the_browser_is_not_the_active_window() {
                 "--new-window",
             ])
             .arg(format!("--user-data-dir={}", other_dir.display()))
-            .arg("about:blank")
+            .arg(page)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         cmd
     };
-    let mut other = other_chrome().spawn().expect("launch a second Chrome");
+    let mut other = other_chrome("about:blank")
+        .spawn()
+        .expect("launch a second Chrome");
     // Up before the next launches hand their windows to it.
     std::thread::sleep(Duration::from_secs(5));
     // A launch that hands its window to the running browser exits at once. The launches are kept,
     // not waited on, so one that does not can never hold up the capture, and none outlives the
     // test as a browser of its own once `other` is gone.
     let launchers = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (loaded, kept) = (loaded(&up), launchers.clone());
+    let (loaded, kept, release) = (loaded(&up), launchers.clone(), up.releaser());
+    // Its windows load a page of the upstream, which is how this case knows one exists: the
+    // desktop has no active-window query to ask, and a window asks for its page once it is open.
+    let (requests, stolen) = (up.requests.clone(), format!("{origin}/stolen"));
     let steal = move || {
         if loaded()
-            && let Ok(launcher) = other_chrome().spawn()
+            && let Ok(launcher) = other_chrome(&stolen).spawn()
         {
             kept.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(launcher);
+        }
+        let seen = requests.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.iter().any(|r| r == "/stolen") {
+            release();
         }
     };
     let dir = profile.path().to_str().expect("profile path is not UTF-8");

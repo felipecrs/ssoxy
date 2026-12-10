@@ -17,6 +17,21 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(90);
 
+/// How long a scenario may take: it makes dozens of browser calls in a row (the read test, about
+/// a hundred), and on a macOS runner with a dozen browsers going at once a whole file of these
+/// tests took 60 to 84 s to pass, so one scenario at 90 s was a coin flip (#213). Only a hung
+/// browser takes this long, and the job's own limit is 30 minutes.
+const SCENARIO: Duration = Duration::from_secs(300);
+
+/// How many browsers run at once. Each test starts its own, and a dozen headless Chromes on a
+/// hosted macOS runner (three cores) starved each other: `tabs.create` took 2 s, a script in a
+/// frame ran out its 10 s (`a_click_lands_in_a_frame_from_another_site`), and a scenario ran out
+/// 90 s, all in this file and only there (#213). One browser a core takes the same CPU time in all,
+/// with none of them waiting on the others.
+static BROWSERS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| {
+    tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()))
+});
+
 /// Every request the lab answered, as `host path`.
 type Hits = Arc<Mutex<Vec<String>>>;
 
@@ -161,6 +176,8 @@ struct Lab {
     port: u16,
     hits: Hits,
     _home: tempfile::TempDir,
+    // Last, so the browser is gone before the next test's starts.
+    _slot: tokio::sync::SemaphorePermit<'static>,
 }
 
 /// The browser with the extension loaded and a session on its service worker, with no welcome
@@ -180,6 +197,7 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
         return None;
     }
     let exe = cdp::executable(BrowserKind::Chrome).unwrap_or_else(|e| panic!("{e:#}"));
+    let slot = BROWSERS.acquire().await.unwrap();
     let home = tempfile::tempdir().unwrap();
     let extension = home.path().join("extension");
     std::fs::create_dir(&extension).unwrap();
@@ -275,6 +293,7 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
         port,
         hits,
         _home: home,
+        _slot: slot,
     })
 }
 
@@ -287,11 +306,13 @@ impl Lab {
             .replace("OTHER", &format!("http://localhost:{}", self.port))
             .replace("PORT", &self.port.to_string());
         let params = json!({ "expression": code, "awaitPromise": true, "returnByValue": true });
+        let began = std::time::Instant::now();
         let r = self
             .mux
-            .call("Runtime.evaluate", params, Some(&self.session), WAIT)
+            .call("Runtime.evaluate", params, Some(&self.session), SCENARIO)
             .await
             .unwrap_or_else(|e| panic!("the scenario didn't answer: {e:#}"));
+        eprintln!("the scenario took {} ms", began.elapsed().as_millis());
         let out = r["result"]["value"].clone();
         assert!(
             out.is_object() && r.get("exceptionDetails").is_none(),
@@ -315,9 +336,21 @@ const COMMON: &str = r#"
   const rules = async () => (await chrome.declarativeNetRequest.getSessionRules()).map((r) => r.id).sort((a, b) => a - b);
   const exists = (tab) => chrome.tabs.get(tab).then(() => true, () => false);
   const html = (p) => p.page?.html ?? "";
-  // Waits up to 10 s for `f()` to be true.
+  // Waits for `f()` to be true, up to a minute (it returns the moment it is, and a runner with a
+  // dozen browsers on it can hold a page's load back for longer than ten seconds), and says whether it was.
   const until = async (f) => {
-    for (const end = Date.now() + 10000; Date.now() < end && !(await f()); ) await pause(100);
+    for (const end = Date.now() + 60000; ; await pause(100)) {
+      if (await f()) return true;
+      if (Date.now() >= end) return false;
+    }
+  };
+  // The read of a tab that was sent off the run's sites, once the guard has stopped it: that comes
+  // after the page's own script or form ran, and a fixed wait for it failed on a slow runner (a
+  // form still on the page a second after its click, #213). A read doesn't change the tab.
+  const stopped = async (run, tab) => {
+    let got;
+    await until(async () => (got = await act({ op: "read", run, tab, challenge: "" })).page?.blocked);
+    return got.page ?? got;
   };
 "#;
 
@@ -336,12 +369,10 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
   out.page = html(await at("BASE/page")).includes("<main>page</main>");
   out.redirect = (await at("BASE/away")).page;
   await at("BASE/jump");
-  await pause(1500);
-  out.jump = (await act({ op: "read", run, tab, challenge: "" })).page;
+  out.jump = await stopped(run, tab);
   await at("BASE/form");
   await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#go", text: null }, text: "Go", leaves: false });
-  await pause(1000);
-  out.post = (await act({ op: "read", run, tab, challenge: "" })).page;
+  out.post = await stopped(run, tab);
   out.notAllowed = await at("OTHER/page");
   out.offScope = await at("BTEST/page");
   out.afterErrors = await rules();
@@ -492,8 +523,7 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   out.coveredLeaves = await click("#b", "Add", tab, true);
   out.coveredGuarded = (await rules()).includes(tab + 1000);
   await at("BASE/jump");
-  await pause(1500);
-  out.afterRefused = (await act({ op: "read", run, tab, challenge: "" })).page;
+  out.afterRefused = await stopped(run, tab);
   // The user's own tab moves to another site while a click waits: it isn't blocked.
   await at("BASE/hang");
   const user = await chrome.tabs.create({ url: "BASE/userjump", active: false });
@@ -679,22 +709,24 @@ async fn a_worker_passes_no_form_on_but_its_own_posts_go() {
   // The user browsed the other site before: its worker is installed.
   const seen = (m) => until(async () => (await (await fetch(`BASE/seen?${m}`)).text()) === "yes");
   const warm = await chrome.tabs.create({ url: "OTHER/swgo?m=warm", active: false });
-  await seen("warm");
+  out.warm = await seen("warm");
   await chrome.tabs.remove(warm.id);
   const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
   await act({ op: "goto", run, tab, url: "BASE/form", challenge: "" });
   await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#go", text: null }, text: "Go", leaves: false });
-  await pause(1500);
-  out.post = (await act({ op: "read", run, tab, challenge: "" })).page.blocked ?? false;
+  out.post = (await stopped(run, tab)).blocked ?? false;
   // The user's own tab on that site, while the run is open: its worker's POST goes through.
   const user = await chrome.tabs.create({ url: "OTHER/swgo?m=user", active: false });
-  await seen("user");
+  out.user = await seen("user");
   await chrome.tabs.remove(user.id);
   await act({ op: "close", run });
   return out;
 "##,
         )
         .await;
+    // Each worker's own POST was seen to arrive: the waits above end when it does, or give up.
+    assert_eq!(out["warm"], true, "{out:#}");
+    assert_eq!(out["user"], true, "{out:#}");
     assert_eq!(out["post"], true, "{out:#}");
     assert_eq!(
         lab.leaks(),
@@ -1212,6 +1244,13 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
   const sent = [];
   const saved = port;
   const out = {};
+  // The worker has tried its host already (a name no host has), and the browser reports each
+  // failed try as a disconnect some time later, when a loaded runner gets to it. That handler
+  // clears `port` whatever it holds by then, a fake included, so the first connect() below found
+  // none and started a host (#213). So wait for the browser's answer, and stop the alarm that tries
+  // again each minute.
+  await chrome.alarms.clear(RECONNECT);
+  out.settled = await until(() => status !== "connecting");
   // A port that logs what the worker posts, and counts the times the worker closes it.
   let disconnects = 0;
   const fake = (log) => ({
@@ -1301,6 +1340,10 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
 "##,
         )
         .await;
+    assert_eq!(
+        out["settled"], true,
+        "the worker's own try never ended: {out:#}"
+    );
     assert_eq!(out["connecting"], "connecting", "{out:#}");
     let hello = &out["hello"];
     assert_eq!(hello["type"], "hello", "{out:#}");
