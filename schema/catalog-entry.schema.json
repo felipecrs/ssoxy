@@ -573,6 +573,33 @@
       ],
       "type": "object"
     },
+    "PageRequest": {
+      "additionalProperties": false,
+      "description": "The request the page itself makes for its results, read in place of the page it draws (docs/adr/0048-replay-the-pages-own-request.md). A page that draws its results lazily, or only for a tab in front, still fetches all of them at load.",
+      "properties": {
+        "each": {
+          "description": "The JSON Pointer of the array of results in the body.",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Rules"
+          },
+          "description": "How to read each result of the array: `pointer` and `template` rules on JSON, as for an `each` of data. `divide` turns a price written in small units into the price.",
+          "type": "object"
+        },
+        "path": {
+          "description": "The path the request ends with, on the site's own origin, such as `/api/v4/search/search_items`. In the page, the extension finds the latest request the page made to it, calls it again with `GET` (the page's own `fetch` signs it) and hands over the body, which must be JSON. A browser that can't (an older extension) reads the page's HTML instead, with a warning.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "each",
+        "fields"
+      ],
+      "type": "object"
+    },
     "Paging": {
       "additionalProperties": false,
       "properties": {
@@ -748,6 +775,14 @@
           "description": "A CSS selector under the result; `.` or none is the result itself. Every match is tried, in order, until one gives a value.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "divide": {
+          "description": "JSON items: the value is a number written in small units, so divide it by this and round it to two decimals: a price of `7836000` in hundred-thousandths is `78.36` with `100000`.",
+          "format": "double",
+          "type": [
+            "number",
             "null"
           ]
         },
@@ -972,6 +1007,17 @@
           },
           "description": "Fields of the whole page, such as the store a cashback page is about, read from the data the results come from when they come from a script's. A shop's `related` says the store found nothing for the query: its results are other products, but those whose title holds every word of the query.",
           "type": "object"
+        },
+        "page_request": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PageRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The results from the request the page itself makes for them, in place of the page it draws. `each` and `fields` still read the page's HTML, for a browser that can't replay it."
         },
         "paging": {
           "anyOf": [
