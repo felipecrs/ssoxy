@@ -28,7 +28,7 @@ top level (`corp`, `localhost`) is a suffix of its own, so `*.corp` is refused.
   `localhost`: how an intranet names one; `wiki` is also a top level). The error names a site to
   write instead: ``"*.com.br" is a public suffix: it covers every site under it, not one. Name the
   site's own domain, as in `*.example.com.br` ``. It uses `psl`, already a dependency of core and
-  webtools: no new dependency and no change to the binary's size. `*` is its own case in ADR 0040
+  webtools: no new dependency. `*` is its own case in ADR 0040
   and is unchanged.
 - **Extension**: the popup offers the host and each parent domain below the host's public suffix
   (`shop.example.com.br`: itself and `*.example.com.br`). A permission on a public suffix is wide:
@@ -51,7 +51,7 @@ How the extension can know a suffix, by what I tried:
 |---|---|
 | Ask the platform | None found. The `chrome.permissions` reference has no call that says whether a host is a suffix and doesn't say a request on one is rejected; the match-pattern page doesn't mention suffixes ([permissions](https://developer.chrome.com/docs/extensions/reference/api/permissions), [match patterns](https://developer.chrome.com/docs/extensions/develop/concepts/match-patterns), read 2026-12-10). Not tried in a browser: `permissions.request` shows a prompt and `cookies.set` with `Domain=com.br` writes a cookie, so neither can be a probe. |
 | Ask the binary over native messaging | Needs a new message type and a connected, new binary: the popup would offer `*.com.br` again with an older ssoxy or none running. |
-| Bundle the list | Chosen. `suffixes.js` is the list as a trie: 87 KB (35 KB gzipped); the extension's zip goes from 40 KB to 77 KB. `scopes.js` is 3 KB. |
+| Bundle the list | Chosen. `suffixes.js` is the list as a trie: 87 KB (35 KB gzipped); the extension's zip goes from 40 KB to 77 KB. `scopes.js` is 3 KB. The binary embeds the extension's files for `setup`, so it grows by the same 90 KB. |
 
 Encodings measured on psl 2.1.273's 10,556 rules: the rules one per line, 161 KB (the raw file);
 grouped by top level, 123 KB (40 KB gzipped); as a trie, 87 KB (34 KB gzipped). The trie costs a
