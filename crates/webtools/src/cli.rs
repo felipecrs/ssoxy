@@ -393,7 +393,10 @@ pub fn run(command: Command) -> Result<u8> {
 
 fn dispatch(command: Command) -> Result<u8> {
     let rt = ssoxy_core::run::runtime()?;
-    let done = rt.block_on(async_dispatch(command));
+    // On the heap: `block_on` keeps its future on the main thread's stack, and every command's
+    // future is in this one. At 1 MB on Windows, a debug build overflowed it as the results grew
+    // by a field.
+    let done = rt.block_on(Box::pin(async_dispatch(command)));
     // The MCP server's read of stdin holds a thread until the host writes or closes it: waiting
     // for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
     rt.shutdown_background();
