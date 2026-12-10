@@ -506,11 +506,8 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             cashback,
             out,
         } => {
-            let mut got = web.shop(&query, &sources, sort, per_source.max(1)).await?;
-            if cashback {
-                web.shop_cashback(&mut got, sort).await;
-            }
-            let got = got.at(detail);
+            let got =
+                (web.shop_at(&query, &sources, sort, per_source.max(1), cashback, detail)).await?;
             answer(&out, &got)
         }
         Command::Stays {

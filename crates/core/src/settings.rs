@@ -629,7 +629,8 @@ impl Config {
             if !(value.is_finite() && *value > 0.0) {
                 let at = places.at(&["points-value", program]);
                 bail!(
-                    "`points-value` of {program:?}{at} is {value}: it is what 1,000 points are                      worth in reais, a number above 0, such as 35"
+                    "`points-value` of {program:?}{at} is {value}: it is what 1,000 points are \
+                     worth in reais, a number above 0, such as 35"
                 );
             }
         }
@@ -2602,7 +2603,11 @@ mod tests {
         for bad in ["0", "-1"] {
             let text = format!(r#"{{"points-value": {{"Livelo": {bad}}}}}"#);
             let e = Config::parse(&text).unwrap_err().to_string();
-            assert!(e.contains("1,000 points") && e.contains("Livelo"), "{e}");
+            assert!(
+                e.contains("1,000 points are worth") && e.contains("Livelo"),
+                "{e}"
+            );
+            assert!(!e.contains("  "), "{e}");
         }
     }
 

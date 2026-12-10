@@ -1720,6 +1720,22 @@ impl Site {
             || self.protobuf.values().any(|m| m.mentions("{adults}"))
     }
 
+    /// What to tell when this `stay` or `flight` site prices for other adults than `asked`: only
+    /// a site whose address can't be told, and only when the agent named a number. `assumes`
+    /// says who it prices for when it isn't known ("guests", "passengers").
+    pub fn adults_caveat(&self, asked: u8, named: bool, assumes: &str) -> Option<String> {
+        if !named || self.takes_adults() || self.adults == Some(asked) {
+            return None;
+        }
+        let who = match self.adults {
+            Some(n) => n.to_string(),
+            None => format!("the {assumes} it assumes"),
+        };
+        Some(format!(
+            "its address can't say how many adults: its prices are for {who}"
+        ))
+    }
+
     /// A `flight`'s results page for `journey`: its `round_trip_url` when it has a return.
     /// `None` for a return on a site that searches one way only.
     pub fn flight_url(&self, journey: &Journey) -> Result<Option<Url>> {

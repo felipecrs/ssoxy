@@ -3,7 +3,7 @@
 use super::{NOTICES, Shopped, Skipped, Sort, Web, merge};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
-use crate::items::{Flight, Offer, Product, Reward};
+use crate::items::{Detail, Flight, Offer, Product, Reward};
 use crate::sites::{Kind, SoldBy};
 use crate::tools::{Flown, Stayed};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -72,14 +72,23 @@ fn seller(f: &Flight) -> String {
     f.provider.clone().unwrap_or_else(|| f.airline.clone())
 }
 
+/// `site`, left out of a call for `e`.
+fn skipped(site: &str, e: &anyhow::Error) -> Skipped {
+    Skipped {
+        site: site.to_owned(),
+        error: Failure::of(e),
+    }
+}
+
 /// What the lookups found, and what the answer says about them.
 #[derive(Default)]
 struct Lookups {
     /// Each seller's best program, by the seller's name.
     best: HashMap<String, Best>,
     warnings: Vec<String>,
-    /// The cashback site, when a lookup failed: the answer is partial.
-    skipped: Option<Skipped>,
+    /// The cashback site, when a lookup there failed or it can't be read: the answer is
+    /// partial.
+    skipped: Vec<Skipped>,
 }
 
 impl<B: Browse> Web<B> {
@@ -101,6 +110,31 @@ impl<B: Browse> Web<B> {
         let mut names: Vec<String> = names.into_iter().map(|(n, _)| n).collect();
         let lookups = async {
             let mut got = Lookups::default();
+            if names.is_empty() {
+                return got;
+            }
+            // The site `cashback` reads; one left out (its browser is not there) says why.
+            let (sites, left_out) = match self.chosen(Kind::Cashback, None).await {
+                Ok(chosen) => chosen,
+                Err(e) => (Vec::new(), vec![skipped("cashback", &e)]),
+            };
+            let Some(source) = sites.first().copied() else {
+                got.skipped = match left_out.is_empty() {
+                    true => {
+                        let none = anyhow::anyhow!(Failure::new(
+                            Code::Other,
+                            "no cashback site is defined"
+                        ));
+                        vec![skipped("cashback", &none)]
+                    }
+                    false => left_out,
+                };
+                got.warnings.push(format!(
+                    "No cashback for {}: no cashback site can be read, see `skipped`.",
+                    names.join(", ")
+                ));
+                return got;
+            };
             if names.len() > LOOKUPS {
                 got.warnings.push(format!(
                     "Cashback was looked up at the {LOOKUPS} sellers with the most results only, \
@@ -112,7 +146,7 @@ impl<B: Browse> Web<B> {
             let (mut absent, mut unvalued) = (Vec::new(), BTreeSet::new());
             for (i, name) in names.iter().enumerate() {
                 // Boxed: the lookup's future is large, and each search that prices holds it.
-                match Box::pin(self.offers_at(name)).await {
+                match Box::pin(self.offers_at(source, name)).await {
                     Ok((_, _, offers)) => {
                         let (b, skipped) = best(&offers, &self.points_value);
                         got.best.extend(b.map(|b| (name.clone(), b)));
@@ -124,13 +158,7 @@ impl<B: Browse> Web<B> {
                             "No cashback for {}: the cashback site's lookup failed, see `skipped`.",
                             names[i..].join(", ")
                         ));
-                        let site = (self.sites.of(Kind::Cashback))
-                            .find(|s| s.default)
-                            .map_or("cashback", |s| s.id.as_str());
-                        got.skipped = Some(Skipped {
-                            site: site.to_owned(),
-                            error: Failure::of(&e),
-                        });
+                        got.skipped.push(skipped(&source.id, &e));
                         break;
                     }
                 }
@@ -154,6 +182,24 @@ impl<B: Browse> Web<B> {
             got
         };
         NOTICES.scope(Default::default(), lookups).await
+    }
+
+    /// [`Web::shop`]'s products, priced after cashback when `cashback` asks, at `detail`. The
+    /// pricing comes first: `Detail::Brief` drops the `seller` a product may be priced at.
+    pub async fn shop_at(
+        &self,
+        query: &str,
+        sources: &[String],
+        sort: Sort,
+        per_source: usize,
+        cashback: bool,
+        detail: Detail,
+    ) -> anyhow::Result<Shopped> {
+        let mut got = self.shop(query, sources, sort, per_source).await?;
+        if cashback {
+            self.shop_cashback(&mut got, sort).await;
+        }
+        Ok(got.at(detail))
     }
 
     /// `got`'s products, each with its seller's best cashback or points program and the price
@@ -221,8 +267,9 @@ mod tests {
     use super::*;
     use crate::items::{Stay, StayOffer};
     use crate::tools::StoreAnswer;
+    use crate::tools::Via;
     use crate::tools::stays::Requested;
-    use crate::tools::tests::{Fake, fixture, loads, web};
+    use crate::tools::tests::{Fake, fixture, loads, web, web_with};
 
     fn offer(program: &str, rate: &str) -> Offer {
         let item = [("program", program), ("rate", rate)]
@@ -431,6 +478,34 @@ mod tests {
         w.shop_cashback(&mut got, Sort::Relevance).await;
         let after: Vec<_> = got.products.iter().map(|p| p.effective_price).collect();
         assert_eq!(after, [Some(98.0), Some(98.0)]);
+    }
+
+    #[tokio::test]
+    async fn brief_products_of_a_shop_that_lists_other_stores_keep_their_sellers_cashback() {
+        // Google Shopping loads in the user's browser; every store's page on the cashback site
+        // is Mercado Livre's, whose best is 2%.
+        let mut fake = Fake::default();
+        fake.pages = [
+            (
+                "www.google.com",
+                fixture("google-shopping.html", "about:blank"),
+            ),
+            (HOST, fixture("comparemania.html", "about:blank")),
+        ]
+        .into();
+        let w = web_with(Via::User, fake);
+        let gs = ["google_shopping".to_owned()];
+        let got = w.shop_at("air fryer", &gs, Sort::Relevance, 3, true, Detail::Brief);
+        let got = got.await.unwrap();
+        assert_eq!(got.products.len(), 3);
+        // Priced at their sellers, then brief: no `seller` left, the price after it kept.
+        for p in &got.products {
+            assert_eq!(p.seller, None);
+            let price = p.price.unwrap();
+            let after = (price * 98.0).round() / 100.0;
+            assert_eq!(p.effective_price, Some(after), "{p:?}");
+        }
+        assert!(!got.partial(), "{:?}", got.skipped);
     }
 
     #[test]

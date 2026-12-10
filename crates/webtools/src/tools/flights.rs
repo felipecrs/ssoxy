@@ -180,9 +180,7 @@ pub fn journey(
     let depart = day("depart", depart)?;
     let ret = ret.map(|r| day("return", r)).transpose()?;
     let fix = "Call again with the dates or passengers fixed.";
-    // Today somewhere on Earth: no time zone is more than a day from UTC's date.
-    let today = (jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now())).date();
-    if depart < today.yesterday().unwrap_or(today) {
+    if depart < items::earliest_today() {
         return Err(invalid(format!("`depart` {depart} is in the past"), fix));
     }
     if let Some(r) = ret.filter(|r| *r < depart) {
@@ -254,16 +252,7 @@ impl<B: Browse + 'static> Web<B> {
             for answer in answers {
                 let (s, url, got) = answer?;
                 let mut caveats = Vec::new();
-                if adults_named && !s.takes_adults() && s.adults != Some(journey.adults) {
-                    caveats.push(match s.adults {
-                        Some(n) => {
-                            format!("its address can't say how many adults: its prices are for {n}")
-                        }
-                        None => "its address can't say how many adults: its prices are for the \
-                                 passengers it assumes"
-                            .into(),
-                    });
-                }
+                caveats.extend(s.adults_caveat(journey.adults, adults_named, "passengers"));
                 let (found, total, price_level, error) = match got {
                     Ok(((mut found, total), mut about)) => {
                         found.truncate(per_site);

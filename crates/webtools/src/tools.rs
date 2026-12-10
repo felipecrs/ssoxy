@@ -2126,7 +2126,14 @@ impl<B: Browse> Web<B> {
     /// What each cashback site and points program pays at `store`.
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
         self.in_call(async {
-            let (store, url, offers) = self.offers_at(store).await?;
+            let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
+            let Some(source) = sites.first().copied() else {
+                let none = "no cashback site is defined";
+                return Err(self
+                    .none_chosen(&skipped, none, "no cashback site can be read now")
+                    .into());
+            };
+            let (store, url, offers) = self.offers_at(source, store).await?;
             Ok(Cashback {
                 store,
                 url: url.into(),
@@ -2138,18 +2145,15 @@ impl<B: Browse> Web<B> {
         .await
     }
 
-    /// The store as the cashback site names it, its page there, and what each program pays at
-    /// it, best first within each kind: [`Web::cashback`] without the answer around it, so a
-    /// search can price its results with it inside its own call.
-    pub(crate) async fn offers_at(&self, store: &str) -> Result<(String, Url, Vec<Offer>)> {
+    /// The store as the cashback site `source` names it, its page there, and what each program
+    /// pays at it, best first within each kind: [`Web::cashback`] without the answer around it,
+    /// so a search can price its results with it inside its own call.
+    pub(crate) async fn offers_at(
+        &self,
+        source: &Site,
+        store: &str,
+    ) -> Result<(String, Url, Vec<Offer>)> {
         {
-            let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
-            let Some(source) = sites.first().copied() else {
-                let none = "no cashback site is defined";
-                return Err(self
-                    .none_chosen(&skipped, none, "no cashback site can be read now")
-                    .into());
-            };
             // A store's id in the catalog, as the cashback site names it, or else as the
             // catalog does; any other text is the name.
             let id = store.trim().to_lowercase();
@@ -3204,7 +3208,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Fake {
         /// By host, or by whole URL where a host's pages differ.
-        pages: HashMap<&'static str, Page>,
+        pub(crate) pages: HashMap<&'static str, Page>,
         /// What the user's browser shows, where it differs.
         theirs: HashMap<&'static str, Page>,
         /// The browser the config picked.
@@ -3432,7 +3436,7 @@ pub(crate) mod tests {
 
     /// The tools over the built-in catalog, whose hosts the user has put in `allow`, as most
     /// tests need.
-    fn web_with(via: Via, fake: Fake) -> Web<Fake> {
+    pub(crate) fn web_with(via: Via, fake: Fake) -> Web<Fake> {
         let sites = Sites::built_in().unwrap();
         let allow: Vec<String> = sites.hosts().collect();
         web_allowing(via, fake, sites, &allow)

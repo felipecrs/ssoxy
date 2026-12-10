@@ -40,8 +40,8 @@ Shopping's `/search`), but ssoxy copies your cookies for a host only when you al
 other page loads in a private context with no cookies, like a private window, so a page an agent
 picks can't read what you see signed in; the catalog's sites still search, without your session,
 until you allow them (`ssoxy allow add www.mercadolivre.com.br`, or **Always allow** when a page
-asks for it). Google Hotels is in the catalog, but www.google.com shares your session only with
-`/search`, so `search_stays` loads it in a private context; a captcha, which comes at times, is
+asks for it). Google Hotels and Google Flights are in the catalog, but www.google.com shares your
+session only with `/search`, so `search_stays` and `search_flights` load them in a private context; a captcha, which comes at times, is
 reported as it is. An [action](/web/actions/)'s `origins` are the same kind of claim:
 its list reads your session only for a host in `allow`, while the run you confirm copies it for the
 sites its plan names, for that run only.

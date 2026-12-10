@@ -202,7 +202,7 @@ pub struct WebsiteArgs {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct CashbackArgs {
-    /// The store: its id in the catalog (`mercadolivre`), or its name as the cashback site
+    /// The store: its id in the catalog, or its name as the cashback site
     /// writes it ("Magazine Luiza"). A domain at the end ("Booking.com") is tried as written and
     /// without; a store the site doesn't know gets its closest names back.
     pub store: String,
@@ -628,14 +628,16 @@ impl<B: Acts + 'static> Server<B> {
         Parameters(a): Parameters<ProductArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = async {
-            let mut shopped = self
-                .web
-                .shop(&a.query, &a.sources, a.sort, a.per_source)
-                .await?;
-            if a.cashback {
-                self.web.shop_cashback(&mut shopped, a.sort).await;
-            }
-            Ok(shopped.at(a.detail))
+            (self.web)
+                .shop_at(
+                    &a.query,
+                    &a.sources,
+                    a.sort,
+                    a.per_source,
+                    a.cashback,
+                    a.detail,
+                )
+                .await
         };
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
