@@ -237,3 +237,35 @@ Calendar, Tasks, Gmail search or bodies, and any write.
 No third-party package was installed or run. `gwscli` license, GA label and release notes: not shown on
 the page. Brave's DBSC status, Gmail/Workspace program policies, and every claim marked "unverified"
 above were not checked. The scratch files of phase 3 held private mail metadata and were deleted.
+
+## Follow-up (2026-12-10, owner's question): can Google's official CLI or remote MCP use the browser session?
+
+The owner asked to try the browser session against `gwscli` and the remote MCP servers, and ran
+`ssoxy allow add` for `gmailmcp`, `calendarmcp`, `tasksmcp.googleapis.com` and `mail.google.com`.
+
+- **Unauthenticated, plain `curl`, no private data.** `initialize` and `tools/list` answer `200` to
+  anyone (the tool list is public). A `tools/call` (`list_labels`) answers `401` with
+  `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/..."` and the
+  text "Expected OAuth 2 access token, login cookie or other valid authentication credential". The
+  last phrase is Google's stock message for all its APIs; the `WWW-Authenticate` challenge names OAuth
+  only. `gmail.googleapis.com/gmail/v1/users/me/profile` answers `401` with `Bearer realm=
+  "https://accounts.google.com/"`.
+- **Through ssoxy, the three MCP hosts: not reached.** `ssoxy allow` now has them, but the extension
+  refuses: "not allowed to read cookies for gmailmcp.googleapis.com" (ssoxy's `allow` and the
+  extension's per-site permission must both hold, ADR 0040). The popup click is the owner's, and I
+  did not ask for it, because the answer is already likely: a browser does not hold `google.com`
+  cookies for `googleapis.com` hosts, so the jar would be empty, and the server's challenge is
+  OAuth. `gwscli --oauth_token` takes only an access token, so it cannot take cookies either.
+  **Verdict: cookies cannot authenticate the official CLI or remote MCP servers.** A `SAPISIDHASH`
+  header is not accepted there either as far as found (GHunt issue 453 reports `INVALID_ARGUMENT` for
+  the public API with the official key); not tested, ssoxy cannot send one.
+- **Gmail atom feed through the proxy: does not work.** With both permissions in place,
+  `ssoxy request https://mail.google.com/mail/feed/atom` ended in ssoxy's "session expired" verdict
+  (exit 1; the log records no status). The same request with browser-like `User-Agent`, `Accept` and
+  `Sec-Fetch-*` headers got `403`. The identical URL loaded through `ssoxy web fetch` (the browser
+  itself) returns the feed. So the feed is **cookie-only for a browser, not for a client that only
+  sends the cookies**: this corrects phase 3's hope and the "ssoxy adds value" paragraph in phase 4:
+  ssoxy's value for Gmail here is only `ssoxy web fetch`, which loads a page in the browser. I did not
+  try more variants, to avoid hammering the account's endpoint.
+- Cleanup for the owner, if wanted: `ssoxy allow remove gmailmcp.googleapis.com
+  calendarmcp.googleapis.com tasksmcp.googleapis.com mail.google.com`.
