@@ -56,7 +56,7 @@ fn audit(env: &Env, command: &str, host: Option<String>, hosts: Vec<String>, beg
         outcome: Outcome::Done,
         error: None,
         exit: 0,
-        duration_ms: u64::try_from(Timestamp::now().duration_since(began).as_millis().max(0))
+        duration_ms: u64::try_from((env.now)().duration_since(began).as_millis().max(0))
             .unwrap_or(0),
     };
     let _ = log::append(&env.log(), "tui", &line);
@@ -65,7 +65,7 @@ fn audit(env: &Env, command: &str, host: Option<String>, hosts: Vec<String>, beg
 /// Adds `host` (a host, a pattern, a URL, a site's name: as `allow add` takes it) to the allow
 /// list. Returns the pattern written.
 pub fn allow_add(env: &Env, host: &str) -> Result<String> {
-    let began = Timestamp::now();
+    let began = (env.now)();
     let added = ssoxy_core::allow::add(&env.paths(), &[host.to_owned()])?;
     let _ = ssoxy_core::allow::take_accepted();
     let pattern = added.into_iter().next().unwrap_or_default();
@@ -75,7 +75,7 @@ pub fn allow_add(env: &Env, host: &str) -> Result<String> {
 
 /// Takes `host` out of the allow list. Errors when it was not there.
 pub fn allow_remove(env: &Env, host: &str) -> Result<String> {
-    let began = Timestamp::now();
+    let began = (env.now)();
     let (removed, missing) = ssoxy_core::allow::remove(&env.paths(), &[host.to_owned()])?;
     let _ = ssoxy_core::allow::take_accepted();
     if let Some(gone) = missing.first() {
@@ -112,7 +112,7 @@ fn check(config: &Config, site: &str) -> Result<()> {
 /// follows the defaults). Comments and layout of the file stay, and a value the config would
 /// refuse leaves the file as it was.
 pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<()> {
-    let began = Timestamp::now();
+    let began = (env.now)();
     let paths = env.paths();
     let _lock = paths.lock()?;
     let want = value.map(|v| Value::String(v.to_owned()));

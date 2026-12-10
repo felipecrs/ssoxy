@@ -18,7 +18,6 @@ mod view;
 use anyhow::Result;
 use data::{Env, Loader};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
-use ssoxy_core::log::Timestamp;
 use state::{App, Msg};
 use std::io::IsTerminal;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +41,7 @@ pub fn run() -> Result<u8> {
     // A warning written under the dashboard would tear its frame: it is said in the footer.
     ssoxy_core::hold_stderr();
     let mut loader = Loader::default();
-    let first = loader.load(&env, Timestamp::now());
+    let first = loader.load(&env, (env.now)());
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(env.clone(), first, tx.clone());
     let done = Arc::new(AtomicBool::new(false));
@@ -54,7 +53,7 @@ pub fn run() -> Result<u8> {
                 if done.load(Ordering::Relaxed) {
                     return;
                 }
-                let snap = loader.load(&env, Timestamp::now());
+                let snap = loader.load(&env, (env.now)());
                 if tx.send(Msg::Snapshot(Box::new(snap))).is_err() {
                     return;
                 }
@@ -95,28 +94,40 @@ mod tests {
     use ratatui::crossterm::event::KeyCode;
 
     /// Not a test of anything: with `SSOXY_TUI_PREVIEW` set to a file, writes the screen of every
-    /// tab, as text, for a person to read (the pull request body shows them).
+    /// tab, as text, for a person to read (the pull request body and the docs show them), at the
+    /// size in `SSOXY_TUI_SIZE` (`WxH`, 100x26 when not set).
     #[test]
     fn preview_frames() {
         let Some(out) = std::env::var_os("SSOXY_TUI_PREVIEW") else {
             return;
         };
+        let size = std::env::var("SSOXY_TUI_SIZE").unwrap_or_else(|_| "100x26".into());
+        let (w, h) = size.split_once('x').expect("WxH");
+        let (w, h): (u16, u16) = (w.parse().unwrap(), h.parse().unwrap());
         let (_d, mut a) = app();
+        // What the temp folder would show, in place of its path.
+        a.snap.sites.path = "~/.config/ssoxy/config.jsonc".into();
         let theme = theme::Theme::new(true, false);
         let mut text = String::new();
         for (i, tab) in Tab::ALL.iter().enumerate() {
             a.key(press(KeyCode::Char(char::from(b'1' + i as u8))));
             text.push_str(&format!(
-                "── {} (110x30) ──\n{}\n\n",
+                "── {} ({w}x{h}) ──\n{}\n\n",
                 tab.title(),
-                view::screen(&a, 110, 30, &theme)
+                view::screen(&a, w, h, &theme)
             ));
         }
         a.key(press(KeyCode::Char('3')));
+        a.key(press(KeyCode::Char('e')));
         a.key(press(KeyCode::Enter));
         text.push_str(&format!(
-            "── Log with the detail pane (140x30) ──\n{}\n",
-            view::screen(&a, 140, 30, &theme)
+            "── Log, errors only, with the line ({w}x{h}) ──\n{}\n\n",
+            view::screen(&a, w.max(130), h, &theme)
+        ));
+        a.key(press(KeyCode::Char('?')));
+        text.push_str(&format!(
+            "── Help ({w}x{h}) ──\n{}\n",
+            view::screen(&a, w, h, &theme)
         ));
         std::fs::write(out, text).unwrap();
     }

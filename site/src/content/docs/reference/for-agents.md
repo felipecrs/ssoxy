@@ -28,6 +28,10 @@ ssoxy web search "rust html to markdown" --json
 | `error` | Instead of `data`, when there is no answer: `{"code", "message", …}`, the same object every failure is ([When a site says no](/web/errors/)). `code` is what to branch on; `agent` says what to do next, `user` what to ask the person. |
 | `warnings` | Anything to know about the run, said once: a list of strings, always there. |
 
+`ssoxy` with no command opens [a dashboard](/guides/dashboard/) at a terminal, and only there: an
+agent has no terminal on stdin and stdout, so it gets the help, and `ssoxy tui` is a usage error
+that says so. Nothing an agent can run drives it, so it can't allow itself a site.
+
 `--json` is the only thing that chooses. A pipe doesn't turn it on, and a terminal doesn't turn it
 off. Without it, the data is plain text on stdout, and every message for a person goes to stderr.
 With it, stdout has the one object and nothing else.

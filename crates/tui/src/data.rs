@@ -25,6 +25,8 @@ pub struct Env {
     pub alive: fn(u32) -> bool,
     /// The ssoxy extensions connected now, as their hosts say.
     pub extension: fn() -> Vec<services::Ext>,
+    /// The time.
+    pub now: fn() -> Timestamp,
 }
 
 impl Env {
@@ -37,6 +39,7 @@ impl Env {
             exe: std::env::current_exe().ok(),
             alive: ssoxy_core::browser::running_as_us,
             extension: services::connected,
+            now: Timestamp::now,
         })
     }
 
@@ -306,6 +309,8 @@ pub mod tests {
             exe: None,
             alive: |_| true,
             extension: Vec::new,
+            // The time of the fixture's log.
+            now: || "2026-12-10T12:00:00Z".parse().unwrap(),
         };
         (dir, env)
     }
@@ -361,5 +366,28 @@ pub mod tests {
         let e = Event::of(&v, true);
         assert!(!e.what.contains('\u{1b}') && !e.host.contains('\u{7}'));
         assert!(!e.text.contains('\u{1b}'), "{}", e.text);
+    }
+
+    /// Not run by default: how long a full log (past 4 MiB, the size at which it is set aside)
+    /// takes to read and to filter. `cargo test -p ssoxy-tui --release big_log -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn big_log_timing() {
+        let (dir, env) = env_in("{}");
+        let line = r#"{"event":"tool","at":"2026-12-10T11:58:00Z","tool":"search","client":"claude-code","host":"www.example.com","outcome":"done","duration_ms":900}"#;
+        let n = 8 * 1024 * 1024 / (line.len() + 1);
+        std::fs::write(dir.path().join("log.jsonl"), format!("{line}\n").repeat(n)).unwrap();
+        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
+        let mut loader = Loader::default();
+        let t = std::time::Instant::now();
+        let snap = loader.load(&env, now);
+        let first = t.elapsed();
+        let t = std::time::Instant::now();
+        loader.load(&env, now);
+        let again = t.elapsed();
+        println!(
+            "{n} lines: first read {first:?}, unchanged {again:?}, {} events",
+            snap.events.len()
+        );
     }
 }

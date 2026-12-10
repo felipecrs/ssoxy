@@ -4,7 +4,6 @@
 use crate::data::{Env, Loader, Snapshot};
 use crate::tabs::{self, Tab, health, log, services, sites};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ssoxy_core::log::Timestamp;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -154,7 +153,7 @@ impl App {
 
     /// Reads the files again now, as after a change.
     pub fn reload(&mut self) {
-        let snap = self.loader.load(&self.env, Timestamp::now());
+        let snap = self.loader.load(&self.env, (self.env.now)());
         self.msg(Msg::Snapshot(Box::new(snap)));
     }
 
@@ -296,8 +295,7 @@ pub mod tests_support {
     pub fn app_with(config: &str, log: &str) -> (tempfile::TempDir, App) {
         let (dir, env) = env_in(config);
         std::fs::write(dir.path().join("log.jsonl"), log).unwrap();
-        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
-        let snap = Loader::quiet().load(&env, now);
+        let snap = Loader::quiet().load(&env, (env.now)());
         let (tx, _rx) = std::sync::mpsc::channel();
         (dir, App::new(env, snap, tx))
     }

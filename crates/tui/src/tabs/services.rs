@@ -126,23 +126,34 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], sites: &sites::Data, ex
             });
         }
     }
-    // How each site's session is read.
-    for s in &sites.sites {
+    // How each site's session is read, and `ssoxy web`'s: one row for each browser and method.
+    let web = (
+        sites
+            .web_browser
+            .clone()
+            .unwrap_or_else(|| "auto".to_owned()),
+        sites.web_method.clone(),
+        "ssoxy web".to_owned(),
+    );
+    let each = sites.sites.iter().map(|s| {
         let browser = s
             .browser_set
             .clone()
             .or_else(|| sites.default_browser.clone())
             .unwrap_or_else(|| "auto".to_owned());
+        (browser, s.method.clone(), s.name.clone())
+    });
+    for (browser, method, name) in std::iter::once(web).chain(each) {
         match data
             .methods
             .iter_mut()
-            .find(|m| m.browser == browser && m.method == s.method)
+            .find(|m| m.browser == browser && m.method == method)
         {
-            Some(m) => m.sites.push(s.name.clone()),
+            Some(m) => m.sites.push(name),
             None => data.methods.push(MethodRow {
                 browser,
-                method: s.method.clone(),
-                sites: vec![s.name.clone()],
+                method,
+                sites: vec![name],
             }),
         }
     }
@@ -485,10 +496,9 @@ mod tests {
             m.iter()
                 .any(|r| r.browser == "brave" && r.method == "cookies" && r.sites == ["grafana"])
         );
-        assert!(
-            m.iter()
-                .any(|r| r.browser == "auto" && r.method == "extension" && r.sites == ["wiki"])
-        );
+        assert!(m.iter().any(|r| r.browser == "auto"
+            && r.method == "extension"
+            && r.sites == ["ssoxy web", "wiki"]));
     }
 
     #[test]

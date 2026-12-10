@@ -51,12 +51,19 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `cookies` | `ssoxy cookies` | the same |
 | `web` | every `ssoxy web …` command that does something (not `web catalog list`) | the same; `host` for `web fetch` and `web website`, else none |
 | `allow` | `ssoxy allow add` and `remove`, and "Allow always" in a dialog | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
+| `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui site set` | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tool` | each call of an MCP tool of `ssoxy web mcp` | `tool`, `client`, `host`, `site`, `outcome`, `error`, `duration_ms` |
 | `action` | [an action](/web/actions/) | see below |
 
-`ssoxy log`, `schema`, `allow list`, `shim list`, `mcp config` and `web catalog list` only read
-ssoxy's own state and write nothing, and neither does `hook`, which only answers the agent's host.
+`ssoxy log`, `schema`, `tui`, `allow list`, `shim list`, `mcp config` and `web catalog list` only
+read ssoxy's own state and write nothing (what the dashboard changes it writes as `tui` lines), and
+neither does `hook`, which only answers the agent's host.
+
+A command that keeps running (`run`, `mcp`, `mcp --port` and `web mcp`) also writes a line with
+`outcome: "running"` and its `pid` once it has begun, with the same `command`, `host` and `at` as the
+line it writes when it ends. A `running` line with no ending, whose process is gone, is a command
+that was killed. [The dashboard](/guides/dashboard/) lists the ones still running.
 
 | Field | What it holds |
 |-------|---------------|
@@ -65,10 +72,11 @@ ssoxy's own state and write nothing, and neither does `hook`, which only answers
 | `hosts` | The hosts `allow` added or removed, as `allow` has them: `www.example.com`, `*.example.com`. |
 | `client` | Your MCP host's name, when it gave one. |
 | `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |
-| `outcome` | `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
+| `outcome` | `running` (see below); `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
 | `error` | The [error code](/web/errors/) of a failure, such as `site_not_allowed`: never its message. |
 | `exit` | The exit code, as [exit codes](/reference/exit-codes/) lists them. |
 | `duration_ms` | How long it took. |
+| `pid` | The process id, on a `running` line only. |
 
 ### `action`
 

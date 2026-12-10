@@ -67,6 +67,10 @@ pub struct Data {
     pub warnings: Vec<String>,
     pub default_method: String,
     pub default_browser: Option<String>,
+    /// How `ssoxy web` reads your session: its own `web` object, else the defaults (ADR 0050 of
+    /// the config, "`ssoxy web` has its own method and browser").
+    pub web_method: String,
+    pub web_browser: Option<String>,
     pub allow: Vec<String>,
     pub sites: Vec<SiteRow>,
     pub blocked: Vec<Blocked>,
@@ -79,6 +83,7 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], config: anyhow::Result<
     let mut data = Data {
         path: env.config.display().to_string(),
         default_method: Method::default().id().to_owned(),
+        web_method: Method::default().id().to_owned(),
         ..Data::default()
     };
     match config {
@@ -92,6 +97,8 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], config: anyhow::Result<
                 .id()
                 .to_owned();
             data.default_browser = config.browser.map(|b| b.0.id().to_owned());
+            data.web_method = config.web_method().id().to_owned();
+            data.web_browser = config.web_browser().map(|b| b.id().to_owned());
             data.allow = config.allow.iter().map(|a| clean(a)).collect();
             data.sites = config
                 .sites

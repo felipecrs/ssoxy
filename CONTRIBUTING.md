@@ -72,6 +72,25 @@ once a month and never automerges it (`renovate.json`): in that PR run
 entries together if Renovate didn't. The licence of the list is MPL-2.0, and `deny.toml` has the
 exception for `ssoxy-extension`.
 
+## The dashboard
+
+`ssoxy` with no command opens a terminal dashboard ([ADR 0051](docs/adr/0051-terminal-dashboard.md),
+user page [The dashboard](site/src/content/docs/guides/dashboard.md)). It is the crate
+`crates/tui`: `data.rs` builds a `Snapshot` from files, `state.rs` turns keys into changes,
+`view.rs` and `theme.rs` draw, `edit.rs` writes, and `tabs/` has a module for each tab.
+
+- **Never start it** while you work on it: it takes the terminal. `cargo test -p ssoxy-tui` draws
+  every tab into a ratatui `TestBackend` and reads the screen text, presses keys on an `App` built
+  over a temp folder, and tries the config writes on temp files. `crates/ssoxy/tests/tui.rs` runs the
+  binary with piped stdio.
+- To see frames, as text: `SSOXY_TUI_PREVIEW=frames.txt SSOXY_TUI_SIZE=100x24 cargo test -p ssoxy-tui preview`.
+- To add a tab, add `tabs/<name>.rs` (its `Data` + `load`, `State` + `key`, `draw` and `KEYS`) and
+  its arms in `tabs/mod.rs`; that file lists the four places. `view::tests` draws every tab in
+  `Tab::ALL` at every size, so the new tab is covered by being listed.
+- A tab shows only what went through `fmt::clean` (and, for a log line, `data::scrub`). Add a secret
+  to the fixture of `view::tests::a_secret_in_the_log_or_the_config_never_reaches_the_screen` when
+  the tab shows a new kind of value.
+
 ## Sites
 
 Every built-in site has a `test` in its file (a sample query, and the fields a good answer has) and
