@@ -16,6 +16,11 @@ without (`web check` adds two, [below](#web-check)). They are classes, not reaso
 | `2` | The arguments to ssoxy are wrong (`invalid_input`; usage on stderr). |
 | `70` | ssoxy itself failed, before or while running (details on stderr; with `--json`, the `error`). |
 
+Without the extension (the `cookies` or `capture` method), `web shop`, `stay`, `flight` and `promos`
+leave out by default the sites that load only in your own browser, and say so in `skipped`. That is
+a partial answer, so such a run exits `1` with `ok: false` until you name the sites to search
+(`--store`, `--site`).
+
 `ssoxy run` and a shim also pass on the command's own code, which is not ssoxy's to say anything about:
 
 | Code | Meaning |

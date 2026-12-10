@@ -3425,15 +3425,15 @@ pub(crate) mod tests {
         let got = w.fetch("https://store.test/p/kettle", Extract::Auto, 0, 1000);
         golden_answer("web_fetch", &got.await.unwrap());
 
-        // One store answers and one fails: the answer is partial, `ok` false and `data` there.
-        let mut down = Page::from_html("about:blank", "");
-        down.status = 503;
+        // One store answers and one fails, with a page that shows none of its results (`unfinished`):
+        // the answer is partial, `ok` false and `data` there.
+        let blank = Page::from_html("about:blank", "");
         let w = web(vec![
             (
                 "lista.mercadolivre.com.br",
                 fixture("mercadolivre.html", "about:blank"),
             ),
-            ("www.amazon.com.br", down),
+            ("www.amazon.com.br", blank),
         ]);
         let two = ["mercadolivre".to_owned(), "amazon".to_owned()];
         let got = w.shop("ssd", &two, Sort::Relevance, 2).await.unwrap();

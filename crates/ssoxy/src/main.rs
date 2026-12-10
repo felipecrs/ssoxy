@@ -218,7 +218,12 @@ fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::Ex
     }
     // After `--` the arguments are a command's own, which may have a `--json` of its own.
     let own = args.iter().take_while(|a| *a != "--");
-    if own.clone().any(|a| a == "--json") {
+    // `--json=true` too: clap rejects the value, but the caller asked for the envelope.
+    let json = |a: &std::ffi::OsString| {
+        a.to_str()
+            .is_some_and(|a| a == "--json" || a.starts_with("--json="))
+    };
+    if own.clone().any(json) {
         let text = e.render().to_string();
         let message = text.trim_start_matches("error: ");
         // Its first paragraph: what is wrong. The usage that follows is for stderr.

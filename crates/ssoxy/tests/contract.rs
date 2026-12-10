@@ -104,6 +104,16 @@ fn a_usage_error_is_the_envelope_with_json_and_exit_code_2() {
         text(&out.stderr)
     );
 
+    // `--json` takes no value, and a caller that gives one still gets the envelope.
+    let out = ssoxy(home.path(), &["web", "search", "x", "--json=true"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let got = envelope(&out);
+    assert_eq!(got["error"]["code"], "invalid_input");
+    assert!(
+        got["error"]["message"].as_str().unwrap().contains("--json"),
+        "{got}"
+    );
+
     // Without `--json`, stdout stays empty.
     let out = ssoxy(home.path(), &["web", "search", "x", "--no-such-flag"]);
     assert_eq!(out.status.code(), Some(2));

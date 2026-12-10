@@ -63,15 +63,18 @@ none is removed, renamed or given another meaning within a version. `ssoxy schem
 | `70` | ssoxy itself failed. |
 
 `run` and the shims pass the child's own code through. `web check` (ADR 0034) keeps the codes it
-had, which say which sites work, and adds nothing else: `0` every site works, `1` one is broken,
-`3` none is but some need the user, `4` with `--report` the site works; `ok` is still `true` only
-for `0`. A `web` command stopped by Ctrl-C or a signal exits with the shell's code (130, 143, 129)
-and prints its envelope first under `--json`. A partial answer (a store or site failed or was left
-out) is `ok: false` with `data` and exit code 1, for `search_products`, `search_stays`,
-`search_flights`, `points_promos` and `actions list`; `search` is whole when one engine answered. The classes are few on purpose: an agent
-reads `error.code` for the reason, and a script can still tell "ask the person" (1) from "fix the
-call" (2) and "ssoxy broke" (70) without parsing anything. A code per error would be 14 numbers to
-keep and to document, and would collide with the child's codes under `run`.
+had, which say which sites work, and adds nothing else: `0` every site works, `1` one is broken, `3`
+none is but some need the user, `4` with `--report` the site works; `ok` is still `true` only for
+`0`. A `web` command stopped by Ctrl-C or a signal exits with the shell's code (130, 143, 129) and
+prints its envelope first under `--json`. A partial answer (a store or site failed or was left out)
+is `ok: false` with `data` and exit code 1 on the command line: `web shop`, `web stay`,
+`web flight`, `web promos`, and `web actions list` and `check` when an action's own list failed.
+`web search` is whole when one engine answered. The MCP tools have no such rule: their `isError` is
+`true` only for an answer that failed as a whole, and each store's `error` is in `structuredContent`
+for the agent to read. The classes are few on purpose: an agent reads `error.code` for the reason,
+and a script can still tell "ask the person" (1) from "fix the call" (2) and "ssoxy broke" (70)
+without parsing anything. A code per error would be 14 numbers to keep and to document, and would
+collide with the child's codes under `run`.
 
 ### One error vocabulary
 
