@@ -1,13 +1,13 @@
 ---
 title: "Notion (as a guest)"
-description: "Read Notion pages as a workspace guest with your browser's sign-in: ssoxy web, or an unofficial MCP server on Notion's web API. What Notion's own tools refuse a guest, and a live check for the first guest to try it."
+description: "Read Notion pages as a workspace guest with your browser's sign-in: ssoxy web, or an unofficial MCP server on Notion's web API. What Notion's own tools refuse a guest, and a live check for guests."
 ---
 
 A Notion guest reads the pages shared with them in the browser, and Notion's own routes for tools
 and agents refuse them. Your browser is signed in, though, and ssoxy lends that session to a
-program. This page covers two ways to use it. Both were tried with a guest account on 2026-12-10,
-except that the unofficial MCP server itself has not run: what was tested, and the check a guest
-can run, are at the end.
+program. This page covers two ways to use it. `ssoxy web fetch` and the web API calls that the
+unofficial MCP server makes were tried with a guest account on 2026-12-09. The MCP server itself
+has not run: what was tested, and the check a guest can run, are at the end.
 
 ## What a guest can't use
 
@@ -71,8 +71,8 @@ Three things to expect:
 
 The website itself talks to a web API, authenticated by your session's `token_v2` cookie. Notion
 doesn't document or support that API, it can change without notice, and Notion's terms may not
-allow using it this way: read them first. Several open-source tools speak it. A guest's
-session did reach the pages the guest sees in the browser, in the [test](#what-was-tested).
+allow using it this way: read them first. Several open-source tools speak it. In the
+[test](#what-was-tested), a guest's session reached a page shared with the guest.
 
 [notion-private-mcp](https://github.com/kirvigen/notion-private-api-mcp) 0.2.0 (MIT, Node.js, May
 2026) is the one that fits ssoxy: it sends `Cookie: token_v2=<NOTION_TOKEN_V2>` with Node's `fetch`
@@ -128,11 +128,11 @@ JSON, plus `markdown_to_blocks` and `get_style_documentation`. It has three catc
 
 ## What was tested
 
-On 2026-12-10, with a guest account: the browser was signed in as a guest of someone else's
+On 2026-12-09, with a guest account: the browser was signed in as a guest of someone else's
 workspace (Notion's banner on a page said "You're a guest in ...'s Notion"). Windows 11, Brave
 159.1.101.63, ssoxy built from master (`0.0.0-development`) with its unpacked extension, and
-`*.notion.com` allowed in the extension's popup. Every answer is the HTTP status of a request
-through `ssoxy run`, or the output of `ssoxy web fetch`. The page was a Notion starter page
+`*.notion.com` allowed in the extension's popup. Unless it says otherwise, an answer is the HTTP
+status of a request through `ssoxy run`, or the output of `ssoxy web fetch`. The page was a Notion starter page
 shared with the guest.
 
 - `ssoxy web fetch` on the page's `app.notion.com/p/...` link returned the title and the body text
@@ -155,7 +155,7 @@ shared with the guest.
   cookies attached. The cookies don't stand in for the token or the OAuth login those routes ask
   for.
 
-Earlier, on 2026-12-09, with a development build of ssoxy on Windows 11:
+Earlier that day, with a development build of ssoxy on Windows 11:
 
 - ssoxy's proxy tests, with a fake site at an `https://` address and a client that uses ssoxy as
   its HTTPS proxy, as the configuration above does: the session goes to the site, the client's own
@@ -175,13 +175,13 @@ its requests with `curl` instead, because it is a third-party package. The offic
 server and `ntn` never ran either: they need a token that a guest can't create, and the API they
 call answered `401` above. Writing to a page, searching, a database, a guest of another workspace,
 and any system other than Windows 11 with Brave were not tried. `token_v2` is among the cookies
-ssoxy sent to `app.notion.com`; whether it sits on `notion.com` or `notion.so` is second-hand:
-[CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md) say the web app
-takes it from `app.notion.com`.
+ssoxy sent to `app.notion.com`; whether it is set on that host alone or on `notion.com` is
+second-hand: [CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md) say
+the web app takes it from `app.notion.com`.
 
 ## Live check for a guest account
 
-Steps 1 to 4 ran on 2026-12-10 with a guest account, and gave the answers above. Step 5, the MCP
+Steps 2 to 4 ran on 2026-12-09 with a guest account, and gave the answers above. Step 5, the MCP
 server itself, has not run. Please run these in the browser and account you read Notion with, and
 send back the answers marked **Send**. None of them needs you to send a page's content.
 
