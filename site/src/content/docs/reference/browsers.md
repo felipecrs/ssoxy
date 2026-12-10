@@ -44,6 +44,32 @@ When the cookies method finds no session, it lists every profile it checked and 
 with each on stderr. Run `ssoxy cookies <url> --method cookies --browser <browser>` to see that list
 without starting anything.
 
+### When no cookie looks like a login
+
+A site that serves guests answers a request with no session as a guest, with a `200`, so a read
+that found only trackers looks like a working one. When the cookies ssoxy sends to a site hold none
+that looks like a login, `ssoxy cookies` and `ssoxy run` say so, and so does the answer for an
+expired session, with the number of cookies and never their names or values:
+
+```text
+ssoxy: none of the 3 cookie(s) ssoxy sends to https://app.example.org looks like a login, so the
+site probably sees a guest (a 200 can be a guest's answer). If you are signed in there, check that
+ssoxy reads the browser and profile you signed in with (--browser, --profile): some sites keep
+their session where ssoxy can't read it
+```
+
+With `--json`, `ssoxy cookies` has it in `warnings`. A cookie looks like a login when its name is
+one of the usual ones for a session or a token (`session`, `JSESSIONID`, `grafana_session`,
+`argocd.token`, ...), or when it is `HttpOnly`, which is how frameworks set a session cookie so that
+page script can't read it, and it is not one of Cloudflare's. The names are in
+[`login_cookies.txt`](https://github.com/felipecrs/ssoxy/blob/master/crates/core/src/login_cookies.txt).
+It is a guess from names and flags: it says nothing when one cookie fits, so a site whose login has
+another name goes unremarked, and it can't tell a session that has expired. The lines at start
+and after a re-read are left out for `--quiet` runs and shims, which would repeat them on every
+call, and nothing is said for the `capture` method, which copies a request's header and so sees no
+flags
+([ADR 0053](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0053-say-when-no-cookie-looks-like-a-login.md)).
+
 ### Firefox
 
 ssoxy reads the profile Firefox opens, unless `--profile` names another. Firefox, ESR, Beta,

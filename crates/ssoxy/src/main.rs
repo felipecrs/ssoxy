@@ -38,7 +38,8 @@ enum Command {
     /// Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session
     /// for its site attached to every request. With --port, serve it over HTTP instead.
     Mcp(McpCmd),
-    /// Print the names (never values) of the cookies ssoxy would send to SITE.
+    /// Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none
+    /// looks like a login.
     Cookies(CookiesCmd),
     /// Make one HTTP request to a site with your browser session, as curl would, and print the
     /// answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and

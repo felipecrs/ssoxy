@@ -4,7 +4,7 @@ use crate::{
     ask,
     code::Code,
     config::RunArgs,
-    cookie::{CookieSource, NoCookies, NotReady},
+    cookie::{CookieSource, NoCookies, NotReady, anonymous_note},
     expiry::login,
     notify,
     output::{self, Json, Report},
@@ -185,6 +185,10 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                         found.profile,
                         names.join(", ")
                     );
+                    let flags = source.reports_flags();
+                    if let Some(note) = anonymous_note(&origin, &found.cookies, flags) {
+                        eprintln!("ssoxy: {note}");
+                    }
                 }
                 found.cookies
             }

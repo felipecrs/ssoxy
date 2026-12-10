@@ -299,7 +299,7 @@ const RENEWAL_HOLD: Duration = if cfg!(test) {
 /// Waits for this process's attempt to let the site renew its session ([`login::renew`]) to end.
 /// A terminal waits for as long as it takes; others give up after [`RENEWAL_HOLD`], and get ssoxy's
 /// answer for it, since the attempt carries on and a retry finds the session.
-async fn renewal_wait<U>(state: &State<U>, json: Json) -> Option<Response<RespBody>> {
+async fn renewal_wait<U: Upstream>(state: &State<U>, json: Json) -> Option<Response<RespBody>> {
     let mut over = state.renewing.subscribe();
     let wait = over.wait_for(|on| !on);
     if state.args.terminal {
@@ -314,7 +314,7 @@ async fn renewal_wait<U>(state: &State<U>, json: Json) -> Option<Response<RespBo
 /// session, or that stopped waiting for it. It is the answer of an expired session as it always
 /// was (the same code and the same words, which clients and the lab's checks match), with the
 /// attempt added: the site may renew it, so a retry in a moment may work without logging in.
-fn renewing_answer<U>(state: &State<U>, json: Json) -> Response<RespBody> {
+fn renewing_answer<U: Upstream>(state: &State<U>, json: Json) -> Response<RespBody> {
     let login_url = state.args.login_url.as_ref().unwrap_or(&state.target);
     eprintln!(
         "ssoxy: session for {} expired: log in in your browser, then retry; ssoxy also opened the \
@@ -390,13 +390,21 @@ fn answer(json: Json, status: StatusCode, code: &str, msg: &str) -> Response<Res
 
 /// [`answer`] for one that asks for a sign-in. To the `mcp` bridge it also names the sign-in page
 /// ([`page`]) and what a host says with it, for a host that signs in through a URL.
-fn sign_in_answer<U>(
+fn sign_in_answer<U: Upstream>(
     state: &State<U>,
     json: Json,
     status: StatusCode,
     code: &str,
     msg: &str,
 ) -> Response<RespBody> {
+    // An expired session of a jar with no login in it: say that too, for the caller to act on.
+    let note = (code == "session_expired")
+        .then(|| state.upstream.anonymous())
+        .flatten();
+    let msg = &match note {
+        Some(note) => format!("{msg}. {note}"),
+        None => msg.to_owned(),
+    };
     let Some(page) = state.page.as_ref().filter(|_| json == Json::Yes) else {
         return answer(json, status, code, msg);
     };
@@ -1623,6 +1631,8 @@ mod tests {
         login_takes: Duration,
         /// Whether reading the session shows nothing ([`Upstream::reads_silently`]).
         silent: bool,
+        /// What [`Upstream::anonymous`] says.
+        anonymous: Option<String>,
         seen: Arc<Seen>,
     }
 
@@ -1649,6 +1659,7 @@ mod tests {
                 refresh: Refresh::LoggedOut,
                 login_takes: Duration::ZERO,
                 silent: false,
+                anonymous: None,
                 seen: Arc::default(),
             }
         }
@@ -1700,6 +1711,10 @@ mod tests {
 
         fn reads(&self) -> u64 {
             self.seen.refreshes.load(SeqCst) as u64
+        }
+
+        fn anonymous(&self) -> Option<String> {
+            self.anonymous.clone()
         }
     }
 
@@ -2332,6 +2347,33 @@ mod tests {
             };
             assert!(msg.contains("log in at http://app.test/"), "{msg}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_says_when_the_browser_held_no_login() {
+        let ask = async |upstream: Fake| {
+            let (proxy, _dir) = serve(upstream).await;
+            let resp = client()
+                .get(format!("http://127.0.0.1:{}/api/search", proxy.port))
+                .bearer_auth("s3cret")
+                .header(header::ACCEPT, "application/json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 401);
+            resp.text().await.unwrap()
+        };
+        let mut guest = Fake::new(401);
+        guest.anonymous = Some("none of the 2 cookie(s) looks like a login".into());
+        let body = ask(guest).await;
+        assert!(body.contains(r#""error":"session_expired""#), "{body}");
+        assert!(body.contains("log in at http://app.test/"), "{body}");
+        assert!(
+            body.contains("none of the 2 cookie(s) looks like a login"),
+            "{body}"
+        );
+        let body = ask(Fake::new(401)).await;
+        assert!(!body.contains("looks like a login"), "{body}");
     }
 
     #[test]

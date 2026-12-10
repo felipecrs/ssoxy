@@ -1,0 +1,36 @@
+# What ssoxy takes for a login among the cookies it sends (ADR 0053). Read by `cookie.rs`; edit this
+# file, not the code. A line is `login NAME` or `not NAME`. NAME is lowercase, with a `*` at its
+# start or end for "any beginning" or "any ending".
+#
+# A cookie counts as a login when its name is `login` below, or when it is HttpOnly (page script
+# can't read it, which is how frameworks set a session cookie: ADR 0007) and its name is not `not`
+# below. The check errs towards silence: one cookie that counts is enough to say nothing.
+
+# Names that keep a login even where page script can read the cookie: the defaults of PHP and of
+# older servlet containers, and tokens a page copies into a header.
+login session
+login sessionid
+login session_id
+login sid
+login phpsessid
+login jsessionid
+login *sessionid
+login *_session
+login connect.sid
+login auth
+login token
+login *.token
+login access_token
+login id_token
+login jwt
+
+# HttpOnly cookies that carry no login: Cloudflare's, set on every site it fronts
+# (https://developers.cloudflare.com/fundamentals/reference/policies-compliances/cloudflare-cookies/).
+not __cf_bm
+not __cfruid
+not __cflb
+not __cfseq
+not __cfwaitingroom
+not _cfuvid
+not cf_clearance
+not cf_chl_*

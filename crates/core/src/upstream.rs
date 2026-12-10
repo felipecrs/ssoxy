@@ -112,6 +112,12 @@ pub trait Upstream: Send + Sync + 'static {
     fn reads(&self) -> u64 {
         0
     }
+
+    /// What to add to an expired session's answer when the session read holds no cookie that
+    /// looks like a login ([`crate::cookie::anonymous_note`]).
+    fn anonymous(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What [`Upstream::refresh`] found, which decides what the proxy does about an expired session.
@@ -336,6 +342,12 @@ impl Upstream for CookieReplayUpstream {
     fn reads(&self) -> u64 {
         self.reads.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    fn anonymous(&self) -> Option<String> {
+        let seen = self.seen.lock().unwrap();
+        let flags = self.source.reports_flags();
+        crate::cookie::anonymous_note(&self.target_origin, &seen.cookies, flags)
+    }
 }
 
 impl CookieReplayUpstream {
@@ -401,6 +413,7 @@ async fn read_session(
     origin: &str,
     quiet: bool,
 ) -> Refresh {
+    let flags = source.reports_flags();
     match tokio::task::spawn_blocking(move || source.load(&target)).await {
         Ok(Ok(found)) => {
             let mut seen = seen.lock().unwrap();
@@ -412,12 +425,16 @@ async fn read_session(
             seen.cookies.clone_from(&found.cookies);
             drop(seen);
             let n = found.cookies.len();
+            let note = crate::cookie::anonymous_note(origin, &found.cookies, flags);
             jar.lock().unwrap().reseed(found.cookies);
             if !quiet {
                 let from = found.profile;
                 eprintln!(
                     "ssoxy: re-read the session for {origin} from {from} ({n} cookies), retrying"
                 );
+                if let Some(note) = note {
+                    eprintln!("ssoxy: {note}");
+                }
             }
             Refresh::Renewed
         }
@@ -555,6 +572,24 @@ mod tests {
             upstream.jar.lock().unwrap().header_for(&target).as_deref(),
             Some("sid=new")
         );
+    }
+
+    #[tokio::test]
+    async fn the_upstream_says_when_what_it_holds_is_no_login() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let tracker = Cookie {
+            name: "_ga".into(),
+            http_only: false,
+            ..sid(&target, "x")
+        };
+        let browser = Arc::new(Sid(Mutex::new("signed-in")));
+        let upstream =
+            CookieReplayUpstream::new(target.clone(), vec![tracker], browser.clone()).unwrap();
+        let note = upstream.anonymous().expect("only a tracker in the jar");
+        assert!(note.contains("none of the 1 cookie(s)"), "{note}");
+        // The user signs in, and the next read finds a session: nothing to say any more.
+        assert_eq!(upstream.reread().await, Refresh::Renewed);
+        assert_eq!(upstream.anonymous(), None);
     }
 
     struct Counting {
