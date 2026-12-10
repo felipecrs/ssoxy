@@ -397,16 +397,7 @@ impl<B: Browse + 'static> Web<B> {
                 };
                 // Prices for other guests than asked: only a site that can't be told says so,
                 // unless it prices for as many as asked.
-                if adults_named && !s.takes_adults() && s.adults != Some(trip.adults) {
-                    caveats.push(match s.adults {
-                        Some(n) => {
-                            format!("its address can't say how many adults: its prices are for {n}")
-                        }
-                        None => "its address can't say how many adults: its prices are for the \
-                                 guests it assumes"
-                            .into(),
-                    });
-                }
+                caveats.extend(s.adults_caveat(trip.adults, adults_named, "guests"));
                 answered.push(SiteAnswer {
                     site: s.id.clone(),
                     url: url.into(),
