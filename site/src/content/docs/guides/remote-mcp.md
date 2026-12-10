@@ -94,6 +94,6 @@ on the same side of WSL as ssoxy: ssoxy refuses a connection from the other side
 MCPProxy can connect to it ([A remote server over HTTP](/guides/mcpproxy/#a-remote-server-over-http)),
 but can't start it for you yet
 ([smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136)).
-<!-- TODO: say "MCPProxy can start `ssoxy mcp --port` for you" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
+<!-- TODO: say "MCPProxy can start `ssoxy mcp --port` for you" once the release after v0.77.0 ships https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 (merged 2026-12-09; v0.77.0 is from 2026-12-07), and name that version. -->
 
 See [ADR 0014](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0014-serve-over-http.md).

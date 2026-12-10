@@ -68,7 +68,8 @@ Who supports it, on 2026-12-05:
   now withdraws a request when its future is dropped
   ([modelcontextprotocol/rust-sdk#1588](https://github.com/modelcontextprotocol/rust-sdk/pull/1588),
   for [#1579](https://github.com/modelcontextprotocol/rust-sdk/issues/1579)), which the timeout in
-  `Host::elicit` already relies on. A `TODO` in `mcp.rs` waits for the release with it, 3.13.0
-  ([release PR](https://github.com/modelcontextprotocol/rust-sdk/pull/1551)).
+  `Host::elicit` already relies on. rmcp 3.13.0 has it
+  ([release PR](https://github.com/modelcontextprotocol/rust-sdk/pull/1551), published 2026-12-09). A
+  `TODO` in `mcp.rs` waits for the three-day minimum release age, which ends on 2026-12-12.
 - Behind MCPProxy nothing changes until MCPProxy passes tasks on, and its two-minute
   `call_tool_timeout` still cuts long waits.

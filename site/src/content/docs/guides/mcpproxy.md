@@ -76,7 +76,7 @@ Tested with mcpproxy 0.76.0.
    When it does, add `"client_features": ["elicitation"]` to the entry, so that mcpproxy shows ssoxy's
    sign-in page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
 
-   <!-- TODO: say which mcpproxy version handles sign-in requests, and drop "doesn't handle sign-in requests yet", once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released. -->
+   <!-- TODO: say which mcpproxy version handles sign-in requests, and drop "doesn't handle sign-in requests yet", once the release after v0.77.0 ships https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 (merged 2026-12-08; v0.77.0 is from 2026-12-07). -->
 
 4. Approve the server. mcpproxy quarantines a server it first finds in the config file
    ([Security quarantine](https://docs.mcpproxy.app/features/security-quarantine/)).
@@ -177,7 +177,7 @@ logged in.
 
 ## Signing in from mcpproxy
 
-<!-- TODO: say which mcpproxy version handles sign-in requests, and drop "doesn't handle these requests yet", once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released. -->
+<!-- TODO: say which mcpproxy version handles sign-in requests, and drop "doesn't handle these requests yet", once the release after v0.77.0 ships https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 (merged 2026-12-08; v0.77.0 is from 2026-12-07). -->
 
 An `mcp` server that needs you to sign in tells mcpproxy so, with a link to a sign-in page that
 ssoxy serves on `127.0.0.1`. The page opens the site's login in the browser ssoxy reads, with the
@@ -228,7 +228,7 @@ signed-out start shows "Sign-in required" instead of failing and retrying.
    [Environment](#environment) apply as for a stdio server, and `isolation` keeps ssoxy out of
    Docker, where it can't read your browser.
 
-   <!-- TODO: drop this note once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
+   <!-- TODO: drop this note and name the version once the release after v0.77.0 ships https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 (merged 2026-12-09; v0.77.0 is from 2026-12-07). -->
    No mcpproxy release starts a `command` for an HTTP `url` yet
    ([smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136)).
    Until then, leave `command`, `args` and `isolation` out, and start ssoxy yourself, in a
