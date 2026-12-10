@@ -78,11 +78,21 @@ impl FakeUpstream {
 /// own file. One file per test process, written once under a lock, so a `ssoxy` a test starts
 /// never reads it half written.
 pub fn allow_all(dir: &std::path::Path) -> std::path::PathBuf {
+    allow_hosts(dir, &["*"])
+}
+
+/// [`allow_all`] for exactly `hosts`: the ones a test that needs no more than the fake site
+/// (`127.0.0.1`) lets through.
+pub fn allow_hosts(dir: &std::path::Path, hosts: &[&str]) -> std::path::PathBuf {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let file = dir.join(format!("allow-all-{}.jsonc", std::process::id()));
+    let name: String = (hosts.iter().flat_map(|h| h.chars().chain(['-'])))
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let file = dir.join(format!("allow-{name}-{}.jsonc", std::process::id()));
     let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     if !file.exists() {
-        std::fs::write(&file, r#"{ "allow": ["*"] }"#).expect("write the allow-all config");
+        let list = serde_json::json!({ "allow": hosts });
+        std::fs::write(&file, list.to_string()).expect("write the allow config");
     }
     file
 }
