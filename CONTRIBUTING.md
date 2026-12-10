@@ -36,7 +36,10 @@ mise run install:local  # cargo install of this checkout; run it again after a g
 
 `install:local` puts `ssoxy` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows), which has to
 be on the `PATH` your browser and MCP host see. On Windows it first moves a running `ssoxy.exe`
-aside as `ssoxy.old.exe`, which you can delete once the browser and the MCP host have closed.
+aside as `ssoxy.old.exe`, which you can delete once the browser and the MCP host have closed. If it
+stops with "Cannot create a file when that file already exists", the `ssoxy.old.exe` of an earlier
+update is still running: close them, delete it, and run the task again. If the install itself fails,
+`ssoxy.exe` is missing until the next run succeeds; rename `ssoxy.old.exe` back to bring it back.
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
 launch a real browser on a throwaway profile to reach that server, so those tests run only when

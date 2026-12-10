@@ -47,7 +47,7 @@ run = "cargo install --locked --force --path crates/ssoxy"
 # then install, which has nothing left to build.
 run_windows = [
   "cargo build --release --locked -p ssoxy",
-  '''pwsh -NoProfile -Command "$r = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT } elseif ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }; $b = Join-Path $r 'bin\ssoxy.exe'; $o = Join-Path $r 'bin\ssoxy.old.exe'; if (Test-Path $b) { Remove-Item $o -ErrorAction SilentlyContinue; Move-Item $b $o }"''',
+  '''powershell -NoProfile -Command "$r = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT } elseif ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }; $b = Join-Path $r 'bin\ssoxy.exe'; $o = Join-Path $r 'bin\ssoxy.old.exe'; if (Test-Path $b) { Remove-Item $o -ErrorAction SilentlyContinue; Move-Item $b $o }"''',
   "cargo install --locked --force --path crates/ssoxy",
 ]
 
