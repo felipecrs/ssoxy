@@ -323,6 +323,35 @@ carry no Authenticode signature, so a publisher rule can't match them. Ask IT fo
   `New-CIPolicy -ScanPath <folder> -Level Hash -UserPEs -FilePath ssoxy.xml`
   ([Microsoft](https://learn.microsoft.com/en-us/powershell/module/configci/new-cipolicy)).
 
+### Claude Desktop and other Store apps
+
+Claude Desktop on Windows is a Microsoft Store (MSIX) app. A process that runs with its package
+identity may see a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and the `HKCU` registry: a read
+falls through to the real file or key until something inside the app writes it, and from then on
+the private copy hides the real one. The stdio MCP servers that the current Claude Desktop starts
+had no package identity where this was checked, so they most likely see the real folders; only
+Desktop's own processes, and what runs inside them, carry it. For a process that has the identity,
+this is what it means for ssoxy:
+
+- **Your config file** is in `~/.config/ssoxy`, which is not redirected: a terminal and Claude
+  Desktop read the same one.
+- **`ssoxy setup --browser`** writes the native messaging host's manifest and registry keys and the
+  unpacked extension, which your browser (not a Store app) must see. Run it in a normal terminal,
+  not from a tool of Claude Desktop. When ssoxy finds it is running inside a packaged app, `setup`
+  and `uninstall` say so in a warning.
+- **The rest of ssoxy's data folder** (`%LOCALAPPDATA%\ssoxy`: the lock, the sign-in state, the
+  log and what actions remember) and the notification key under `HKCU` are separate for runs that
+  have the identity. They are state, so nothing breaks, but those runs don't share a lock with
+  your terminal's, their `log.jsonl` is in the private copy, and the first notification may not
+  list "ssoxy" under Settings.
+
+ssoxy writes nothing to the OS's cache folder since
+[ADR 0037](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0037-the-command-tree.md).
+This comes from reading the code and Microsoft's documentation, and from a report by another tool
+that is hit by it. Not verified: ssoxy run inside Claude Desktop (for example an extension, MCPB,
+server run through Desktop's own Node), and the packaged-app check in `setup` inside a real Store
+app.
+
 ## macOS
 
 ### Downloads and Gatekeeper

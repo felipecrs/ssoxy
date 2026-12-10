@@ -83,7 +83,7 @@ pub struct Product {
     /// The price before a discount, when the store shows one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was_price: Option<f64>,
-    /// The store searched (`stores` argument id), such as `mercadolivre`.
+    /// The store searched (`stores` argument id, listed in the tool's description).
     pub store: String,
     /// Who sells it, when the store names a seller or, for Google Shopping, the merchant.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,7 +165,7 @@ pub struct Stay {
     /// ISO 4217 code, such as BRL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
-    /// The lodging site searched (`sites` argument id), such as `google_hotels`.
+    /// The lodging site searched (`sites` argument id, listed in the tool's description).
     pub site: String,
     /// Who sells it, a booking site or the hotel itself: only on an ad for a place the results
     /// don't list, which comes without a price.
@@ -319,7 +319,7 @@ pub struct Flight {
     /// How many stops: 0 for a direct flight.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stops: Option<u8>,
-    /// The flight search site searched (`sites` argument id), such as `google_flights`.
+    /// The flight search site searched (`sites` argument id, listed in the tool's description).
     pub site: String,
     /// Who sells it, an airline or an agency, when the site says.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -537,6 +537,18 @@ fn flight(i: Item, site: &str, how: dom::Style) -> Option<Flight> {
         url,
         sponsored: i.contains_key("sponsored"),
     })
+}
+
+/// The earliest date it can be today anywhere on Earth: no time zone is more than a day from
+/// UTC's date, so a date before this has passed for everyone. Reads no system time zone, which
+/// would cost a tz database in the binary.
+// shortcut: a promotion that ended up to a day ago may still show, and a flight is accepted a day
+// late; upgrade to the system time zone if that ever matters.
+pub fn earliest_today() -> jiff::civil::Date {
+    let today = jiff::tz::Offset::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    today.yesterday().unwrap_or(today)
 }
 
 /// The first [`ITEMS_MAX`] promotions with a title and a URL, each once, and how many there
