@@ -79,6 +79,8 @@ impl CookieSource for RookieSource {
                 after: Some("Firefox can take 15 seconds to save the sign-in.".to_owned()),
                 settles: std::time::Duration::from_secs(20),
                 renews_within: std::time::Duration::from_secs(20),
+                // A Firefox read shows and asks nothing: as often as a request reads.
+                polls_every: std::time::Duration::from_secs(3),
                 ..Default::default()
             };
         }
@@ -93,6 +95,9 @@ impl CookieSource for RookieSource {
             )),
             settles: std::time::Duration::from_secs(35),
             renews_within: std::time::Duration::from_secs(35),
+            // A Chromium read can ask for the keychain's password, unlock the secret store or start
+            // a browser process, with nobody there: slower, so at most 7 reads in the window.
+            polls_every: std::time::Duration::from_secs(5),
             ..Default::default()
         }
     }
@@ -357,6 +362,35 @@ mod tests {
         for kind in [BrowserKind::Chrome, BrowserKind::Edge, BrowserKind::Brave] {
             let browser = Browser::Chromium(kind);
             assert!(!source(browser).reads_silently(), "{browser:?}");
+        }
+    }
+
+    #[test]
+    fn a_site_gets_as_long_as_a_new_session_takes_and_a_read_that_may_prompt_is_slower() {
+        use std::time::Duration;
+        let sign_in = |browser| {
+            RookieSource::new(SourceArgs {
+                target: Url::parse("https://app.example.org").unwrap(),
+                browser,
+                profile: None,
+            })
+            .sign_in()
+        };
+        let firefox = sign_in(Browser::Firefox);
+        assert_eq!(
+            (firefox.renews_within, firefox.polls_every),
+            (Duration::from_secs(20), Duration::from_secs(3))
+        );
+        for kind in [BrowserKind::Chrome, BrowserKind::Edge, BrowserKind::Brave] {
+            let chromium = sign_in(Browser::Chromium(kind));
+            assert_eq!(
+                (chromium.renews_within, chromium.polls_every),
+                (Duration::from_secs(35), Duration::from_secs(5)),
+                "{kind:?}"
+            );
+            // Seven reads at most, where each may ask for a password.
+            let reads = chromium.renews_within.as_secs() / chromium.polls_every.as_secs();
+            assert!(reads <= 7);
         }
     }
 
