@@ -2896,9 +2896,10 @@ fn said_once(stores: &mut [StoreAnswer]) {
             .iter()
             .find(|t| mine.is_some() && unsited(&t.error) == mine);
         if let (Some(first), Some(e)) = (same, &mut rest[0].error) {
-            let host = e.host.take();
+            let (host, hop) = (e.host.take(), e.hop);
             *e = Failure {
                 host,
+                hop,
                 ..Failure::new(e.code, format!("the same as {}", first.store))
             };
         }

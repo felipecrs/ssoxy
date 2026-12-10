@@ -14,6 +14,10 @@ pub struct Failure {
     /// The host that failed, when one did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// With `site_not_allowed`: the refusal was for a site that `host` sent the browser on to,
+    /// which the browser doesn't name, so `host` itself is not what to allow (ADR 0049).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hop: bool,
     /// What happened.
     pub message: String,
     /// The HTTP status, with `http_status`.
@@ -32,6 +36,10 @@ pub struct Failure {
     /// in. Boxed: a failure is returned everywhere, and this one is rare.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<Box<crate::tools::Loaded>>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 /// A failure with what its call noted before it failed. The answer says the notes as its
@@ -72,6 +80,7 @@ impl Failure {
             code,
             reason: None,
             host: None,
+            hop: false,
             message: message.into(),
             status: None,
             retry_after_s: None,
@@ -83,6 +92,12 @@ impl Failure {
 
     pub fn host(mut self, host: impl Into<String>) -> Failure {
         self.host = Some(host.into());
+        self
+    }
+
+    /// Marks the refusal as one for a site `host` sent the browser on to.
+    pub fn hop(mut self) -> Failure {
+        self.hop = true;
         self
     }
 
@@ -471,6 +486,18 @@ mod tests {
         assert_eq!(f.code, Code::SiteNotAllowed);
         assert_eq!(f.user.as_deref(), Some("click Allow in the extension"));
         assert_eq!(f.code.exit_code(), 1);
+    }
+
+    /// `hop` is a field of its own, written only when set, and it survives the context around it.
+    #[test]
+    fn a_refused_hop_is_marked_and_a_plain_refusal_is_not() {
+        let plain = Failure::new(Code::SiteNotAllowed, "x").host("a.test");
+        assert!(!plain.hop);
+        assert!(serde_json::to_value(&plain).unwrap().get("hop").is_none());
+        let hop = plain.hop();
+        assert_eq!(serde_json::to_value(&hop).unwrap()["hop"], true);
+        let e = anyhow::Error::from(crate::browser::Hop(hop)).context("loading");
+        assert!(Failure::of(&e).hop);
     }
 
     #[test]

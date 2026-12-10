@@ -20,6 +20,7 @@ prints it inside the [envelope](/reference/for-agents/) every command shares:
 | `code` | What kind, to branch on: one of the codes below. |
 | `reason` | With `needs_user`, what the user has to do: one of the reasons below. |
 | `host` | The host that failed. |
+| `hop` | With `site_not_allowed`, `true` when `host` sent the browser on to a site you haven't allowed and the browser doesn't name it: allow that site, not `host`. Left out otherwise. |
 | `message` | What happened. |
 | `status` | The HTTP status, with `http_status`. |
 | `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish or came back empty. |
@@ -166,8 +167,9 @@ with `--ask never --notify never`, as scripts and tests should, never waits.
 A redirect (a link shortener, a search result that goes through the engine's own address) to a
 site you haven't allowed fails at once, and doesn't wait. The browser doesn't tell the extension
 which site the tab ended on (it shows an address only for a site the extension may read), so there
-is nothing for ssoxy to name or for you to allow from the popup; open the link in your browser to see where
-it ends, allow that site, and ask again. If you said you had allowed it and the extension still
+is nothing for ssoxy to name or for you to allow from the popup. The failure has `hop: true`, and its
+`host` is the site that sent the browser on, which is allowed already: open the link in your browser to
+see where it ends, allow that site, and ask again. If you said you had allowed it and the extension still
 refuses, the call says so.
 
 A server started by `ssoxy run --mcp` doesn't exit for it: your host sees it running, and each
