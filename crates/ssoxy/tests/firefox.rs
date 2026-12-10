@@ -55,7 +55,12 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
         .env("SSOXY_HOME", state.path())
-        .env("SSOXY_CONFIG", common::allow_all(state.path()))
+        // The hosts these cases read cookies for: the fake upstream (by address and by name) and a
+        // made-up one in a profile written for the case.
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(state.path(), &["127.0.0.1", "localhost", "app.example.org"]),
+        )
         .stdin(Stdio::null())
         .output()
         .expect("spawn ssoxy")

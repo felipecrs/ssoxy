@@ -150,15 +150,14 @@ pub fn load_for(target: &Url) -> Result<Found> {
     let reply: Reply = match said {
         Said::Answer(reply) => serde_json::from_value(reply)
             .context("the ssoxy native host sent a malformed answer")?,
-        // The extension is too old to answer, can't be served, or the user hasn't allowed the
-        // site in it: no browser policy is the cause.
+        // The extension is too old to answer, or can't be served: no browser policy is the cause.
+        Said::Error { code: c, text } if c == code::PROTOCOL_MISMATCH || c == code::UNSUPPORTED => {
+            return Err(refusal(&c, text, "read the cookies", browser));
+        }
+        // The user hasn't allowed the site in the extension, unless a browser policy keeps the
+        // extension from the site at all: then the policy is what to tell them.
         Said::Error { code: c, text }
-            if [
-                code::PROTOCOL_MISMATCH,
-                code::UNSUPPORTED,
-                code::SITE_NOT_ALLOWED,
-            ]
-            .contains(&c.as_str()) =>
+            if c == code::SITE_NOT_ALLOWED && policy_blocks(host).is_none() =>
         {
             return Err(refusal(&c, text, "read the cookies", browser));
         }

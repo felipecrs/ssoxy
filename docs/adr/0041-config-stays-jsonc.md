@@ -40,5 +40,5 @@ It's clean as it is."
 
 - YAML is revisited only if a Rust crate that edits YAML with comments matures, and then as a second
   accepted format that reads and writes the same keys.
-- Printing a site as a host's entry (`ssoxy mcp config <site>`) is separate work on the command
-  surface, and doesn't change the file format.
+- Printing a site as a host's entry is `ssoxy mcp config <site>` (ADR 0037): it reads the file and
+  prints the host's own format, and doesn't change the file format.

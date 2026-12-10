@@ -42,7 +42,9 @@ picks can't read what you see signed in; the catalog's sites still search, witho
 until you allow them (`ssoxy allow add www.mercadolivre.com.br`, or **Always allow** when a page
 asks for it). Google Hotels is in the catalog, but www.google.com shares your session only with
 `/search`, so `search_stays` loads it in a private context; a captcha, which comes at times, is
-reported as it is.
+reported as it is. An [action](/web/actions/)'s `origins` are the same kind of claim:
+its list reads your session only for a host in `allow`, while the run you confirm copies it for the
+sites its plan names, for that run only.
 
 With `extension`, the extension's own permission is the gate. Your browser is yours, so a page loads
 with the session it holds, and only on a site you allowed in the extension: for a site outside the

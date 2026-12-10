@@ -63,7 +63,7 @@ It is a `run` underneath, with the same rules:
 | Code | Meaning |
 |------|---------|
 | `0` | The site answered with a status below 400. |
-| `1` | You have to act: the session expired, so sign in and run it again. The site said nothing. |
+| `1` | You have to act: the session expired, so sign in and run it again, or the site isn't in your [`allow` list](/reference/configuration/#allowed-sites) (`site_not_allowed`), or in the extension, so allow it. The site said nothing. |
 | `22` | The site answered with 400 or more (curl's `--fail` code). The body is printed first. |
 | `70` | ssoxy failed: a flag it refuses, no connection, no session to read. Details on stderr. |
 | `2` | The arguments are wrong. |

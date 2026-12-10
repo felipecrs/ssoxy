@@ -29,6 +29,10 @@ is not the name, such as `-- teamcity-cli`.
 
 ## When a shim reads your session
 
+The shim's site has to be in your [`allow` list](/reference/configuration/#allowed-sites) first
+(`ssoxy allow add teamcity.example.org`, once); a call to a shimmed tool for a site outside it fails
+with `site_not_allowed` before ssoxy reads a cookie.
+
 Every call of a shimmed tool reads your session again at its first request, so a call that sends
 none, such as `teamcity --help`, reads nothing and shows no dialog. When you are signed out, a call
 in a terminal waits while ssoxy's [dialog](/reference/dialogs-and-notifications/#dialogs) guides

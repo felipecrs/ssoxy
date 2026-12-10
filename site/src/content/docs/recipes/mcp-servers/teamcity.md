@@ -6,7 +6,7 @@ description: "TeamCity's own MCP server, and teamcity-mcp, through ssoxy: read b
 TeamCity 2026.1 and later serve their own MCP server at `/app/mcp`
 ([TeamCity docs](https://www.jetbrains.com/help/teamcity/ai-agent-integration.html)). ssoxy's
 [`mcp`](/guides/remote-mcp/) connects an MCP host to it with your TeamCity login,
-so you need no access token:
+so you need no access token. Allow the site once, so ssoxy may use your session there: `ssoxy allow add teamcity.example.org` ([why](/guides/connect-a-tool/)). Then add the server to your MCP host:
 
 ```json
 {

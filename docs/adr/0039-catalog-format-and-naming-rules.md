@@ -59,7 +59,9 @@ other key of a site; `--timeout` is `--capture-timeout` so the flag says whose t
 
 **One id rule** for a catalog entry and a config site: lowercase letters, digits, `-` and `_`,
 starting with a letter or digit, at most 64 characters, not starting with `ssoxy` (the prefix
-the shims reserve). It is one function, `settings::check_id`, that both loaders call.
+the shims reserve). It is one function, `settings::check_id`, which the catalog loader calls; the config loader and the
+shims call `check_site_name`, which is `check_id` plus the one name a site can't have, `config`
+(`ssoxy mcp config` is a command).
 
 **Where the files are.** The user's entries live in `catalog/` next to `config.jsonc`
 (`crates/webtools/catalog/` for the built-in ones). The top-level key of a file is `entries`, not

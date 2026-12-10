@@ -34,7 +34,6 @@ impl Home {
             .args(args)
             .env("SSOXY_HOME", self.dir.path().join("home"))
             .env("SSOXY_CONFIG", self.config())
-            .env("SSOXY_STATE_DIR", self.dir.path().join("state"))
             .env("SSOXY_ENDPOINT", endpoint)
             .env("SSOXY_NO_OPEN", "1")
             .env("SSOXY_NOTIFY", "never")
@@ -136,6 +135,10 @@ fn a_host_outside_allow_is_refused_by_every_method_before_any_session_is_read() 
             "{args:?}: {}",
             err(&o)
         );
+        // `request` says it is the user's to act on, as for an expired session: 1, not 70.
+        if args[0] == "request" {
+            assert_eq!(o.status.code(), Some(1), "{args:?}: {}", err(&o));
+        }
     }
 }
 

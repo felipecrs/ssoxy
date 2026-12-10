@@ -89,6 +89,9 @@ pub(crate) struct BrowserFacts {
 /// Whether the extension may read one of the user's sites, in the browsers it is connected in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Allowed {
+    /// The site's host is not in `allow` in the config file, so ssoxy would not use the session
+    /// there whatever the extension says: the extension is not asked.
+    NotInAllow(String),
     /// Allowed in this browser, which sent this many cookies for it.
     Yes(HostBrowser, usize),
     /// Not allowed in any browser it is connected in.
@@ -145,11 +148,18 @@ fn gather(sites: &[(String, Url)], wanted: bool) -> Facts {
         .collect();
     let mut checked = Vec::new();
     let mut unchecked = Vec::new();
-    if connected.is_empty() {
-        unchecked = sites.iter().map(|(name, _)| name.clone()).collect();
-    } else {
-        for (name, url) in sites {
-            checked.push((name.clone(), allowed(url, &connected)));
+    // `allow` first: the extension is asked about a site's cookies only once ssoxy may use them.
+    let listed = ssoxy_core::allow::Allow::load();
+    for (name, url) in sites {
+        let name = name.clone();
+        match &listed {
+            Err(e) => checked.push((name, Allowed::Unknown(format!("{e:#}")))),
+            Ok(list) if list.check(url).is_err() => {
+                let host = url.host_str().unwrap_or_default().to_owned();
+                checked.push((name, Allowed::NotInAllow(host)));
+            }
+            Ok(_) if connected.is_empty() => unchecked.push(name),
+            Ok(_) => checked.push((name, allowed(url, &connected))),
         }
     }
     crate::use_browser(None);
@@ -314,6 +324,13 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) 
         }
         for (name, allowed) in &facts.sites {
             match allowed {
+                Allowed::NotInAllow(host) => {
+                    let _ = writeln!(out, "  {name}: not in `allow`");
+                    missing.push(format!(
+                        "{name}: ssoxy uses your session only for a host in `allow`: run \
+                         `ssoxy allow add {host}`"
+                    ));
+                }
                 Allowed::Yes(b, n) => {
                     let _ = writeln!(
                         out,
@@ -503,6 +520,24 @@ mod tests {
             "{missing:?}"
         );
         assert!(missing[1].starts_with("odd: couldn't tell"), "{missing:?}");
+    }
+
+    #[test]
+    fn a_site_outside_allow_is_missing_whatever_the_extension_says() {
+        let exe = std::env::current_exe().unwrap();
+        let mut chrome = browser(HostBrowser::Chrome);
+        chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
+        chrome.connected = Some(Some("0.7.0".into()));
+        let sites = vec![("app".to_owned(), Allowed::NotInAllow("app.example".into()))];
+        let (text, missing) = report_of(&facts(vec![chrome], sites));
+        assert!(text.contains("app: not in `allow`"), "{text}");
+        assert!(
+            missing
+                .iter()
+                .any(|m| m.contains("ssoxy allow add app.example")),
+            "{missing:?}"
+        );
+        assert!(!text.contains("Everything works"), "{text}");
     }
 
     /// A config whose sites read the cookie store or capture on screen never asks the extension:

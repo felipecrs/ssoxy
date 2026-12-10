@@ -298,10 +298,21 @@ fn dispatch(cli: Cli) -> Result<u8> {
             Ok(0)
         }
         Command::Request(RequestCmd { request, source }) => {
-            allowed(&request.url, &request.seed_cookie)?;
-            let source = self::source(&source, &request.url, "request")?;
-            let run = request.into_run()?;
-            runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
+            let sent = (|| {
+                allowed(&request.url, &request.seed_cookie)?;
+                let source = self::source(&source, &request.url, "request")?;
+                let run = request.into_run()?;
+                runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
+            })();
+            match sent {
+                // A site the user hasn't allowed, in `allow` or in the extension, is theirs to
+                // act on: exit 1, as for an expired session, not 70 (ssoxy failed).
+                Err(e) if refused(&e) => {
+                    eprintln!("ssoxy: {e:#}");
+                    Ok(1)
+                }
+                other => other,
+            }
         }
         Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
         Command::Allow(cmd) => ssoxy_core::allow::command(cmd),
@@ -312,6 +323,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
     }
+}
+
+/// Whether `e` is a refusal of a site the user hasn't allowed: by `allow`, or by the extension.
+fn refused(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| c.is::<ssoxy_core::allow::NotAllowed>() || c.is::<ssoxy_extension::NotAllowed>())
 }
 
 /// Refuses a site that isn't in `allow`, whatever the method: ssoxy reads no session for it
@@ -595,7 +612,20 @@ mod tests {
         );
     }
 
-    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form.
+    #[test]
+    fn a_site_the_user_hasnt_allowed_is_theirs_to_fix_whoever_refused_it() {
+        let ours = ssoxy_core::allow::NotAllowed {
+            host: "a.test".into(),
+            file: "config.jsonc".into(),
+        };
+        assert!(refused(&anyhow::Error::from(ours).context("request")));
+        let theirs = ssoxy_extension::NotAllowed("allow a.test".into());
+        assert!(refused(&anyhow::Error::from(theirs)));
+        assert!(!refused(&anyhow::anyhow!("no connection")));
+    }
+
+    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form (but
+    /// `request`'s, which are curl's).
     #[test]
     fn a_site_can_hold_every_flag() {
         ssoxy_core::settings::check_cli(&Cli::command());

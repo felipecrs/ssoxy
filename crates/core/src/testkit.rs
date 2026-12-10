@@ -73,16 +73,10 @@ impl FakeUpstream {
     }
 }
 
-/// A config file in `dir` that allows every host (`allow`, ADR 0040), as `SSOXY_CONFIG` for a
-/// `ssoxy` that serves a fake site: the test is not about the list. A test of the list writes its
-/// own file. One file per test process, written once under a lock, so a `ssoxy` a test starts
-/// never reads it half written.
-pub fn allow_all(dir: &std::path::Path) -> std::path::PathBuf {
-    allow_hosts(dir, &["*"])
-}
-
-/// [`allow_all`] for exactly `hosts`: the ones a test that needs no more than the fake site
-/// (`127.0.0.1`) lets through.
+/// A config file in `dir` that allows exactly `hosts` (`allow`, ADR 0040), as `SSOXY_CONFIG` for a
+/// `ssoxy` that serves a fake site: the test is not about the list, and no other host is let
+/// through. A test of the list writes its own file. One file per test process and list, written
+/// once under a lock, so a `ssoxy` a test starts never reads it half written.
 pub fn allow_hosts(dir: &std::path::Path, hosts: &[&str]) -> std::path::PathBuf {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let name: String = (hosts.iter().flat_map(|h| h.chars().chain(['-'])))
