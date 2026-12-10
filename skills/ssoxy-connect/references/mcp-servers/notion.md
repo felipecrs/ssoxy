@@ -92,6 +92,9 @@ covers the `PATH` your MCP host needs.
 
 ### Configuration
 
+Allow the site once, so ssoxy may use your session there: `ssoxy allow add app.notion.com`
+([why](https://ssoxy.felipecrs.com/guides/connect-a-tool/)). Then add the server to your MCP host:
+
 ```json
 {
   "mcpServers": {
@@ -201,11 +204,8 @@ send back the answers marked **Send**. None of them needs you to send a page's c
    sidebar's words (Search, Home, Inbox, Settings), or an error: send its `code`. Run it again
    after ten seconds and send whether the answer changed.
 3. Check that your session reaches Notion's web API through ssoxy, with `curl`. `ssoxy run` reads
-   your session only for a host in your `allow` list, so add it first, once:
-
-   ```sh
-   ssoxy allow add app.notion.com
-   ```
+   your session only for a host in your `allow` list: `ssoxy allow add app.notion.com`, once, as
+   [Configuration](#configuration) says.
 
    ```sh
    ssoxy run https://app.notion.com --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' -X POST https://app.notion.com/api/v3/getSpaces -H 'content-type: application/json' -d '{}' -w '\nHTTP %{http_code}\n'

@@ -791,7 +791,8 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     branch on its `code` (`needs_user`, `site_not_allowed` and `extension_not_connected` need \
     the user to act in their browser; `reason` says why for `needs_user`), do what its `agent` \
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
-    alone for `retry_after_s` seconds. To set ssoxy up in front of another MCP server or CLI, load     the skill `skill://ssoxy-connect/SKILL.md`.";
+    alone for `retry_after_s` seconds. To set ssoxy up in front of another MCP server or CLI, load \
+    the skill `skill://ssoxy-connect/SKILL.md`.";
 
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler]
