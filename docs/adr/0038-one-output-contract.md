@@ -155,7 +155,7 @@ be left out is not required.
   command's schema requires, and none the schema doesn't describe. A change to the contract is a
   diff in those files.
 - `the_docs_list_every_code_and_reason_once` fails when a code or a reason is not once in the
-  table of [When a site says no](https://ssoxy.felipecrs.com/web-tools/errors/), and
+  table of [When a site says no](https://ssoxy.felipecrs.com/web/errors/), and
   `the_exit_codes_page_names_every_exit_code` when a class is missing from the exit codes page.
 - The search that no longer falls through is `a_refused_engine_is_the_answer_and_no_other_is_tried`:
   Google shows a captcha, Bing would answer, and only Google is loaded.
