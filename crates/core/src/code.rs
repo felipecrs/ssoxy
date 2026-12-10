@@ -136,7 +136,7 @@ impl Code {
                 "The site refused or failed to serve the page; `status` is the HTTP status."
             }
             Code::Unfinished => {
-                "The page didn't finish loading what ssoxy waits for, or the user's answer to a confirmation never came."
+                "The page didn't finish loading what ssoxy waits for, a chain of redirects through other sites ran for five minutes, or the user's answer to a confirmation never came."
             }
             Code::EmptyPage => {
                 "The page loaded and showed no text: it may not have finished, or be a bot check ssoxy doesn't know."
