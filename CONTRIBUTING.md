@@ -11,7 +11,7 @@ design better. Say so in the pull request.
 ssoxy has one maintainer, so upkeep should cost as little code as possible
 ([ADR 0029](docs/adr/0029-cheap-to-maintain.md)):
 
-- Before adding code, check whether it can be a field in a site file (`crates/webtools/sites/`) or
+- Before adding code, check whether it can be a field in a site file (`crates/webtools/catalog/`) or
   the config file. A site that changes its page is an edit to its `.jsonc` file, shipped in the next
   normal release. A test fails when shipped code names a built-in site.
 - Prefer removing to adding. A flag, option or code path with a better replacement, or used by
@@ -29,9 +29,17 @@ ssoxy has one maintainer, so upkeep should cost as little code as possible
 The toolchain and tasks are in `mise.toml`. Install [mise](https://mise.jdx.dev), then:
 
 ```sh
-mise run check   # fmt, clippy and tests
-mise run build   # release binary
+mise run check          # fmt, clippy and tests
+mise run build          # release binary
+mise run install:local  # cargo install of this checkout; run it again after a git pull to update
 ```
+
+`install:local` puts `ssoxy` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows), which has to
+be on the `PATH` your browser and MCP host see. On Windows it first moves a running `ssoxy.exe`
+aside as `ssoxy.old.exe`, which you can delete once the browser and the MCP host have closed. If it
+stops with "Cannot create a file when that file already exists", the `ssoxy.old.exe` of an earlier
+update is still running: close them, delete it, and run the task again. If the install itself fails,
+`ssoxy.exe` is missing until the next run succeeds; rename `ssoxy.old.exe` back to bring it back.
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
 launch a real browser on a throwaway profile to reach that server, so those tests run only when
@@ -40,21 +48,37 @@ reads your real session: `mise run test` sets `SSOXY_NO_OPEN`, `SSOXY_HOME`, `SS
 other variables in `mise.toml` so that nothing opens in your browser and nothing reaches your
 extension or your folders.
 
-Three files are generated from the code or the site files, and a test fails when one is stale:
+The tests drive the binary with hooks a release doesn't have: `--seed-cookie` (a cookie in place of
+a browser's), the hidden `probe` client and `SSOXY_ENDPOINT`. They are behind the `test-hooks`
+cargo feature, which `cargo test` turns on for you. A build you run as a test client (the capture
+e2e, the benchmarks, a manual try) is `cargo build -p ssoxy --features test-hooks`. Everything else
+ssoxy writes is in one data folder that `SSOXY_HOME` moves, so a test points it at a temporary
+folder.
+
+Five files are generated from the code or the site files, and a test fails when one is stale:
 
 | File | Regenerate with |
 |------|-----------------|
 | `schema/config.schema.json` | `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema` |
+| `schema/catalog-entry.schema.json` | `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema` |
 | `site/src/content/docs/reference/cli.mdx` | `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference` |
-| `site/src/content/docs/web-tools/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
+| `site/src/content/docs/web/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
+| `crates/extension/extension/suffixes.js` | `node crates/extension/gen-suffixes.mjs`, after a `psl` update (the extension's copy of the Public Suffix List; the `scopes` test needs node) |
+
+`psl` is pinned exactly (`=x.y.z`, the same in core, webtools and extension), because its list is
+bundled in the extension and a change to the list is an extension upload. Renovate updates it alone
+once a month and never automerges it (`renovate.json`): in that PR run
+`node crates/extension/gen-suffixes.mjs`, commit `suffixes.js`, and bump the three `Cargo.toml`
+entries together if Renovate didn't. The licence of the list is MPL-2.0, and `deny.toml` has the
+exception for `ssoxy-extension`.
 
 ## Sites
 
 Every built-in site has a `test` in its file (a sample query, and the fields a good answer has) and
 a page saved from the site in `crates/webtools/tests/fixtures`, listed in
 `crates/webtools/tests/site_cases.rs`. A test checks that the saved page meets the case. With
-the site in your own browser, `ssoxy web check <site>` runs the case for real; add
-`--write-status crates/webtools/sites/status.json` to record how it went, and regenerate the
+the site in your own browser, `ssoxy web catalog check <entry>` runs the case for real; add
+`--write-status crates/webtools/catalog/status.json` to record how it went, and regenerate the
 catalog page (above). CI never runs `check`: it needs a real browser and stores turn away its
 runners ([ADR 0034](docs/adr/0034-site-checks.md)).
 

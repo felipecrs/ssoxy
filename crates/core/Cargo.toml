@@ -26,6 +26,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
+# Timestamps in the local log (src/log.rs); already in the tree through ssoxy-webtools.
+jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 open = "5.4.5"
 getrandom = "0.4.3"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.
@@ -53,6 +55,10 @@ serde_ignored = "0.1.14"
 # The config file's JSON Schema, generated in a test only (`schema` feature): shipped binaries
 # don't carry it.
 schemars = { version = "1.2.3", optional = true }
+# Public suffixes, so that `allow` refuses `*.com.br`, which names everyone's sites (src/allow.rs).
+# Exact: the extension bundles this version's list (crates/extension/extension/suffixes.js), and an update
+# changes it, so Renovate bumps it alone, monthly (renovate.json). See CONTRIBUTING.md.
+psl = "=2.1.273"
 # Reads Grafana's gzipped 401, which says whether its session token wants rotating.
 flate2 = "1.1.11"
 # SHA-256 for PKCE's S256 in `serve` (src/serve.rs); already in every binary through rustls.
@@ -103,8 +109,13 @@ notify-rust = { version = "4.19", default-features = false, features = ["z-with-
 testkit = []
 # Derives the config file's JSON Schema (schema/config.schema.json). Tests turn it on.
 schema = ["dep:schemars"]
+# The hooks tests drive ssoxy with: `--seed-cookie` and `SSOXY_SEED_COOKIE` put cookies in the jar
+# in place of a browser's, and the hidden `probe` client makes a request through the proxy. Off in
+# release builds, so a shipped binary has no way to take cookies from its environment; the
+# dev-dependency below and `mise run test` turn it on (docs/adr/0037-the-command-tree.md).
+test-hooks = []
 
 [dev-dependencies]
 tempfile = "3.27.0"
 # The integration tests in tests/ use the testkit too.
-ssoxy-core = { path = ".", features = ["testkit", "schema"] }
+ssoxy-core = { path = ".", features = ["testkit", "schema", "test-hooks"] }

@@ -1,0 +1,33 @@
+# Generated from felipecrs/ssoxy (packaging/agent-plugins): edit it there.
+name: validate
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+      - name: Claude Code's validator
+        run: |
+          npx --yes -p @anthropic-ai/claude-code claude plugin validate .
+          npx --yes -p @anthropic-ai/claude-code claude plugin validate ./plugins/ssoxy
+      - name: Agent Plugins schemas
+        run: |
+          base=https://agent-plugins.org/schemas/1.0.0
+          curl -fsSL "$base/plugin.schema.json" -o "$RUNNER_TEMP/plugin.schema.json"
+          curl -fsSL "$base/mcp.schema.json" -o "$RUNNER_TEMP/mcp.schema.json"
+          npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s "$RUNNER_TEMP/plugin.schema.json" -d plugins/ssoxy/plugin.json
+          npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s "$RUNNER_TEMP/mcp.schema.json" -d plugins/ssoxy/mcp.json
+      - name: The hook files and the opencode entry parse
+        run: |
+          for f in plugins/ssoxy/hooks/hooks.json plugins/ssoxy/com.github.copilot/hooks/hooks.json plugins/ssoxy/.mcp.json .github/plugin/marketplace.json; do
+            node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$f"
+          done
+          node --check plugins/ssoxy/opencode/index.js

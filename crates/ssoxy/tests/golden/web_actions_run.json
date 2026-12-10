@@ -1,0 +1,25 @@
+{
+  "ok": false,
+  "data": {
+    "site": "meliuz",
+    "action": "activate_cashback",
+    "results": [
+      {
+        "id": "0",
+        "title": "Magazine Luiza",
+        "url": "https://www.meliuz.com.br/desconto/magazine-luiza",
+        "outcome": "done",
+        "detail": "Cashback on."
+      },
+      {
+        "id": "0",
+        "title": "Magazine Luiza",
+        "url": "https://www.meliuz.com.br/desconto/magazine-luiza",
+        "outcome": "needs_user",
+        "why": "The page shows a captcha.",
+        "page": "https://www.meliuz.com.br/captcha"
+      }
+    ]
+  },
+  "warnings": []
+}

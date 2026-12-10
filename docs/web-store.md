@@ -55,9 +55,9 @@ The stores assigned these IDs, which `crates/extension/src/lib.rs` and the table
 
 The native messaging host answers only the IDs in its `allowed_origins`, so a store's copy of the
 extension reaches ssoxy only from a release that lists that store's ID. The host accepts both store
-copies, and `run`'s diagnostics and `uninstall` recognize them. `install` still writes the extension
+copies, and `run`'s diagnostics and `uninstall` recognize them. `setup` still writes the extension
 to load unpacked until `INSTALL_FROM_STORE`, in the same file, is on: turn it on once both listings
-are public, and `ssoxy install` then has the browser add the extension from its store.
+are public, and `ssoxy setup` then has the browser add the extension from its store.
 
 ## The first version, by hand
 
@@ -136,7 +136,7 @@ Permission justifications:
 | `declarativeNetRequest` | Keeps each background tab it opens to read a page on the sites the ssoxy program asked for: while the page is read, a session rule on that tab blocks its top-level loads (a redirect, a script, a meta refresh) to any host the program didn't ask for, and the extension closes the tab unread. The rule covers top-level loads only: the page's own images, scripts and frames load as on any visit, and a load to a host the program asked for but the user didn't allow still goes out, after which the extension closes the tab at once. The rule goes with the tab, and a tab kept for the user to answer has none. Keeps an action's tabs on the action's own sites while an action the user started in the ssoxy program runs, so a page can't send the action off to pay or buy elsewhere. A session rule on each tab it opened for the action blocks that tab's top-level loads to other sites. Two rules reach further, only while the action runs: one blocks POST, PUT, PATCH and DELETE requests without a tab (a site's service worker passing a form on) that pages or service workers of the action's sites start towards other sites; during each click (usually a second), one blocks top-level loads that pages on the action's sites start towards other sites, in tabs opened after the click began. Sites match by name and their subdomains, so `api.example.com` is another site for an action on `store.example.com`. So the user's own browsing is affected only on the action's sites: a POST, PUT, PATCH or DELETE that the user's tab sends through such a site's service worker to another site, or that worker sends itself (a background sync), and a new tab the user opens to another site during a click. Every rule goes when the action ends. |
 | `storage` | Remembers the numbers of the tabs it opened to read a page or for an action (cleared when the browser starts) or kept for the user to answer (for the browser session). After its service worker restarts, it closes the leftover tabs it opened; after the extension updates, only those still in the ssoxy group. After the browser restarts, when tab numbers start over, it drops the list and closes nothing. Also keeps, in `storage.sync`, one entry for each site the user allowed (its pattern, such as `*://example.org/*`), so the user's other browsers can offer to allow the same sites again with one click; the options page lists and removes them, and removing one in the popup or on the options page removes it from every browser that syncs the list (a removal on the browser's own extensions page stays in that browser). Holds site names only. |
 | `alarms` | Reconnects to the ssoxy program once a minute when it isn't connected, for example after the user installs or restarts it, and closes a tab kept for the user to answer a captcha or sign-in after six minutes. |
-| Host permission `*://*/*` (optional) | Never granted at install. The popup asks for one site at a time (that site or a parent domain) when the user clicks Allow, and the user can remove it again. Cookies can only be read for sites granted this way. |
+| Host permission `*://*/*` (optional) | Never granted at install. The popup asks for one site at a time (that site or a parent domain, never a public suffix such as `*.com.br`: `suffixes.js` bundles the Public Suffix List for that, no network request) when the user clicks Allow, and the user can remove it again. Cookies can only be read for sites granted this way. |
 
 The Chrome Web Store asks for no justification of the optional host permission: on 2026-12-04 its
 Privacy tab showed no box for `optional_host_permissions`. Keep the last row for a reviewer who
@@ -161,7 +161,7 @@ Edge. From the second version on, CI sends them to Edge Add-ons with each versio
 Store keeps what the tab holds.
 
 ```text
-The extension needs the ssoxy program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy install --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
+The extension needs the ssoxy program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy setup --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
 ```
 
 ## Images
@@ -234,15 +234,20 @@ against key files where they can be avoided
      --attribute-mapping=google.subject=assertion.sub \
      --attribute-condition="assertion.repository_id == '1475058242' && assertion.ref.startsWith('refs/tags/v') && assertion.environment == 'chrome-web-store'"
    POOL=$(gcloud iam workload-identity-pools describe github --project="$PROJECT_ID" --location=global --format='value(name)')
+   SUB="$(gh api repos/felipecrs/ssoxy/actions/oidc/customization/sub --jq .sub_claim_prefix):environment:chrome-web-store"
    gcloud iam service-accounts add-iam-policy-binding "ssoxy-publisher@$PROJECT_ID.iam.gserviceaccount.com" \
      --project="$PROJECT_ID" --role=roles/iam.workloadIdentityUser \
-     --member="principal://iam.googleapis.com/$POOL/subject/repo:felipecrs/ssoxy:environment:chrome-web-store"
+     --member="principal://iam.googleapis.com/$POOL/subject/$SUB"
    gcloud iam workload-identity-pools providers describe ssoxy --project="$PROJECT_ID" --location=global \
      --workload-identity-pool=github --format='value(name)'
    ```
 
    The last command prints the provider's name for `CWS_WORKLOAD_IDENTITY_PROVIDER`. Google can
-   take five minutes to apply the binding.
+   take five minutes to apply the binding. `SUB` is the subject of GitHub's OIDC token. This repository
+   uses immutable subjects, so it carries the owner's and repository's IDs
+   (`repo:felipecrs@29582865/ssoxy@1475058242:environment:chrome-web-store`): a binding on the plain
+   `repo:felipecrs/ssoxy:...` form fails with `iam.serviceAccounts.getAccessToken` denied (the first
+   release, v0.11.0, hit this).
 2. In the Developer Dashboard's Account section, add the service account's email,
    `ssoxy-publisher@PROJECT_ID.iam.gserviceaccount.com`. A publisher can have one.
 

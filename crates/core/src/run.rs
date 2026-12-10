@@ -2,18 +2,20 @@
 //! `ssoxy` parses its CLI, builds the method's [`CookieSource`] and hands off here.
 use crate::{
     ask,
+    code::Code,
     config::RunArgs,
-    cookie::{Cookie, CookieSource, Found, NoCookies, NotReady},
+    cookie::{CookieSource, NoCookies, NotReady},
     expiry::login,
-    notify, proxy, rewrite,
+    notify,
+    output::{self, Json, Report},
+    proxy, rewrite,
     upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::io::IsTerminal;
 use std::process::{ExitCode, ExitStatus};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use url::Url;
 
 /// How long the child gets to exit once ssoxy is asked to stop, before ssoxy kills it. It must end
 /// before the host's SIGKILL reaches ssoxy, which would leave the child running on macOS. The MCP
@@ -41,12 +43,31 @@ static INTERRUPTED: OnceLock<bool> = OnceLock::new();
 /// the notifications still pending reach the desktop (see [`notify::flush`]). When the command died
 /// of a terminal's Ctrl-C ([`INTERRUPTED`]), ssoxy then dies of SIGINT itself, with its job.
 pub fn exit(result: Result<u8>) -> ExitCode {
+    exit_as(result, Json::default(), |e| Report {
+        error: serde_json::json!({"code": Code::Other, "message": format!("{e:#}")}),
+        warnings: Vec::new(),
+        text: format!("{e:#}"),
+        code: Code::Other.exit_code(),
+    })
+}
+
+/// [`exit`] for a command that prints data: `report` tells an error's `error` object, its text and
+/// its exit code (ADR 0038). With `--json` the object goes to stdout as the contract's envelope;
+/// the text goes to stderr either way.
+pub fn exit_as(
+    result: Result<u8>,
+    json: Json,
+    report: impl FnOnce(&anyhow::Error) -> Report,
+) -> ExitCode {
     let code = match result {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("ssoxy: {e:#}");
+            let r = report(&e);
+            output::emit_error(json, &r.error, &r.warnings);
+            eprintln!("ssoxy: {}", r.text);
+            r.warnings.iter().for_each(|w| eprintln!("ssoxy: {w}"));
             notify::desktop("stopped", &notify::first_line(&e));
-            70
+            r.code
         }
     };
     notify::flush();
@@ -117,7 +138,11 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     let origin = target.origin().ascii_serialization();
 
     // The hidden --seed-cookie test hook stands in for the real source (no browser read).
+    #[cfg(feature = "test-hooks")]
     let seeded = !args.seed_cookie.is_empty();
+    #[cfg(not(feature = "test-hooks"))]
+    let seeded = false;
+    #[cfg(feature = "test-hooks")]
     let source: Arc<dyn CookieSource> = if seeded {
         Arc::new(SeedSource(args.seed_cookie.clone()))
     } else {
@@ -495,7 +520,7 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
         .into_iter()
         .find(|p| own.iter().any(|a| a.contains(p)))
     {
-        bail!(
+        crate::bail_usage!(
             "{secret} can't go in the command's arguments: pass it through --env, or rename the \
              command's own variable if it's template syntax, such as curl's {{{{token}}}}\nother \
              users on the machine can read a command's arguments, so ssoxy puts its token only in \
@@ -506,7 +531,7 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
     let mut values = own.iter().chain(args.env.iter().map(|(_, v)| v));
     if !proxied && !values.any(|s| s.contains(URL)) {
         // The fix first: a notification shows only the first line.
-        bail!(
+        crate::bail_usage!(
             "put {{url}} where the command takes the site's URL, such as `--env 'APP_URL={{url}}'` \
              or `-- some-tool --url '{{url}}/api'`, quoted for PowerShell and fish\nno argument or \
              --env value has {{url}}, which ssoxy replaces with its proxy's URL; the site's own URL \
@@ -514,7 +539,7 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
         );
     }
     if !proxied && !args.env.iter().any(|(_, v)| v.contains(TOKEN)) {
-        bail!(
+        crate::bail_usage!(
             "put {{token}} in an --env value, such as `--env 'API_TOKEN={{token}}'`, quoted for \
              PowerShell and fish\nthe command must send ssoxy's per-run token on every request, and \
              no --env value has {{token}}, which ssoxy replaces with it"
@@ -548,11 +573,13 @@ pub(crate) const PROXY: &str = "{proxy}";
 pub(crate) const CA: &str = "{ca}";
 
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
+#[cfg(feature = "test-hooks")]
 struct SeedSource(Vec<String>);
 
+#[cfg(feature = "test-hooks")]
 impl CookieSource for SeedSource {
-    fn load(&self, target: &Url) -> Result<Found> {
-        Ok(Found {
+    fn load(&self, target: &url::Url) -> Result<crate::cookie::Found> {
+        Ok(crate::cookie::Found {
             profile: "seed cookies".to_string(),
             cookies: parse_seed_cookies(&self.0, target),
         })
@@ -564,13 +591,14 @@ impl CookieSource for SeedSource {
 }
 
 /// Parse `--seed-cookie name=value` into cookies host-scoped to the target (test/seed path).
-fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
+#[cfg(feature = "test-hooks")]
+fn parse_seed_cookies(specs: &[String], target: &url::Url) -> Vec<crate::cookie::Cookie> {
     let host = target.host_str().unwrap_or("localhost").to_string();
     let secure = target.scheme() == "https";
     specs
         .iter()
         .filter_map(|s| s.split_once('='))
-        .map(|(name, value)| Cookie {
+        .map(|(name, value)| crate::cookie::Cookie {
             name: name.to_string(),
             value: value.to_string(),
             domain: host.clone(),
@@ -1139,7 +1167,7 @@ mod tests {
             run: crate::config::RunArgs,
         }
         let state = tempfile::tempdir().unwrap();
-        let cli = Cli::try_parse_from([
+        let mut cli = Cli::try_parse_from([
             "t",
             "https://app.example.org/",
             "--env",
@@ -1147,13 +1175,12 @@ mod tests {
             "--login-url",
             "https://sso.example.org/login",
             "--no-open",
-            "--state-dir",
-            state.path().to_str().unwrap(),
             "--",
             "x",
             "{url}/",
         ])
         .unwrap();
+        cli.run.state_dir = Some(state.path().to_owned());
         let e = super::run_with_cookie_source(cli.run, std::sync::Arc::new(Capture))
             .await
             .unwrap_err();

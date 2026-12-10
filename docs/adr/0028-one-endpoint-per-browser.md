@@ -1,7 +1,9 @@
 # ADR 0028: One extension endpoint per browser
 
 Status: accepted (2026-12-05). Amends ADR 0002's "One endpoint per user, not per browser" and
-ADR 0027, which refused `--browser` with the extension method.
+ADR 0027, which refused `--browser` with the extension method. [ADR 0036](0036-extension-protocol-v2.md)
+replaces the first message below (it is `hello` now, with a `type` and a `protocol`) and the
+shared endpoint of "Extensions that don't say": the host refuses an extension that says nothing.
 
 ## Context
 

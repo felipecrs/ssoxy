@@ -30,11 +30,21 @@ impl Fake {
     }
 }
 
+/// What the native host gives for the extension's `answer`: an error answer (`{code, error}`) is an
+/// error, as `ssoxy_extension::act` gives it. The worker types it as it sends it (`reply()` in
+/// background.js).
+fn answered(mut answer: Value) -> Result<Value> {
+    if answer.get("error").is_some() {
+        answer["type"] = json!("error");
+    }
+    ssoxy_extension::answered(answer, "act")
+}
+
 impl ActHost for Fake {
     fn act(&self, op: Value) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>> {
         let answer = (self.answer)(&op);
         self.sent.lock().unwrap().push(op);
-        Box::pin(async move { Ok(answer) })
+        Box::pin(async move { answered(answer) })
     }
 
     /// Unreachable when the script answers `reachable` with an `error`.
@@ -118,9 +128,12 @@ async fn a_run_reads_aims_and_clicks_through_the_extension() {
     // The page is read again right before the click, and after it for `expect`.
     let ops = ["open", "goto", "read", "aim", "click", "read", "close"];
     assert_eq!(host.ops(), ops);
-    assert_eq!(
-        host.sent("open"),
-        json!({ "op": "open", "scope": ["shop.test"] })
+    // ssoxy names the run (ADR 0043); this extension answers with a run of its own, which wins.
+    let open = host.sent("open");
+    assert_eq!(open["scope"], json!(["shop.test"]));
+    assert!(
+        (open["run"].as_u64()).is_some_and(|id| (1..1 << 53).contains(&id)),
+        "{open}"
     );
     let challenge = format!("{}, #cf", guard::CHALLENGE);
     assert_eq!(
@@ -154,7 +167,7 @@ async fn a_load_stopped_at_an_unseen_address_is_off_the_sites() {
         _ => shop(op),
     });
     let out = run(host.clone(), &claim()).await;
-    let Outcome::NeedsYou { why, .. } = &out else {
+    let Outcome::NeedsUser { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(why.contains("to an address ssoxy can't see"), "{why}");
@@ -186,7 +199,7 @@ async fn the_veto_sees_the_aimed_text_before_any_click() {
         _ => shop(op),
     });
     let out = run(host.clone(), &claim()).await;
-    assert!(matches!(out, Outcome::NeedsYou { .. }), "{out:?}");
+    assert!(matches!(out, Outcome::NeedsUser { .. }), "{out:?}");
     assert!(
         !host.ops().contains(&"click".to_owned()),
         "{:?}",
@@ -246,7 +259,9 @@ async fn frames_and_opened_tabs_are_read_as_the_extension_names_them() {
 async fn a_frame_gone_from_the_page_leaves_the_top_page_to_read() {
     let host = Fake::new(|op| match op["op"].as_str().unwrap() {
         "frame" => json!({ "frame": 9 }),
-        "read" if op.get("frame").is_some() => json!({ "error": "the frame is gone" }),
+        "read" if op.get("frame").is_some() => {
+            json!({ "code": "frame_missing", "error": "the frame is gone" })
+        }
         _ => shop(op),
     });
     let scope = Scope::new(["shop.test".to_owned()]);
@@ -265,7 +280,9 @@ async fn a_frame_gone_from_the_page_leaves_the_top_page_to_read() {
 #[tokio::test]
 async fn the_extensions_error_is_the_error() {
     let host = Fake::new(|op| match op["op"].as_str().unwrap() {
-        "goto" => json!({ "error": "the action's tab is gone" }),
+        "goto" => {
+            json!({ "code": "tab_gone", "error": "the action's tab is gone" })
+        }
         _ => shop(op),
     });
     let scope = Scope::new(["shop.test".to_owned()]);
@@ -279,11 +296,12 @@ async fn the_extensions_error_is_the_error() {
         "the action's tab in your browser is gone: it was closed, or the action sat idle for 6 \
          minutes. Nothing more was done"
     );
-    // The native host's own words come first; other errors stay as they are.
-    let handed = anyhow::anyhow!(
-        "the ssoxy browser extension could not act: ssoxy handed this tab to the user, so it no \
-         longer drives it"
-    );
+    // Only the code says so, not the words; other errors stay as they are.
+    let handed = anyhow::Error::from(ssoxy_extension::ExtensionFailed {
+        code: "tab_handed".to_owned(),
+        message: "in other words".to_owned(),
+        what: "act".to_owned(),
+    });
     assert!(
         ended(handed)
             .to_string()
@@ -291,6 +309,157 @@ async fn the_extensions_error_is_the_error() {
     );
     let other = anyhow::anyhow!("shop.test did not load");
     assert_eq!(ended(other).to_string(), "shop.test did not load");
+}
+
+/// An answer that never came, as the host gives it, or the connection's end as `ssoxy_extension`
+/// does.
+fn lost() -> Value {
+    json!({ "code": "no_answer", "error": "the browser extension did not answer in time" })
+}
+
+#[tokio::test]
+async fn an_open_whose_answer_was_lost_ends_the_run_it_named() {
+    let host = Fake::new(|op| match op["op"].as_str().unwrap() {
+        "open" => lost(),
+        _ => json!({}),
+    });
+    let scope = Scope::new(["shop.test".to_owned()]);
+    let e = ExtTab::open(host.clone(), &scope, vec![], Arc::default())
+        .await
+        .err()
+        .expect("no run came");
+    // The run the extension may have opened is ended by the id ssoxy gave it, once the error
+    // has gone to the caller.
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(host.ops(), ["open", "close"]);
+    let named = host.sent("open")["run"].clone();
+    assert!(named.as_u64().is_some(), "{named}");
+    assert_eq!(host.sent("close"), json!({ "op": "close", "run": named }));
+    // Typed: never a hang, and never `other`.
+    let f = crate::failure::Failure::of(&e);
+    assert_eq!(f.code, ssoxy_core::code::Code::ExtensionNotConnected, "{f}");
+    assert!(f.message.contains("did not answer"), "{f}");
+}
+
+/// Only an action's step that got no answer is the extension being out of reach: a page read
+/// that hit the host's timeout keeps the extension's own words.
+#[test]
+fn a_lost_answer_is_not_a_missing_extension_unless_it_was_an_action() {
+    let lost = |what: &str| {
+        anyhow::Error::from(ssoxy_extension::ExtensionFailed {
+            code: "no_answer".to_owned(),
+            message: "the browser extension did not answer in time".to_owned(),
+            what: what.to_owned(),
+        })
+    };
+    let f = crate::failure::Failure::of(&lost("act"));
+    assert_eq!(f.code, ssoxy_core::code::Code::ExtensionNotConnected);
+    let f = crate::failure::Failure::of(&lost("read the page"));
+    assert_eq!(f.code, ssoxy_core::code::Code::Other, "{f}");
+}
+
+#[tokio::test]
+async fn an_open_the_extension_refused_is_ended_too_and_says_why() {
+    // An extension that never opened a run has none to end: the close is harmless.
+    let host = Fake::new(|op| match op["op"].as_str().unwrap() {
+        "open" => json!({ "code": "bad_request", "error": "an action needs the sites it may use" }),
+        _ => json!({}),
+    });
+    let scope = Scope::new(["shop.test".to_owned()]);
+    let e = ExtTab::open(host.clone(), &scope, vec![], Arc::default())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        format!("{e:#}").contains("an action needs the sites"),
+        "{e:#}"
+    );
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(host.ops(), ["open", "close"]);
+}
+
+/// The answers of an extension that holds a tab for the user.
+fn holds(op: &Value) -> Value {
+    match op["op"].as_str().unwrap() {
+        "hold" => json!({ "held": true }),
+        _ => shop(op),
+    }
+}
+
+#[tokio::test]
+async fn a_run_frees_its_tab_for_the_user_and_says_where_it_is() {
+    let host = Fake::new(holds);
+    let scope = Scope::new(["shop.test".to_owned()]);
+    let tab = ExtTab::open(host.clone(), &scope, vec![], Arc::default())
+        .await
+        .unwrap();
+    let (run, at, url) = tab.hold().await.expect("held");
+    assert_eq!((run, at, url.as_str()), (7, 3, SHOP));
+    assert_eq!(
+        host.sent("hold"),
+        json!({ "op": "hold", "run": 7, "tab": 3 })
+    );
+    tab.close(false).await;
+}
+
+#[tokio::test]
+async fn an_extension_that_cannot_hold_leaves_the_item_at_needs_user() {
+    // Older than the op: it answers `unsupported`, or never says `held`.
+    for answer in [
+        json!({ "code": "unsupported", "error": "unknown action op: hold" }),
+        json!({}),
+    ] {
+        let host = Fake::new(move |op| match op["op"].as_str().unwrap() {
+            "hold" => answer.clone(),
+            _ => shop(op),
+        });
+        let scope = Scope::new(["shop.test".to_owned()]);
+        let tab = ExtTab::open(host, &scope, vec![], Arc::default())
+            .await
+            .unwrap();
+        assert!(tab.hold().await.is_none());
+        tab.close(false).await;
+    }
+}
+
+/// What the browser holds for the user is theirs when the wait ends without an answer: it stays
+/// open, out of the run, and only a held tab that came back to the run is left to its close.
+#[tokio::test]
+async fn a_held_tab_is_handed_over_or_left_to_the_run() {
+    use crate::act::Acts;
+    use crate::browser::{Browser, Via};
+    let host = Fake::new(holds);
+    let browser = Browser::new(ssoxy_core::config::BrowserKind::Chrome, None, Via::User);
+    browser.act_through(host.clone());
+    let scope = Scope::new(["shop.test".to_owned()]);
+    let tab = browser.tab(Via::User, scope.clone(), vec![]).await.unwrap();
+    let held = browser.hold(&tab).await.expect("held");
+    // The user went elsewhere: the run ends and the tab stays, as theirs.
+    browser.unhold(held).await;
+    assert_eq!(
+        host.sent("close"),
+        json!({ "op": "close", "run": 7, "keep": 3 })
+    );
+    browser.close_tab(tab, false).await;
+
+    // Answered, and back on the run's site: the tab stays the run's, which ends it.
+    let host = Fake::new(holds);
+    let browser = Browser::new(ssoxy_core::config::BrowserKind::Chrome, None, Via::User);
+    browser.act_through(host.clone());
+    let tab = browser.tab(Via::User, scope, vec![]).await.unwrap();
+    let held = browser.hold(&tab).await.expect("held");
+    browser.forget_hold(held);
+    assert!(
+        !host.ops().contains(&"close".to_owned()),
+        "{:?}",
+        host.ops()
+    );
+    browser.close_tab(tab, false).await;
+    assert_eq!(host.sent("close"), json!({ "op": "close", "run": 7 }));
 }
 
 /// A recipe whose last click hands the user to the store.
@@ -308,7 +477,10 @@ async fn a_hand_off_is_done_once_its_click_lands() {
         "goto" | "read" => page("<a href='https://store.test/'>Go to the store</a>"),
         "aim" => json!({ "x": 1, "y": 1, "text": "Go to the store", "totals": [] }),
         // The tab it opened is the user's: the extension refuses every op on it but `close`.
-        "url" => json!({ "error": "ssoxy handed this tab to the user, so it no longer drives it" }),
+        "url" => json!({
+            "code": "tab_handed",
+            "error": "ssoxy handed this tab to the user, so it no longer drives it",
+        }),
         _ => shop(op),
     });
     let out = run(host.clone(), &hand_off()).await;
@@ -378,7 +550,7 @@ impl ActHost for Lab {
             let r = self
                 .mux
                 .call("Runtime.evaluate", params, Some(&self.session), LAB_WAIT);
-            Ok(r.await?["result"]["value"].clone())
+            answered(r.await?["result"]["value"].clone())
         })
     }
 
@@ -580,7 +752,7 @@ async fn runs_through_the_real_extension() {
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
 
     let out = run(json!([go("/away"), { "click": "#b" }])).await;
-    let Outcome::NeedsYou { why, .. } = &out else {
+    let Outcome::NeedsUser { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(
@@ -595,7 +767,7 @@ async fn runs_through_the_real_extension() {
     assert!(why.contains("tried to open"), "{why}");
 
     let out = run(json!([go("/covered"), { "click": "#b" }, added])).await;
-    let Outcome::NeedsYou { why, .. } = &out else {
+    let Outcome::NeedsUser { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(why.contains("#veil"), "{why}");

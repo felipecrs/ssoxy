@@ -1,7 +1,7 @@
-//! `ssoxy web check`: what each site's test case found on the real web, how a run reads as text,
+//! `ssoxy web catalog check`: what each site's test case found on the real web, how a run reads as text,
 //! JSON and an issue, the file of results the docs publish, and the docs' catalog page
 //! (docs/adr/0034-site-checks.md).
-use crate::failure::{Code, Failure};
+use crate::failure::{Code, Failure, Reason};
 use crate::sites::{BUILT_IN, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,9 @@ use std::path::Path;
 /// How one site's case went, from what the page said and what ssoxy could tell of it. `works`
 /// and `broken` say something about the site's definition; the rest say why nothing could be
 /// learned, and who can change that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     /// The page loaded and the answer is as good as the case asks.
@@ -21,8 +23,8 @@ pub enum Status {
     Broken,
     /// The site wants the user signed in (or its cookie-consent page answered), in their browser.
     SignIn,
-    /// The ssoxy extension isn't allowed on the site's domain: the user allows it in the
-    /// extension's popup.
+    /// The user hasn't allowed the site: in the ssoxy extension's popup, or, where ssoxy's own
+    /// browser loads the pages, in ssoxy's `allow` list. The site's `why` says which.
     Allow,
     /// A captcha, a rate limit or an HTTP refusal: the site wouldn't show its page.
     Blocked,
@@ -46,7 +48,8 @@ impl Status {
     fn fix(self) -> Option<&'static str> {
         match self {
             Status::SignIn => Some("sign in to the site (or answer its page) in your browser"),
-            Status::Allow => Some("allow the site in the ssoxy extension's popup"),
+            // Which part is missing differs by site: each one's `why` says it (`Run::todo`).
+            Status::Allow => None,
             Status::Blocked => Some("open the site in your browser, answer what it asks, wait"),
             Status::Unreachable => Some(
                 "start the browser that runs the ssoxy extension, check your connection, or try again later",
@@ -57,7 +60,7 @@ impl Status {
 }
 
 /// One site's case, run.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Checked {
     pub site: String,
     pub name: String,
@@ -68,9 +71,13 @@ pub struct Checked {
     pub status: Status,
     /// What `broken` or the failure was: `no_results`, `no_match`, `missing_fields`,
     /// `missing_page_fields`, or the code any ssoxy tool gives that failure (`unfinished`,
-    /// `captcha`, `http_status`, ...).
+    /// `needs_user`, `http_status`, ...).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// With `needs_user`, what the user has to do: `captcha`, `sign_in`, `consent` or
+    /// `subscription`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
     /// A fixed sentence for the cause. Nothing the page or the failure said goes into the output,
     /// which people paste into issues and CI logs: a failure's own message quotes the page's
     /// address, and a sign-in page's can carry a token.
@@ -109,6 +116,7 @@ impl Checked {
             query: case.query.clone(),
             status: Status::Broken,
             code: None,
+            reason: None,
             why: String::new(),
             http_status: None,
             results: None,
@@ -124,12 +132,22 @@ impl Checked {
     /// `failure`, which stopped the page from being read, as a status and a sentence.
     pub fn failed(mut self, failure: &Failure) -> Checked {
         let (status, why) = match failure.code {
-            Code::SignIn => (
-                Status::SignIn,
-                "the site sent the browser to a sign-in page",
-            ),
-            Code::Consent => (Status::SignIn, "the site asked for cookie consent first"),
-            Code::Captcha => (Status::Blocked, "the site showed a captcha or bot check"),
+            Code::NeedsUser => match failure.reason {
+                Some(Reason::Captcha) => {
+                    (Status::Blocked, "the site showed a captcha or bot check")
+                }
+                Some(Reason::Consent) => {
+                    (Status::SignIn, "the site asked for cookie consent first")
+                }
+                Some(Reason::Subscription) => (
+                    Status::SignIn,
+                    "the site shows this page only to its paying subscribers",
+                ),
+                Some(Reason::SignIn) | None => (
+                    Status::SignIn,
+                    "the site sent the browser to a sign-in page",
+                ),
+            },
             Code::RateLimited => (Status::Blocked, "the site asked ssoxy to slow down"),
             // A refusal is the site turning ssoxy away; any other status (a moved search path is a
             // 404 or 410) is the site's page not being where the definition expects it.
@@ -146,10 +164,8 @@ impl Checked {
                     "the site answered with an HTTP error, not its results page",
                 ),
             },
-            Code::SiteNotAllowed => (
-                Status::Allow,
-                "the ssoxy extension is not allowed on the site",
-            ),
+            // Its `why` is the step to take, said below from the host.
+            Code::SiteNotAllowed => (Status::Allow, ""),
             Code::ExtensionNotConnected => (
                 Status::Unreachable,
                 "ssoxy could not reach the ssoxy extension in the browser that loads the pages",
@@ -187,10 +203,30 @@ impl Checked {
             _ => (Status::Broken, "the page could not be read"),
         };
         self.status = status;
-        self.why = why.to_owned();
+        self.why = match failure.code {
+            Code::SiteNotAllowed => self.allow_step(failure),
+            _ => why.to_owned(),
+        };
         self.http_status = failure.status;
         self.code = Some(failure.code.as_str().to_owned());
+        self.reason = failure.reason;
         self
+    }
+
+    /// What the user allows, and where, for a site that isn't allowed: a fixed sentence from the
+    /// failure's host alone, like every `why`. The method decides where, as the list is not read
+    /// under the extension: its popup, or ssoxy's `allow` list under the cookies and capture
+    /// methods, where ssoxy's own browser loads the pages.
+    fn allow_step(&self, failure: &Failure) -> String {
+        let host = failure.host.as_deref().or(self.host.as_deref());
+        let host = host.unwrap_or("the site");
+        match failure.via.as_ref().map(|via| via.method.as_str()) {
+            Some("extension") => format!("allow {host} in the ssoxy extension's popup"),
+            Some(_) => format!("run `ssoxy allow add {host}`"),
+            None => format!(
+                "allow {host} in the ssoxy extension's popup, or run `ssoxy allow add {host}`"
+            ),
+        }
     }
 
     /// The line a terminal shows: status, site, what happened.
@@ -211,7 +247,7 @@ impl Checked {
 }
 
 /// Where and with what a run went: what a report says of the machine.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Env {
     pub ssoxy: &'static str,
     /// `extension`, `cookies` or `capture`.
@@ -234,7 +270,7 @@ impl Env {
 }
 
 /// Every site checked in one run.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Run {
     #[serde(flatten)]
     pub env: Env,
@@ -295,6 +331,12 @@ impl Run {
             Status::Blocked,
             Status::Unreachable,
         ] {
+            // What to allow differs by site: each says it in its own line.
+            if status == Status::Allow {
+                for s in self.sites.iter().filter(|s| s.status == status) {
+                    lines.push(format!("{}: {}, then check it again.", s.site, s.why));
+                }
+            }
             let ids: Vec<_> = (self.sites.iter())
                 .filter(|s| s.status == status)
                 .map(|s| s.site.as_str())
@@ -471,6 +513,10 @@ impl Results {
     }
 }
 
+/// The file of the built-in sites' last results, from the repository's root: what the docs'
+/// catalog page is made from and `ssoxy web catalog check --write-status` writes.
+pub const STATUS_FILE: &str = "crates/webtools/catalog/status.json";
+
 /// The docs' catalog page: every built-in site, from its file, with its last results.
 pub fn catalog(results: &Results) -> Result<String> {
     let mut files: Vec<(&str, Sites)> = Vec::new();
@@ -480,14 +526,14 @@ pub fn catalog(results: &Results) -> Result<String> {
     let mut page = String::from(
         "---\ntitle: Site catalog\ndescription: \"The sites ssoxy web ships with, what each is for, \
          and whether it still works.\"\nsidebar:\n  order: 7\n---\n\n\
-         <!-- Generated from crates/webtools/sites by `SSOXY_WRITE_CATALOG=1 cargo test -p \
-         ssoxy-webtools catalog`: edit the site files, and crates/webtools/sites/status.json \
-         with `ssoxy web check --write-status`, not this page. -->\n\n\
+         <!-- Generated from crates/webtools/catalog by `SSOXY_WRITE_CATALOG=1 cargo test -p \
+         ssoxy-webtools catalog`: edit the site files, and crates/webtools/catalog/status.json \
+         with `ssoxy web catalog check --write-status`, not this page. -->\n\n\
          These are the sites `ssoxy web` knows without any file of yours. Each has a test case \
-         in its file, which [`ssoxy web check`](/web-tools/check/) runs against the real site \
+         in its file, which [`ssoxy web catalog check`](/web/check/) runs against the real site \
          through your own browser. A site marked broken is one whose last check found its page \
          changed: [file it](https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml), \
-         or fix its file and send a pull request. [Add a site](/web-tools/sites/) of your own \
+         or fix its file and send a pull request. [Add a site](/web/sites/) of your own \
          the same way.\n",
     );
     let kinds = [
@@ -496,28 +542,36 @@ pub fn catalog(results: &Results) -> Result<String> {
             "Search engines",
             "`search`, `ssoxy web search`",
         ),
-        (Kind::Shop, "Stores", "`search_products`, `ssoxy web shop`"),
+        (
+            Kind::Shop,
+            "Stores",
+            "`search_products`, `ssoxy web products`",
+        ),
         (
             Kind::Stay,
             "Places to stay",
-            "`search_stays`, `ssoxy web stay`",
+            "`search_stays`, `ssoxy web stays`",
         ),
         (
             Kind::Flight,
             "Flights",
-            "`search_flights`, `ssoxy web flight`",
+            "`search_flights`, `ssoxy web flights`",
         ),
         (
             Kind::Promo,
             "Points promotions",
-            "`points_promos`, `ssoxy web promos`",
+            "`search_promos`, `ssoxy web promos`",
         ),
         (
             Kind::Cashback,
             "Cashback",
-            "`cashback`, `ssoxy web cashback`",
+            "`search_cashback`, `ssoxy web cashback`",
         ),
-        (Kind::Site, "Other sites", "`search_site`, `ssoxy web site`"),
+        (
+            Kind::Site,
+            "Other sites",
+            "`search_website`, `ssoxy web website`",
+        ),
     ];
     for (kind, heading, tools) in kinds {
         let rows: Vec<_> = files
@@ -539,7 +593,7 @@ pub fn catalog(results: &Results) -> Result<String> {
             };
             let yes = |b| if b { "yes" } else { "no" };
             page += &format!(
-                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/{file}.jsonc) (`{}`) | {} | {} | {} | {status} | {checked} |\n",
+                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/{file}.jsonc) (`{}`) | {} | {} | {} | {status} | {checked} |\n",
                 s.name,
                 s.id,
                 s.host().unwrap_or_default(),
@@ -554,13 +608,13 @@ pub fn catalog(results: &Results) -> Result<String> {
         .filter(|(_, s)| s.kind.is_none())
         .collect();
     if !rows.is_empty() {
-        page += "\n## Actions only\n\nSites with [actions](/web-tools/actions/) and nothing to \
-                 search, so `ssoxy web check` does not run them.\n\n\
+        page += "\n## Actions only\n\nSites with [actions](/web/actions/) and nothing to \
+                 search, so `ssoxy web catalog check` does not run them.\n\n\
                  | Site | Actions |\n|------|---------|\n";
         for (file, s) in rows {
             let actions: Vec<_> = s.actions.keys().map(|a| format!("`{a}`")).collect();
             page += &format!(
-                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/{file}.jsonc) (`{}`) | {} |\n",
+                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/{file}.jsonc) (`{}`) | {} |\n",
                 s.name,
                 s.id,
                 actions.join(", "),
@@ -583,6 +637,7 @@ mod tests {
             query: "air fryer".into(),
             status,
             code: None,
+            reason: None,
             why: "the page loaded and listed no results; at least 3 expected".into(),
             http_status: None,
             results: Some(0),
@@ -596,7 +651,29 @@ mod tests {
     }
 
     fn run(sites: Vec<Checked>) -> Run {
-        Run::new(Env::here("extension", Some("Brave".into())), sites)
+        Run::new(Env::here("extension", Some("brave".into())), sites)
+    }
+
+    /// What `web catalog check --json` prints, as the golden file says (ADR 0038): `ok` is the exit code
+    /// 0, and `data` is the run.
+    #[test]
+    fn the_json_of_a_run_is_the_contract() {
+        let mut broken = checked("kabum", Status::Broken);
+        broken.code = Some("no_results".into());
+        let mut needs = checked("shopee", Status::SignIn);
+        needs.code = Some("needs_user".into());
+        needs.reason = Some(Reason::SignIn);
+        needs.why = "the site sent the browser to a sign-in page".into();
+        let mut run = run(vec![checked("bing", Status::Works), broken, needs]);
+        run.env.ssoxy = "0.0.0";
+        run.env.os = "linux";
+        run.checked = "2026-12-09".into();
+        let json = ssoxy_core::output::Json { json: true };
+        let data = serde_json::to_value(&run).unwrap();
+        let ok = run.exit_code() == 0;
+        let out = ssoxy_core::output::render(json, ok, &data, &[], "");
+        ssoxy_core::testkit::golden("web_catalog_check", &out);
+        assert!(!ok);
     }
 
     #[test]
@@ -632,17 +709,17 @@ mod tests {
         assert!(report.contains("0 results, 0 with every field"), "{report}");
         assert!(report.contains(&format!("{} (extension method", env!("CARGO_PKG_VERSION"))));
         assert!(
-            report.contains("Brave, through the ssoxy extension. Add its version"),
+            report.contains("brave, through the ssoxy extension. Add its version"),
             "{report}"
         );
         // Under the other methods ssoxy's own browser loads the pages.
         let own = Run::new(
-            Env::here("cookies", Some("Chrome".into())),
+            Env::here("cookies", Some("chrome".into())),
             vec![checked("kabum", Status::Broken)],
         );
         let report = own.report("kabum").unwrap();
         assert!(
-            report.contains("Chrome, started by ssoxy on a profile of its own. Add its version"),
+            report.contains("chrome, started by ssoxy on a profile of its own. Add its version"),
             "{report}"
         );
         assert!(report.contains("(cookies method"), "{report}");
@@ -739,10 +816,11 @@ mod tests {
                 .user(format!("sign in at {quoted}"))
         };
         for code in [
-            Code::SignIn,
+            Code::NeedsUser,
             Code::Unfinished,
             Code::Other,
             Code::HttpStatus,
+            Code::SiteNotAllowed,
         ] {
             let got = checked("kabum", Status::Broken).failed(&failure(code));
             let run = run(vec![got.clone()]);
@@ -759,6 +837,64 @@ mod tests {
         }
     }
 
+    /// A site that isn't allowed says what to allow and where, as a fixed sentence from the host:
+    /// the extension's popup under the extension method, ssoxy's `allow` list under the others.
+    /// Nothing the failure said reaches it, and the to-do line repeats it, short and once.
+    #[test]
+    fn a_site_that_is_not_allowed_says_what_to_allow_and_where() {
+        let quoted = "https://one.test/login?token=SECRET";
+        let site = |id: &str, method: Option<&str>| {
+            let mut failure = Failure::new(Code::SiteNotAllowed, quoted).host(format!("{id}.test"));
+            failure.user = Some(format!("sign in at {quoted}"));
+            failure.via = method.map(|method| {
+                Box::new(crate::tools::Loaded {
+                    method: method.into(),
+                    browser: None,
+                })
+            });
+            checked(id, Status::Broken).failed(&failure)
+        };
+        let extension = site("one", Some("extension"));
+        let cookies = site("two", Some("cookies"));
+        let capture = site("three", Some("capture"));
+        let unsaid = site("four", None);
+        for got in [&extension, &cookies, &capture, &unsaid] {
+            assert_eq!(
+                (got.status, got.code.as_deref()),
+                (Status::Allow, Some("site_not_allowed"))
+            );
+            assert!(!got.why.contains("SECRET") && !got.why.contains("sign in"));
+        }
+        assert_eq!(
+            extension.why,
+            "allow one.test in the ssoxy extension's popup"
+        );
+        assert_eq!(cookies.why, "run `ssoxy allow add two.test`");
+        assert_eq!(capture.why, "run `ssoxy allow add three.test`");
+        // With no method it names both, and with no host it falls back to the site's own.
+        assert!(
+            unsaid
+                .why
+                .contains("popup, or run `ssoxy allow add four.test`")
+        );
+        let mut hostless = Failure::new(Code::SiteNotAllowed, "x");
+        hostless.via = Some(Box::new(crate::tools::Loaded {
+            method: "cookies".into(),
+            browser: None,
+        }));
+        let got = checked("five", Status::Broken).failed(&hostless);
+        assert_eq!(got.why, "run `ssoxy allow add www.five.test`");
+        // Each site's line in what is left to do is that sentence, once.
+        let todo = run(vec![extension, cookies]).todo();
+        assert_eq!(
+            todo,
+            [
+                "one: allow one.test in the ssoxy extension's popup, then check it again.",
+                "two: run `ssoxy allow add two.test`, then check it again.",
+            ]
+        );
+    }
+
     #[test]
     fn only_a_refusal_is_blocked_and_a_page_that_moved_is_broken() {
         let status = |code, status: Option<u16>| {
@@ -768,17 +904,25 @@ mod tests {
             };
             checked("kabum", Status::Broken).failed(&failure)
         };
+        let needs = |reason| Failure::needs_user(reason, "x");
+        for (reason, expected) in [
+            (Reason::Captcha, Status::Blocked),
+            (Reason::SignIn, Status::SignIn),
+            (Reason::Consent, Status::SignIn),
+            (Reason::Subscription, Status::SignIn),
+        ] {
+            let got = checked("kabum", Status::Broken).failed(&needs(reason));
+            assert_eq!((got.status, got.reason), (expected, Some(reason)));
+        }
         for (code, http, expected) in [
             (Code::HttpStatus, Some(403), Status::Blocked),
             (Code::HttpStatus, Some(429), Status::Blocked),
             (Code::RateLimited, None, Status::Blocked),
-            (Code::Captcha, None, Status::Blocked),
             (Code::HttpStatus, Some(401), Status::SignIn),
             (Code::HttpStatus, Some(404), Status::Broken),
             (Code::HttpStatus, Some(410), Status::Broken),
             (Code::HttpStatus, Some(503), Status::Unreachable),
             (Code::Other, None, Status::Unreachable),
-            (Code::Consent, None, Status::SignIn),
             (Code::SiteNotAllowed, None, Status::Allow),
             (Code::ExtensionNotConnected, None, Status::Unreachable),
             (Code::ExtensionRequired, None, Status::Unreachable),
@@ -790,7 +934,6 @@ mod tests {
         let via = crate::tools::Loaded {
             method: "extension".into(),
             browser: Some("ViaBrowser".into()),
-            own: false,
         };
         let failure = Failure {
             via: Some(Box::new(via)),
@@ -932,15 +1075,38 @@ mod tests {
             checked("a", Status::Blocked),
             checked("c", Status::SignIn),
         ]);
-        later.checked = "2026-12-10".into();
+        later.checked = "2099-01-01".into();
         results.record(&later);
         // `a` stays as it was: a captcha says nothing of its definition. `c` never was.
         let keys: Vec<_> = results.0.keys().collect();
         assert_eq!(keys, ["a", "b"]);
         assert_eq!(results.0["a"].status, Status::Works);
-        assert_ne!(results.0["a"].checked, "2026-12-10");
+        assert_ne!(results.0["a"].checked, "2099-01-01");
         let json = serde_json::to_string(&results).unwrap();
         assert_eq!(serde_json::from_str::<Results>(&json).unwrap(), results);
+    }
+
+    /// The docs tell a contributor to run `check --write-status` on the file the catalog page
+    /// reads, and that folder is the one the sites are in.
+    #[test]
+    fn the_docs_name_the_results_file_the_catalog_page_reads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(STATUS_FILE).parent().unwrap().is_dir());
+        for doc in [
+            "site/src/content/docs/web/check.md",
+            "CONTRIBUTING.md",
+            "docs/adr/0034-site-checks.md",
+        ] {
+            let text = std::fs::read_to_string(root.join(doc)).unwrap();
+            assert!(text.contains(STATUS_FILE), "{doc} names {STATUS_FILE}");
+            assert!(
+                !text.contains("webtools/sites/"),
+                "{doc} names the old folder"
+            );
+        }
+        let check =
+            std::fs::read_to_string(root.join("site/src/content/docs/web/check.md")).unwrap();
+        assert!(check.contains(&format!("--write-status {STATUS_FILE}")));
     }
 
     /// The docs' catalog is every built-in site, with the results file's last results.
@@ -948,7 +1114,7 @@ mod tests {
     #[test]
     fn the_catalog_page_is_up_to_date() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let results = Results::read(&root.join("sites/status.json")).unwrap();
+        let results = Results::read(&root.join("../..").join(STATUS_FILE)).unwrap();
         let known: Vec<String> = Sites::built_in()
             .unwrap()
             .iter()
@@ -957,18 +1123,18 @@ mod tests {
         for id in results.0.keys() {
             assert!(
                 known.contains(id),
-                "sites/status.json has `{id}`, which is no built-in site"
+                "{STATUS_FILE} has `{id}`, which is no built-in site"
             );
         }
         let page = catalog(&results).unwrap();
-        let file = root.join("../../site/src/content/docs/web-tools/catalog.md");
+        let file = root.join("../../site/src/content/docs/web/catalog.md");
         if std::env::var_os("SSOXY_WRITE_CATALOG").is_some() {
             std::fs::write(&file, &page).unwrap();
         }
         let committed = std::fs::read_to_string(&file).unwrap_or_default();
         assert!(
             committed.replace("\r\n", "\n") == page,
-            "site/src/content/docs/web-tools/catalog.md is out of date: run \
+            "site/src/content/docs/web/catalog.md is out of date: run \
              `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog`"
         );
     }

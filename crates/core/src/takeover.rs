@@ -29,7 +29,7 @@ static GRANTED: AtomicBool = AtomicBool::new(false);
 pub struct Screen(#[cfg_attr(not(test), expect(dead_code))] Option<File>);
 
 /// Waits for any other ssoxy process to finish with the screen, and holds it. The lock is in `dir`
-/// (`--state-dir`) if given, else in the cache directory; without one, it goes ahead unlocked, as
+/// if given, else in `state` in ssoxy's data folder; without one, it goes ahead unlocked, as
 /// ssoxy did before it locked.
 pub fn lock(dir: Option<&Path>) -> anyhow::Result<Screen> {
     let Some(dir) = crate::expiry::login::cache_base(dir) else {

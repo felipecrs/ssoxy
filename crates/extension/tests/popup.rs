@@ -351,7 +351,7 @@ async fn the_popup_shows_the_connection_and_the_site() {
     for (status, wants) in [
         (
             "Specified native messaging host not found.",
-            "ssoxy install --browser edge",
+            "ssoxy setup --browser edge",
         ),
         ("Native host has exited.", "tries again every minute"),
     ] {
@@ -369,6 +369,137 @@ async fn the_popup_shows_the_connection_and_the_site() {
             "{}",
             tab.text("#status").await
         );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_public_suffix_is_never_offered_nor_counted() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+
+    // The registrable domain and the host, and nothing above them: not `*.com.br`.
+    let shop = "https://shop.example.com.br/cart";
+    let s = state(ready("brave"), shop, &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow shop.example.com.br",
+            "Allow *.example.com.br instead"
+        ]
+    );
+
+    // A trailing dot is the same host: the offers carry none, and the browser grants the same.
+    let s = state(
+        ready("brave"),
+        "https://shop.example.com.br./cart",
+        &[],
+        &[],
+    );
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow shop.example.com.br",
+            "Allow *.example.com.br instead"
+        ]
+    );
+
+    // A parent with suffixes beneath it (`s3.amazonaws.com`) is offered as that host alone.
+    let s = state(ready("chrome"), "https://a.b.amazonaws.com/", &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow a.b.amazonaws.com",
+            "Allow *.b.amazonaws.com instead",
+            "Allow amazonaws.com instead"
+        ]
+    );
+
+    // A page under a private suffix is its own site: the host only.
+    let s = state(ready("chrome"), "https://alice.github.io/", &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(tab.buttons("#site").await, ["Allow alice.github.io"]);
+
+    // A permission an older popup granted: the site is not allowed by it, the list says why and
+    // still removes it, and no other browser is told to allow it again.
+    let wide = "*://*.com.br/*";
+    let s = state(ready("chrome"), shop, &[wide], &[wide]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#sites li')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow shop.example.com.br",
+            "Allow *.example.com.br instead"
+        ]
+    );
+    assert!(tab.text("#sites").await.contains("public suffix"));
+    let s = state(ready("chrome"), shop, &[], &[wide]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert!(
+        tab.eval("document.querySelector('#restore').classList.contains('hidden')")
+            .await
+            .as_bool()
+            .unwrap()
+    );
+    tab.click("#site", "Allow *.example.com.br instead").await;
+    tab.wait("document.querySelector('#site').innerText.includes('Allowed')")
+        .await;
+    assert_eq!(tab.granted().await, ["*://*.example.com.br/*"]);
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_says_which_side_to_update_when_ssoxy_and_the_extension_differ() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    // The older side updates: ssoxy when its protocol is older than the extension's, or it
+    // announced none, the extension when ssoxy's is newer.
+    for (host, title, wants) in [
+        (
+            json!({ "protocol": null, "version": null }),
+            "Update ssoxy",
+            "Update ssoxy to 0.11.0 or later",
+        ),
+        (
+            json!({ "protocol": 1, "version": "0.10.0" }),
+            "Update ssoxy",
+            "ssoxy 0.10.0 is older than this extension supports",
+        ),
+        (
+            json!({ "protocol": 3, "version": "0.12.0" }),
+            "Update the extension",
+            "ssoxy 0.12.0 is newer than this extension supports",
+        ),
+    ] {
+        let status = json!({
+            "status": "ssoxy and this extension speak different protocols",
+            "code": "protocol_mismatch", "host": host, "protocol": 2, "needs": "0.11.0",
+            "browser": null, "name": "chrome",
+        });
+        let tab = chrome
+            .open(
+                "popup.html",
+                &state(status, GRAFANA, &[], &[]),
+                false,
+                POPUP,
+            )
+            .await;
+        tab.wait("document.querySelector('#status').innerText.includes('Update')")
+            .await;
+        let shown = tab.text("#status").await;
+        assert!(shown.contains(title) && shown.contains(wants), "{shown}");
+        assert!(!shown.contains("tries again every minute"), "{shown}");
     }
 }
 
@@ -465,7 +596,7 @@ async fn sites_from_another_browser_are_offered_again() {
     tab.wait("document.querySelector('#status code')").await;
     assert_eq!(
         tab.text("#status code").await,
-        "ssoxy install --browser chrome"
+        "ssoxy setup --browser chrome"
     );
     tab.wait("!document.querySelector('#restore').classList.contains('hidden')")
         .await;

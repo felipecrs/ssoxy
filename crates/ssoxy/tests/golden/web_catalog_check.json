@@ -1,0 +1,75 @@
+{
+  "ok": false,
+  "data": {
+    "ssoxy": "0.0.0",
+    "method": "extension",
+    "browser": "brave",
+    "os": "linux",
+    "checked": "2026-12-09",
+    "sites": [
+      {
+        "site": "bing",
+        "name": "BING",
+        "kind": "shop",
+        "host": "www.bing.test",
+        "query": "air fryer",
+        "status": "works",
+        "why": "the page loaded and listed no results; at least 3 expected",
+        "results": 0,
+        "complete": 0,
+        "min": 3,
+        "fields": [
+          "title",
+          "url",
+          "price"
+        ],
+        "took_ms": 1234
+      },
+      {
+        "site": "kabum",
+        "name": "KABUM",
+        "kind": "shop",
+        "host": "www.kabum.test",
+        "query": "air fryer",
+        "status": "broken",
+        "code": "no_results",
+        "why": "the page loaded and listed no results; at least 3 expected",
+        "results": 0,
+        "complete": 0,
+        "min": 3,
+        "fields": [
+          "title",
+          "url",
+          "price"
+        ],
+        "took_ms": 1234
+      },
+      {
+        "site": "shopee",
+        "name": "SHOPEE",
+        "kind": "shop",
+        "host": "www.shopee.test",
+        "query": "air fryer",
+        "status": "sign_in",
+        "code": "needs_user",
+        "reason": "sign_in",
+        "why": "the site sent the browser to a sign-in page",
+        "results": 0,
+        "complete": 0,
+        "min": 3,
+        "fields": [
+          "title",
+          "url",
+          "price"
+        ],
+        "took_ms": 1234
+      }
+    ],
+    "counts": {
+      "works": 1,
+      "broken": 1,
+      "sign_in": 1
+    }
+  },
+  "warnings": []
+}

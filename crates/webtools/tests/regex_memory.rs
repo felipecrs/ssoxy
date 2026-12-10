@@ -51,14 +51,14 @@ fn file(count: usize, matches: &str) -> String {
     let sites: Vec<String> = (0..count)
         .map(|i| {
             format!(
-                r#"{{"id": "s{i}", "name": "S", "kind": "search", "items": "li",
+                r#"{{"id": "s{i}", "name": "S", "kind": "search", "each": "li",
                     "url": "https://s{i}.example/?q={{query}}",
-                    "fields": {{"title": {{"select": "a", "matches": {}}}}}}}"#,
+                    "fields": {{"title": {{"css": "a", "matches": {}}}}}}}"#,
                 serde_json::to_string(matches).unwrap()
             )
         })
         .collect();
-    format!(r#"{{"sites": [{}]}}"#, sites.join(","))
+    format!(r#"{{"entries": [{}]}}"#, sites.join(","))
 }
 
 /// A file of one search site with `count` fields, each reading its text with `matches`.
@@ -66,11 +66,11 @@ fn fields(count: usize, matches: &str) -> String {
     let fields: Vec<String> = (0..count)
         .map(|i| {
             let m = serde_json::to_string(matches).unwrap();
-            format!(r#""f{i}": {{"select": "a", "matches": {m}}}"#)
+            format!(r#""f{i}": {{"css": "a", "matches": {m}}}"#)
         })
         .collect();
     format!(
-        r#"{{"sites": [{{"id": "s", "name": "S", "kind": "search", "items": "li",
+        r#"{{"entries": [{{"id": "s", "name": "S", "kind": "search", "each": "li",
             "url": "https://s.example/?q={{query}}", "fields": {{{}}}}}]}}"#,
         fields.join(",")
     )

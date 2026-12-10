@@ -51,7 +51,8 @@ from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY
 The commands call each tool by name and assume it is installed, as
 [Install the tools ssoxy runs](/guides/install-tools/) describes: `mise use -g node` for the Node.js
 recipes, `mise use -g uv` for `uv run`, `mise use -g uv pypi:scrapy` for Scrapy, and
-`mise use -g node npm:apify-cli npm:pnpm` for the Apify actor.
+`mise use -g node npm:apify-cli npm:pnpm` for the Apify actor. They also assume the site is in your
+`allow` list: `ssoxy allow add shop.example.org`, once ([why](/guides/connect-a-tool/)).
 
 ## curl
 

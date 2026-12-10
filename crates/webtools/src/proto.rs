@@ -38,6 +38,20 @@ enum Field {
     Message(Message),
 }
 
+impl schemars::JsonSchema for Message {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ProtobufMessage".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "A protobuf message as an object of field numbers (positive whole numbers) to a value or a list of values: a whole number, a string, `{\"int\": \"{nights}\"}`, `{\"times\": \"{adults}\", \"of\": value}`, or an object, a message inside the message.",
+            "type": "object",
+            "propertyNames": { "pattern": "^[1-9][0-9]*$" }
+        })
+    }
+}
+
 impl<'de> Deserialize<'de> for Message {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = Value::deserialize(d)?;
@@ -181,8 +195,7 @@ fn bytes(tag: u64, v: &[u8], out: &mut Vec<u8>) {
 
 /// Where a rule reads a protobuf message from the links of a page, such as the `ts` of a link
 /// Google builds for the dates it priced.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct Read {
     /// The query parameter of the link that holds the message, as base64url.
     param: String,

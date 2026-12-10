@@ -14,7 +14,7 @@ its own install instructions, and [Install the tools ssoxy runs](/guides/install
 mise use -g github:JetBrains/teamcity-cli
 ```
 
-Then add the shim:
+Allow the site once, so ssoxy may use your session there: `ssoxy allow add teamcity.example.org` ([why](/guides/connect-a-tool/)). Then add the shim:
 
 ```sh
 ssoxy shim add teamcity https://teamcity.example.org \

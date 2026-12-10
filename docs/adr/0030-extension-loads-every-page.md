@@ -1,7 +1,7 @@
 # ADR 0030: Under the extension, every page loads in the user's browser
 
 Status: accepted (2026-12-09). Supersedes the plain request of ADR 0025's "Webtools backends" for
-pages outside the catalog. Limits ADR 0026 to the methods that use ssoxy's own browser.
+pages outside the catalog. Limits ADR 0026 to the methods that use ssoxy's own browser. Its `webtools.allow` is the top-level `allow` of [ADR 0040](0040-one-allow-list.md) (2026-12-09), which `ssoxy web` with the extension does not read: the extension's permission stays the only check there.
 
 ## Context
 
@@ -67,7 +67,8 @@ documented list, `ssoxy_core::code::Code`, so the CLI's other commands can use i
 | `invalid_input` | replaces `not_allowed` | A URL that isn't http or https. |
 
 To tell which cause applies, the extension now says its version when it connects, beside the
-`protocol` of [ADR 0029](0029-cheap-to-maintain.md), and the host answers a `hello` request with the
+`protocol` of [ADR 0029](0029-cheap-to-maintain.md), and the host answers a `hello` request (a
+`status` request since [ADR 0036](0036-extension-protocol-v2.md)) with the
 browser and version it serves. The version is for the user to read in the hint (a development build
 says 0.0.1); the binary never decides anything from it. `protocol` stays what it checks.
 
@@ -94,8 +95,9 @@ ssoxy only looks. It never answers a check, and never looks for another way arou
 - Some pages need a captcha or a sign-in that the plain request never met. The user answers those in
   their browser, as for catalog sites.
 - The extension and ssoxy now carry the extension's version, so an extension at 0.4.x or before
-  shows as "version unknown" in the list. So does the host that is still running from before an
-  upgrade of ssoxy, until the browser reconnects the extension.
+  shows as "version unknown" in the list (ADR 0036: it is refused, and the list says to update
+  it). So does the host that is still running from before an upgrade of ssoxy, until the browser
+  reconnects the extension.
 - A failure of a load carries `via` like a result does, so a failed read says which browser it
   failed in. So does a page that loaded and failed after, as a server error or a blank page does.
   Failures before any load (a wrong argument, a wrong tool) have none. A URL that isn't

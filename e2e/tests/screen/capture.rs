@@ -139,6 +139,11 @@ fn capture_with(origin: &str, capture_path: &str, mode: &[&str], env: &[(&str, &
     let out = Command::new(&bin)
         .args(&args)
         .env("SSOXY_TOKEN", "e2e-token")
+        // The probe's site is no subject of these cases: `allow` lets that one host through.
+        .env(
+            "SSOXY_CONFIG",
+            upstream::allow_hosts(&std::env::temp_dir(), &["127.0.0.1"]),
+        )
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()

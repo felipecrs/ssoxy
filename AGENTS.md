@@ -8,15 +8,18 @@ build, test and release details for everyone.
 - `mise run check` runs fmt, clippy and the tests. Run it before you commit.
 - `mise run fmt:fix` formats.
 - Regenerate what a test reports as stale: `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema`
-  for `schema/config.schema.json`, `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
+  for `schema/config.schema.json`, `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema` for
+  `schema/catalog-entry.schema.json` (the docs build publishes both at `/schema/v0/`),
+  `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
   for the site's CLI reference, `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` for the
-  site catalog page.
+  site catalog page, `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills` for the copies of the docs pages in
+  `skills/ssoxy-connect/references/` (`skills/` is what `ssoxy web mcp` serves as a skill).
 - The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails
   on a broken internal link.
 
 ## Never touch the user's desktop or session
 
-- `ssoxy web check`, like every `ssoxy web` command, loads real sites in the user's own browser:
+- `ssoxy web catalog check`, like every `ssoxy web` command, loads real sites in the user's own browser:
   leave it to them. The tests run each site's case against pages saved from it.
 - Set `SSOXY_NO_OPEN=1` for every ssoxy binary or test you run. Without it, ssoxy opens login pages
   in the user's browser. `mise run test` sets it, with its own `SSOXY_HOME`, `SSOXY_CONFIG` and
@@ -29,7 +32,7 @@ build, test and release details for everyone.
 ## Design rules
 
 - Core code stays generic: no code path for one website. Site behavior is data, such as the site
-  definitions in `crates/webtools/sites/`, in a format users can write too.
+  definitions in `crates/webtools/catalog/`, in a format users can write too.
   `crates/webtools/tests/no_site_in_code.rs` fails when shipped code names a built-in site.
 - Before adding code, check whether it can be a field in a site file or the config file. Prefer
   removing to adding: a flag, option or code path with a better replacement goes.
@@ -46,6 +49,29 @@ build, test and release details for everyone.
 - Cookie values never go to disk, logs, error messages or the child command.
 - ssoxy is before 1.0: prefer the better design over compatibility. No migrations are owed.
 - A decision a later contributor would question gets an ADR in `docs/adr/`, with its evidence.
+
+## Output contract
+
+ADR 0038 sets it; [For agents](site/src/content/docs/reference/for-agents.md) says it to users.
+
+- A command that prints data takes `--json` (`ssoxy_core::output::Json`) and prints
+  `{"ok", "data" | "error", "warnings"}` through `output::emit`, with `data` the MCP tool's
+  `structuredContent`. Only `--json` picks it. Text goes to stdout, messages for a person to stderr.
+- Exit codes are classes: 0, 1 (partial, `needs_user`, `site_not_allowed`, `declined`), 2 (usage),
+  70 (ssoxy failed). A new failure is a `Failure` with one of the `ssoxy_core::code::Code`s; a new
+  code needs a row in `web/errors.md`, and a test fails without it. Wrong arguments are
+  `bail_usage!`.
+- A check (captcha, sign-in, consent, subscription) is `needs_user` with a `reason`. Wait for the
+  person where somebody can be asked, and otherwise stop. Never look for another way on your own.
+- Names follow the table in ADR 0038 (`<list>_total`, `<list>_first`, `more`, `warnings`, `host`).
+  A field may be added; none is removed or renamed without a new `CONTRACT`.
+- A new command goes in `CONTRACTS` in `crates/ssoxy/src/schema.rs`, and one that prints an envelope
+  gets a golden file: `SSOXY_WRITE_GOLDEN=1 cargo test` writes `crates/ssoxy/tests/golden/`.
+- What ssoxy records for you goes to `log.jsonl` as an event (ADR 0042), never to a file of its own.
+  A command that does more than read ssoxy's own state is logged by `crates/ssoxy/src/record.rs` (add
+  its words there); a new event or field goes in the table of `site/src/content/docs/reference/log.md`.
+  Never log a query, a search text, page content or a cookie, and give an address to
+  `ssoxy_core::log::redact_url` first (ADR 0044).
 
 ## Docs
 

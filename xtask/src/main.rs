@@ -10,6 +10,9 @@
 //! container, and `cargo xtask e2e-sso [--argocd|--vault] [scenarios]` runs the SSO lab: real MCP
 //! servers through `ssoxy` against real apps behind a single sign-on, in Linux containers.
 //! See docs/e2e-tests.md.
+//!
+//! `cargo xtask plugins [--version X.Y.Z] [OUT]` writes the tree of the `felipecrs/agent-plugins`
+//! repository (docs/adr/0046-agent-plugins.md): default output `target/agent-plugins`.
 
 use std::io::{self, BufRead, BufReader};
 use std::mem::DropGuard;
@@ -21,6 +24,7 @@ use xshell::{Cmd, Shell, cmd};
 
 #[path = "../../e2e/src/consts.rs"]
 mod consts;
+mod plugins;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -45,14 +49,39 @@ fn main() -> Result {
         (Some("e2e"), first) => e2e(&first.into_iter().chain(args).collect::<Vec<_>>())?,
         (Some("e2e-wayland"), Some(desktop)) => e2e_wayland(&desktop, &args.collect::<Vec<_>>())?,
         (Some("e2e-sso"), first) => e2e_sso(&first.into_iter().chain(args).collect::<Vec<_>>())?,
+        (Some("plugins"), first) => {
+            plugins_command(&first.into_iter().chain(args).collect::<Vec<_>>())?;
+            0
+        }
         _ => {
             return Err(
-                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios]"
+                "usage: cargo xtask plugins [--version X.Y.Z] [OUT] | cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios]"
                     .into(),
             );
         }
     };
     std::process::exit(code)
+}
+
+/// `cargo xtask plugins [--version X.Y.Z] [OUT]`: the agent plugins' repository, written to `OUT`.
+fn plugins_command(args: &[String]) -> Result {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut version = env!("CARGO_PKG_VERSION").to_owned();
+    let mut out = root.join("target/agent-plugins");
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--version" => version = args.next().ok_or("--version needs a value")?.clone(),
+            _ => out = PathBuf::from(arg),
+        }
+    }
+    let files = plugins::build(&out, &version, root)?;
+    println!(
+        "{} files for ssoxy {version} in {}",
+        files.len(),
+        out.display()
+    );
+    Ok(())
 }
 
 /// Runs the screen-method tests in a Wayland desktop container (`e2e/linux/<desktop>.Dockerfile`)
@@ -65,7 +94,10 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
     let linux = Linux::new(&sh)?;
     let repo = linux.repo(root)?;
     let cargo = |args: &str| linux.cargo(&repo, args);
-    let capture = built_executable(cargo("build --package ssoxy --locked"), "ssoxy")?;
+    let capture = built_executable(
+        cargo("build --package ssoxy --features test-hooks --locked"),
+        "ssoxy",
+    )?;
     let tests = built_executable(
         cargo("test --package ssoxy-e2e --locked --no-run"),
         "screen",
@@ -341,7 +373,10 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         (Some(capture), Some(test)) => (PathBuf::from(capture), PathBuf::from(test)),
         _ => (
             built_executable(
-                cmd!(sh, "cargo build --package ssoxy --release --locked"),
+                cmd!(
+                    sh,
+                    "cargo build --package ssoxy --release --features test-hooks --locked"
+                ),
                 "ssoxy",
             )?,
             built_executable(

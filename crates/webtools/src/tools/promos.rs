@@ -1,8 +1,8 @@
 //! `points_promos`: points promotions that still run, such as a bonus for moving points from a
 //! bank to an airline, from the `promo` sites.
-use super::{Loaded, Web, net, noted};
+use super::{Answer, Loaded, Skipped, Web, net};
 use crate::browser::Browse;
-use crate::failure::{Code, Failure};
+use crate::failure::Failure;
 use crate::items::{self, Promo};
 use crate::sites::Kind;
 use anyhow::Result;
@@ -15,12 +15,14 @@ pub struct Promos {
     pub promos: Vec<Promo>,
     /// What each promotions site answered.
     pub sites: Vec<PromoSite>,
+    /// Default promotions sites left out, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
+    pub skipped: Vec<Skipped>,
     /// How the pages were loaded.
     pub via: Loaded,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -29,16 +31,39 @@ pub struct PromoSite {
     /// The page read.
     pub url: String,
     /// How many of its promotions still run and match `program`.
-    pub found: usize,
+    pub promos_total: usize,
     /// Why the site gave no answer, and what to do about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Failure>,
+}
+
+impl Answer for Promos {
+    fn markdown(&self) -> String {
+        Promos::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn failed(&self) -> bool {
+        Promos::failed(self)
+    }
+
+    fn partial(&self) -> bool {
+        Promos::partial(self)
+    }
 }
 
 impl Promos {
     /// No site answered, not even with nothing found.
     pub fn failed(&self) -> bool {
         self.promos.is_empty() && self.sites.iter().all(|s| s.error.is_some())
+    }
+
+    /// A site failed or was left out: the promos are of the others.
+    pub fn partial(&self) -> bool {
+        !self.skipped.is_empty() || self.sites.iter().any(|s| s.error.is_some())
     }
 
     pub fn markdown(&self) -> String {
@@ -61,13 +86,13 @@ impl Promos {
             let (site, url) = (net(&s.site), net(&s.url));
             match &s.error {
                 Some(e) => out += &format!("\n- {site}: {}", net(&e.to_string())),
-                None => out += &format!("\n- {site}: {} promotions ({url})", s.found),
+                None => out += &format!("\n- {site}: {} promotions ({url})", s.promos_total),
             }
         }
         for s in &self.skipped {
-            out += &format!("\n- skipped {}", net(s));
+            out += &format!("\n- skipped {}", net(&s.to_string()));
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -78,25 +103,16 @@ impl<B: Browse + 'static> Web<B> {
         self.in_call(async {
             let (chosen, skipped) = self.chosen(Kind::Promo, Some(sites)).await?;
             if chosen.is_empty() {
-                let why = match skipped.is_empty() {
-                    true => "no points promotions site is defined".to_owned(),
-                    false => format!(
-                        "no points promotions site can be read now:\n{}",
-                        skipped.join("\n")
-                    ),
-                };
-                let code = match skipped.is_empty() {
-                    true => Code::Other,
-                    false => self.no_user_browser_code(),
-                };
-                return Err(Failure::new(code, why).into());
+                let none = "no points promotions site is defined";
+                let now = "no points promotions site can be read now";
+                return Err(self.none_chosen(&skipped, none, now).into());
             }
             let wanted = program
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
                 .map(str::to_lowercase);
-            // A promotion runs through its last day, where the user is.
-            let today = jiff::ZonedDateTime::now().date();
+            // A promotion runs through its last day; one a day past it may still show (`earliest_today`).
+            let today = items::earliest_today();
             let answers = join_all(chosen.iter().map(|s| async move {
                 let url = s.url("", 1)?;
                 let got = self.read(s, &url, "").await;
@@ -124,7 +140,7 @@ impl<B: Browse + 'static> Web<B> {
                 answered.push(PromoSite {
                     site: s.id.clone(),
                     url: url.into(),
-                    found: found.len(),
+                    promos_total: found.len(),
                     error,
                 });
                 promos.extend(found);
@@ -134,7 +150,7 @@ impl<B: Browse + 'static> Web<B> {
                 sites: answered,
                 skipped,
                 via: self.loaded().await,
-                notice: self.notice(),
+                warnings: self.warnings(),
             })
         })
         .await
@@ -144,9 +160,10 @@ impl<B: Browse + 'static> Web<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::failure::Code;
     use crate::page::Page;
     use crate::tools::NET;
-    use crate::tools::tests::{netted_both, web};
+    use crate::tools::tests::{golden_answer, netted_both, web};
 
     fn comparemania_promos() -> Page {
         let html = std::fs::read_to_string(concat!(
@@ -158,13 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn a_promo_runs_through_its_last_day_where_the_user_is() {
-        // 23:30 in Brazil on 2026-12-09 is already 2026-12-10 in UTC.
-        let brt = jiff::tz::TimeZone::fixed(jiff::tz::offset(-3));
-        let now = jiff::civil::date(2026, 12, 9)
-            .at(23, 30, 0, 0)
-            .to_zoned_datetime(brt)
-            .unwrap();
+    fn a_promo_runs_through_its_last_day() {
         let promo = |until: &str| -> crate::sites::Item {
             [("title", "T"), ("url", "https://p.test/"), ("until", until)]
                 .into_iter()
@@ -172,9 +183,14 @@ mod tests {
                 .collect()
         };
         let kept = |until: &str| {
-            !items::promos(vec![promo(until)], "s", Some("dd/mm/yyyy"), now.date())
-                .0
-                .is_empty()
+            !items::promos(
+                vec![promo(until)],
+                "s",
+                Some("dd/mm/yyyy"),
+                jiff::civil::date(2026, 12, 9),
+            )
+            .0
+            .is_empty()
         };
         assert!(kept("09/12/2026"));
         assert!(!kept("08/12/2026"));
@@ -184,6 +200,7 @@ mod tests {
     async fn promos_that_ended_are_left_out() {
         let w = web(vec![("www.comparemania.com.br", comparemania_promos())]);
         let got = w.promos(None, &[]).await.unwrap();
+        golden_answer("web_promos", &got);
         // The fixture's dates are in 2099, but for one that ended in 2026.
         let titles: Vec<_> = got.promos.iter().map(|p| p.title.as_str()).collect();
         assert_eq!(
@@ -208,7 +225,7 @@ mod tests {
             "https://latampass.latam.com/br/pt/promocoes/picpay-milhas-extras"
         );
         assert_eq!(
-            (got.sites[0].site.as_str(), got.sites[0].found),
+            (got.sites[0].site.as_str(), got.sites[0].promos_total),
             ("comparemania_promos", 2)
         );
         // Only those that name a program.
@@ -234,12 +251,15 @@ mod tests {
             sites: vec![PromoSite {
                 site: "s".into(),
                 url: format!("https://s.test/?q={long}"),
-                found: 1,
+                promos_total: 1,
                 error: None,
             }],
-            skipped: vec![long.clone()],
+            skipped: vec![Skipped {
+                site: "s".into(),
+                error: Failure::new(Code::Other, long.clone()),
+            }],
             via: Default::default(),
-            notice: None,
+            warnings: Vec::new(),
         };
         netted_both(&got, got.markdown());
     }

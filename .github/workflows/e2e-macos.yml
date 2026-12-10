@@ -31,7 +31,8 @@ jobs:
       - run: |
           test -d "/Applications/Google Chrome.app" || brew install --cask google-chrome
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-      - run: mise exec -- cargo build --package ssoxy --locked
+      # The capture cases run the probe client, which only a build with `test-hooks` has.
+      - run: mise exec -- cargo build --package ssoxy --features test-hooks --locked
       # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - name: Run the capture cases
         env:

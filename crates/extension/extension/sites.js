@@ -14,30 +14,16 @@ const NAMES = { chrome: "Chrome", edge: "Edge", brave: "Brave", chromium: "Chrom
 
 export const DOCS = "https://ssoxy.felipecrs.com";
 
+// Which sites a pattern may name is scopes.js's (a classic script the page loads first: a worker
+// shares it): `scopes` is the host and its parent domains below the public suffix, and `wide` a
+// pattern on a public suffix, such as `*.com.br`, that older popups offered.
+export const { covers, scopes, wide } = globalThis.ssoxyScopes;
+const { scopeOf } = globalThis.ssoxyScopes;
+
 /** `grafana.example.org` -> `*://grafana.example.org/*` */
 export const pattern = (scope) => `*://${scope}/*`;
-const scopeOf = (p) => p.replace(/^[^:]+:\/\//, "").replace(/\/\*$/, "");
 /** `*://*.example.org/*` -> `*.example.org` */
 export const label = (p) => (p === "<all_urls>" || scopeOf(p) === "*" ? "All sites" : scopeOf(p));
-
-/** Whether the pattern `p` covers `host`. */
-export function covers(p, host) {
-  const scope = scopeOf(p);
-  return (
-    p === "<all_urls>" ||
-    scope === "*" ||
-    scope === host ||
-    (scope.startsWith("*.") && (host === scope.slice(2) || host.endsWith(scope.slice(1))))
-  );
-}
-
-// The host itself and each parent domain: a site may set its session cookie on a parent domain,
-// and the browser only hands an extension the cookies of domains it may access.
-export function scopes(host) {
-  if (/^[\d.]+$/.test(host) || host.startsWith("[")) return [host];
-  const labels = host.split(".");
-  return [host, ...labels.slice(1, -1).map((_, i) => `*.${labels.slice(i + 1).join(".")}`)];
-}
 
 /**
  * The sites allowed in this browser (`granted`), those the sync storage remembers (`synced`), and
@@ -51,11 +37,21 @@ export async function sites() {
     .map((k) => k.slice(SITE.length))
     .sort();
   const here = await Promise.all(synced.map((p) => chrome.permissions.contains({ origins: [p] })));
-  return { granted: [...origins].sort(), synced, missing: synced.filter((_, i) => !here[i]) };
+  // A synced pattern on a public suffix is never asked for again: the list may hold one from an older popup.
+  return { granted: [...origins].sort(), synced, missing: synced.filter((p, i) => !here[i] && !wide(p)) };
 }
 
-/** Asks the browser to allow the patterns. It needs the click that calls it: call it first in the handler. */
-export const allow = (patterns) => chrome.permissions.request({ origins: patterns });
+/**
+ * Asks the browser to allow the patterns, but never one on a public suffix. It needs the click
+ * that calls it: call it first in the handler.
+ */
+export const allow = (patterns) => {
+  const origins = patterns.filter((p) => !wide(p));
+  return origins.length ? chrome.permissions.request({ origins }) : Promise.resolve(false);
+};
+
+/** A note for a pattern the extension ignores: it covers sites of many owners. */
+export const tooWide = (p) => wide(p) && h("span", { className: "muted small" }, "covers public suffixes, so ssoxy ignores it");
 
 /**
  * Takes the patterns out of this browser and out of the list the user's other browsers share, the
@@ -76,7 +72,7 @@ export const NOT_SYNCED = "Removed here, but the sync storage refused the change
  * What background.js's answer to "status" means to the user: a dot color, a title, the reason with
  * what to do (`detail`, a command to run in `command`) and how the user sees the fix (`after`).
  */
-export function connection({ status, browser, name }, after) {
+export function connection({ status, code, host, protocol, needs, browser, name }, after) {
   if (status === "ready") {
     return {
       state: "ok",
@@ -87,13 +83,14 @@ export function connection({ status, browser, name }, after) {
     };
   }
   if (status === "connecting") return { state: "wait", title: "Connecting…", detail: ["Waiting for ssoxy to answer."] };
+  if (code === "protocol_mismatch") return mismatch(host, protocol, needs, after);
   // The browser says so when no host is registered for this extension.
   if (/not found|forbidden/i.test(status)) {
     return {
       state: "bad",
       title: "Not connected",
       detail: ["ssoxy isn't set up for this browser. Run this:"],
-      command: `ssoxy install --browser ${name ?? "<browser>"}`,
+      command: `ssoxy setup --browser ${name ?? "<browser>"}`,
       after,
     };
   }
@@ -102,6 +99,26 @@ export function connection({ status, browser, name }, after) {
     state: "bad",
     title: "Not connected",
     detail: [`${why[0].toUpperCase()}${why.slice(1).replace(/\.?$/, ".")} This extension tries again every minute.`],
+  };
+}
+
+// ssoxy and this extension speak different protocols (docs/adr/0036-extension-protocol-v2.md): the
+// older one updates. A host that announced no protocol, or an older one, is ssoxy to update.
+function mismatch(host, protocol, needs, after) {
+  const version = host?.version ? ` ${host.version}` : "";
+  if (Number.isInteger(host?.protocol) && host.protocol > protocol) {
+    return {
+      state: "bad",
+      title: "Update the extension",
+      detail: [`ssoxy${version} is newer than this extension supports. Update the extension on the browser's extensions page, or install the ssoxy that matches it.`],
+      after,
+    };
+  }
+  return {
+    state: "bad",
+    title: "Update ssoxy",
+    detail: [`ssoxy${version || ", which is too old to say its version,"} is older than this extension supports. Update ssoxy to ${needs} or later: `, h("a", { href: `${DOCS}/getting-started/install/#update-or-remove`, target: "_blank", rel: "noopener" }, "how"), "."],
+    after,
   };
 }
 

@@ -61,7 +61,7 @@ names its providers after "Ver preços", on Google's page of it.
 - An ad alone links to Google's page of the hotel for Google's own dates, not the trip's.
 - Google Hotels answers an automated browser with a captcha at times. The answer reports it as
   for any site, with no places; nothing moves the page to the user's browser.
-- A `compare-hotels` prompt, like `compare-prices`, is left for later. It needs the tool to have
+- A `compare-hotels` prompt, like `compare_prices`, is left for later. It needs the tool to have
   more than one lodging site worth comparing (Booking.com answered ssoxy's profile with a check
   passed off as a page, per the owner's feedback), and a step that opens a place's page for its
   providers' prices, which `fetch` can't read as data yet.

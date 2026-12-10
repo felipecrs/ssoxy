@@ -114,7 +114,7 @@ impl<B: Acts + 'static> Server<B> {
                        hands the page to the user at a captcha, a sign-in or a payment it \
                        recognizes; where the user can answer that page in their browser, ssoxy \
                        may wait for them there. Returns each item's outcome: \
-                       `done`, `needs_you` (with the page) or `failed`.",
+                       `done`, `needs_user` (with the page) or `failed`.",
         output_schema = schema_for_output::<Ran>(),
         annotations(
             title = "Run an action",
@@ -225,7 +225,7 @@ impl<B: Acts + 'static> Server<B> {
                      was done: an action runs only after the user says yes",
                     host.as_deref().unwrap_or("This MCP host"),
                 );
-                let f = Failure::new(Code::Unsupported, why).user(
+                let f = Failure::new(Code::Declined, why).user(
                     "confirm it yourself: in a form from your MCP host once it allows \
                      elicitation, in ssoxy's own dialog where one can show, or by running the \
                      action from a terminal",
@@ -257,7 +257,7 @@ impl<B: Acts + 'static> Server<B> {
         let items = confirm::chosen(&plan, &content);
         if items.is_empty() {
             let f = Failure::new(
-                Code::Other,
+                Code::Declined,
                 "the user left every item out, so nothing was done",
             )
             .agent("Don't run it again unless the user asks.");
@@ -318,9 +318,12 @@ fn answers(plan: &Plan, a: &RunActionArgs) -> anyhow::Result<()> {
 }
 
 fn declined() -> anyhow::Error {
-    Failure::new(Code::Other, "the user didn't confirm, so nothing was done")
-        .agent("Don't run it again unless the user asks.")
-        .into()
+    Failure::new(
+        Code::Declined,
+        "the user didn't confirm, so nothing was done",
+    )
+    .agent("Don't run it again unless the user asks.")
+    .into()
 }
 
 fn done(ran: &Ran) -> anyhow::Result<CallToolResponse> {
@@ -474,6 +477,18 @@ mod tests {
         (got, std::fs::read_to_string(log).unwrap_or_default())
     }
 
+    /// The audit log's `action` lines of the local log `call_on` returned, as the log has them.
+    fn audit(log: &str) -> String {
+        let kept: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains(r#""event":"action""#))
+            .collect();
+        kept.join(
+            "
+",
+        )
+    }
+
     fn text(r: &CallToolResult) -> String {
         r.content
             .iter()
@@ -492,16 +507,29 @@ mod tests {
                 .unwrap_or_else(|| panic!("{}", text(&got)));
             assert_eq!(v["results"][0]["outcome"], "failed", "{v}");
             assert_eq!(got.is_error, Some(true), "no item was done");
-            // The page load it tried, then the outcome.
-            assert_eq!(log.lines().count(), 2, "{version:?}");
-            assert!(log.contains(r#""confirmed":"form""#) && log.contains("test-host"));
+            // The page load it tried, then the outcome; and the call itself, one `tool` line.
+            assert_eq!(audit(&log).lines().count(), 2, "{version:?}");
+            assert!(
+                log.contains(r#""confirmed":"form""#) && log.contains(r#""client":"test-host""#)
+            );
+            let tool: Vec<&str> = log
+                .lines()
+                .filter(|l| l.contains(r#""event":"tool""#))
+                .collect();
+            assert_eq!(tool.len(), 1, "{log}");
+            let tool: serde_json::Value = serde_json::from_str(tool[0]).unwrap();
+            assert_eq!(tool["tool"], "run_action");
+            assert_eq!(tool["client"], "test-host");
+            assert_eq!(tool["site"], "meliuz");
+            assert_eq!(tool["outcome"], "failed", "no item was done");
+            assert!(tool["duration_ms"].is_u64());
 
             // No: nothing runs.
             let (got, log) = run(version.clone(), Some(false)).await;
             assert_eq!(got.is_error, Some(true));
             assert!(text(&got).contains("didn't confirm"), "{}", text(&got));
-            assert_eq!(got.structured_content.unwrap()["error"]["code"], "other");
-            assert!(log.is_empty());
+            assert_eq!(got.structured_content.unwrap()["error"]["code"], "declined");
+            assert!(audit(&log).is_empty());
 
             // Yes with every item left out: nothing runs either.
             let web = web("meliuz-magazine-luiza.html", Via::User);
@@ -517,8 +545,8 @@ mod tests {
                     .unwrap()
                     .contains("left every item out")
             );
-            assert_eq!(failed["code"], "other");
-            assert!(log.is_empty());
+            assert_eq!(failed["code"], "declined");
+            assert!(audit(&log).is_empty());
         }
     }
 
@@ -566,14 +594,20 @@ mod tests {
         // No command for the agent to run in the user's place.
         assert!(!t.contains("ssoxy web"), "{t}");
         let failed = &got.structured_content.unwrap()["error"];
-        assert_eq!(failed["code"], "unsupported");
+        assert_eq!(failed["code"], "declined");
         assert!(
             failed["user"]
                 .as_str()
                 .unwrap()
                 .starts_with("confirm it yourself")
         );
-        assert!(log.is_empty());
+        assert!(audit(&log).is_empty());
+        let tool: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert_eq!(
+            (tool["event"].as_str(), tool["error"].as_str()),
+            (Some("tool"), Some("declined"))
+        );
+        assert_eq!(tool["outcome"], "declined");
     }
 
     /// A host on 2025-11-25 shows the open items as one multi-select, all picked, and the ones
@@ -653,6 +687,43 @@ mod tests {
         let t = failed["message"].as_str().unwrap();
         assert!(t.starts_with("nothing to do right now: 0tt"), "{t:.100}");
         assert_eq!(t.chars().count(), net);
-        assert!(log.is_empty());
+        assert!(audit(&log).is_empty());
+    }
+
+    /// What an agent sends as a `site` or a tool name is not trusted into the log as it was sent.
+    #[tokio::test]
+    async fn the_log_says_unknown_of_an_unknown_site_or_tool() {
+        let v = ProtocolVersion::V_2025_11_25;
+        for typed in [
+            "https://x.example/p?token=SECRET and a very long tail that goes on and on",
+            "x.example/p?token=SECRET",
+            "user:SECRET@x.example",
+        ] {
+            let shop = web("meliuz-magazine-luiza.html", Via::User);
+            let (_, log) = call_on(
+                shop,
+                host(v.clone(), None),
+                None,
+                "list_actions",
+                json!({ "site": typed }),
+            )
+            .await;
+            assert!(!log.contains("SECRET"), "{typed}: {log}");
+            let tool: serde_json::Value =
+                serde_json::from_str(log.lines().next().unwrap()).unwrap();
+            assert_eq!(tool["tool"], "list_actions");
+            assert_eq!(tool["site"], "unknown", "{typed}");
+        }
+        // A known site stays as it is.
+        let shop = web("meliuz-magazine-luiza.html", Via::User);
+        let (_, log) = call_on(
+            shop,
+            host(v, None),
+            None,
+            "list_actions",
+            json!({"site": "meliuz"}),
+        )
+        .await;
+        assert!(log.contains(r#""site":"meliuz""#), "{log}");
     }
 }

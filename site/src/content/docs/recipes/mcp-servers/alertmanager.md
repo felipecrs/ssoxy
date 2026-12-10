@@ -17,6 +17,8 @@ mise use -g uv pypi:alertmanager-mcp-server
 
 mise's Python backend needs uv or pipx, and `uv` in the command installs it.
 
+Allow the site once, so ssoxy may use your session there: `ssoxy allow add alertmanager.example.org` ([why](/guides/connect-a-tool/)). Then add the server to your MCP host:
+
 ```json
 {
   "mcpServers": {

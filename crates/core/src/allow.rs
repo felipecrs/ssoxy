@@ -1,0 +1,534 @@
+//! The one list of sites that may use the user's session: `allow` in the config file
+//! (docs/adr/0040-one-allow-list.md). `run`, `mcp`, `request`, `cookies` and `web` read it, whatever
+//! the method: ssoxy reads a site's cookies, or copies its session, only for a host that is in it,
+//! never on the strength of the command alone. A site that isn't in it fails with
+//! `site_not_allowed`. The extension keeps its own per-site permission, which the browser grants
+//! from a click; the error says which of the two is missing.
+use crate::output::{self, Json};
+use crate::settings::{self, Config, Paths};
+use anyhow::{Context, Result, anyhow, bail};
+use clap::Subcommand;
+use jsonc_parser::cst::CstInputValue;
+use std::path::PathBuf;
+use url::Url;
+
+/// Whether `host` is the host `pattern` names: itself, `*.domain` for the domain and its
+/// subdomains, or `*`.
+pub fn matches(pattern: &str, host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    pattern == "*"
+        || pattern == host
+        || pattern
+            .strip_prefix("*.")
+            .is_some_and(|d| host == d || host.ends_with(&format!(".{d}")))
+}
+
+/// The longest host pattern: a DNS name is at most 253 characters, plus `*.`.
+const PATTERN_MAX: usize = 255;
+
+/// Refuses a host pattern that never matches or matches too much. An exact host is written as a
+/// URL writes it (`www.example.com`, `localhost`, `127.0.0.1`, `[::1]`); `*.example.com` is a
+/// domain and its subdomains, never an IP address, a public suffix (`*.com.br`) or a domain with
+/// some under it (`*.kawasaki.jp`). A suffix named whole is a host like another. An error
+/// shows the entry only escaped, and suggests only what passes.
+pub fn check_pattern(p: &str) -> Result<()> {
+    // Before any parsing: an entry no host can be as long as.
+    if p.len() > PATTERN_MAX {
+        bail!(
+            "a host pattern of {} bytes is longer than any host (at most {PATTERN_MAX})",
+            p.len()
+        );
+    }
+    if let Some((host, port)) = p.rsplit_once(':')
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && pattern(host).is_ok()
+    {
+        bail!("{p:?} has a port: drop it, as in `{host}`");
+    }
+    // As cookie domains are written: never matches a host.
+    if let Some(rest) = p.strip_prefix('.') {
+        let wildcard = format!("*.{rest}");
+        if pattern(&wildcard).is_ok() {
+            bail!("{p:?} is not a host: write `{wildcard}` for the domain and its subdomains");
+        }
+    }
+    pattern(p)
+}
+
+/// Whether `domain` (a lowercase, punycode name) is itself a public suffix of the Public Suffix
+/// List, its private section too (`github.io`, `blogspot.com`), or has public suffixes under it by
+/// a wildcard rule (`kawasaki.jp`, `compute.amazonaws.com`): `*.domain` would allow sites of many
+/// owners, not one. A name the list doesn't know (`corp`) counts as a suffix, as the list's
+/// default rule has it.
+///
+/// A suffix the list names by an explicit rule under `domain` (`s3.amazonaws.com` under
+/// `amazonaws.com`) is out of reach: the `psl` crate answers a name, it doesn't list its rules.
+/// The extension's bundled list sees them (docs/adr/0047-no-public-suffix-in-allow.md).
+fn is_suffix(domain: &str) -> bool {
+    let suffix = |name: &str| psl::suffix(name.as_bytes()).map(|s| s.as_bytes().len());
+    suffix(domain) == Some(domain.len()) || suffix(&format!("x.{domain}")) > Some(domain.len())
+}
+
+/// [`check_pattern`] without the hints for a port or a leading dot, so it never calls itself.
+fn pattern(p: &str) -> Result<()> {
+    let not_host = || {
+        anyhow!(
+            "{p:?} is not a host (`www.example.com`) or a domain and its subdomains \
+             (`*.example.com`)"
+        )
+    };
+    // `*` belongs only at the start, and every label holds something.
+    let labels_ok = |d: &str| !d.contains('*') && !d.split('.').any(str::is_empty);
+    if let Some(rest) = p.strip_prefix("*.") {
+        let Ok(host) = url::Host::parse(rest) else {
+            return Err(not_host());
+        };
+        let url::Host::Domain(domain) = host else {
+            bail!("{p:?} puts a wildcard on an IP address: name the address itself");
+        };
+        if !labels_ok(&domain) {
+            return Err(not_host());
+        }
+        // A public suffix is everyone's sites, not one; checked before the spelling, so the
+        // spelling's suggestion passes.
+        if is_suffix(&domain) {
+            // `*.example.<domain>` when that is a site's domain; under a wildcard rule
+            // (`*.kawasaki.jp`) it is a suffix too, so name a host there.
+            let site = match is_suffix(&format!("example.{domain}")) {
+                true => format!("www.example.{domain}"),
+                false => format!("*.example.{domain}"),
+            };
+            bail!(
+                "{p:?} is a public suffix, or has some under it: it covers sites of many \
+                 owners, not one. Name the site's own domain, as in `{site}`"
+            );
+        }
+        if domain != rest {
+            bail!("{p:?} is not written as a URL writes it: write `*.{domain}`");
+        }
+        return Ok(());
+    }
+    let Ok(host) = url::Host::parse(p) else {
+        return Err(not_host());
+    };
+    if let url::Host::Domain(domain) = &host
+        && !labels_ok(domain)
+    {
+        return Err(not_host());
+    }
+    let written = host.to_string();
+    if written != p {
+        bail!("{p:?} is not written as a URL writes it: write `{written}`");
+    }
+    Ok(())
+}
+
+/// Refuses an `allow` with a pattern [`check_pattern`] refuses; `*` is every host.
+pub fn check_allow(allow: &[String]) -> Result<()> {
+    for p in allow.iter().filter(|p| *p != "*") {
+        check_pattern(p).context("allow")?;
+    }
+    Ok(())
+}
+
+/// The hosts the user allowed, with the file that says so.
+#[derive(Clone, Debug, Default)]
+pub struct Allow {
+    patterns: Vec<String>,
+    file: PathBuf,
+}
+
+impl Allow {
+    /// `config`'s `allow`, checked.
+    pub fn of(config: &Config) -> Result<Self> {
+        check_allow(&config.allow)?;
+        Ok(Self {
+            patterns: config
+                .allow
+                .iter()
+                .map(|p| p.to_ascii_lowercase())
+                .collect(),
+            file: config.path.clone(),
+        })
+    }
+
+    /// The list in the config file, which has none until `ssoxy allow add` writes one.
+    pub fn load() -> Result<Self> {
+        let paths = Paths::get()?;
+        Self::of(&Config::load(&paths.config)?)
+    }
+
+    /// Whether the user allowed `host`.
+    pub fn allows(&self, host: &str) -> bool {
+        self.patterns.iter().any(|p| matches(p, host))
+    }
+
+    /// Whether a pattern other than `*` allows `host`: the user named the site, or its domain.
+    pub fn names(&self, host: &str) -> bool {
+        self.patterns.iter().any(|p| p != "*" && matches(p, host))
+    }
+
+    /// `Ok` when the user allowed `url`'s host, else [`NotAllowed`].
+    pub fn check(&self, url: &Url) -> Result<()> {
+        let host = url.host_str().unwrap_or_default();
+        match self.allows(host) {
+            true => Ok(()),
+            false => Err(NotAllowed {
+                host: host.to_owned(),
+                file: self.file.clone(),
+            }
+            .into()),
+        }
+    }
+}
+
+/// A site that isn't in `allow`: ssoxy's own list is what is missing, so its fix is `ssoxy allow
+/// add`. The extension's per-site permission, which the browser asks for in the extension's
+/// popup, is a different refusal: its message names the extension.
+#[derive(Debug)]
+pub struct NotAllowed {
+    pub host: String,
+    pub file: PathBuf,
+}
+
+impl std::fmt::Display for NotAllowed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { host, file } = self;
+        write!(
+            f,
+            "site_not_allowed: {host} is not in `allow` in {}, so ssoxy won't use your session \
+             there. If you trust it, allow it once with `ssoxy allow add {host}`",
+            file.display()
+        )
+    }
+}
+
+impl std::error::Error for NotAllowed {}
+
+/// The sites that may use your session: ssoxy never reads a site's cookies, or copies its
+/// session, unless its host is in the list.
+#[derive(Subcommand, Debug)]
+pub enum Cmd {
+    /// Allow hosts to use your session, in `allow` in the config file, which keeps its comments
+    /// and layout. A host is `www.example.com`, or `*.example.com` for a domain and its
+    /// subdomains; a URL gives its host, and a site's name in the config file gives its URL's. `*` (every host) is never added by a
+    /// command: write it in the file yourself.
+    Add {
+        #[arg(required = true, value_name = "HOST")]
+        hosts: Vec<String>,
+    },
+    /// Take hosts out of `allow`, written as `add` takes them (capitals are fine). A host that
+    /// isn't there is an error: it exits 1, after taking out the others.
+    Remove {
+        #[arg(required = true, value_name = "HOST")]
+        hosts: Vec<String>,
+    },
+    /// Print the hosts in `allow`, one per line.
+    List {
+        #[command(flatten)]
+        json: Json,
+    },
+}
+
+/// What `allow list` answers (`data`).
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Allowed {
+    /// The config file the list is in.
+    pub file: String,
+    /// The hosts that may use your session, as the file has them: `www.example.com`,
+    /// `*.example.com` or `*`.
+    pub allow: Vec<String>,
+}
+
+/// The hosts `add` or `remove` took, once `allow` accepted them: what the local log says, and not
+/// what was typed, which may hold a query or a password.
+static ACCEPTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn accepted(hosts: Vec<String>) {
+    *ACCEPTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = hosts;
+}
+
+/// The hosts the command that just ran added to or took from `allow`, taken.
+pub fn take_accepted() -> Vec<String> {
+    std::mem::take(
+        &mut *ACCEPTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Runs `cmd` and returns the exit code.
+pub fn command(cmd: Cmd) -> Result<u8> {
+    let paths = Paths::get()?;
+    match cmd {
+        Cmd::List { json } => {
+            let config = Config::load(&paths.config)?;
+            config.warn();
+            check_allow(&config.allow)?;
+            let mut warnings = Vec::new();
+            if config.allow.is_empty() {
+                warnings.push(format!(
+                    "No host is allowed in {}: `ssoxy allow add <host>` adds one.",
+                    paths.config.display()
+                ));
+            }
+            if config.allow.iter().any(|p| p == "*") {
+                warnings.push(
+                    "`*` is in `allow`: every site may use your session, for every command and \
+                     every page an agent opens."
+                        .into(),
+                );
+            }
+            let data = Allowed {
+                file: paths.config.display().to_string(),
+                allow: config.allow.clone(),
+            };
+            output::emit(
+                json,
+                true,
+                &serde_json::to_value(&data)?,
+                &warnings,
+                &config.allow.join("\n"),
+            );
+        }
+        Cmd::Add { hosts } => {
+            let config = Config::load(&paths.config)?;
+            let hosts = hosts
+                .iter()
+                .map(|h| written(h, &config))
+                .collect::<Result<Vec<_>>>()?;
+            // What `allow` accepted, for the local log: never the argument as it was typed.
+            accepted(hosts.clone());
+            let _lock = paths.lock()?;
+            let saved = save(&hosts, &[])?;
+            for host in &hosts {
+                match saved.allow.contains(host) {
+                    true => println!("Allowed {host}"),
+                    false => bail!("{host} was not saved"),
+                }
+            }
+        }
+        Cmd::Remove { hosts } => {
+            let _lock = paths.lock()?;
+            let before = Config::load(&paths.config)?;
+            let hosts: Vec<String> = hosts.iter().map(|h| named(h, &before)).collect();
+            let saved = save(&[], &hosts)?;
+            accepted(
+                hosts
+                    .iter()
+                    .filter(|h| before.allow.contains(h))
+                    .cloned()
+                    .collect(),
+            );
+            let mut missing = false;
+            for host in &hosts {
+                match before.allow.contains(host) && !saved.allow.contains(host) {
+                    true => println!("Removed {host}"),
+                    false => {
+                        missing = true;
+                        crate::eprintln!("{host} was not in `allow`");
+                    }
+                }
+            }
+            return Ok(u8::from(missing));
+        }
+    }
+    Ok(0)
+}
+
+/// The host a URL, or a site's name in `config`, stands for: its URL's.
+fn resolved(arg: &str, config: &Config) -> Option<String> {
+    let url = match arg.contains("://") {
+        true => Url::parse(arg).ok(),
+        false => (config.site(arg)).and_then(|(_, site)| Url::parse(&site.url).ok()),
+    };
+    url.as_ref().and_then(Url::host_str).map(str::to_owned)
+}
+
+/// The pattern `arg` names in `allow`, as `add` wrote it: a URL's host, a site's name's, or the
+/// pattern itself, in lowercase.
+fn named(arg: &str, config: &Config) -> String {
+    resolved(arg, config).unwrap_or_else(|| arg.to_ascii_lowercase())
+}
+
+/// The pattern to add for `arg`: it must pass [`check_pattern`], and is never `*`, which the user
+/// writes into the file themselves.
+fn written(arg: &str, config: &Config) -> Result<String> {
+    // A host that can't be added is a wrong argument: exit code 2 (ADR 0038).
+    if arg.contains("://") {
+        Url::parse(arg).map_err(|e| output::usage(format!("{arg:?} is not a URL: {e}")))?;
+    }
+    let host = resolved(arg, config).unwrap_or_else(|| arg.to_owned());
+    if host == "*" {
+        crate::bail_usage!(
+            "`*` allows every host, so no command adds it: if you mean it, write              `\"allow\": [\"*\"]` in {} yourself",
+            Paths::get()?.config.display()
+        );
+    }
+    check_pattern(&host).map_err(|e| output::usage(format!("{arg:?}: {e}")))?;
+    Ok(host)
+}
+
+/// Adds `add` to `allow` in the config file and removes `remove`, each only where it changes the
+/// list. Hold [`Paths::lock`] around it.
+pub fn save(add: &[String], remove: &[String]) -> Result<Config> {
+    let paths = Paths::get()?;
+    settings::update(
+        &paths.config,
+        |top| {
+            let allow = top.array_value_or_set("allow");
+            let holds = |e: &jsonc_parser::cst::CstNode, host: &str| {
+                e.to_serde_value()
+                    .and_then(|v| v.as_str().map(|v| v == host))
+                    == Some(true)
+            };
+            for host in remove {
+                for e in allow.elements() {
+                    if holds(&e, host) {
+                        e.remove();
+                    }
+                }
+            }
+            for host in add {
+                if !allow.elements().iter().any(|e| holds(e, host)) {
+                    allow.append(CstInputValue::String(host.clone()));
+                }
+            }
+            Ok(())
+        },
+        |config| check_allow(&config.allow),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pattern_names_a_host_a_domain_or_every_host() {
+        assert!(matches("a.example", "A.example"));
+        assert!(!matches("a.example", "b.a.example"));
+        assert!(matches("*.example.com", "example.com"));
+        assert!(matches("*.example.com", "b.a.example.com"));
+        assert!(!matches("*.example.com", "badexample.com"));
+        assert!(matches("*", "anything.test"));
+    }
+
+    #[test]
+    fn only_an_allowed_host_passes_and_the_error_names_the_fix() {
+        let allow = Allow {
+            patterns: vec!["a.example".into(), "*.b.example".into()],
+            file: PathBuf::from("config.jsonc"),
+        };
+        assert!(
+            allow
+                .check(&Url::parse("https://a.example/x").unwrap())
+                .is_ok()
+        );
+        assert!(
+            allow
+                .check(&Url::parse("https://c.b.example/").unwrap())
+                .is_ok()
+        );
+        let e = allow.check(&Url::parse("https://c.example/").unwrap());
+        let e = e.unwrap_err().to_string();
+        assert!(e.starts_with("site_not_allowed: c.example"), "{e}");
+        assert!(e.contains("`ssoxy allow add c.example`"), "{e}");
+        // Nothing is allowed until the file says so.
+        assert!(!Allow::default().allows("a.example"));
+    }
+
+    #[test]
+    fn a_wildcard_over_public_suffixes_is_never_allowed_and_the_error_gives_a_site_instead() {
+        for ok in [
+            "*.example.com",
+            "*.example.com.br",
+            "*.shop.example.com.br",
+            "shop.example.com.br",
+            "example.com.br",
+            "*.example.co.uk",
+            // A private-section suffix names many owners; one of them is a site.
+            "*.alice.github.io",
+            "alice.github.io",
+            "*.xn--caf-dma.com.br",
+            // An exception of the list is a site.
+            "*.city.kawasaki.jp",
+            "localhost",
+            "wiki",
+            "127.0.0.1",
+            "[::1]",
+            // A host named whole matches only itself, so a suffix that is a site (`carrd.co`
+            // serves pages) is as good as any host. Only a wildcard widens.
+            "com",
+            "com.br",
+            "co.uk",
+            "github.io",
+            "carrd.co",
+            "s3.amazonaws.com",
+            "xn--55qx5d.cn",
+        ] {
+            check_pattern(ok).unwrap_or_else(|e| panic!("{ok}: {e:#}"));
+        }
+        for (bad, example) in [
+            ("*.com", "*.example.com"),
+            ("*.com.br", "*.example.com.br"),
+            ("*.co.uk", "*.example.co.uk"),
+            ("*.org.uk", "*.example.org.uk"),
+            ("*.github.io", "*.example.github.io"),
+            ("*.blogspot.com", "*.example.blogspot.com"),
+            ("*.herokuapp.com", "*.example.herokuapp.com"),
+            ("*.carrd.co", "*.example.carrd.co"),
+            // IDN suffixes arrive as punycode (`公司.cn`, `укр`).
+            ("*.xn--55qx5d.cn", "*.example.xn--55qx5d.cn"),
+            ("*.xn--j1amh", "*.example.xn--j1amh"),
+            // A name the list doesn't know is still a whole top level.
+            ("*.corp", "*.example.corp"),
+            ("*.localhost", "*.example.localhost"),
+        ] {
+            let e = format!("{:#}", check_pattern(bad).unwrap_err());
+            assert!(e.contains("is a public suffix"), "{bad}: {e}");
+            assert!(e.contains(&format!("`{example}`")), "{bad}: {e}");
+            check_pattern(example).unwrap();
+        }
+        // A wildcard just above suffixes: the list's wildcard rules (`*.ck`, `*.kawasaki.jp`,
+        // `*.compute.amazonaws.com`) make every name under it a suffix.
+        for bad in [
+            "*.ck",
+            "*.kawasaki.jp",
+            "*.kobe.jp",
+            "*.compute.amazonaws.com",
+            "*.com.ck",
+        ] {
+            let e = format!("{:#}", check_pattern(bad).unwrap_err());
+            assert!(e.contains("or has some under it"), "{bad}: {e}");
+            // What it suggests passes: a host where the wildcard rule makes `example.<domain>` a suffix.
+            let (_, rest) = e.split_once("as in `").unwrap();
+            check_pattern(rest.split('`').next().unwrap()).unwrap();
+        }
+        // `amazonaws.com` has only explicit rules under it (`s3.amazonaws.com`): the `psl` crate
+        // can't list them, so `*.amazonaws.com` passes here. The extension's list refuses it.
+        check_pattern("*.amazonaws.com").unwrap();
+        for bad in ["*", "*.", ".com.br", "*.*.com.br", "", "com.br."] {
+            check_pattern(bad).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn a_config_with_a_public_suffix_does_not_load_its_allow_list() {
+        let config = |allow: &[&str]| {
+            let mut config = Config::default();
+            config.allow = allow.iter().map(|p| p.to_string()).collect();
+            config
+        };
+        // `*` is its own, documented case (ADR 0040).
+        Allow::of(&config(&["*", "*.example.com.br"])).unwrap();
+        let e = Allow::of(&config(&["*.example.com.br", "*.com.br"])).unwrap_err();
+        assert!(format!("{e:#}").starts_with("allow: \"*.com.br\" is a public suffix"));
+        // A suffix named whole is a host like another.
+        Allow::of(&config(&["com.br", "carrd.co"])).unwrap();
+    }
+}

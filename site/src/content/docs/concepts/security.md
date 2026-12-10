@@ -11,7 +11,7 @@ more. It defends against callers that don't share your access:
 - Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). At ssoxy's
   own names, a loopback `Host` or `ssoxy.invalid` as the command's proxy, ssoxy rejects any request
   that carries a browser `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page,
-  which has its own checks ([`serve`](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#serve)),
+  which has its own checks ([`mcp --port`](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#serving-over-http)),
   and it refuses a request for any other host unless it comes through `{proxy}` with the token.
   Inside the HTTPS tunnel to the site, those headers decide whether a request gets your session, and
   an `http://` request through `{proxy}` to another host goes out as it came, without your session,
@@ -23,6 +23,10 @@ more. It defends against callers that don't share your access:
   `--allow-anonymous`, a request with no token at all goes to the site without your session.
 - Other sites never get your cookies: ssoxy reads only the browser the extension runs in, or the
   one you pick with `--browser`, and sends cookies only to the site you name.
+- ssoxy reads a site's cookies only if its host is in your `allow` list, which only you write
+  (`ssoxy allow add`): a command for a site outside it stops with `site_not_allowed` before reading
+  anything. [The allow list](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#the-allow-list)
+  says what an agent with a shell can still do.
 - Cookie values never go to logs or error messages, and the command never sees the site's
   `Set-Cookie` headers. ssoxy writes no cookie to disk, except that reading Firefox's cookies copies
   Firefox's own database for a moment (see [Firefox](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#firefox)).
@@ -30,7 +34,8 @@ more. It defends against callers that don't share your access:
 ## The extension
 
 The extension has no access to any site until you allow it in its popup, and you can remove a site
-there. It runs no content scripts on its own (only in a tab it opened to read an
+there. It never offers, and ignores, a permission on a public suffix such as `*.com.br`, which would
+allow every site under it. It runs no content scripts on its own (only in a tab it opened to read an
 allowed page) and never has the `debugger` permission. It hands cookies, or a
 page it read in a background tab, only to the ssoxy program on the same computer, through the
 browser's native messaging, and sends nothing to the developer or anyone else. See
@@ -49,5 +54,5 @@ into Chrome to get around App-Bound Encryption on Windows
 
 [SECURITY.md](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md) covers every threat and
 protection in full: the HTTPS tunnel and its CA, calls without the token, CSRF tokens, the screen
-and the clipboard for the capture method, macOS Keychain prompts, `serve`, `ssoxy web`, and how to
+and the clipboard for the capture method, macOS Keychain prompts, `mcp --port`, `ssoxy web`, and how to
 verify a release. It also says how to report a vulnerability.

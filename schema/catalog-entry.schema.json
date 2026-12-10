@@ -1,0 +1,1367 @@
+{
+  "$id": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Action": {
+      "properties": {
+        "challenge": {
+          "default": [],
+          "description": "The site's own captcha or bot check, as selectors: a match counts, as the built-in captchas do, only while the browser renders it, since a site keeps one in the page, hidden, until it needs it. A page read without a browser to judge that counts none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "effect": {
+          "description": "What it changes in the user's account, in a sentence the user reads before saying yes.",
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/definitions/Limits"
+        },
+        "list": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/List"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the action could be done to now, read-only. Without one, the action runs once."
+        },
+        "needs_user": {
+          "description": "Pages only the user may deal with: linking an account, an age gate, a parental PIN.",
+          "items": {
+            "$ref": "#/definitions/Wall"
+          },
+          "type": "array"
+        },
+        "origins": {
+          "description": "The only origins its pages, frames and clicks may be on, such as `https://www.gog.com`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Param"
+          },
+          "description": "Values the agent supplies, by name. The user sees each one, verbatim, before saying yes.",
+          "type": "object"
+        },
+        "payment": {
+          "default": [],
+          "description": "The site's own payment form or page, as selectors, for what the built-in signs of payment miss: a match stops the item there, with nothing more clicked, and is never waited for.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "signed_in": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Target"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Matches only while the user is signed in to the site."
+        },
+        "signed_out": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Target"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Matches only while the user is signed out. Either this or `signed_in` tells ssoxy to send the user to sign in, instead of going on."
+        },
+        "steps": {
+          "description": "Run once per item the user confirmed, with the item's fields and the params filled in.",
+          "items": {
+            "$ref": "#/definitions/Step"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "What the action does, as a heading: \"Claim the free game on GOG\".",
+          "type": "string"
+        },
+        "zero": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Target"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The order total, which must read zero: any other amount halts. In a built-in recipe, a button that reads like a purchase (\"Place order\", \"Comprar\") is clicked only while it shows zero; a recipe the user added never clicks one."
+        }
+      },
+      "required": [
+        "title",
+        "effect",
+        "origins",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "AnyOf": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Target"
+        },
+        {
+          "items": {
+            "$ref": "#/definitions/Target"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A target, or a list of them, as a `wait` takes it."
+    },
+    "Backend": {
+      "description": "Which browser loads a site's pages (ADR 0017).",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "The browser ssoxy's config picks: the user's, through the extension, or ssoxy's own.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "Only the user's own browser: the site turns automated browsers away.",
+          "type": "string"
+        }
+      ]
+    },
+    "Case": {
+      "additionalProperties": false,
+      "description": "What a good answer to a sample query looks like.",
+      "properties": {
+        "fields": {
+          "description": "The fields those results have: `title`, `url`, `price`... A `url` is an http(s) address and a price an amount above 0; any other field is any text.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "min": {
+          "default": 1,
+          "description": "The fewest results a good answer has that carry every field in `fields`. Default: 1.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "default": [],
+          "description": "Fields of the page itself that a good answer has, as the site's `page` reads them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "query": {
+          "default": "",
+          "description": "What to search for: a place for a `stay`, a store's name for a `cashback` site, two airport codes (`GRU LIS`) for a `flight`. A `promo` site has no query.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "type": "object"
+    },
+    "Cond": {
+      "description": "A condition on a JSON item.",
+      "properties": {
+        "equals": {
+          "default": null,
+          "description": "The value equals this."
+        },
+        "past": {
+          "default": null,
+          "description": "The value is a date already past (true) or still ahead (false).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pointer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pointer"
+      ],
+      "type": "object"
+    },
+    "Expect": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The target appears.",
+          "properties": {
+            "shown": {
+              "$ref": "#/definitions/Target"
+            }
+          },
+          "required": [
+            "shown"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The target goes away, like the button that was clicked.",
+          "properties": {
+            "gone": {
+              "$ref": "#/definitions/Target"
+            }
+          },
+          "required": [
+            "gone"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "away",
+          "description": "The tab leaves the action's origins, as a hand-off to another site does (a cashback site sending you to the store). Nothing is read or clicked there: it must be the last step.",
+          "type": "string"
+        }
+      ]
+    },
+    "Field": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "attr": {
+              "type": "string"
+            },
+            "css": {
+              "type": "string"
+            },
+            "join": {
+              "type": "string"
+            },
+            "strip": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "A value read from an item's element: an attribute, or its text when `attr` is left out. A bare string is a selector whose text is read."
+    },
+    "Index": {
+      "additionalProperties": false,
+      "description": "A page that lists a site's stores, each a link.",
+      "properties": {
+        "each": {
+          "description": "A CSS selector for each store's link: its text is the store's name, its `href` its page.",
+          "type": "string"
+        },
+        "ready": {
+          "default": null,
+          "description": "A CSS selector that matches once the list is on the page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "each"
+      ],
+      "type": "object"
+    },
+    "Items": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "schema": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "pointer": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "script": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "script",
+            "pointer"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, or `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON)."
+    },
+    "JsonList": {
+      "properties": {
+        "each": {
+          "description": "JSON pointer to the array of items.",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Each field: JSON pointers into an item, the first one that has a value wins.",
+          "type": "object"
+        },
+        "states": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/definitions/Cond"
+            },
+            "type": "array"
+          },
+          "description": "States other than `open`, by name: the first whose conditions all hold wins.",
+          "type": "object"
+        },
+        "templates": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Fields made from other fields: `\"url\": \"https://store.example/p/{slug}\"`.",
+          "type": "object"
+        },
+        "url": {
+          "type": "string"
+        },
+        "when": {
+          "description": "All must hold for an item to be listed.",
+          "items": {
+            "$ref": "#/definitions/Cond"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "url",
+        "each",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "Kind": {
+      "description": "Which tool a site serves.",
+      "oneOf": [
+        {
+          "const": "search",
+          "description": "A web search engine, for `search`.",
+          "type": "string"
+        },
+        {
+          "const": "shop",
+          "description": "A store, for `search_products`.",
+          "type": "string"
+        },
+        {
+          "const": "cashback",
+          "description": "A cashback comparison site, for `cashback`.",
+          "type": "string"
+        },
+        {
+          "const": "stay",
+          "description": "Where to stay: hotels and the like for some dates, for `search_stays`.",
+          "type": "string"
+        },
+        {
+          "const": "flight",
+          "description": "Flights between two airports on a date, for `search_flights`.",
+          "type": "string"
+        },
+        {
+          "const": "promo",
+          "description": "Points promotions, such as a transfer bonus, for `points_promos`.",
+          "type": "string"
+        },
+        {
+          "const": "site",
+          "description": "Any other site's own search, for `search_site`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Limits": {
+      "description": "How fast and how much the action may act, within ssoxy's hard limits.",
+      "properties": {
+        "pace_ms": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "per_day": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "List": {
+      "description": "Where the items come from. URLs may hold the params, as `{name}`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A rendered page, one item per element.",
+          "properties": {
+            "page": {
+              "$ref": "#/definitions/PageList"
+            }
+          },
+          "required": [
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A public JSON endpoint, one item per array element.",
+          "properties": {
+            "json": {
+              "$ref": "#/definitions/JsonList"
+            }
+          },
+          "required": [
+            "json"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Mark": {
+      "description": "One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its HTML, or of its title (lowercase).",
+      "properties": {
+        "hosts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "html": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "titles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Marks": {
+      "description": "How pages that need the user look: hosts, paths, HTML and titles that mark a captcha, a sign-in or a consent page. Data, from the catalog's `challenges` (https://ssoxy.felipecrs.com/web/sites/#pages-that-need-you): a shared list in `challenges.jsonc`, and each site file's own.",
+      "properties": {
+        "captcha": {
+          "$ref": "#/definitions/Mark"
+        },
+        "consent": {
+          "$ref": "#/definitions/Mark"
+        },
+        "sign_in": {
+          "$ref": "#/definitions/Mark"
+        },
+        "subscription": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Mark"
+            }
+          ],
+          "description": "A page the site shows only to its subscribers, in place of the content."
+        }
+      },
+      "type": "object"
+    },
+    "PageList": {
+      "properties": {
+        "distinct": {
+          "default": false,
+          "description": "Rows whose `id` reads the same are different things, such as two coupons worded alike: each after the first gets ` #2`, ` #3` on its id and title, in page order, skipping a number whose id another row already has; on the title it goes after the title's cut. Without it they are one thing shown twice (Luna's \"top\" and \"all\" rows), listed once.",
+          "type": "boolean"
+        },
+        "each": {
+          "description": "Matches each item.",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Field"
+          },
+          "description": "Each item's fields: `id` and `title` at least, `url` for steps that go to it. `until` and `notes` (the site's own words about what acting implies) are shown to the user. Links are made absolute against the page's URL.",
+          "type": "object"
+        },
+        "ready": {
+          "default": null,
+          "description": "Matches once the items are on the page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "states": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Target"
+          },
+          "description": "States other than `open`, by name, each matched inside the item: the first that matches wins. Only `open` items can be acted on.",
+          "type": "object"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "each",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "Paging": {
+      "additionalProperties": false,
+      "properties": {
+        "first": {
+          "default": 0,
+          "description": "Its value on the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "param": {
+          "type": "string"
+        },
+        "step": {
+          "default": 10,
+          "description": "How much it grows from one page to the next.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "param"
+      ],
+      "type": "object"
+    },
+    "Param": {
+      "description": "A value the agent gives the action: a store's name, a search term.",
+      "properties": {
+        "max_length": {
+          "default": null,
+          "description": "At most this many characters ([`PARAM_MAX_LEN`] when left out, and never more).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Said to the agent and shown to the user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "PlacePage": {
+      "additionalProperties": false,
+      "description": "A `stay` site's page of one place, which a result's `url` opens: the offers of the booking sites for the trip, and what the page says of the place.",
+      "properties": {
+        "each": {
+          "description": "Each offer: a CSS selector.",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Rules"
+          },
+          "description": "How to read each field of an offer: `provider`, `price` (a night), `cancellation`, `guests`.",
+          "type": "object"
+        },
+        "page": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Rules"
+          },
+          "description": "Fields of the whole page: `address`, `neighborhood`.",
+          "type": "object"
+        },
+        "ready": {
+          "default": null,
+          "description": "A CSS selector that matches once the offers are in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "each"
+      ],
+      "type": "object"
+    },
+    "ProductPage": {
+      "additionalProperties": false,
+      "description": "A site's product pages: where they are, and how to read their product.",
+      "properties": {
+        "drop": {
+          "default": [],
+          "description": "CSS selectors of what its text leaves out, such as a hidden template its scripts show.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Rules"
+          },
+          "description": "How to read each field of the product, under the page. Its URL is the page's.",
+          "type": "object"
+        },
+        "paths": {
+          "description": "Path segments that mark a product page, anywhere in its path: `/dp` is in `/Disjuntor-Elgin/dp/B0B2K9M1G4`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "paths",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "ProtobufMessage": {
+      "description": "A protobuf message as an object of field numbers (positive whole numbers) to a value or a list of values: a whole number, a string, `{\"int\": \"{nights}\"}`, `{\"times\": \"{adults}\", \"of\": value}`, or an object, a message inside the message.",
+      "propertyNames": {
+        "pattern": "^[1-9][0-9]*$"
+      },
+      "type": "object"
+    },
+    "Read": {
+      "description": "Where a rule reads a protobuf message from the links of a page, such as the `ts` of a link Google builds for the dates it priced.",
+      "properties": {
+        "count": {
+          "default": false,
+          "description": "Read how many times the field is there, not its value; none when it is there no time or its message is not.",
+          "type": "boolean"
+        },
+        "date": {
+          "default": false,
+          "description": "The field is a date, a message of the year (1), the month (2) and the day (3): read it as `yyyy-mm-dd`.",
+          "type": "boolean"
+        },
+        "param": {
+          "description": "The query parameter of the link that holds the message, as base64url.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The field to read: field numbers from the top, joined by dots (`3.2.2.1`). A list's first value counts.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "param",
+        "path"
+      ],
+      "type": "object"
+    },
+    "Rule": {
+      "additionalProperties": false,
+      "description": "How to read one value. A plain string is `css` on elements, `pointer` on JSON items: a pointer starts with `/`, which no selector does.",
+      "properties": {
+        "attr": {
+          "description": "Read this attribute instead of the text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closest": {
+          "description": "First move up to the nearest ancestor that matches this selector, then `css`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "css": {
+          "description": "A CSS selector under the result; `.` or none is the result itself. Every match is tried, in order, until one gives a value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leaves": {
+          "default": false,
+          "description": "Only elements with no child elements.",
+          "type": "boolean"
+        },
+        "matches": {
+          "description": "A regular expression the value must match. When it has a group, the first group's text is the value; else the whole value is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pointer": {
+          "description": "A JSON Pointer (RFC 6901) into a JSON item: `/offers/price`, `/images/0`. A key on an array takes its first element that has it, as schema.org's `offers` may be one offer or a list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefix": {
+          "description": "Text to put before the value, once `matches` has cut it: a site's address before an id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protobuf": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Read"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The link has a protobuf message in a query parameter: read a field of it, such as the dates Google's link says it priced."
+        },
+        "strip_params": {
+          "default": [],
+          "description": "URLs: drop these query parameters, which only track the click.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "strip_query": {
+          "default": false,
+          "description": "URLs: drop the query, which only tracks the click.",
+          "type": "boolean"
+        },
+        "suffix": {
+          "description": "Text to put after it: `.html` after an id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "template": {
+          "description": "Build the value: `{@name}` is an attribute, `{query}` the query URL-encoded, and any other `{...}` the text of a CSS selector (a JSON Pointer on JSON items, `{/offers/price}`). Nothing when one is missing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unwrap": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Unwrap"
+            },
+            {
+              "items": {
+                "$ref": "#/definitions/Unwrap"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "URLs: the link is the site's own redirect, which carries its target in a query parameter (or the first of these that has one): use the target."
+        },
+        "words": {
+          "default": false,
+          "description": "Join the text of separate elements with spaces, so \"dez.</div><div>Chega\" stays apart.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Rules": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/definitions/Rule"
+        },
+        {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/Rule"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      ],
+      "description": "How to read a value: one rule, or a list of them, of which the first that finds a value wins. A rule that is a string is a JSON Pointer when it starts with `/` (or is empty), else a CSS selector."
+    },
+    "Site": {
+      "additionalProperties": false,
+      "description": "One entry of the catalog.",
+      "properties": {
+        "actions": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Action"
+          },
+          "description": "What an agent can do on the site for the user, each confirmed by them (ADR 0019).",
+          "type": "object"
+        },
+        "adults": {
+          "default": null,
+          "description": "For a `stay` or `flight` whose addresses have no `{adults}`: how many adults its prices are for when nothing in its address (the `url` or a `protobuf` template) asks for them, or how many its page means when a link leaves the guests out.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "browser": {
+          "$ref": "#/definitions/Backend"
+        },
+        "currency": {
+          "default": null,
+          "description": "The ISO code of the site's prices, such as `BRL`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dates": {
+          "default": null,
+          "description": "For a `promo`: how its dates are written, as `{checkin:…}` writes a date (`dd/mm/yyyy`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decimal": {
+          "default": null,
+          "description": "The separator before the decimals in its prices, `,` or `.`.",
+          "maxLength": 1,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "default": true,
+          "description": "Searched when the agent names no site of this kind.",
+          "type": "boolean"
+        },
+        "each": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Items"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Each result: a CSS selector, `{\"schema\": \"Product\"}` for schema.org items, or `{\"script\": pattern, \"pointer\": \"/path/to/the/array\"}` for the data a script holds. None for a site that only has actions."
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Rules"
+          },
+          "description": "How to read each field of a result. Fields left out take the kind's defaults for schema.org items.",
+          "type": "object"
+        },
+        "id": {
+          "description": "What the tools' `engine`, `stores` and `site` arguments call it. The id rule is the config file's for a site's name ([`ssoxy_core::settings::check_id`]).",
+          "type": "string"
+        },
+        "index": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Index"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a `cashback` site: the page that lists its stores, which `cashback` reads when the store it was asked for has no page of that name."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Kind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which tool searches it; none for a site that only has actions."
+        },
+        "name": {
+          "description": "The name people know it by.",
+          "type": "string"
+        },
+        "page": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Rules"
+          },
+          "description": "Fields of the whole page, such as the store a cashback page is about, read from the data the results come from when they come from a script's. A shop's `related` says the store found nothing for the query: its results are other products, but those whose title holds every word of the query.",
+          "type": "object"
+        },
+        "paging": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Paging"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The query parameter that turns the page, for results past the first page."
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PlacePage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a `stay`: how to read a place's own page, which a result's `url` opens."
+        },
+        "product": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProductPage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its product pages, whose product it reads with fields of their own."
+        },
+        "protobuf": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ProtobufMessage"
+          },
+          "description": "For a `stay`: the query parameters of `url` that hold a protobuf message, by the `{name}` the `url` writes each as. See [`proto::Message`] for how a message is written.",
+          "type": "object"
+        },
+        "ready": {
+          "default": null,
+          "description": "A CSS selector that matches once the results are in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redirects": {
+          "default": [],
+          "description": "Paths of the site's own redirects, such as Google's `/goto`, matched as whole segments: a link through one goes to its target (read by an `unwrap` rule) or loads without the session, so the redirect can't send the user's cookies elsewhere.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "round_trip_url": {
+          "default": null,
+          "description": "For a `flight`: the results page of a trip with a return, with `{return}` too. Without it, the site searches one way only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scroll": {
+          "default": 0,
+          "description": "Screens to scroll down before reading, for pages that load more as they scroll.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "default": [],
+          "description": "The hosts that may load with the user's session for this site: hosts or `*.domain`. Default: the host of `url`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session_paths": {
+          "default": [],
+          "description": "The only paths on the site's hosts that load with the session, such as `[\"/search\"]`, matched from the start, segment by segment, as written. The lists hold per host: on a host where any site lists some, only those of all its sites get the session, and a site there without a list adds none. Any other path loads in a private context of ssoxy's own browser; under the extension it loads in the user's browser. With no list on the host, every path gets the session.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sign_in": {
+          "default": false,
+          "description": "Whether its results need the user signed in to it, in their browser. `ssoxy web catalog check` and the docs' catalog say so.",
+          "type": "boolean"
+        },
+        "sold_by": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SoldBy"
+            }
+          ],
+          "description": "For a `shop`: which field of a product names who sells it, where `cashback` looks up its rewards. `store` (the default) is the shop itself; `seller` is for a shop that lists other stores' offers, such as a price comparison site."
+        },
+        "stores": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "A cashback site's names for the catalog's stores, by their id, where they differ from the store's `name`: `{\"amazon\": \"Amazon\"}`. `cashback` takes a store's id as well as its name.",
+          "type": "object"
+        },
+        "test": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Case"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A sample query and what a good answer to it looks like, for `ssoxy web catalog check`."
+        },
+        "thousands": {
+          "default": null,
+          "description": "` ` when its prices group thousands with a space, such as `1 099,00 €`; `'` when with an apostrophe, such as `CHF 1'099.00`.",
+          "maxLength": 1,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "units": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "default": {},
+          "description": "Count suffixes and what they multiply by, such as `{\"mil\": 1000}` for `5,9 mil`.",
+          "type": "object"
+        },
+        "url": {
+          "default": null,
+          "description": "The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase, joined by dashes; `{query:ascii_slug}` the same without accents. A `stay`'s also has the trip's [`Trip`] placeholders.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SoldBy": {
+      "description": "Which field of a product names who sells it.",
+      "enum": [
+        "store",
+        "seller"
+      ],
+      "type": "string"
+    },
+    "Step": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Load a page: a URL template over the item's fields and the params.",
+          "properties": {
+            "goto": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "goto"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read and click inside the iframe that matches, until the next `goto`. Checkout forms often sit in one, on another origin, which must be one of the action's too.",
+          "properties": {
+            "frame": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "frame"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Wait until the target is on the page; given a list, until any of them is.",
+          "properties": {
+            "wait": {
+              "$ref": "#/definitions/AnyOf"
+            }
+          },
+          "required": [
+            "wait"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "click": {
+              "$ref": "#/definitions/Target"
+            }
+          },
+          "required": [
+            "click"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What success looks like: wait until it holds, or the item failed.",
+          "properties": {
+            "expect": {
+              "$ref": "#/definitions/Expect"
+            }
+          },
+          "required": [
+            "expect"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A known end: when the target is on the page, the item ends here with `outcome`.",
+          "properties": {
+            "stop_if": {
+              "$ref": "#/definitions/StopIf"
+            }
+          },
+          "required": [
+            "stop_if"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Stop": {
+      "enum": [
+        "done",
+        "needs_user"
+      ],
+      "type": "string"
+    },
+    "StopIf": {
+      "description": "Stops the action when the target is on the page.",
+      "properties": {
+        "css": {
+          "type": "string"
+        },
+        "in_item": {
+          "description": "Only inside the item's own row of the list page. Steps only.",
+          "type": "boolean"
+        },
+        "outcome": {
+          "$ref": "#/definitions/Stop"
+        },
+        "text": {
+          "description": "Only elements whose text contains this, case ignored.",
+          "type": "string"
+        },
+        "why": {
+          "description": "Said to the user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "why",
+        "css"
+      ],
+      "type": "object"
+    },
+    "Target": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "css": {
+              "type": "string"
+            },
+            "in_item": {
+              "description": "Only inside the item's own row of the list page. Steps only.",
+              "type": "boolean"
+            },
+            "text": {
+              "description": "Only elements whose text contains this, case ignored.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "css"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Elements that match `css` and, when given, whose text contains `text` (case ignored). A bare string is a selector."
+    },
+    "Unwrap": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "decode": {
+              "description": "base64url, padded or not.",
+              "enum": [
+                "base64"
+              ]
+            },
+            "param": {
+              "type": "string"
+            },
+            "skip": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "param"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Where a redirect link carries its target: the query parameter `param`, whose value is the URL, or with `decode`, the URL encoded, after `skip` characters. A bare string is `param`."
+    },
+    "Wall": {
+      "description": "Something on the page that hands the action over to the user.",
+      "properties": {
+        "css": {
+          "type": "string"
+        },
+        "in_item": {
+          "description": "Only inside the item's own row of the list page. Steps only.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "Only elements whose text contains this, case ignored.",
+          "type": "string"
+        },
+        "why": {
+          "description": "What the user has to do, said to them.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "why",
+        "css"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "A catalog file: its entries, and the marks of pages that need the user.",
+  "properties": {
+    "$schema": {
+      "default": null,
+      "description": "The schema editors check the file against: not read.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "challenges": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Marks"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/definitions/Site"
+      },
+      "type": "array"
+    }
+  },
+  "title": "ssoxy catalog file",
+  "type": "object"
+}

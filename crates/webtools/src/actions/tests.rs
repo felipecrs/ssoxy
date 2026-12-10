@@ -44,7 +44,7 @@ impl From<&crate::sites::Site> for Site {
 fn parse(id: &str, json: &str) -> Result<Site> {
     let mut v: serde_json::Value = serde_json::from_str(json)?;
     v["id"] = id.into();
-    let sites = Sites::parse(&serde_json::json!({ "sites": [v] }).to_string())?;
+    let sites = Sites::parse(&serde_json::json!({ "entries": [v] }).to_string())?;
     let site = sites.with_actions().next().context("no actions")?;
     Ok(site.into())
 }
@@ -71,7 +71,7 @@ fn entry(id: &str) -> serde_json::Value {
     let text = BUILT_IN.iter().find(|(n, _)| *n == id).unwrap().1;
     let file: Option<serde_json::Value> =
         jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
-    file.unwrap()["sites"][0].clone()
+    file.unwrap()["entries"][0].clone()
 }
 
 fn action(id: &str, name: &str) -> Action {
@@ -167,7 +167,7 @@ fn a_page_title_stays_one_line() {
         hosts: vec!["store.epicgames.com".into()],
         user_browser: true,
         source: None,
-        notice: None,
+        warnings: Vec::new(),
     };
     // Where item titles reach the user: ssoxy's own dialog and the host's form.
     let (_, dialog) = crate::actions::confirm::dialog(&plan);
@@ -926,12 +926,12 @@ impl Tab for Says {
 
 /// An item that needs the user keeps its own `url` next to the page it stopped on: one key each.
 #[test]
-fn a_needs_you_keeps_the_items_url() {
+fn a_needs_user_keeps_the_items_url() {
     let acted = crate::actions::Acted {
         id: "a".into(),
         title: "A".into(),
         url: Some("https://shop.test/a".into()),
-        outcome: Outcome::NeedsYou {
+        outcome: Outcome::NeedsUser {
             why: "Sign in.".into(),
             page: "https://shop.test/login".into(),
             cause: Some("no `signed_in` mark `#me` on https://shop.test/login".into()),
@@ -1014,7 +1014,7 @@ fn a_missing_signed_in_mark_counts_once_the_page_settled() {
 async fn signed_out_hands_over_without_a_click() {
     let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
     match run_gog(&mut tab).await {
-        Outcome::NeedsYou { why, page, .. } => {
+        Outcome::NeedsUser { why, page, .. } => {
             assert!(why.contains("sign in"), "{why}");
             assert_eq!(page, GOG_HOME);
         }
@@ -1212,7 +1212,7 @@ async fn a_signed_out_page_never_reports_a_coupon_done() {
     let item = ml_item("5% OFF Seguidor · Em produtos de Loja Exemplo");
     let out = run_ml(&mut tab, &item).await;
     assert!(
-        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("sign in")),
+        matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("sign in")),
         "{out:?}"
     );
     assert!(tab.clicks.is_empty());
@@ -1407,7 +1407,7 @@ async fn a_signed_out_wheel_asks_to_sign_in_after_the_wait() {
     let out = r#"<html><body><li class="main-menu-link" id="main-menu-user"><div class="not-logged"><a href="/login"><span>LOGIN</span></a></div></li></body></html>"#;
     let mut tab = FakeTab::new(&[(IG_SHOWCASE, out.to_owned())], ig_spun);
     match run_wheel(&mut tab).await {
-        Outcome::NeedsYou { why, .. } => assert!(why.contains("sign in"), "{why}"),
+        Outcome::NeedsUser { why, .. } => assert!(why.contains("sign in"), "{why}"),
         other => panic!("{other:?}"),
     }
     assert!(tab.clicks.is_empty());
@@ -1556,13 +1556,13 @@ async fn epic_hands_over_a_checkout_that_asks_for_payment() {
         "</body>",
         "<iframe src=\"https://payment-website-pci.ol.epicgames.com/purchase?x=1\"></iframe></body>",
     );
-    // A `needs_you` beside it (the license box) is waited for; the payment, never, so it wins.
+    // A `needs_user` beside it (the license box) is waited for; the payment, never, so it wins.
     let paid = paid.replace("</body>", "<input id=\"agree\" type=\"checkbox\"></body>");
     tab.frames
         .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid.clone()));
     let out = run_epic(&mut tab).await;
     assert!(
-        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("a payment form (payment-website-pci.ol.epicgames.com)") && why.contains("before paying")),
+        matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("a payment form (payment-website-pci.ol.epicgames.com)") && why.contains("before paying")),
         "{out:?}"
     );
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
@@ -1574,7 +1574,7 @@ async fn epic_hands_over_a_checkout_that_asks_for_payment() {
     tab.frame_challenges = Some(vec!["div#talon_error_container_checkout_free_prod".into()]);
     let out = run_epic(&mut tab).await;
     assert!(
-        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("before paying")),
+        matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("before paying")),
         "{out:?}"
     );
 }
@@ -1608,7 +1608,7 @@ async fn epic_hands_over_a_shown_security_check() {
     let mut tab = epic_tab();
     tab.challenges = Some(vec!["div#talon_error_container_checkout_free_prod".into()]);
     match run_epic(&mut tab).await {
-        Outcome::NeedsYou { why, cause, .. } => {
+        Outcome::NeedsUser { why, cause, .. } => {
             assert!(why.contains("captcha"), "{why}");
             assert!(cause.unwrap().contains("talon_error_container"));
         }
@@ -1630,7 +1630,7 @@ async fn epic_reads_only_the_sidebar_button() {
         let out = run_epic(&mut tab).await;
         let why = match &out {
             Outcome::Done { detail } => detail,
-            Outcome::NeedsYou { why, .. } => why,
+            Outcome::NeedsUser { why, .. } => why,
             other => panic!("{other:?}"),
         };
         assert!(why.contains(want), "{says}: {out:?}");
@@ -1645,7 +1645,7 @@ async fn epic_reads_only_the_sidebar_button() {
     tab.pages.insert(EPIC_PAGE.into(), page);
     let out = run_epic(&mut tab).await;
     assert!(
-        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("age rating")),
+        matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("age rating")),
         "{out:?}"
     );
     assert!(tab.clicks.is_empty());
@@ -1746,7 +1746,7 @@ async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
         let mut tab = FakeTab::new(&[(SEARCHES, form.into())], |p| p.to_owned());
         let out = run::run(j, &item, &mut tab, &log_ok).await;
         assert!(
-            matches!(&out, Outcome::NeedsYou { why: w, .. } if w.contains(why)),
+            matches!(&out, Outcome::NeedsUser { why: w, .. } if w.contains(why)),
             "{out:?}"
         );
         assert!(tab.clicks.is_empty());
@@ -1771,7 +1771,7 @@ async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
         );
         if !built_in {
             assert!(
-                matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("never clicks")),
+                matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("never clicks")),
                 "{out:?}"
             );
         }
@@ -1870,7 +1870,7 @@ fn recipes_cant_leave_their_origins_or_run_script() {
         ("/challenge", serde_json::json!([css]), true),
         ("/list/page/ready", serde_json::json!(css), true),
         (
-            "/needs_you",
+            "/needs_user",
             serde_json::json!([{ "css": css, "why": "Do it" }]),
             false,
         ),
@@ -1976,7 +1976,7 @@ async fn clicks_on_one_site_keep_the_recipes_pace() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
+async fn act_logs_each_item_and_stops_at_the_first_that_needs_user() {
     let dir = std::env::temp_dir().join(format!("ssoxy-actions-act-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let log = Log::new(dir.join("actions.jsonl"));
@@ -1995,7 +1995,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
     };
     let never = CancellationToken::new();
     let out = act(&job, &items, &mut tab, &log, &never, false).await;
-    assert!(matches!(out[0].outcome, Outcome::NeedsYou { .. }));
+    assert!(matches!(out[0].outcome, Outcome::NeedsUser { .. }));
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.contains("earlier item")));
     let logged = std::fs::read_to_string(log.path()).unwrap();
     assert_eq!(
@@ -2003,8 +2003,8 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
         2,
         "the page load, then how it ended"
     );
-    assert!(logged.contains("\"outcome\":\"needs_you\""));
-    assert!(logged.contains("\"host\":\"test-host\""));
+    assert!(logged.contains("\"outcome\":\"needs_user\""));
+    assert!(logged.contains("\"client\":\"test-host\""));
     // What stopped it, in the log: GOG's own signed-out mark, on its page.
     let ended = logged.lines().last().unwrap();
     let cause: serde_json::Value = serde_json::from_str(ended).unwrap();

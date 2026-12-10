@@ -1,7 +1,9 @@
 # ADR 0029: Keep ssoxy cheap to maintain
 
 Status: accepted (2026-12-09). Builds on ADR 0025 and ADR 0027, which pick the methods and the
-default. Comes from [#185](https://github.com/felipecrs/ssoxy/issues/185).
+default. Comes from [#185](https://github.com/felipecrs/ssoxy/issues/185). [ADR 0036](0036-extension-protocol-v2.md)
+replaces "The binary and the extension update apart": messages have a `type`, `protocol` is read
+and must match, and an extension that doesn't know a request answers `unsupported`.
 
 ## Context
 
@@ -26,7 +28,7 @@ every crate and the extension's JavaScript, minus comments, `#[cfg(test)]` items
 (`tests.rs`, anything under `tests/`, a file a `#[cfg(test)] mod x;` declares), and fails when
 a line names a site of the built-in catalog by id, name or host. When it first ran, only three kinds
 of line passed: the catalog's own list of files (`BUILT_IN`), Google as Chrome's vendor and web
-store (install folders, registry keys, the browser's name), and the `compare-prices` prompt, which
+store (install folders, registry keys, the browser's name), and the `compare_prices` prompt, which
 tells the agent how to treat Google Shopping offers. The first two are legitimate. The prompt is a
 per-site rule in Rust, on the test's allow-list until the site format can say it.
 

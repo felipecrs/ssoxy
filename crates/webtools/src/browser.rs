@@ -65,7 +65,7 @@ pub enum Via {
 }
 
 /// The hosts whose pages may load with the user's session, in their browser or with their
-/// cookies copied into ssoxy's browser: the catalog's sites and the config's `webtools.allow`.
+/// cookies copied into ssoxy's browser: the catalog's sites and the config's `allow`.
 /// Each is a host (`www.example.com`), a domain with its subdomains (`*.example.com`), or `*`
 /// for every host.
 #[derive(Clone, Debug, Default)]
@@ -101,102 +101,7 @@ impl Scope {
     }
 }
 
-/// Whether `host` is the host `pattern` names: itself, `*.domain` for the domain and its
-/// subdomains, or `*`.
-pub fn matches(pattern: &str, host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    pattern == "*"
-        || pattern == host
-        || pattern
-            .strip_prefix("*.")
-            .is_some_and(|d| host == d || host.ends_with(&format!(".{d}")))
-}
-
-/// The longest host pattern: a DNS name is at most 253 characters, plus `*.`.
-const PATTERN_MAX: usize = 255;
-
-/// Refuses a host pattern that never matches or matches too much. An exact host is written as a
-/// URL writes it (`www.example.com`, `localhost`, `127.0.0.1`, `[::1]`); `*.example.com` is a
-/// domain and its subdomains, never an IP address or a public suffix (`*.com.br`). An error
-/// shows the entry only escaped, and suggests only what passes.
-pub fn check_pattern(p: &str) -> Result<()> {
-    // Before any parsing: an entry no host can be as long as.
-    if p.len() > PATTERN_MAX {
-        bail!(
-            "a host pattern of {} bytes is longer than any host (at most {PATTERN_MAX})",
-            p.len()
-        );
-    }
-    if let Some((host, port)) = p.rsplit_once(':')
-        && !port.is_empty()
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && pattern(host).is_ok()
-    {
-        bail!("{p:?} has a port: drop it, as in `{host}`");
-    }
-    // As cookie domains are written: never matches a host.
-    if let Some(rest) = p.strip_prefix('.') {
-        let wildcard = format!("*.{rest}");
-        if pattern(&wildcard).is_ok() {
-            bail!("{p:?} is not a host: write `{wildcard}` for the domain and its subdomains");
-        }
-    }
-    pattern(p)
-}
-
-/// [`check_pattern`] without the hints for a port or a leading dot, so it never calls itself.
-fn pattern(p: &str) -> Result<()> {
-    let not_host = || {
-        anyhow!(
-            "{p:?} is not a host (`www.example.com`) or a domain and its subdomains \
-             (`*.example.com`)"
-        )
-    };
-    // `*` belongs only at the start, and every label holds something.
-    let labels_ok = |d: &str| !d.contains('*') && !d.split('.').any(str::is_empty);
-    if let Some(rest) = p.strip_prefix("*.") {
-        let Ok(host) = url::Host::parse(rest) else {
-            return Err(not_host());
-        };
-        let url::Host::Domain(domain) = host else {
-            bail!("{p:?} puts a wildcard on an IP address: name the address itself");
-        };
-        if !labels_ok(&domain) {
-            return Err(not_host());
-        }
-        // A public suffix is everyone's sites, not one; checked before the spelling, so the
-        // spelling's suggestion passes.
-        if psl::suffix_str(&domain) == Some(&domain) {
-            bail!("{p:?} is a public suffix: name the site's own domain");
-        }
-        if domain != rest {
-            bail!("{p:?} is not written as a URL writes it: write `*.{domain}`");
-        }
-        return Ok(());
-    }
-    let Ok(host) = url::Host::parse(p) else {
-        return Err(not_host());
-    };
-    if let url::Host::Domain(domain) = &host
-        && !labels_ok(domain)
-    {
-        return Err(not_host());
-    }
-    let written = host.to_string();
-    if written != p {
-        bail!("{p:?} is not written as a URL writes it: write `{written}`");
-    }
-    Ok(())
-}
-
-/// Refuses a config's `webtools.allow` with a pattern [`check_pattern`] refuses; `*` is every
-/// host.
-pub fn check_allow(allow: &[String]) -> Result<()> {
-    for p in allow.iter().filter(|p| *p != "*") {
-        check_pattern(p).context("webtools.allow")?;
-    }
-    Ok(())
-}
+pub use ssoxy_core::allow::{check_allow, check_pattern, matches};
 
 /// How to load a page and tell that it has its content.
 #[derive(Clone, Debug, Default)]
@@ -215,7 +120,7 @@ pub struct Load {
     /// The marks of pages that need the user. Their paths also end the wait for content.
     pub marks: Arc<Marks>,
     /// The page's host may not see the user's session (it is no catalog site and not in
-    /// `webtools.allow`). In ssoxy's own browser it loads in a browser context of its own, with no
+    /// `allow`). In ssoxy's own browser it loads in a browser context of its own, with no
     /// cookies or storage, closed with the tab, and is never held. Under the extension it loads in
     /// the user's browser like any other page, and `scope` is its own site.
     pub isolated: bool,
@@ -420,9 +325,13 @@ fn clear(dir: &Path) -> std::io::Result<()> {
 
 /// A tab the extension keeps open in the user's browser, for the page `url`.
 #[derive(Clone)]
-struct Held {
-    tab: i64,
-    url: Url,
+pub(crate) struct Held {
+    pub(crate) tab: i64,
+    pub(crate) url: Url,
+    /// The action's run the tab belongs to, when it is one the extension held for the user to
+    /// answer (`Acts::hold`): [`Acts::unhold`] hands it over, [`Acts::forget_hold`] leaves it to
+    /// the run.
+    pub(crate) run: Option<u64>,
 }
 
 impl Browser {
@@ -665,10 +574,15 @@ impl Browser {
     }
 
     /// Keeps `tab` for the user, as [`Page::held`].
-    fn hold(&self, tab: Held) -> u64 {
+    pub(crate) fn keep_held(&self, tab: Held) -> u64 {
         let id = self.next_held.fetch_add(1, Ordering::Relaxed) + 1;
         lock(&self.held).insert(id, tab);
         id
+    }
+
+    /// Forgets the held tab `id` without closing it, for whoever took it over.
+    pub(crate) fn unkeep(&self, id: u64) -> Option<Held> {
+        lock(&self.held).remove(&id)
     }
 
     fn held(&self, id: u64) -> Result<Held> {
@@ -708,6 +622,7 @@ impl Browser {
         let kept = v["tab"].as_i64().map(|tab| Held {
             tab,
             url: url.clone(),
+            run: None,
         });
         if v["escaped"] == true || outside(&load.scope, &page.url) {
             if let Some(held) = kept {
@@ -720,7 +635,7 @@ impl Browser {
         }
         if let Some(held) = kept {
             match load.marks.needs_user(&page) {
-                true => page.held = Some(self.hold(held)),
+                true => page.held = Some(self.keep_held(held)),
                 false => drop_held(held),
             }
         }
@@ -741,9 +656,9 @@ fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
     let host = url.host_str().unwrap_or_default();
     let message = format!("the user hasn't allowed {host} in the ssoxy extension");
     Failure::new(Code::SiteNotAllowed, message)
-        .site(host)
+        .host(host)
         .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
-        .user(refused.to_string())
+        .user(refused.0.clone())
         .into()
 }
 
@@ -758,7 +673,7 @@ fn hop_not_allowed(url: &Url) -> Failure {
              which the browser doesn't name, so the tab closed unread"
         ),
     )
-    .site(host)
+    .host(host)
     .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
     .user(format!(
         "open {} in your browser, see which site it ends on, open that site, click the ssoxy \
@@ -783,7 +698,7 @@ fn look() -> Reach {
             [only] => only.browser,
             _ => None,
         })
-        .map(|b| b.kind().name().to_owned());
+        .map(|b| b.kind().id().to_owned());
     Reach { why, browser }
 }
 
@@ -828,7 +743,7 @@ impl Browse for Browser {
 
     async fn browser(&self) -> Option<String> {
         match self.via {
-            Via::Own => Some(self.kind.name().to_owned()),
+            Via::Own => Some(self.kind.id().to_owned()),
             Via::User => self.reach().await.browser,
         }
     }
@@ -930,7 +845,10 @@ fn check_policies_once(passed: &AtomicBool, check: impl FnOnce() -> Result<()>) 
 /// `e`, a call on a held tab that failed, as [`Gone`] when the extension let the tab go: closed
 /// by the user, or a read that failed.
 fn gone_or(e: anyhow::Error) -> anyhow::Error {
-    match format!("{e:#}").contains("does not keep that tab") {
+    let code = (e.chain())
+        .find_map(|e| e.downcast_ref::<ssoxy_extension::ExtensionFailed>())
+        .map(|f| f.code.as_str());
+    match code == Some(ssoxy_extension::code::TAB_GONE) {
         true => Gone.into(),
         false => e,
     }
@@ -1641,7 +1559,7 @@ pub(crate) mod tests {
     fn a_hop_the_browser_hides_asks_for_the_site_it_ends_on() {
         let f = hop_not_allowed(&Url::parse("https://bugs.kde.org/x").unwrap());
         assert_eq!(f.code, Code::SiteNotAllowed);
-        assert_eq!(f.site.as_deref(), Some("bugs.kde.org"));
+        assert_eq!(f.host.as_deref(), Some("bugs.kde.org"));
         assert!(f.agent.is_some_and(|a| a.contains("`user`")));
         assert!(f.user.is_some_and(|u| u.contains("click \"Allow\"")));
     }
@@ -1887,6 +1805,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_tab_the_extension_let_go_is_gone_by_its_code_and_never_by_its_words() {
+        let failed = |code: &str, message: &str| {
+            anyhow::Error::from(ssoxy_extension::ExtensionFailed {
+                code: code.into(),
+                message: message.into(),
+                what: "read the page".into(),
+            })
+        };
+        // Any wording: the code decides.
+        let gone = gone_or(failed(
+            ssoxy_extension::code::TAB_GONE,
+            "that tab went away",
+        ));
+        assert!(gone.is::<Gone>(), "{gone:#}");
+        // The old words under another code are not the tab going.
+        let other = gone_or(failed(
+            "failed",
+            "the ssoxy extension does not keep that tab",
+        ));
+        assert!(!other.is::<Gone>(), "{other:#}");
+        let plain = gone_or(anyhow!("the ssoxy extension does not keep that tab"));
+        assert!(!plain.is::<Gone>(), "{plain:#}");
+    }
+
+    #[test]
     fn only_a_site_not_allowed_in_the_extension_asks_the_user_to_allow_it() {
         let text = "the ssoxy extension is not allowed to read pages for html.duckduckgo.com. \
                     Open https://html.duckduckgo.com in the browser, click the ssoxy extension \
@@ -2018,11 +1961,11 @@ pub(crate) mod tests {
             "wiki",
             "[::1]",
             "xn--caf-dma.com.br",
-            "co.uk",
+            "example.co.uk",
         ] {
             check_pattern(ok).unwrap();
         }
-        // `webtools.allow` and `session` alike, with what the error says.
+        // `allow` and `session` alike, with what the error says.
         for (bad, says) in [
             ("::1", "is not a host"),
             ("example.com:8080", "drop it, as in `example.com`"),
@@ -2084,7 +2027,8 @@ pub(crate) mod tests {
         let e = allow(&["intranet.example.org", "*.com.br"]).unwrap_err();
         assert_eq!(
             format!("{e:#}"),
-            "webtools.allow: \"*.com.br\" is a public suffix: name the site's own domain"
+            "allow: \"*.com.br\" is a public suffix, or has some under it: it covers sites of many \
+             owners, not one. Name the site's own domain, as in `*.example.com.br`"
         );
     }
 

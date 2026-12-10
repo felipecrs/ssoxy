@@ -96,13 +96,18 @@ program installed on the same computer. That program:
 
 - passes them over a local channel only your user account can open (a Unix socket in a private
   folder, or a Windows named pipe restricted to your account) to the `ssoxy` command that
-  asked: `run`, `mcp`, `serve` or a shim, which attach them to requests, `ssoxy web`, which loads
+  asked: `run`, `mcp`, `request` or a shim, which attach them to requests, `ssoxy web`, which loads
   pages with them, or `cookies`, which prints only their names. Any program that runs as your user can open that channel and ask for an allowed
   site's cookies;
 - keeps them in memory for that run, and attaches them only to requests for the site you named,
   sent directly or through the proxy server your system is configured with;
 - never writes cookie values to disk, logs or error messages. It prints the names of the cookies
   it sends, and the site.
+- keeps a local log, `log.jsonl` in its data folder, of what it did for you: the commands it ran,
+  the tools and actions agents used, the host of each site and how each ended, with no cookie, no
+  query string, no search text and no page content. It never leaves your machine, is readable only
+  by you on Linux and macOS, holds at most about 8 MiB, and `ssoxy log` shows it. See
+  [the local log](https://ssoxy.felipecrs.com/reference/log/).
 
 Nothing is sold, shared with third parties, or used for advertising, analytics or any purpose but
 letting your own local tools use your own session.

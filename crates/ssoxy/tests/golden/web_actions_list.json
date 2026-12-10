@@ -1,0 +1,28 @@
+{
+  "ok": true,
+  "data": {
+    "actions": [
+      {
+        "site": "meliuz",
+        "action": "activate_cashback",
+        "title": "Activate Méliuz cashback at a store",
+        "effect": "Activates cashback and opens the store in a tab of your browser: finish your purchase in that tab. Nothing is bought.",
+        "params": {
+          "store": {
+            "title": "The store's page on Méliuz: the part after meliuz.com.br/desconto/, such as cupom-magazine-luiza"
+          }
+        },
+        "items": [
+          {
+            "id": "https://www.meliuz.com.br/redirecionar2/oferta/14136",
+            "title": "Cupom Amazon de Novembro de 2026",
+            "notes": "Ativar cupom exclusivo",
+            "state": "no_cashback"
+          }
+        ],
+        "signed_in": false
+      }
+    ]
+  },
+  "warnings": []
+}

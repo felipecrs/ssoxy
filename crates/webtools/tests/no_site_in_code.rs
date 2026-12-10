@@ -1,5 +1,5 @@
 //! Site behaviour stays data (AGENTS.md, ADR 0029): the code that ships names no built-in site.
-//! A quirk of one site is a field in its file under `sites/`, in a format users can write too.
+//! A quirk of one site is a field in its file under `catalog/`, in a format users can write too.
 //!
 //! This reads the Rust source of every crate (`crates/*/src`) and the extension's JavaScript,
 //! minus comments, `#[cfg(test)]` items and test-only files (`tests.rs`, anything under `tests/`,
@@ -30,13 +30,13 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     ("capture/src/", "google", "Chrome's install folder"),
     ("ui/src/", "google", "Chrome's window name"),
-    // TODO: remove once the site format can say how compare-prices treats a site's offers (its
+    // TODO: remove once the site format can say how compare_prices treats a site's offers (its
     // steps 3 and 4: an offer whose link opens the aggregator's page keeps its listed price, and
     // is looked up for cashback by its seller, not by a store id): #TBD
     (
         "webtools/src/mcp/prompts.rs",
         "google",
-        "compare-prices' steps tell the agent how to treat Google Shopping offers",
+        "compare_prices' steps tell the agent how to treat Google Shopping offers",
     ),
 ];
 
@@ -45,6 +45,13 @@ const ALLOWED_LINES: &[(&str, &str, &str)] = &[(
     "webtools/src/actions/guard.rs",
     "\"pay.google.com\"",
     "one host in a list of payment providers: a payment provider is a concept, not a catalog site",
+)];
+
+/// Files that are data, not behaviour, and that name sites only as a list of every suffix does, as
+/// `(file under crates/, why)`.
+const DATA_FILES: &[(&str, &str)] = &[(
+    "extension/extension/suffixes.js",
+    "the Public Suffix List, generated: its private section names many companies' domains",
 )];
 
 /// Items that list the sites by file name: the built-in catalog itself, as `(file, the item's
@@ -71,7 +78,11 @@ fn shipped_code_names_no_built_in_site() {
     for (source, file) in &files {
         let rel = file.strip_prefix(&crates).unwrap().to_string_lossy();
         let rel = rel.replace('\\', "/");
-        if test_only.contains(file) || rel.ends_with("/tests.rs") || rel.contains("/tests/") {
+        if test_only.contains(file)
+            || rel.ends_with("/tests.rs")
+            || rel.contains("/tests/")
+            || DATA_FILES.iter().any(|(f, _)| *f == rel)
+        {
             continue;
         }
         let allowed: Vec<_> = ALLOWED
@@ -97,7 +108,7 @@ fn shipped_code_names_no_built_in_site() {
     assert!(
         found.is_empty(),
         "code names a built-in site. Put what is special about it in its file under \
-         crates/webtools/sites/, or, if the code must name it, in ALLOWED (docs/adr/0029):\n{}",
+         crates/webtools/catalog/, or, if the code must name it, in ALLOWED (docs/adr/0029):\n{}",
         found.join("\n")
     );
 }

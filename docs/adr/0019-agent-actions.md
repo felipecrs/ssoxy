@@ -1,6 +1,6 @@
 # ADR 0019: Agents act in the user's signed-in session through recipes, and the user confirms each action
 
-Status: accepted (2026-12-04)
+Status: accepted (2026-12-04). [ADR 0038](0038-one-output-contract.md) (2026-12-09) renames the outcome `needs_you` to `needs_user`, ends `--show-challenges` (a check is waited for wherever somebody can be asked) and moves the audit log into the one local log ([ADR 0042](0042-one-local-log.md)). Its recipe vocabulary and its `sites` folder are changed by [ADR 0039](0039-catalog-format-and-naming-rules.md) (2026-12-09): one vocabulary for entries and recipes (`css`, `ready`, `each`, JSON Pointer), and the folder is `catalog/`.
 
 ## Context
 
@@ -99,7 +99,7 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   URL resolves those segments away; `%2e` stays a segment, as its `%` is encoded too.
 - **The recipe's own words** reach the user's confirmation, the agent or the terminal, so each
   must be one plain line, with no control, Unicode format or default-ignorable characters:
-  `title` and a param's `title` at most 120 characters, `effect` and each `needs_you` or
+  `title` and a param's `title` at most 120 characters, `effect` and each `needs_user` or
   `stop_if` `why` at most 300, and a target's `text` at most 120. A site's `name` follows the
   site file's rule (at most 64 characters; ZWJ, ZWNJ and the emoji and text presentation
   selectors allowed for scripts and emoji) and holds no line separator. A selector holds none of
@@ -148,7 +148,7 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   otherwise, so a card added, removed or moved in between can't shift the click to another
   card. An item no longer on the page fails with
   nothing clicked. Only steps take `in_item`, and only with a list read from a page; ssoxy
-  refuses it on a mark, a state or a `needs_you`. Everything else about a click holds: one
+  refuses it on a mark, a state or a `needs_user`. Everything else about a click holds: one
   element, found and hit-tested as it acts, with no typing.
 - **No script, no typing.** A recipe can run no JavaScript and type nothing. A recipe added from
   a URL can't read cookies or send them anywhere. ssoxy reads the page, and finds what it clicks, in an isolated world
@@ -170,7 +170,7 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   session only to the origins' hosts: a redirect or a click that would take its page elsewhere
   is stopped over DevTools (`Fetch.requestPaused` on top-level documents) before the request
   goes out, the same guard webtools keeps on every tab with the session. The item then comes
-  back as `needs_you` at the address it was stopped at: a sign-in there, or a page off the
+  back as `needs_user` at the address it was stopped at: a sign-in there, or a page off the
   action's sites, which ssoxy never waits on. A page on the origins that fails to load is an
   error, never an empty page a step could take as done. The guard is off while the user drives
   a held tab.
@@ -188,15 +188,15 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   is refused before the user is asked. A run hands off one item: the items after it don't run,
   since the next would take that tab away.
 - **Every click must match exactly one element**, in the page or, with `in_item`, in the
-  item's row. A redesign shows up as "found nothing" or `needs_you`, never as a click on the
+  item's row. A redesign shows up as "found nothing" or `needs_user`, never as a click on the
   wrong thing.
 
 ### Guards that the recipe can't turn off
 
 Before every click, and after every page load, the runner checks the page. It stops the run
-when it finds any of these, and the item comes back as `needs_you`. Signs of payment come first,
+when it finds any of these, and the item comes back as `needs_user`. Signs of payment come first,
 in the top page and in the one frame a `frame` step entered (other frames count by their `src`,
-or by a `payment` selector on the `<iframe>` itself), so a captcha, a sign-in or a `needs_you`
+or by a `payment` selector on the `<iframe>` itself), so a captcha, a sign-in or a `needs_user`
 page beside one never makes it a page to wait on:
 
 - **Payments.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree, Checkout.com,
@@ -231,11 +231,11 @@ page beside one never makes it a page to wait on:
   mark stops the run as soon as it shows. A missing `signed_in` mark counts only once the page
   has had its time (right before a click, when a wait runs out, while the user is asked), since
   some sites send every visitor the same page and draw the account menu by script (IndieGala);
-- what the recipe names in `needs_you`: account linking, an age gate, a parental PIN, a
+- what the recipe names in `needs_user`: account linking, an age gate, a parental PIN, a
   terms checkbox;
 - something else on top of the element a click would land on, such as a dialog.
 
-Inside a frame, ssoxy checks the top page too: captchas, `needs_you`, `payment`, payment pages
+Inside a frame, ssoxy checks the top page too: captchas, `needs_user`, `payment`, payment pages
 and fields and the origins on both, and the sign-in marks on the top page.
 
 There is no page-wide "a password field means sign-in" check. Méliuz keeps a hidden sign-up form
@@ -243,10 +243,10 @@ with a password field on every page, signed in or not, so that check would stop 
 ssoxy never types, so such a field is never filled.
 
 ssoxy never solves, fills or works around any of them. When the run is in the user's own
-browser and the page is one they can answer there (a captcha, a sign-in, or a `needs_you` page
+browser and the page is one they can answer there (a captcha, a sign-in, or a `needs_user` page
 the recipe names), ssoxy waits for them in that tab, as `ssoxy web` does for any page that
-needs them: it brings the tab to the front, asks through the host's form (or opens it with
-`--show-challenges`), and looks at the tab until the guard no longer stops there. Then, if the
+needs them: it brings the tab to the front, asks through the host's form (or, from the shell, where a terminal, a dialog or a
+notification reaches the user), and looks at the tab until the guard no longer stops there. Then, if the
 tab is back on the action's origins and no guard stops there, it runs that item and the ones
 after it once more; the user confirmed them already. If the user took the tab anywhere else,
 ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page or form, even

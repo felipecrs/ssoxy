@@ -1,4 +1,4 @@
-//! `ssoxy web check`: a site's test case, run for real through the browser the config picked.
+//! `ssoxy web catalog check`: a site's test case, run for real through the browser the config picked.
 use super::Web;
 use crate::browser::Browse;
 use crate::case::Case;
@@ -11,8 +11,10 @@ use std::time::Instant;
 impl<B: Browse> Web<B> {
     /// Why the browser that loads the pages can't be reached, when it can't be: nothing is
     /// checked then.
-    pub async fn browser_problem(&self) -> Option<String> {
-        self.browser.unreachable().await
+    pub async fn browser_problem(&self) -> Option<Failure> {
+        let why = self.browser.unreachable().await?;
+        let said = "ssoxy can't reach your browser, so nothing was checked";
+        Some(Failure::new(Code::ExtensionNotConnected, said).user(why))
     }
 
     /// How this run loads pages, for a report: the config's method, and the browser that loads
@@ -25,8 +27,8 @@ impl<B: Browse> Web<B> {
     /// Loads `site`'s results page for its case's sample query, once, as a tool call does, and
     /// judges what the site's definition reads from it. It is one page load, by the same path
     /// as every tool's: in the user's browser under the extension, never by another way. It
-    /// waits for no one to answer a page, unless `--show-challenges` has it hold the tab for the
-    /// user; the caller runs sites one at a time.
+    /// waits for no one to answer a page: a check is a site that needs the user, which is its
+    /// result, and the caller runs sites one at a time.
     pub async fn check(&self, site: &Site) -> Result<Checked> {
         let case = site.test.as_ref();
         let case = case.with_context(|| format!("`{}` has no `test`", site.id))?;
@@ -72,6 +74,7 @@ fn judged(
 mod tests {
     use super::super::tests::web;
     use crate::check::Status;
+    use crate::failure::Reason;
     use crate::page::Page;
     use crate::sites::Sites;
 
@@ -115,8 +118,8 @@ mod tests {
         );
         let got = checked("bing", "www.bing.com", sorry).await;
         assert_eq!(
-            (got.status, got.code.as_deref()),
-            (Status::Blocked, Some("captcha"))
+            (got.status, got.code.as_deref(), got.reason),
+            (Status::Blocked, Some("needs_user"), Some(Reason::Captcha))
         );
         let wall = saved(
             "mercadolivre-signin.html",
@@ -124,8 +127,8 @@ mod tests {
         );
         let got = checked("mercadolivre", "lista.mercadolivre.com.br", wall).await;
         assert_eq!(
-            (got.status, got.code.as_deref()),
-            (Status::SignIn, Some("sign_in"))
+            (got.status, got.code.as_deref(), got.reason),
+            (Status::SignIn, Some("needs_user"), Some(Reason::SignIn))
         );
         // What the page's address holds stays out of the answer, as text and as JSON.
         let json = serde_json::to_string(&got).unwrap();
@@ -164,8 +167,8 @@ mod tests {
     async fn only_a_site_with_a_case_can_be_checked() {
         let w = web(vec![]);
         let mine = Sites::parse(
-            r#"{"sites": [{"id": "mine", "name": "Mine", "kind": "site",
-                "url": "https://mine.test/?q={query}", "items": "li", "fields": {"title": "a"}}]}"#,
+            r#"{"entries": [{"id": "mine", "name": "Mine", "kind": "site",
+                "url": "https://mine.test/?q={query}", "each": "li", "fields": {"title": "a"}}]}"#,
         )
         .unwrap();
         let e = w.check(mine.iter().next().unwrap()).await.unwrap_err();

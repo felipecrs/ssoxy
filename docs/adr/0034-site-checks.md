@@ -34,8 +34,9 @@ page gave (the saved pages are trimmed), so a healthy site isn't flagged for lis
 for it wherever it holds for the tools, with no code of its own to keep in step. Sites run one at
 a time, so no host has two requests open, and the browser's existing pause between two pages of
 one host (1.5 s) paces them. It waits for no one to answer a page, and brings nothing to the
-front unless `--show-challenges` says so; then it holds the tab for the user to answer, for up to
-five minutes, as the tools do. The run's time against the real sites isn't measured
+front: a page that needs the user is that site's result (ADR 0038 has `--show-challenges` gone,
+and every tool wait for the user where somebody can be asked; a run of many sites asks no one).
+The run's time against the real sites isn't measured
 here: that is the owner's first run.
 
 **Six statuses, two that speak for the definition.** `works` and `broken` say something about the
@@ -74,7 +75,7 @@ review, ADR 0029), so the report names the browser and asks the filer to add the
 
 **Status comes from real machines, not CI.** Stores in Brazil may block GitHub's runners, and ssoxy
 may stop having its own browser (#162). The owner runs `ssoxy web check --write-status`, commits
-`crates/webtools/sites/status.json`, and regenerates the catalog page, which a test keeps in step
+`crates/webtools/catalog/status.json`, and regenerates the catalog page, which a test keeps in step
 with the site files. A scheduled run for the sites that answer from a runner is left for later.
 
 ## Consequences

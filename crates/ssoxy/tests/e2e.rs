@@ -16,7 +16,11 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
-        .env("SSOXY_STATE_DIR", state.path())
+        .env("SSOXY_HOME", state.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(state.path(), &["127.0.0.1"]),
+        )
         .stdin(Stdio::null())
         .output()
         .expect("spawn ssoxy");
@@ -157,7 +161,7 @@ fn fails_early_without_url_in_the_command() {
     // The site's own URL would bypass the proxy, so it does not count.
     args.extend_from_slice(&["--", BIN, "probe", "--url", &target, "--path", "/echo"]);
     let (out, _s) = run(&args);
-    assert_eq!(out.status.code(), Some(70), "stderr: {}", stderr(&out));
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
     assert!(
         stderr(&out).contains("put {url} where"),
         "stderr: {}",
@@ -286,6 +290,60 @@ fn strips_set_cookie_from_child() {
         !head.iter().any(|l| l.starts_with("SETCOOKIE")),
         "Set-Cookie leaked: {head:?}"
     );
+}
+
+/// A cookie's value goes to the site and nowhere else (the site gets it: see
+/// `injects_cookie_and_rewrites_headers`): not into what the command prints, its environment, what
+/// ssoxy prints, or a file ssoxy writes.
+#[test]
+fn a_cookie_s_value_stays_out_of_every_output() {
+    const VALUE: &str = "cookie-value-that-must-not-leak";
+    fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        read.flatten()
+            .flat_map(|e| match e.path() {
+                p if p.is_dir() => files(&p),
+                p => vec![p],
+            })
+            .collect()
+    }
+    let up = common::start();
+    let seed = format!("session={VALUE}");
+
+    // A request the site answers without echoing its cookies back.
+    let (out, state) = run_probe(&up, &["--seed-cookie", &seed], &["--path", "/plant"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(has(&parse(&out).0, "STATUS 200"), "{}", stdout(&out));
+    // The command's environment, as `env` or `set` prints it.
+    #[cfg(windows)]
+    let dump = ["cmd", "/d", "/c", "set"];
+    #[cfg(unix)]
+    let dump = ["sh", "-c", "env"];
+    let env = run_command_with(&up, &["--seed-cookie", &seed], &dump)
+        .output()
+        .unwrap();
+    assert!(env.status.success(), "stderr: {}", stderr(&env));
+
+    for (what, text) in [
+        ("the command's output", stdout(&out)),
+        ("ssoxy's output", stderr(&out)),
+        ("the command's environment", stdout(&env)),
+        ("ssoxy's output with it", stderr(&env)),
+    ] {
+        assert!(!text.contains(VALUE), "{what} holds the cookie: {text}");
+    }
+    // The folders ssoxy writes to: the one `run_probe` gave it, and the one `run_command_with` did.
+    let shared = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("state");
+    for f in files(state.path()).into_iter().chain(files(&shared)) {
+        let bytes = std::fs::read(&f).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(VALUE),
+            "{} holds the cookie",
+            f.display()
+        );
+    }
 }
 
 #[test]
@@ -758,8 +816,15 @@ fn run_command_with(up: &common::FakeUpstream, flags: &[&str], command: &[&str])
         .env("SSOXY_ASK", "never") // nor dialogs
         // Nor the user's own ssoxy folder.
         .env(
-            "SSOXY_STATE_DIR",
+            "SSOXY_HOME",
             std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("state"),
+        )
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(
+                std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+                &["127.0.0.1"],
+            ),
         )
         .stdin(Stdio::null());
     cmd

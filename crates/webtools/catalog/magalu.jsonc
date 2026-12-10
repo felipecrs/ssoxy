@@ -1,0 +1,42 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "magalu",
+      "name": "Magazine Luiza",
+      "kind": "shop",
+      "test": { "query": "air fryer", "min": 3, "fields": ["title", "url", "price"] },
+      "currency": "BRL",
+      // ssoxy's own profile gets HTTP 403 ("Não é possível acessar a página"); the user's browser
+      // gets the results (measured 2026-12-05: 40 and 52 items for two searches).
+      "browser": "user",
+      "url": "https://www.magazineluiza.com.br/busca/{query}/",
+      "paging": { "param": "page", "first": 1, "step": 1 },
+      // Its results come as Next.js data. Each ad is listed again as itself further down.
+      "each": { "script": "^", "pointer": "/props/pageProps/data/search/items" },
+      "fields": {
+        "title": "/title",
+        "id": "/id",
+        "url": { "template": "https://www.magazineluiza.com.br{/path}" },
+        // The PIX price ("no Pix"), and the card price. A best price by any other means isn't
+        // for every buyer: the card price then.
+        "price": [
+          { "template": "{/offers/bestPrice/totalAmount} {/offers/bestPrice/paymentMethodId}", "matches": "^(\\S+) pix$" },
+          "/offers/price"
+        ],
+        "card_price": "/offers/price",
+        // The struck-through price: the card price when there is none.
+        "was_price": "/offers/listPrice",
+        "seller": "/itemFallback/offers/seller/description",
+        "brand": "/brand/label",
+        "rating": "/reviewRating",
+        "reviews": "/reviewCount",
+        // "10x sem juros": its data has each installment only as a bare number (71.18), and a
+        // rule can't write it as money. They add up to the card price.
+        "installments": { "template": "{/offers/bestInstallmentPlan/installment}x {/offers/bestInstallmentPlan/paymentMethodDescription}" },
+        "sponsored": "/ads/sponsored"
+      }
+    }
+  ]
+}

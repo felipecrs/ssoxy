@@ -21,14 +21,26 @@ ssoxy-webtools = { path = "../webtools" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"
+# `ssoxy schema` prints what each command answers as JSON Schema; both are in the binary already,
+# through ssoxy-webtools.
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.156"
+
+[features]
+# The hooks tests drive the binary with (`--seed-cookie`, `SSOXY_ENDPOINT`, `probe`). Off in release
+# builds. `cargo test` turns them on through the dev-dependencies below; the end-to-end and CI builds
+# that run the binary itself pass `--features test-hooks`.
+test-hooks = ["ssoxy-core/test-hooks", "ssoxy-extension/test-hooks"]
 
 [dev-dependencies]
-ssoxy-core = { path = "../core", features = ["testkit", "schema"] }
-ssoxy-extension = { path = "../extension" }
+ssoxy-core = { path = "../core", features = ["testkit", "schema", "test-hooks"] }
+ssoxy-extension = { path = "../extension", features = ["test-hooks"] }
 # Loads the extension into a real browser in tests/chrome.rs and tests/policy.rs.
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 tempfile = "3.27.0"
-serde_json = "1.0.156"
+# Splits the `ssoxy` command lines the skills teach into arguments, for the CLI's own parser.
+shlex = "2.0.1"
 # Drives Firefox over WebDriver BiDi in tests/firefox.rs, as ssoxy-cdp drives Chromium.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # Reads what tests/firefox.rs wrote, as ssoxy-cookies does.

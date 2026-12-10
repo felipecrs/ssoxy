@@ -29,6 +29,10 @@ is not the name, such as `-- teamcity-cli`.
 
 ## When a shim reads your session
 
+The shim's site has to be in your [`allow` list](/reference/configuration/#allowed-sites) first
+(`ssoxy allow add teamcity.example.org`, once); a call to a shimmed tool for a site outside it fails
+with `site_not_allowed` before ssoxy reads a cookie.
+
 Every call of a shimmed tool reads your session again at its first request, so a call that sends
 none, such as `teamcity --help`, reads nothing and shows no dialog. When you are signed out, a call
 in a terminal waits while ssoxy's [dialog](/reference/dialogs-and-notifications/#dialogs) guides
@@ -45,7 +49,8 @@ it can't back a shim.
 - `shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
   removes one (the site stays).
 - `shim sync` makes the shims the config file asks for and removes the others: run it on a new
-  machine whose config file came with your dotfiles, or after moving ssoxy.
+  machine whose config file came with your dotfiles, or after moving ssoxy. `shim sync --dry-run`
+  lists what it would link and remove, and changes nothing.
 - `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your
   own token.
 - A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows when it reads your session

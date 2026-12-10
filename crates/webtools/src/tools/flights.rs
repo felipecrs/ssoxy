@@ -1,6 +1,6 @@
 //! `search_flights`: flights between two airports on a date, from the `flight` sites side by
 //! side, as `search_stays` searches the lodging sites.
-use super::{Loaded, Sort, Web, at_least_one, merge, net, noted};
+use super::{Answer, Loaded, Skipped, Sort, Web, at_least_one, merge, net};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
 use crate::items::{self, Flight};
@@ -16,13 +16,15 @@ pub struct Flown {
     pub flights: Vec<Flight>,
     /// What each flight search site answered.
     pub sites: Vec<FlightSite>,
-    /// Default flight search sites left out, and why.
+    /// Default flight search sites left out, and why; with `cashback`, also the cashback site
+    /// when a lookup there failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
+    pub skipped: Vec<Skipped>,
     /// How the pages were loaded.
     pub via: Loaded,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -31,10 +33,10 @@ pub struct FlightSite {
     /// The results page searched.
     pub url: String,
     /// How many flights it listed.
-    pub found: usize,
+    pub flights_total: usize,
     /// It listed more than `per_site`: these are its first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
+    pub more: bool,
     /// How today's prices compare with the usual for this search, as the site words it
     /// ("Os preços estão baixos no momento…").
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,10 +49,33 @@ pub struct FlightSite {
     pub error: Option<Failure>,
 }
 
+impl Answer for Flown {
+    fn markdown(&self) -> String {
+        Flown::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn failed(&self) -> bool {
+        Flown::failed(self)
+    }
+
+    fn partial(&self) -> bool {
+        Flown::partial(self)
+    }
+}
+
 impl Flown {
     /// No site answered, not even with nothing found.
     pub fn failed(&self) -> bool {
         self.flights.is_empty() && self.sites.iter().all(|s| s.error.is_some())
+    }
+
+    /// A site failed or was left out: the flights are of the others.
+    pub fn partial(&self) -> bool {
+        !self.skipped.is_empty() || self.sites.iter().any(|s| s.error.is_some())
     }
 
     pub fn markdown(&self) -> String {
@@ -73,7 +98,8 @@ impl Flown {
                 n => format!("{n} stops"),
             }));
             if let Some(p) = f.price {
-                facts.push(format!("{cur} {p:.2}").trim().to_owned());
+                let after = super::after_cashback(&f.cashback, f.effective_price);
+                facts.push(format!("{cur} {p:.2}{after}").trim().to_owned());
             }
             if let Some(n) = f.points {
                 let program = f.program.as_deref().map(net).unwrap_or_default();
@@ -98,7 +124,7 @@ impl Flown {
             let (site, url) = (net(&s.site), net(&s.url));
             match &s.error {
                 Some(e) => out += &format!("\n- {site}: {}", net(&e.to_string())),
-                None => out += &format!("\n- {site}: {} flights ({url})", s.found),
+                None => out += &format!("\n- {site}: {} flights ({url})", s.flights_total),
             }
             if let Some(l) = &s.price_level {
                 out += &format!("\n  - {}", net(l));
@@ -108,9 +134,9 @@ impl Flown {
             }
         }
         for s in &self.skipped {
-            out += &format!("\n- skipped {}", net(s));
+            out += &format!("\n- skipped {}", net(&s.to_string()));
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -154,9 +180,7 @@ pub fn journey(
     let depart = day("depart", depart)?;
     let ret = ret.map(|r| day("return", r)).transpose()?;
     let fix = "Call again with the dates or passengers fixed.";
-    // Today somewhere on Earth: no time zone is more than a day from UTC's date.
-    let today = (jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now())).date();
-    if depart < today.yesterday().unwrap_or(today) {
+    if depart < items::earliest_today() {
         return Err(invalid(format!("`depart` {depart} is in the past"), fix));
     }
     if let Some(r) = ret.filter(|r| *r < depart) {
@@ -193,21 +217,12 @@ impl<B: Browse + 'static> Web<B> {
         per_site: usize,
     ) -> Result<Flown> {
         self.in_call(async {
-            at_least_one("per_site", per_site)?;
+            at_least_one("per_source", per_site)?;
             let (chosen, skipped) = self.chosen(Kind::Flight, Some(sites)).await?;
             if chosen.is_empty() {
-                let code = match skipped.is_empty() {
-                    true => Code::Other,
-                    false => self.no_user_browser_code(),
-                };
-                let why = match skipped.is_empty() {
-                    true => "no flight search site is defined".to_owned(),
-                    false => format!(
-                        "no flight search site can be searched now:\n{}",
-                        skipped.join("\n")
-                    ),
-                };
-                return Err(Failure::new(code, why).into());
+                let none = "no flight search site is defined";
+                let now = "no flight search site can be searched now";
+                return Err(self.none_chosen(&skipped, none, now).into());
             }
             let route = format!("{} {}", journey.from, journey.to);
             let answers = join_all(chosen.iter().map(|s| {
@@ -237,32 +252,23 @@ impl<B: Browse + 'static> Web<B> {
             for answer in answers {
                 let (s, url, got) = answer?;
                 let mut caveats = Vec::new();
-                if adults_named && !s.takes_adults() && s.adults != Some(journey.adults) {
-                    caveats.push(match s.adults {
-                        Some(n) => {
-                            format!("its address can't say how many adults: its prices are for {n}")
-                        }
-                        None => "its address can't say how many adults: its prices are for the \
-                                 passengers it assumes"
-                            .into(),
-                    });
-                }
-                let (found, truncated, price_level, error) = match got {
+                caveats.extend(s.adults_caveat(journey.adults, adults_named, "passengers"));
+                let (found, total, price_level, error) = match got {
                     Ok(((mut found, total), mut about)) => {
                         found.truncate(per_site);
                         {
                             let level = about.remove("price_level");
                             let level = level.map(|l| crate::page::line(&l, super::TITLE_MAX));
-                            (found, total > per_site, level, None)
+                            (found, total, level, None)
                         }
                     }
-                    Err(e) => (Vec::new(), false, None, Some(Failure::of(&e).without_via())),
+                    Err(e) => (Vec::new(), 0, None, Some(Failure::of(&e).without_via())),
                 };
                 answered.push(FlightSite {
                     site: s.id.clone(),
                     url: url.map(String::from).unwrap_or_default(),
-                    found: found.len(),
-                    truncated,
+                    flights_total: total,
+                    more: total > found.len(),
                     price_level,
                     caveats,
                     error,
@@ -274,7 +280,7 @@ impl<B: Browse + 'static> Web<B> {
                 sites: answered,
                 skipped,
                 via: self.loaded().await,
-                notice: self.notice(),
+                warnings: self.warnings(),
             })
         })
         .await
@@ -286,7 +292,7 @@ mod tests {
     use super::*;
     use crate::page::Page;
     use crate::tools::NET;
-    use crate::tools::tests::{netted_both, web};
+    use crate::tools::tests::{golden_answer, netted_both, web};
 
     fn google_flights() -> Page {
         let html = std::fs::read_to_string(concat!(
@@ -304,8 +310,12 @@ mod tests {
         let got = (w.flights(&trip, false, &[], Sort::Price, 10))
             .await
             .unwrap();
+        golden_answer("web_flights", &got);
         let site = &got.sites[0];
-        assert_eq!((site.site.as_str(), site.found), ("google_flights", 3));
+        assert_eq!(
+            (site.site.as_str(), site.flights_total),
+            ("google_flights", 3)
+        );
         assert!(
             site.url.contains("LIS%20from%20CNF%20on%202099-02-10"),
             "{}",
@@ -343,7 +353,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(got.flights.len(), 1);
-        assert!(got.sites[0].truncated);
+        assert!(got.sites[0].more);
         assert_eq!(
             got.sites[0].caveats,
             ["its address can't say how many adults: its prices are for 1"]
@@ -429,15 +439,18 @@ mod tests {
             sites: vec![FlightSite {
                 site: "google_flights".into(),
                 url: format!("https://s.test/?q={long}"),
-                found: 1,
-                truncated: false,
+                flights_total: 1,
+                more: false,
                 price_level: Some(long.clone()),
                 caveats: vec![long.clone()],
                 error: None,
             }],
-            skipped: vec![long.clone()],
+            skipped: vec![Skipped {
+                site: "s".into(),
+                error: Failure::new(Code::Other, long.clone()),
+            }],
             via: Default::default(),
-            notice: None,
+            warnings: Vec::new(),
         };
         netted_both(&got, got.markdown());
     }
@@ -464,15 +477,15 @@ mod tests {
             sites: vec![FlightSite {
                 site: "s".into(),
                 url: "https://s.test/".into(),
-                found: 1,
-                truncated: false,
+                flights_total: 1,
+                more: false,
                 price_level: Some("Os preços estão normais".into()),
                 caveats: Vec::new(),
                 error: None,
             }],
             skipped: Vec::new(),
             via: Default::default(),
-            notice: None,
+            warnings: Vec::new(),
         };
         assert_eq!(
             got.markdown(),

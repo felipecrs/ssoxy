@@ -1,0 +1,92 @@
+---
+title: For agents
+description: The one JSON shape every ssoxy command prints with --json, its exit codes, and how an agent learns what a command takes and changes.
+sidebar:
+  order: 6
+---
+
+An agent that runs `ssoxy` from a shell reads one thing: the output of `--json`. It is the same
+for every command that prints data, and it is the same data an MCP host gets from the
+[web tools](/web/) as `structuredContent`.
+
+```sh
+ssoxy web search "rust html to markdown" --json
+```
+
+```json
+{
+  "ok": true,
+  "data": { "engine": "bing", "results": [ … ], "results_total": 10, "via": { … } },
+  "warnings": []
+}
+```
+
+| Field | What it holds |
+|-------|---------------|
+| `ok` | `true` when the command did all of its job, which is exit code `0`. |
+| `data` | What the command answered, exactly what its MCP tool answers as `structuredContent`. With `ok: false`, an answer that is only partial, such as stores that failed next to stores that didn't. |
+| `error` | Instead of `data`, when there is no answer: `{"code", "message", …}`, the same object every failure is ([When a site says no](/web/errors/)). `code` is what to branch on; `agent` says what to do next, `user` what to ask the person. |
+| `warnings` | Anything to know about the run, said once: a list of strings, always there. |
+
+`--json` is the only thing that chooses. A pipe doesn't turn it on, and a terminal doesn't turn it
+off. Without it, the data is plain text on stdout, and every message for a person goes to stderr.
+With it, stdout has the one object and nothing else.
+
+## Exit codes
+
+`0` success, `1` the answer is partial or the user has to act or said no, `2` the arguments are
+wrong, `70` ssoxy itself failed. The same for every command, with or without `--json`, and the same
+as `ok`: [Exit codes](/reference/exit-codes/). The reason is in `error.code`, never in the exit
+code. Partial means a store or site of `web products`, `stays`, `flights` or `promos` failed or was
+left out, or an action of `web actions list` could not be read: `ok` is `false`, `data` holds the
+answers of the others, and each failed one has its own `error`. (The MCP tools set `isError` only
+for an answer that failed as a whole.) A usage error under `--json` is the same object,
+`invalid_input`, on stdout; clap's text stays on stderr. The flag takes no value: `--json=true` is a
+usage error too, with the envelope.
+
+Two commands are the exception. [`web catalog check`](/reference/exit-codes/#web-catalog-check) says
+which entries work, with codes of its own. [`request`](/guides/request/) is `curl` for a site: its
+stdout is the site's answer, its `--json` is curl's (a JSON body to send), so it prints no envelope,
+not even for a usage error, and its exit code is `22` for an HTTP status of 400 or more and `1` when
+the session expired and the user has to sign in.
+
+## When the user has to act
+
+A site that shows a captcha, a sign-in, a consent or a subscription page is the error code
+`needs_user`, and `reason` says which of the four. ssoxy waits for the person when it can ask them
+(your MCP host asks them in a form, and the same call goes on once they answer), and otherwise stops,
+naming the site. The same holds for a site the person hasn't allowed in the extension: the host asks,
+and the call goes on after their yes; without a host that can ask, `site_not_allowed` comes at once,
+with the click in `user`. It never looks for another way around a check by itself, and
+neither should the agent before the person has answered: ask them, name the site, then call
+again.
+
+## What a command takes and changes
+
+```sh
+ssoxy schema web search --json
+```
+
+Prints, for each command, its flags (name, whether required, its values and default), what it does
+besides printing (`reads_session`, `loads_pages`, `writes_files`, `changes_accounts`, `serves`,
+`runs_command`, `asks_user`), and the JSON Schema of its `data`. Without a command, all of them.
+It comes from the same definitions `--help` does, so it can't be out of date.
+
+## Names in the data
+
+One scheme, in every answer:
+
+| Name | Means |
+|------|-------|
+| `<list>_total` | How many items the source has, at least as many as the list shows: `results_total` next to `results`. |
+| `<list>_first` | The 1-based position of the first item shown, in the source's own order. |
+| `more` | The source has more than it showed. |
+| `warnings` | Something to know about this answer, said once. |
+| `via` | How the pages were loaded: `{"method", "browser"}`, the browser by its id (`chrome`). |
+| `host` | The host an error is about. |
+
+## Versioning
+
+The contract has a version, which `ssoxy schema` reports as `contract`. Within a version a field
+may be added, and none is removed, renamed or given another meaning. A change that would do that
+is a new version, and ssoxy says so in its release notes.

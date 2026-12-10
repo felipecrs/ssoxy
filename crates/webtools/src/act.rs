@@ -14,7 +14,7 @@
 //! the guards, which hand a page elsewhere to the user.
 use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::run::{Aimed, Locate, Veto};
-use crate::browser::{Browse, Browser, Escaped, Load, Scope, Tab, Via};
+use crate::browser::{Browse, Browser, Escaped, Held, Load, Scope, Tab, Via};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::mux::Mux;
@@ -54,8 +54,8 @@ pub trait Acts: Browse {
     /// [`Browse::peek`], free to go anywhere the user takes it; `None` when it isn't in the
     /// user's browser.
     fn hold(&self, tab: &Self::Tab) -> impl Future<Output = Option<u64>> + Send;
-    /// Lets go of a held tab and leaves it open: the user's now.
-    fn unhold(&self, id: u64);
+    /// Lets go of a held tab and leaves it open: the user's now, out of the run.
+    fn unhold(&self, id: u64) -> impl Future<Output = ()> + Send;
     /// Lets go of a held tab that is still one of the run's own, leaving it to
     /// [`Acts::close_tab`].
     fn forget_hold(&self, id: u64);
@@ -112,18 +112,42 @@ impl Acts for Browser {
         }
     }
 
-    /// Nothing is held: ssoxy's own browser has no window to show the user, and a run through
-    /// the extension can't wait for them, since ADR 0022's protocol has no op to bring its tab to
-    /// the front and read it while they work there. The item stops at `needs_you`.
-    // TODO: hold a run's tab through the extension once
-    // https://github.com/felipecrs/ssoxy/issues/139 adds that op to the act protocol.
-    async fn hold(&self, _: &ActTab) -> Option<u64> {
-        None
+    /// A run through the extension frees its tab's guard and keeps it as a page read's tab is, so
+    /// `front` and `peek` work on it while the user answers (ADR 0043). Nothing is held in
+    /// ssoxy's own browser, which has no window to show the user, nor through an extension that
+    /// doesn't know the `hold` op: the item stops at `needs_user`, as it did before.
+    async fn hold(&self, tab: &ActTab) -> Option<u64> {
+        let ActTab::Extension(tab) = tab else {
+            return None;
+        };
+        let (run, tab, url) = tab.hold().await?;
+        Some(self.keep_held(Held {
+            tab: i64::try_from(tab).ok()?,
+            url,
+            run: Some(run),
+        }))
     }
 
-    fn unhold(&self, _: u64) {}
+    /// The run's tab, handed to the user as it is: the run ends, and the tab stays open.
+    async fn unhold(&self, id: u64) {
+        let (Some(held), Some(host)) = (self.unkeep(id), self.act_host.get()) else {
+            return;
+        };
+        if let (Some(run), Ok(tab)) = (held.run, u64::try_from(held.tab)) {
+            let op = extension::wire::Op::Close {
+                run,
+                keep: Some(tab),
+            };
+            if let Ok(op) = serde_json::to_value(op) {
+                let _ = host.act(op).await;
+            }
+        }
+    }
 
-    fn forget_hold(&self, _: u64) {}
+    /// The tab stays the run's, whose close ends it.
+    fn forget_hold(&self, id: u64) {
+        self.unkeep(id);
+    }
 
     async fn ready(&self, via: Via) -> Result<()> {
         if let Some(host) = self.act_host.get().filter(|_| via == Via::User) {
@@ -1381,7 +1405,7 @@ mod tests {
             match shown {
                 false => assert!(matches!(out, Outcome::Done { .. }), "{out:?}"),
                 true => assert!(
-                    matches!(&out, Outcome::NeedsYou { cause: Some(c), .. } if c.contains("talon_error_container")),
+                    matches!(&out, Outcome::NeedsUser { cause: Some(c), .. } if c.contains("talon_error_container")),
                     "{out:?}"
                 ),
             }

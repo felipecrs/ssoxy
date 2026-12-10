@@ -1,6 +1,6 @@
 //! `search_stays`: places to stay for a trip, from the `stay` sites side by side, as
 //! `search_products` searches the stores.
-use super::{Loaded, Sort, Web, at_least_one, given, merge, net, noted, server_error};
+use super::{Answer, Loaded, Skipped, Sort, Web, at_least_one, given, merge, net, server_error};
 use crate::browser::{Browse, Load};
 use crate::failure::{Code, Failure};
 use crate::items::{self, OFFERS_MAX, Stay, StayOffer};
@@ -26,13 +26,15 @@ pub struct Stayed {
     pub stays: Vec<Stay>,
     /// What each lodging site answered.
     pub sites: Vec<SiteAnswer>,
-    /// Default lodging sites left out, and why.
+    /// Default lodging sites left out, and why; with `cashback`, also the cashback site when a
+    /// lookup there failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
+    pub skipped: Vec<Skipped>,
     /// How the pages were loaded.
     pub via: Loaded,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// Something to know about this run, said once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// The trip a search asked for.
@@ -67,10 +69,10 @@ pub struct SiteAnswer {
     /// The results page searched.
     pub url: String,
     /// How many places it listed.
-    pub found: usize,
+    pub stays_total: usize,
     /// It listed more than `per_site`: these are its first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
+    pub more: bool,
     /// The dates and guests its page says it priced, when it says: compare them with
     /// `requested`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,10 +85,33 @@ pub struct SiteAnswer {
     pub error: Option<Failure>,
 }
 
+impl Answer for Stayed {
+    fn markdown(&self) -> String {
+        Stayed::markdown(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn failed(&self) -> bool {
+        Stayed::failed(self)
+    }
+
+    fn partial(&self) -> bool {
+        Stayed::partial(self)
+    }
+}
+
 impl Stayed {
     /// No site answered, not even with nothing found.
     pub fn failed(&self) -> bool {
         self.stays.is_empty() && self.sites.iter().all(|s| s.error.is_some())
+    }
+
+    /// A site failed or was left out: the stays are of the others.
+    pub fn partial(&self) -> bool {
+        !self.skipped.is_empty() || self.sites.iter().any(|s| s.error.is_some())
     }
 
     pub fn markdown(&self) -> String {
@@ -129,6 +154,7 @@ impl Stayed {
                 let offers: Vec<String> = (s.offers.iter())
                     .map(|o| {
                         let mut t = format!("{} {cur} {:.2}", net(&o.provider), o.price);
+                        t += &super::after_cashback(&o.cashback, o.effective_price);
                         let more = [
                             o.guests.map(|g| format!("{g} guest{}", plural(g))),
                             o.cancellation.as_deref().map(net),
@@ -152,7 +178,7 @@ impl Stayed {
             match &s.error {
                 Some(e) => out += &format!("\n- {site}: {}", net(&e.to_string())),
                 None => {
-                    out += &format!("\n- {site}: {} places ({url})", s.found);
+                    out += &format!("\n- {site}: {} places ({url})", s.stays_total);
                     if let Some(o) = &s.observed {
                         let dates = match (&o.checkin, &o.checkout) {
                             (Some(a), Some(b)) => Some(format!("{a} to {b}")),
@@ -173,9 +199,9 @@ impl Stayed {
             }
         }
         for s in &self.skipped {
-            out += &format!("\n- skipped {}", net(s));
+            out += &format!("\n- skipped {}", net(&s.to_string()));
         }
-        noted(out, &self.notice)
+        out
     }
 }
 
@@ -204,9 +230,7 @@ pub fn trip(checkin: &str, checkout: &str, adults: u8) -> Result<Trip> {
         let f = Failure::new(Code::InvalidInput, why);
         f.agent("Call again with the dates or guests fixed.").into()
     };
-    // Today somewhere on Earth: no time zone is more than a day from UTC's date.
-    let today = (jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now())).date();
-    if checkin < today.yesterday().unwrap_or(today) {
+    if checkin < items::earliest_today() {
         return Err(invalid(format!("`checkin` {checkin} is in the past")));
     }
     if checkout <= checkin {
@@ -277,6 +301,10 @@ fn warnings(offers: &[StayOffer], currency: &str, adults: u8) -> Vec<String> {
     let (Some(cheapest), others) = (offers.first(), offers.get(1..).unwrap_or_default()) else {
         return out;
     };
+    // Offers priced for other guests than asked say nothing about this one's price.
+    let others: Vec<&StayOffer> = (others.iter())
+        .filter(|o| o.guests.is_none_or(|g| g == adults))
+        .collect();
     if others.len() >= 2 {
         let mid = others.len() / 2;
         let median = match others.len() % 2 {
@@ -323,21 +351,12 @@ impl<B: Browse + 'static> Web<B> {
     ) -> Result<Stayed> {
         self.in_call(async {
             given(place)?;
-            at_least_one("per_site", per_site)?;
+            at_least_one("per_source", per_site)?;
             let (chosen, skipped) = self.chosen(Kind::Stay, Some(sites)).await?;
             if chosen.is_empty() {
-                let code = match skipped.is_empty() {
-                    true => Code::Other,
-                    false => self.no_user_browser_code(),
-                };
-                let why = match skipped.is_empty() {
-                    true => "no lodging site is defined".to_owned(),
-                    false => format!(
-                        "no lodging site can be searched now:\n{}",
-                        skipped.join("\n")
-                    ),
-                };
-                return Err(Failure::new(code, why).into());
+                let none = "no lodging site is defined";
+                let now = "no lodging site can be searched now";
+                return Err(self.none_chosen(&skipped, none, now).into());
             }
             let answers = join_all(chosen.iter().map(|s| async move {
                 let url = s.stay_url(place, trip)?;
@@ -354,7 +373,7 @@ impl<B: Browse + 'static> Web<B> {
                 let (s, url, got) = answer?;
                 let mut caveats = Vec::new();
                 let mut seen = None;
-                let (found, truncated, error) = match got {
+                let (mut found, total, error) = match got {
                     Ok(((mut found, total), about)) => {
                         let off: Vec<u32> = (found.iter())
                             .filter_map(|s| s.nights)
@@ -376,27 +395,27 @@ impl<B: Browse + 'static> Web<B> {
                         // lists first), kept in order.
                         found.sort_by_key(|s| s.price.is_none());
                         found.truncate(per_site);
-                        (found, total > per_site, None)
+                        (found, total, None)
                     }
-                    Err(e) => (Vec::new(), false, Some(Failure::of(&e).without_via())),
+                    Err(e) => (Vec::new(), 0, Some(Failure::of(&e).without_via())),
                 };
                 // Prices for other guests than asked: only a site that can't be told says so,
                 // unless it prices for as many as asked.
-                if adults_named && !s.takes_adults() && s.adults != Some(trip.adults) {
-                    caveats.push(match s.adults {
-                        Some(n) => {
-                            format!("its address can't say how many adults: its prices are for {n}")
-                        }
-                        None => "its address can't say how many adults: its prices are for the \
-                                 guests it assumes"
-                            .into(),
-                    });
+                caveats.extend(s.adults_caveat(trip.adults, adults_named, "guests"));
+                // The site's caveats are said once, but an agent may read only `stays`.
+                if !caveats.is_empty() {
+                    for stay in &mut found {
+                        stay.warnings.push(
+                            "its site's prices may not be for the trip asked: see its caveats"
+                                .into(),
+                        );
+                    }
                 }
                 answered.push(SiteAnswer {
                     site: s.id.clone(),
                     url: url.into(),
-                    found: found.len(),
-                    truncated,
+                    stays_total: total,
+                    more: total > found.len(),
                     observed: seen,
                     caveats,
                     error,
@@ -417,7 +436,7 @@ impl<B: Browse + 'static> Web<B> {
                 sites: answered,
                 skipped,
                 via: self.loaded().await,
-                notice: self.notice(),
+                warnings: self.warnings(),
             })
         })
         .await
@@ -467,7 +486,7 @@ impl<B: Browse + 'static> Web<B> {
     /// The offers and the page fields of the place page at `url`, read with `site`'s `place`.
     async fn place_page(&self, site: &Site, url: &str) -> Result<(Vec<Item>, Item)> {
         let url = Url::parse(url)?;
-        let wait = (site.place.as_ref()).and_then(|p| p.wait.clone());
+        let wait = (site.place.as_ref()).and_then(|p| p.ready.clone());
         let load = Load {
             ready: wait,
             ..Load::default()
@@ -494,7 +513,7 @@ mod tests {
     use super::*;
     use crate::page::Page;
     use crate::tools::NET;
-    use crate::tools::tests::{netted_both, web};
+    use crate::tools::tests::{golden_answer, netted_both, web};
 
     fn fixture(name: &str) -> Page {
         let html = std::fs::read_to_string(format!(
@@ -526,6 +545,7 @@ mod tests {
         let got = (w.stays("Belo Horizonte", &three, false, &[], Sort::Price, 10, 0))
             .await
             .unwrap();
+        golden_answer("web_stays", &got);
         let prices: Vec<f64> = got.stays.iter().filter_map(|s| s.price).collect();
         assert_eq!(prices, [115.0, 192.0, 343.0, 396.0]);
         // The ad alone, unpriced, last.
@@ -540,7 +560,7 @@ mod tests {
             }
         );
         let site = &got.sites[0];
-        assert_eq!((site.site.as_str(), site.found), ("google_hotels", 5));
+        assert_eq!((site.site.as_str(), site.stays_total), ("google_hotels", 5));
         // The trip goes to Google in its `ts`, and the page's own links say what it priced.
         assert!(site.url.contains("&ts=CAES"), "{}", site.url);
         assert_eq!(site.observed, seen("2026-12-30", "2027-01-02", 2));
@@ -567,7 +587,7 @@ mod tests {
             ]
         );
         let site = &got.sites[0];
-        assert!(site.truncated);
+        assert!(site.more);
         assert_eq!(site.observed, seen("2026-12-30", "2027-01-02", 2));
         let said: Vec<&str> = site.caveats.iter().map(String::as_str).collect();
         assert_eq!(said.len(), 3, "{said:?}");
@@ -579,6 +599,14 @@ mod tests {
         );
         // Google takes the adults, so its address has nothing to say about them.
         assert_eq!(said[2], "its page priced 2 adults, not the 3 adults asked");
+        // A reader of `stays` alone sees it on each place too.
+        for s in &got.stays {
+            assert!(
+                s.warnings.iter().any(|w| w.contains("see its caveats")),
+                "{:?}",
+                s.warnings
+            );
+        }
     }
 
     #[tokio::test]
@@ -595,7 +623,7 @@ mod tests {
             .await
             .unwrap();
         let site = &got.sites[0];
-        assert_eq!(site.found, 1, "{:?}", site.error);
+        assert_eq!(site.stays_total, 1, "{:?}", site.error);
         assert_eq!(site.observed, Some(Observed::default()));
         assert_eq!(
             site.caveats,
@@ -617,7 +645,7 @@ mod tests {
             .unwrap();
         let e = got.sites[0].error.as_ref().unwrap();
         assert_eq!((e.code, e.status), (Code::HttpStatus, Some(403)));
-        assert!(e.via.is_none() && got.via.own);
+        assert!(e.via.is_none() && got.via.method != "extension");
     }
 
     /// The address the saved list gives Gran Chevalier Hotel, which the saved place page is for.
@@ -696,6 +724,8 @@ mod tests {
     #[test]
     fn a_price_far_below_the_other_offers_is_flagged() {
         let offer = |provider: &str, price: f64, guests: Option<u8>| StayOffer {
+            cashback: None,
+            effective_price: None,
             provider: provider.into(),
             price,
             cancellation: None,
@@ -733,6 +763,17 @@ mod tests {
             ["its cheapest offer is priced for 1 guest, not the 3 adults asked"]
         );
         assert!(warnings(&[], "BRL", 2).is_empty());
+        // Offers for one guest don't set the median for two.
+        let mixed = [
+            offer("Agoda", 337.0, Some(2)),
+            offer("a", 340.0, Some(1)),
+            offer("b", 345.0, Some(1)),
+            offer("c", 350.0, Some(1)),
+            offer("trivago", 816.0, Some(2)),
+            offer("the hotel", 841.0, Some(2)),
+        ];
+        let got = warnings(&mixed, "BRL", 2);
+        assert!(got[0].contains("BRL 828 of the other 2 offers"), "{got:?}");
     }
 
     fn stay(title: &str) -> Stay {
@@ -752,12 +793,16 @@ mod tests {
             neighborhood: Some("Savassi".into()),
             offers: vec![
                 StayOffer {
+                    cashback: None,
+                    effective_price: None,
                     provider: "Booking.com".into(),
                     price: 343.0,
                     cancellation: Some("Cancelamento gratuito até 12 de dez.".into()),
                     guests: Some(2),
                 },
                 StayOffer {
+                    cashback: None,
+                    effective_price: None,
                     provider: "Agoda".into(),
                     price: 350.0,
                     cancellation: None,
@@ -787,14 +832,14 @@ mod tests {
             sites: vec![SiteAnswer {
                 site: "google_hotels".into(),
                 url: "https://s.test/".into(),
-                found: 1,
-                truncated: false,
+                stays_total: 1,
+                more: false,
                 observed: seen("2026-12-30", "2027-01-02", 2),
                 caveats: vec!["its prices are for 2".into()],
                 error: None,
             }],
             skipped: Vec::new(),
-            notice: None,
+            warnings: Vec::new(),
         };
         assert_eq!(
             got.markdown(),
@@ -825,14 +870,17 @@ mod tests {
             sites: vec![SiteAnswer {
                 site: "google_hotels".into(),
                 url: format!("https://s.test/?q={long}"),
-                found: 1,
-                truncated: false,
+                stays_total: 1,
+                more: false,
                 observed: None,
                 caveats: vec![long.clone()],
                 error: None,
             }],
-            skipped: vec![long.clone()],
-            notice: None,
+            skipped: vec![Skipped {
+                site: "s".into(),
+                error: Failure::new(Code::Other, long.clone()),
+            }],
+            warnings: Vec::new(),
         };
         netted_both(&got, got.markdown());
     }

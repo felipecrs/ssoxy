@@ -15,7 +15,7 @@ its own install instructions, and [Install the tools ssoxy runs](/guides/install
 mise use -g github:grafana/grafanactl
 ```
 
-Then add the shim:
+Allow the site once, so ssoxy may use your session there: `ssoxy allow add grafana.example.org` ([why](/guides/connect-a-tool/)). Then add the shim:
 
 ```sh
 ssoxy shim add grafanactl https://grafana.example.org \

@@ -1,6 +1,6 @@
 # ADR 0017: Web tools for agents load pages in a real browser and don't hide that it is automated
 
-Status: accepted (2026-12-04). Partly superseded by ADR 0025 (2026-12-05): the dedicated profile, `--devtools` and `login` are replaced by two backends picked by the config, with no fallback. Partly superseded by [ADR 0026](0026-own-browser-looks-regular.md) (2026-12-05): ssoxy's own browser hides the marks of automation.
+Status: accepted (2026-12-04). Partly superseded by ADR 0025 (2026-12-05): the dedicated profile, `--devtools` and `login` are replaced by two backends picked by the config, with no fallback. Partly superseded by [ADR 0026](0026-own-browser-looks-regular.md) (2026-12-05): ssoxy's own browser hides the marks of automation. Partly superseded by [ADR 0038](0038-one-output-contract.md) (2026-12-09): `--show-challenges` is gone, a check is waited for wherever somebody can be asked, a search tries no other engine by itself, and the errors, `notice` and the other names of the answers are the ones that ADR sets. Its `webtools.allow` and site-file names are changed by [ADR 0039](0039-catalog-format-and-naming-rules.md) and [ADR 0040](0040-one-allow-list.md) (2026-12-09): `allow` and `catalog/`, and one vocabulary.
 
 ## Context
 
@@ -192,7 +192,7 @@ with the user's session, and saves it only once the user says yes on a terminal 
 otherwise). A definition gives the results
 URL, what to wait for, how far to scroll, what a result is (a CSS selector, schema.org items, or
 a list in data one of the page's scripts holds) and how to read each field (selector, attribute, regular expression, template, URL clean-ups).
-ssoxy checks every selector and regular expression when it loads the file. The format is in [Add a site](https://ssoxy.felipecrs.com/web-tools/sites/). Three generic readers need
+ssoxy checks every selector and regular expression when it loads the file. The format is in [Add a site](https://ssoxy.felipecrs.com/web/sites/). Three generic readers need
 no definition at all: Markdown of any page, schema.org `Product` and `ItemList` on any page
 (KaBuM, with only `"items": {"schema": "Product"}`, returned priced products on the first try),
 and any site's own search through the OpenSearch description its home page links (Wikipedia,

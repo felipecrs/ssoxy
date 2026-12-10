@@ -91,7 +91,7 @@ the whole page is the same size (1.0 times), and the first part 3.8 to 3.9 times
 
 </details>
 
-A site search shows the same token gap. Wikipedia's search through `search_site` returned 1,155 tokens
+A site search shows the same token gap. Wikipedia's search through `search_website` returned 1,155 tokens
 (median of five runs, five different queries), and the results page through Playwright MCP 6,323
 and through Chrome DevTools MCP 5,243. It took 1.8 seconds, against 1.5 and 1.3.
 

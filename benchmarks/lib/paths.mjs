@@ -14,9 +14,9 @@ export const BENCH_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 export function scratch(label) {
   const dir = mkdtempSync(join(tmpdir(), `ssoxy-bench-${label}-`));
   mkdirSync(join(dir, 'home'));
-  // `cookies` makes `ssoxy web` use its own headless browser. That browser may copy a real
-  // browser's cookies when a site in ssoxy's catalog shows a sign-in page, which `ssoxyEnv` with
-  // `sandbox` rules out.
+  // `cookies` makes `ssoxy web` use its own headless browser. That browser copies a real
+  // browser's cookies only for a host in `allow`, and this config has none; `ssoxyEnv` with
+  // `sandbox` also leaves no profile to copy from.
   writeFileSync(join(dir, 'config.jsonc'), JSON.stringify({ method: 'cookies', browser: 'chrome' }));
   return dir;
 }
@@ -32,7 +32,6 @@ export function ssoxyEnv(dir, { sandbox = false } = {}) {
     SSOXY_NOTIFY: 'never',
     SSOXY_CONFIG: join(dir, 'config.jsonc'),
     SSOXY_HOME: join(dir, 'home'),
-    SSOXY_STATE_DIR: join(dir, 'home', 'state'),
     SSOXY_ENDPOINT: process.platform === 'win32' ? '\\\\.\\pipe\\ssoxy-bench-none' : join(dir, 'none.sock'),
   };
   if (sandbox) {

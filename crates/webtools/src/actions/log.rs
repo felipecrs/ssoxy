@@ -1,12 +1,12 @@
-//! The audit log, in a file the caller names (`webtools/actions.jsonl` in ssoxy's data folder):
-//! an `acting` line before each page load and click, and one line per item an action ran on,
-//! whatever came of it (a cancelled one too: it counts toward the daily limit). It holds no
-//! cookies and none of the keys or codes a store hands out: those go only to the user, in the
-//! result.
+//! The audit log of actions, the `action` events of ssoxy's local log (`log.jsonl` in its data
+//! folder, ADR 0042) or of the file the caller names: an `acting` line before each page load and
+//! click, and one line per item an action ran on, whatever came of it (a cancelled one too: it
+//! counts toward the daily limit). It holds no cookies and none of the keys or codes a store
+//! hands out: those go only to the user, in the result.
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 /// How the user said yes.
@@ -33,10 +33,16 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub params: std::collections::BTreeMap<String, String>,
     pub confirmed: Confirmed,
-    /// The MCP host's name, when it gave one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The MCP host's name, when it gave one. It was `host` until the local log named the site's
+    /// host `host` in every event.
+    #[serde(
+        default,
+        rename = "client",
+        alias = "host",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub host: Option<String>,
-    /// `done`, `needs_you` or `failed`; [`ACTING`] before a page load or click.
+    /// `done`, `needs_user` or `failed`; [`ACTING`] before a page load or click.
     pub outcome: String,
     pub detail: String,
     /// What a guard matched when it stopped the item for the user: an element (a captcha's
@@ -52,6 +58,9 @@ pub struct Entry {
 /// The outcome of a line written before a page load or click, saying which.
 pub const ACTING: &str = "acting";
 
+/// The `event` of an action's line in the local log.
+pub const EVENT: &str = "action";
+
 pub struct Log {
     path: PathBuf,
 }
@@ -65,19 +74,20 @@ impl Log {
         &self.path
     }
 
-    /// Appends one line. A line is written whole, before the next item runs.
+    /// Appends one line. A line is written whole, before the next item runs. The page's address
+    /// loses its query, and what the page said is cut: the log is a record of what ssoxy did, not
+    /// a copy of a page.
     pub fn append(&self, e: &Entry) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let mut line = serde_json::to_string(e)?;
-        line.push('\n');
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .and_then(|mut f| f.write_all(line.as_bytes()))
-            .with_context(|| format!("writing {}", self.path.display()))
+        use ssoxy_core::log::{clip, redact_url, redact_urls};
+        let note = |text: &str| clip(&redact_urls(text), 300);
+        let kept = Entry {
+            url: redact_url(&e.url),
+            detail: note(&e.detail),
+            // A frame's address, a path, a title or a mark, and the page.
+            cause: e.cause.as_deref().map(note),
+            ..e.clone()
+        };
+        ssoxy_core::log::append(&self.path, EVENT, &kept)
     }
 
     /// Holds `site`'s lock until the file is dropped, so that one process at a time counts the
@@ -101,16 +111,27 @@ impl Log {
     /// Items acted on for `site` on `now`'s day (UTC). Lines it can't read count too: better to
     /// stop early than to let a damaged log lift the limit.
     pub fn today(&self, site: &str, now: Timestamp) -> usize {
-        let Ok(f) = std::fs::File::open(&self.path) else {
-            return 0;
-        };
         let day = |t: Timestamp| t.as_second().div_euclid(86_400);
-        std::io::BufReader::new(f)
-            .lines()
-            .map_while(Result::ok)
+        // A rotation sets the log aside as a whole, and today's items may be in either half.
+        // Both files are opened before either is read, the current one first: a rotation in
+        // between then moves what we hold open into `.1`, and a line may count twice (the safe
+        // way), never be missed.
+        let current = std::fs::File::open(&self.path);
+        let older = std::fs::File::open(ssoxy_core::log::older(&self.path));
+        [older, current]
+            .into_iter()
+            .filter_map(Result::ok)
+            .flat_map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok))
             .filter(|l| match serde_json::from_str::<Entry>(l) {
-                Ok(e) => e.site == site && day(e.at) == day(now) && e.outcome != ACTING && !e.again,
-                Err(_) => !l.trim().is_empty(),
+                Ok(e) => {
+                    ssoxy_core::log::event(l).as_deref() == Some(EVENT)
+                        && e.site == site
+                        && day(e.at) == day(now)
+                        && e.outcome != ACTING
+                        && !e.again
+                }
+                // Another event's line, which `Entry` can't read, is no action of this site's.
+                Err(_) => ssoxy_core::log::event(l).is_none() && !l.trim().is_empty(),
             })
             .count()
     }
@@ -125,6 +146,7 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn entry(site: &str, at: &str) -> Entry {
         Entry {
@@ -177,6 +199,14 @@ mod tests {
             .write_all(b"{broken\n")
             .unwrap();
         assert_eq!(log.today("gog", now), 3, "an unreadable line counts");
+        // A line another event wrote is no action of this site's.
+        let other = serde_json::json!({"at": "2026-12-04T12:00:00Z", "site": "gog"});
+        ssoxy_core::log::append(log.path(), "other", &other).unwrap();
+        assert_eq!(
+            log.today("gog", now),
+            3,
+            "another event's line is no action"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -196,5 +226,41 @@ mod tests {
         assert!(other.try_lock().is_ok());
         drop(other);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_log_keeps_an_address_without_its_query_and_a_page_note_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(dir.path().join("log.jsonl"));
+        let mut e = entry("gog", "2026-12-04T01:00:00Z");
+        e.url = "https://www.gog.com/claim?code=SECRET#x".into();
+        e.detail = "x".repeat(1000);
+        e.cause = Some("mark `x` on https://www.gog.com/frame?token=SECRET".into());
+        log.append(&e).unwrap();
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(
+            text.contains(r#""url":"https://www.gog.com/claim?…""#),
+            "{text}"
+        );
+        assert!(text.contains(r#""client":"claude-code""#), "{text}");
+        assert!(text.len() < 700, "{} bytes", text.len());
+        // A line an older version wrote, with the client under its old name, still reads.
+        let old = text.replace(r#""client""#, r#""host""#);
+        assert_eq!(
+            serde_json::from_str::<Entry>(&old).unwrap().host.as_deref(),
+            Some("claude-code")
+        );
+    }
+
+    #[test]
+    fn the_daily_limit_counts_what_a_rotation_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(dir.path().join("log.jsonl"));
+        log.append(&entry("gog", "2026-12-04T01:00:00Z")).unwrap();
+        std::fs::rename(log.path(), ssoxy_core::log::older(log.path())).unwrap();
+        log.append(&entry("gog", "2026-12-04T02:00:00Z")).unwrap();
+        let now: Timestamp = "2026-12-04T12:00:00Z".parse().unwrap();
+        assert_eq!(log.today("gog", now), 2);
     }
 }

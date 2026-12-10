@@ -1,8 +1,9 @@
-//! A site's test case, in its file: the sample query `ssoxy web check` runs, and what a good
+//! A site's test case, in its file: the sample query `ssoxy web catalog check` runs, and what a good
 //! answer to it looks like (docs/adr/0034-site-checks.md). Data, like the rest of the site.
 use crate::dom;
 use crate::sites::{ARTICLE, Item, Items, Journey, Kind, PRODUCT, Site, Trip, hidden};
 use anyhow::{Context, Result, bail};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use url::Url;
@@ -19,8 +20,8 @@ const STAY_ADULTS: u8 = 2;
 const FLIGHT_IN_DAYS: i64 = 30;
 
 /// What a good answer to a sample query looks like.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Case {
     /// What to search for: a place for a `stay`, a store's name for a `cashback` site, two airport
     /// codes (`GRU LIS`) for a `flight`. A `promo` site has no query.
@@ -87,7 +88,7 @@ impl Case {
         if self.fields.is_empty() {
             bail!("`fields` names the fields each result has, such as [\"title\", \"url\"]");
         }
-        let (Some(kind), Some(items)) = (site.kind, &site.items) else {
+        let (Some(kind), Some(items)) = (site.kind, &site.each) else {
             bail!("a site with only actions has nothing to search, so no `test`");
         };
         let usual: &[(&str, &[&str])] = match (items, kind) {
@@ -221,7 +222,7 @@ fn has(site: &Site, name: &str, value: Option<&String>) -> bool {
     };
     match name {
         "url" => Url::parse(v).is_ok_and(|u| matches!(u.scheme(), "http" | "https")),
-        "price" | "list_price" | "original_price" | "total" => {
+        "price" | "card_price" | "was_price" | "total" => {
             dom::money(v, site.style()).is_some_and(|(n, _)| n > 0.0)
         }
         _ => true,
@@ -235,10 +236,10 @@ mod tests {
 
     fn sites(case: &str) -> Sites {
         let json = format!(
-            r#"{{"sites": [{{
+            r#"{{"entries": [{{
                 "id": "x", "name": "X", "kind": "shop", "url": "https://x.test/?q={{query}}",
-                "currency": "BRL", "items": "li",
-                "fields": {{ "title": "a", "url": {{ "select": "a", "attr": "href" }}, "price": "b" }},
+                "currency": "BRL", "each": "li",
+                "fields": {{ "title": "a", "url": {{ "css": "a", "attr": "href" }}, "price": "b" }},
                 "page": {{ "store": "h1" }},
                 "test": {case}
             }}]}}"#
@@ -253,12 +254,25 @@ mod tests {
             .collect()
     }
 
+    /// Every price field, as results name them, holds an amount above 0.
+    #[test]
+    fn a_price_field_needs_an_amount_above_zero() {
+        let all = sites(r#"{ "query": "x", "fields": ["title"] }"#);
+        let site = all.iter().next().unwrap();
+        for name in ["price", "card_price", "was_price", "total"] {
+            let has = |v: &str| has(site, name, Some(&v.to_owned()));
+            assert!(has("R$ 9,99"), "{name}");
+            assert!(!has("R$ 0,00"), "{name}");
+            assert!(!has("free"), "{name}");
+        }
+    }
+
     #[test]
     fn a_flight_names_two_airports_and_a_promo_no_query() {
         let parse = |kind: &str, url: &str, case: &str| {
             Sites::parse(&format!(
-                r#"{{"sites": [{{"id": "x", "name": "X", "kind": "{kind}", "url": "{url}",
-                    "items": "li", "fields": {{ "title": "a" }}, "test": {case}}}]}}"#
+                r#"{{"entries": [{{"id": "x", "name": "X", "kind": "{kind}", "url": "{url}",
+                    "each": "li", "fields": {{ "title": "a" }}, "test": {case}}}]}}"#
             ))
         };
         let flight = "https://x.test/?f={from}&t={to}&d={depart}";
@@ -294,9 +308,9 @@ mod tests {
     fn a_case_must_be_one_the_site_can_meet() {
         let bad = |case: &str, says: &str| {
             let json = format!(
-                r#"{{"sites": [{{
+                r#"{{"entries": [{{
                     "id": "x", "name": "X", "kind": "shop", "url": "https://x.test/?q={{query}}",
-                    "items": "li", "fields": {{ "title": "a" }}, "test": {case}
+                    "each": "li", "fields": {{ "title": "a" }}, "test": {case}
                 }}]}}"#
             );
             let e = format!("{:#}", Sites::parse(&json).unwrap_err());
@@ -319,9 +333,12 @@ mod tests {
             r#"{ "query": "x", "fields": ["title"], "page": ["store"] }"#,
             "`store`, which the site's `page`",
         );
-        bad(
-            r#"{ "query": "x", "fields": ["title"], "trip": {} }"#,
-            "unknown field `trip`",
+        // A key this version doesn't know is skipped with a warning, as everywhere in the catalog.
+        let warned = sites(r#"{ "query": "x", "fields": ["title"], "trip": {} }"#);
+        assert!(
+            warned.warnings().iter().any(|w| w.contains("test.trip`")),
+            "{:?}",
+            warned.warnings()
         );
     }
 

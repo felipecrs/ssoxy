@@ -47,7 +47,7 @@ point its own domain at `127.0.0.1` (DNS rebinding).
   and never gets the session.
 - At ssoxy's own names, `{url}` and `http://ssoxy.invalid`, ssoxy rejects any request that carries
   an `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page at
-  `{url}/.ssoxy/sign-in`, which has its own checks (see [`serve`](#serve)). Browsers send these on
+  `{url}/.ssoxy/sign-in`, which has its own checks (see [Serving over HTTP](#serving-over-http)). Browsers send these on
   cross-origin requests and on most same-origin ones; a command usually sends neither, though a tool
   that imitates a browser may, and then gets `403` there. Inside the tunnel to the site, those
   headers decide instead (see [HTTPS through the proxy](#https-through-the-proxy)), and an `http://`
@@ -366,32 +366,34 @@ The extension method gets the cookies from a companion extension in the running 
 other methods:
 
 - Once the extension is listed in the Chrome Web Store and Edge Add-ons,
-  `ssoxy install` has the browser add it from its store with an external extension
+  `ssoxy setup --browser <browser>` has the browser add it from its store with an external extension
   entry that names the extension's ID and the store's update URL: on Windows an
   `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and Chromium read too
   (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
   file in the `External Extensions` folder of the browser's user data folder
   ([HKCU](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), [user data folder](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)). The browser keeps the
-  extension in its profile. Until then, and with `--unpacked`, `install` writes the extension's
-  files to `ssoxy/extension` in the local data directory instead (`%LOCALAPPDATA%\ssoxy\extension`,
-  `~/Library/Application Support/ssoxy/extension` or `~/.local/share/ssoxy/extension`). It writes
+  extension in its profile. Until then, and with `--unpacked`, `setup` writes the extension's
+  files to `extension` in ssoxy's data folder instead (`%LOCALAPPDATA%\ssoxy\extension` on Windows,
+  `~/.local/share/ssoxy/extension` on macOS and Linux, or `SSOXY_HOME`). It writes
   the native messaging host manifest to the
   browser's `NativeMessagingHosts` directory on macOS and Linux, and on Windows to
-  `%LOCALAPPDATA%\ssoxy\<browser>` with an `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
+  `hosts\<browser>` in the data folder (`%LOCALAPPDATA%\ssoxy\hosts\<browser>`) with an
+  `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
   key that points to it. `ssoxy uninstall` removes them, the entry too, so the browser
-  removes the extension the next time it starts, and the folders `install`
+  removes the extension the next time it starts, and the folders `setup`
   made for them once they are empty. It leaves the empty `ssoxy` folder, and on macOS and Linux
-  a browser vendor's folder such as `BraveSoftware` when `install` had to create it. On Linux, when
-  a browser's Flathub Flatpak is installed, `install` also writes the manifest to its
-  `~/.var/app/<app ID>/config/<profile>/NativeMessagingHosts`.
-- `ssoxy install --system`, run as an administrator, registers the host for every user:
+  a browser vendor's folder such as `BraveSoftware` when `setup` had to create it. On Linux, when
+  a browser's Flathub Flatpak is installed, `setup` also writes the manifest to its
+  `~/.var/app/<app ID>/config/<profile>/NativeMessagingHosts`. `--dry-run` on either lists
+  every file and registry value instead of changing one.
+- `ssoxy setup --system --browser <browser>`, run as an administrator, registers the host for every user:
   the manifest goes to `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts` with an
   `HKLM\SOFTWARE\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy` key on Windows, to
   `/Library/Google/Chrome`, `/Library/Microsoft/Edge` or `/Library/Application Support/Chromium`
   on macOS, and to `/etc/opt/chrome`, `/etc/opt/edge` or `/etc/chromium` on Linux, the last two
-  shared by Brave and Chromium. On macOS and Linux the manifest is 0644 and the folders `install`
+  shared by Brave and Chromium. On macOS and Linux the manifest is 0644 and the folders `setup`
   creates are 0755. Every user's browser then starts the program the manifest names, so that
-  program has to be somewhere only administrators can change; `install --system` warns when it
+  program has to be somewhere only administrators can change; `setup --system` warns when it
   isn't ([company machines](https://ssoxy.felipecrs.com/guides/company-machines/#a-machine-wide-native-messaging-host)).
 - While the browser runs with the extension, the host listens on a Unix socket in a 0700
   `ssoxy-extension` directory under `/run/user/<uid>` or the cache directory, or on a named pipe
@@ -420,7 +422,7 @@ other methods:
   across restarts. Chrome 137 removed `--load-extension` from branded builds because unwanted
   software commonly used it to load extensions
   ([announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)).
-  This applies to the extension loaded unpacked with `install --unpacked`. From the store, the
+  This applies to the extension loaded unpacked with `setup --unpacked`. From the store, the
   extension's files sit in the browser's profile, which the user can write to as well, but Google
   Chrome checks a Chrome Web Store extension's files against hashes the store signed and turns
   the extension off when they differ
@@ -522,8 +524,8 @@ over the accessibility bus (AT-SPI). See
 - The desktop asks before ssoxy may type, in its own dialog, and ssoxy asks for the keyboard only,
   never the pointer or the screen. ssoxy never answers or hides that dialog.
 - To skip the dialog on later runs, ssoxy keeps the portal's restore token in
-  `$XDG_STATE_HOME/ssoxy/ssoxy.remote-desktop-token` (by default under `~/.local/state`),
-  readable by your user only. A program running as you that reads that file can start a keyboard
+  `state/ssoxy.remote-desktop-token` in ssoxy's data folder (`~/.local/share/ssoxy`, or
+  `SSOXY_HOME`), readable by your user only. A program running as you that reads that file can start a keyboard
   session without the dialog, as the desktop's "remember" option intends. Delete the file to be
   asked again.
 - ssoxy checks over AT-SPI that the browser's window is the active window before every burst of
@@ -590,23 +592,23 @@ and the packslip, attestations and checksums above already cover integrity.
   cookie-replay tool like this may be judged to be. A traditional OV or EV certificate otherwise,
   which now needs a hardware token or a cloud HSM.
 
-## `serve`
+## Serving over HTTP
 
-`serve` gives a remote MCP server an address on loopback, `http://127.0.0.1:<port>/mcp`, for MCP
+`ssoxy mcp --port` gives a remote MCP server an address on loopback, `http://127.0.0.1:<port>/mcp`, for MCP
 hosts that connect to a URL instead of starting a command. ssoxy is that endpoint's OAuth
 authorization server: a host gets a token by sending the user through ssoxy's sign-in page, and
 only requests with a token go through to the site ([ADR 0014](docs/adr/0014-serve-over-http.md)).
 
 There is no per-run secret here: the host starts no command that ssoxy could hand one to. Every
 connection is checked instead, before ssoxy reads anything from it, and one that isn't from a
-program of the user who runs `serve` is closed:
+program of the user who runs it is closed:
 
 - Windows: the system's TCP table names the process at the other end, and its token's user SID
   must be the user's. A process ssoxy cannot open counts as another user's.
 - Linux: `/proc/net/tcp` (or `tcp6`) gives the uid that owns the other end.
 - macOS: `lsof`, limited to the user's own processes, must list the other end.
 
-The other end is looked up by its whole address, and must be on `127.0.0.1`, where `serve` listens.
+The other end is looked up by its whole address, and must be on `127.0.0.1`, where it listens.
 Another user's socket on `127.0.0.2` can take the port of one of the user's own connections, and a
 lookup by port alone took it for the user's. A connection that crosses between WSL and Windows is
 refused too, since ssoxy can't tell which program is at the other end, and the log says so.
@@ -636,8 +638,9 @@ back with an error.
 
 Codes are single-use, live 60 seconds and need PKCE with `S256`. Access tokens are 256 random bits
 and live an hour. Refresh tokens are used once and expire after 30 days unused. So that hosts stay
-signed in when `serve` restarts, it keeps the tokens' SHA-256 hashes, with when they expire and which
-client has them, in `<origin>.serve-<port>.json` in ssoxy's cache folder (`--state-dir` in tests).
+signed in when it restarts, it keeps the tokens' SHA-256 hashes, with when they expire and which
+client has them, in `<origin>.serve-<port>.json` in the `state` folder of ssoxy's data folder
+(`SSOXY_HOME` moves it, as the tests do).
 The file can't be used to connect, since a hash doesn't give back its token. On macOS and
 Linux it is readable only by the user; on Windows the cache folder already is. Deleting it signs
 every host out. Codes and sign-in pages are kept in memory only.
@@ -654,9 +657,9 @@ again. A `client_id` is at most 4096 bytes, and 64 sign-in pages at most are ope
 
 `mcp` serves the same sign-in page from its proxy, at `/.ssoxy/sign-in?id=<random>`, for hosts that
 open it through MCP's URL elicitation. The secret doesn't apply there, since the browser opens the
-page, so the page gets `serve`'s checks instead: `Host` must be the proxy's address, the id must
-match, only a program of the same user can connect, the button takes a post only as `serve`'s
-form does (the page's own `Origin`, or none and `Sec-Fetch-Site: same-origin`), and the session
+page, so the page gets the HTTP endpoint's checks instead: `Host` must be the proxy's address, the id must
+match, only a program of the same user can connect, the button takes a post only as the
+HTTP endpoint's form does (the page's own `Origin`, or none and `Sec-Fetch-Site: same-origin`), and the session
 check refuses other sites' pages (`Sec-Fetch-Site`). The page tells nothing but whether ssoxy has
 the session, and has no form: the host gets nothing from it. The bridge passes on only a sign-in
 page on the proxy's own address, so a server's error can't send the host elsewhere. It marks the
@@ -671,8 +674,8 @@ headless browser, as the config's `method` says, and never switches between them
 starts on a new, private temporary profile that ssoxy deletes when it exits, on Ctrl-C and on
 SIGTERM, and talks to ssoxy only over the DevTools pipe, so no other program can connect to it. A
 run that is killed can't delete its profile: the next run does, for any profile whose lock file no
-live process holds. ssoxy copies the user's cookies into it only for a host in its site catalog or
-in `webtools.allow`, or one the user let in for one call, and only after that host showed a
+live process holds. ssoxy copies the user's cookies into it only for a host in `allow`, or one
+the user let in for one call, whatever a catalog entry claims, and only after that host showed a
 sign-in page or, under `cookies`, answered 401 or 403. They go away with the profile; a host let in
 once has them deleted when its call ends, or the whole profile when that fails (else the call
 fails). ssoxy's own browser opens no window. Under `capture`,
@@ -681,11 +684,41 @@ few seconds, as the capture method does.
 
 A page on any other host loads without ssoxy copying the user's session into it: in a private
 browser context with no cookies in ssoxy's own browser, or, under the extension, in a background
-tab of the user's browser, which holds whatever session the browser has for that host. The
-extension reads only a site the user allowed in it, and a tab there stays on its own site: a
-redirect to another one ends the load (ADR 0030). When the user
+tab of the user's browser, which holds whatever session the browser has for that host. Under the
+extension, `allow` is not read: the extension reads only a site the user allowed in it, a gate
+only the user can open, from a click in the extension's popup, and a tab there stays on its own
+site: a redirect to another one ends the load (ADR 0030, ADR 0040;
+[#225](https://github.com/felipecrs/ssoxy/issues/225) asks whether `allow` should gate it too). When the user
 answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
-`webtools.allow`. Only the MCP host's form answers it: no tool argument can add a host.
+`allow`. Only the MCP host's form answers it: no tool argument can add a host.
+
+## The allow list
+
+`allow` in the config file is the one answer to "may this site use my session" for `run`, `mcp`,
+`request`, `cookies` and `ssoxy web` in its own browser, whichever method reads the session
+([ADR 0040](docs/adr/0040-one-allow-list.md)). A host outside it fails with `site_not_allowed`
+before ssoxy reads a cookie. A site's own catalog entry or config entry can't put its host there.
+
+What stops an agent from widening it, and what doesn't:
+
+- An action's `origins`, like a catalog entry's `session`, don't give ssoxy your session: an
+  action's list copies it in ssoxy's own browser only for a host in `allow`, and a run copies it
+  only after you confirmed the run, whose plan names the sites.
+- The MCP tools never write `allow`, and no tool argument can. Only the user's answer to the
+  question `ssoxy web` asks in their MCP host does ("Always allow").
+- No wildcard covers public suffixes (`*.com.br`, `*.github.io`, `*.kawasaki.jp`): `allow` refuses it
+  and says the site's own domain to write (it can't see a suffix an explicit rule names under a
+  domain, such as `s3.amazonaws.com`), and the extension never asks the browser for one and ignores
+  one it has ([ADR 0047](docs/adr/0047-no-public-suffix-in-allow.md)). A browser extension older than
+  0.11 still offers `*.com.br` in its popup; only the commands that read `allow` are safe from it.
+- An agent with a shell can run `ssoxy allow add <host>`, or edit `config.jsonc`, as it can edit
+  any file its account can write. ssoxy can't tell that agent from you: if an agent has a shell on
+  your account, it has your browser's files too. Keep agents that must not use your sessions
+  away from a shell, or run them as another user. `*` is never added by a command, but a hand
+  edit can put it there, and `ssoxy allow list` says so when it is.
+- `allow` is read when a command starts. A running `run` or `mcp` keeps the session it began
+  with until it restarts, and a host removed from `allow` stays usable by the commands already
+  running.
 
 ## Reporting a vulnerability
 
