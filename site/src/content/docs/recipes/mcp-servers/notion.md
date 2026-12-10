@@ -153,7 +153,9 @@ Please run these in the browser and account you read Notion with, and send back 
 **Send**. None of them needs you to send a page's content.
 
 1. [Install ssoxy](/getting-started/install/) and the extension, and allow `app.notion.com` as
-   above. Open a page shared with you in that browser, and copy its link. Where it starts with
+   above. Pick a page that is shared with you and not published to the web: its Share menu shows
+   no Publish or Share to web switch turned on. Anyone can read a published page, so it proves
+   nothing about your session. Open it in that browser, and copy its link. Where it starts with
    `www.notion.so`, write `app.notion.com/p/` and the 32-character ID at the end of the link in its
    place. **Send**: the output of `ssoxy --version` and `node --version`, your operating system,
    and your browser and its version.
@@ -166,9 +168,20 @@ Please run these in the browser and account you read Notion with, and send back 
    **Send**: which it is. *Good*: the answer starts with the page's title and text. *Bad*: only the
    sidebar's words (Search, Home, Inbox, Settings), or an error: send its `code`. Run it again
    after ten seconds and send whether the answer changed.
-3. Ask Notion's web API for the page, through ssoxy, with `curl`: the call notion-private-mcp falls
-   back to when its first one fails. Save this as `page.json`, with the page's ID in 8-4-4-4-12 form (`53b09fb2-e997-402b-967d-01471f8a569f`
-   for `53b09fb2e997402b967d01471f8a569f`):
+3. Check that your session reaches Notion's web API through ssoxy, with `curl`:
+
+   ```sh
+   ssoxy run https://app.notion.com --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --cacert '{ca}' -X POST https://app.notion.com/api/v3/getSpaces -H 'content-type: application/json' -d '{}' -w '\nHTTP %{http_code}\n'
+   ```
+
+   **Send**: the `HTTP` number only. `200` is *good*, whatever the JSON says about spaces: Notion
+   saw your session. A guest has access to pages and may belong to no space, so a `200` with no
+   space in it is expected. `401` means Notion got no session: allow `notion.com` in the extension's
+   popup and run it again. `403` with an HTML page is Cloudflare turning the request away. Go on
+   only after a `200`.
+4. Ask for the page, with the call notion-private-mcp falls back to when its first one fails. Save
+   this as `page.json`, with the page's ID in 8-4-4-4-12 form
+   (`0a1b2c3d-4e5f-6789-abcd-ef0123456789` for `0a1b2c3d4e5f6789abcdef0123456789`):
 
    ```json
    {"pageId":"<page-id-with-dashes>","limit":1,"cursor":{"stack":[]},"chunkNumber":0,"verticalColumns":false}
@@ -182,13 +195,8 @@ Please run these in the browser and account you read Notion with, and send back 
 
    **Send**: the `HTTP` number, and whether the page's title appears in the JSON before it (yes or
    no). Not the JSON. `200` and a yes is *good*. `200` and no, with a JSON that holds little more
-   than `"recordMap":{"__version__":3}`, is how Notion answers a page the session can't see, or no
-   session at all: compare it with step 2. `401` means Notion got no session: allow `notion.com` in
-   the extension's popup. `403` with an HTML page is Cloudflare turning the request away.
-4. Optional: the same request for your spaces, with `-d '{}'` in place of `-d '@page.json'` and
-   `getSpaces` in place of `loadPageChunk`. **Send**: the `HTTP` number only. A guest has access to
-   pages and may not be a member of any space, so `200` with no space in it is expected and says
-   nothing against step 3.
+   than `"recordMap":{"__version__":3}`, is how Notion answers a page your session can't see, or a
+   page that doesn't exist: check the ID, then send it as a finding about guest access.
 5. To try the MCP server, add the configuration above, and first deny its write tools in your MCP
    host: `create_page`, `append_blocks`, `replace_page_content`, `update_block_text`,
    `delete_blocks` and `sync_markdown_file`, which can copy a local file into a Notion page.
