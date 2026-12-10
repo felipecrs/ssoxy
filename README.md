@@ -140,6 +140,8 @@ The answer has your user name. In an MCP host, put ssoxy in front of the server'
 
 - [Documentation](https://ssoxy.felipecrs.com): guides, recipes, and the CLI and config reference.
   Agents can read it whole at [llms-full.txt](https://ssoxy.felipecrs.com/llms-full.txt).
+- [The dashboard](https://ssoxy.felipecrs.com/guides/dashboard/): `ssoxy` with no command, in a terminal,
+  shows what is in use, the sites and the allow list, the log and the health checks.
 - [Design decisions](docs/adr): why ssoxy works the way it does, with the measurements.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test and release.
 - [PRIVACY.md](PRIVACY.md): what the extension reads and where it goes.

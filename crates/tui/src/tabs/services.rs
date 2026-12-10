@@ -1,0 +1,589 @@
+//! **Services**: what ssoxy is doing for you right now and lately. The commands that keep running
+//! (`run`, `mcp`, `web mcp`), the extension in each browser, how each site's session is read, and
+//! the sites and MCP clients that used ssoxy in the last few minutes, with how it ended. Read from
+//! the log (ADR 0042, 0051), the config file and the extension's host; nothing here asks a site.
+use super::sites;
+use crate::data::{Env, Event};
+use crate::fmt::{ago, clip};
+use crate::state::{App, Nav};
+use crate::tabs::Tab;
+use crate::theme::Theme;
+use crate::view::{empty, window};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+use ssoxy_core::log::Timestamp;
+use std::collections::HashSet;
+
+pub const KEYS: &[(&str, &str)] = &[
+    ("w", "window 5m/1h/24h"),
+    ("Enter", "see it in the Log"),
+    ("/", "filter"),
+];
+
+/// The windows of "lately": a label and its length in seconds.
+pub const WINDOWS: [(&str, i64); 3] = [("5 minutes", 300), ("hour", 3600), ("24 hours", 86400)];
+
+/// An ssoxy extension connected in a browser, as its host says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ext {
+    /// `None` for one that doesn't say which browser it runs in.
+    pub browser: Option<String>,
+    pub version: Option<String>,
+    /// Whether it speaks the protocol of this ssoxy.
+    pub speaks: bool,
+}
+
+/// The extensions connected now, asking each browser's host who it serves (never the extension).
+pub fn connected() -> Vec<Ext> {
+    ssoxy_extension::connected()
+        .into_iter()
+        .map(|c| Ext {
+            browser: c.browser.map(|b| b.kind().name().to_owned()),
+            version: c.version.map(|v| crate::fmt::clean(&v)),
+            speaks: c.protocol == Some(ssoxy_extension::PROTOCOL),
+        })
+        .collect()
+}
+
+/// How far from the start of a command (`at`, taken as it begins) its process may have started: it
+/// began a moment before, and clocks and the times the platforms keep are not exact.
+const START_BEFORE_SECONDS: i64 = 120;
+const START_AFTER_SECONDS: i64 = 2;
+
+/// Whether a process that started at `started` can be the command that began at `at`.
+pub fn same_process(started: Timestamp, at: Timestamp) -> bool {
+    let early = at.as_second() - started.as_second();
+    (-START_AFTER_SECONDS..=START_BEFORE_SECONDS).contains(&early)
+}
+
+/// Whether process `pid` is the command whose `running` line says it began at `at`: it is running
+/// as this user, it is not a system process, and it started when the command did. Where the start
+/// can't be told, a running process is taken to be it.
+fn is_that_process(env: &Env, pid: u32, at: Timestamp) -> bool {
+    pid > 1
+        && (env.alive)(pid)
+        && (env.started)(pid).is_none_or(|started| same_process(started, at))
+}
+
+/// A command that is running now.
+#[derive(Clone, Debug)]
+pub struct Proc {
+    pub command: String,
+    pub host: String,
+    pub since: Timestamp,
+    pub pid: u32,
+}
+
+/// What one host did lately.
+#[derive(Clone, Debug)]
+pub struct Used {
+    pub host: String,
+    pub count: usize,
+    /// How many of them ended in something that wants a look.
+    pub problems: usize,
+    pub last: Timestamp,
+    pub last_what: String,
+    pub last_outcome: String,
+}
+
+/// One MCP client's calls.
+#[derive(Clone, Debug)]
+pub struct Client {
+    pub name: String,
+    pub calls: usize,
+    pub last: Timestamp,
+}
+
+/// How the session of some sites is read in one browser.
+#[derive(Clone, Debug)]
+pub struct MethodRow {
+    pub browser: String,
+    pub method: String,
+    pub sites: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct Data {
+    pub running: Vec<Proc>,
+    pub ext: Vec<Ext>,
+    pub methods: Vec<MethodRow>,
+    pub default_method: String,
+    pub default_browser: Option<String>,
+    /// Per [`WINDOWS`] entry.
+    pub used: [Vec<Used>; 3],
+    pub clients: [Vec<Client>; 3],
+}
+
+/// The kinds of line that say a site or a client used ssoxy.
+const USES: &[&str] = &["run", "mcp", "request", "cookies", "web", "tool", "action"];
+
+pub fn load(env: &Env, now: Timestamp, events: &[Event], sites: &sites::Data, ext: &[Ext]) -> Data {
+    let mut data = Data {
+        ext: ext.to_vec(),
+        default_method: sites.default_method.clone(),
+        default_browser: sites.default_browser.clone(),
+        ..Data::default()
+    };
+    // A command is running while its `running` line has no ending and its process is there.
+    let ended: HashSet<(&str, &str, Option<Timestamp>)> = events
+        .iter()
+        .filter(|e| e.outcome != "running" && e.pid.is_none())
+        .map(|e| (e.kind.as_str(), e.what.as_str(), e.at))
+        .collect();
+    for e in events.iter().filter(|e| e.outcome == "running") {
+        let (Some(pid), Some(at)) = (e.pid, e.at) else {
+            continue;
+        };
+        let own = !ended.contains(&(e.kind.as_str(), e.what.as_str(), e.at))
+            && is_that_process(env, pid, at)
+            // Written again after a rotation of the log: one entry for each.
+            && !data.running.iter().any(|p| p.pid == pid && p.since == at);
+        if own {
+            data.running.push(Proc {
+                command: e.what.clone(),
+                host: e.host.clone(),
+                since: at,
+                pid,
+            });
+        }
+    }
+    // How each site's session is read, and `ssoxy web`'s: one row for each browser and method.
+    let web = (
+        sites
+            .web_browser
+            .clone()
+            .unwrap_or_else(|| "auto".to_owned()),
+        sites.web_method.clone(),
+        "ssoxy web".to_owned(),
+    );
+    let each = sites.sites.iter().map(|s| {
+        let browser = s
+            .browser_set
+            .clone()
+            .or_else(|| sites.default_browser.clone())
+            .unwrap_or_else(|| "auto".to_owned());
+        (browser, s.method.clone(), s.name.clone())
+    });
+    for (browser, method, name) in std::iter::once(web).chain(each) {
+        match data
+            .methods
+            .iter_mut()
+            .find(|m| m.browser == browser && m.method == method)
+        {
+            Some(m) => m.sites.push(name),
+            None => data.methods.push(MethodRow {
+                browser,
+                method,
+                sites: vec![name],
+            }),
+        }
+    }
+    // What was used, per window, newest lines first.
+    for (w, (_, seconds)) in WINDOWS.iter().enumerate() {
+        let mut used: Vec<Used> = Vec::new();
+        let mut clients: Vec<Client> = Vec::new();
+        for e in events {
+            let Some(at) = e.at else { continue };
+            if now.as_second() - at.as_second() > *seconds {
+                break;
+            }
+            if !USES.contains(&e.kind.as_str())
+                || matches!(e.outcome.as_str(), "running" | "acting")
+            {
+                continue;
+            }
+            let host = if e.host.is_empty() {
+                "(no single site)"
+            } else {
+                e.host.as_str()
+            };
+            match used.iter_mut().find(|u| u.host == host) {
+                Some(u) => {
+                    u.count += 1;
+                    u.problems += usize::from(e.is_problem());
+                }
+                None => used.push(Used {
+                    host: host.to_owned(),
+                    count: 1,
+                    problems: usize::from(e.is_problem()),
+                    last: at,
+                    last_what: e.what.clone(),
+                    last_outcome: e.outcome.clone(),
+                }),
+            }
+            if !e.client.is_empty() {
+                match clients.iter_mut().find(|c| c.name == e.client) {
+                    Some(c) => c.calls += 1,
+                    None => clients.push(Client {
+                        name: e.client.clone(),
+                        calls: 1,
+                        last: at,
+                    }),
+                }
+            }
+        }
+        data.used[w] = used;
+        data.clients[w] = clients;
+    }
+    data
+}
+
+pub struct State {
+    /// Which of [`WINDOWS`]: the hour to begin with.
+    pub window: usize,
+    pub sel: usize,
+    pub filter: String,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            window: 1,
+            sel: 0,
+            filter: String::new(),
+        }
+    }
+}
+
+/// The hosts of the window the filter lets through.
+pub fn used(app: &App) -> Vec<&Used> {
+    let words: Vec<String> = app
+        .services
+        .filter
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    app.snap.services.used[app.services.window.min(2)]
+        .iter()
+        .filter(|u| {
+            let hay = format!("{} {} {}", u.host, u.last_what, u.last_outcome).to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect()
+}
+
+pub fn key(app: &mut App, k: KeyEvent) {
+    if let Some(nav) = Nav::of(&k) {
+        app.services.sel = nav.apply(app.services.sel, used(app).len());
+        return;
+    }
+    match k.code {
+        KeyCode::Char('w') => {
+            app.services.window = (app.services.window + 1) % WINDOWS.len();
+            app.services.sel = 0;
+        }
+        KeyCode::Char('r') => {
+            app.reload();
+            app.say("Read the files again", false);
+        }
+        KeyCode::Enter => {
+            let list = used(app);
+            if let Some(u) = list.get(app.services.sel.min(list.len().saturating_sub(1))) {
+                let host = u.host.clone();
+                if !host.starts_with('(') {
+                    app.tab = Tab::Log;
+                    app.log.filter = host;
+                    app.log.sel = 0;
+                    app.log.sel_key = None;
+                    app.log.follow = false;
+                    // The filters of the Log tab would hide the host's lines.
+                    app.log.errors = false;
+                    app.log.kind = None;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let d = &app.snap.services;
+    let now = app.snap.at.unwrap_or(Timestamp::UNIX_EPOCH);
+    let running_h = (d.running.len().clamp(1, 4) + 2) as u16;
+    let [top, middle, bottom] = Layout::vertical([
+        Constraint::Length(running_h),
+        Constraint::Length(7),
+        Constraint::Min(4),
+    ])
+    .areas(area);
+    // In use now.
+    let mut lines: Vec<Line> = d
+        .running
+        .iter()
+        .take(4)
+        .map(|p| {
+            Line::from(vec![
+                Span::styled("● ", t.accent()),
+                Span::styled(format!("{:<12}", clip(&p.command, 12)), t.bold()),
+                Span::raw(format!("{:<28}", clip(&p.host, 28))),
+                Span::styled(
+                    format!("for {:<6} pid {}", ago(now, p.since), p.pid),
+                    t.faint(),
+                ),
+            ])
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::styled(
+            "Nothing is running through ssoxy right now.",
+            t.faint(),
+        ));
+    }
+    f.render_widget(Paragraph::new(lines).block(t.block(" In use now ")), top);
+    // The extension, and how each session is read.
+    let [ext_area, methods_area] =
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(middle);
+    let mut ext: Vec<Line> = d
+        .ext
+        .iter()
+        .map(|e| {
+            let name = e.browser.as_deref().unwrap_or("a browser");
+            let version = e.version.as_deref().unwrap_or("unknown version");
+            let (mark, style, note) = match e.speaks {
+                true => ("●", t.ok(), String::new()),
+                false => (
+                    "●",
+                    t.warn(),
+                    " (speaks another protocol: update it)".to_owned(),
+                ),
+            };
+            Line::from(vec![
+                Span::styled(format!("{mark} "), style),
+                Span::raw(format!("{name}, extension {version}{note}")),
+            ])
+        })
+        .collect();
+    if ext.is_empty() {
+        ext.push(Line::styled("Connected in no browser.", t.faint()));
+        ext.push(Line::styled("Health explains what is missing.", t.faint()));
+    }
+    f.render_widget(
+        Paragraph::new(ext)
+            .wrap(Wrap { trim: false })
+            .block(t.block(" Extension ")),
+        ext_area,
+    );
+    let mut methods: Vec<Line> = vec![Line::styled(
+        format!(
+            "default: {} in {}",
+            d.default_method,
+            d.default_browser
+                .as_deref()
+                .unwrap_or("the browser that answers")
+        ),
+        t.faint(),
+    )];
+    methods.extend(d.methods.iter().map(|m| {
+        Line::from(vec![
+            Span::styled(format!("{:<10} {:<10} ", m.browser, m.method), t.bold()),
+            Span::raw(clip(&m.sites.join(", "), 40)),
+        ])
+    }));
+    f.render_widget(
+        Paragraph::new(methods).block(t.block(" How each session is read ")),
+        methods_area,
+    );
+    // What was used lately.
+    let w = app.services.window.min(2);
+    let title = format!(" Used in the last {} ", WINDOWS[w].0);
+    let list = used(app);
+    if list.is_empty() {
+        let text = match app.services.filter.is_empty() {
+            true => "Nothing used ssoxy in this window. `w` widens it.",
+            false => "Nothing matches the filter in this window.",
+        };
+        return empty(f, bottom, &title, text, t);
+    }
+    let [left, right] = if bottom.width >= 120 && !d.clients[w].is_empty() {
+        Layout::horizontal([Constraint::Percentage(68), Constraint::Percentage(32)]).areas(bottom)
+    } else {
+        [bottom, Rect::default()]
+    };
+    let sel = app.services.sel.min(list.len() - 1);
+    let height = usize::from(left.height.saturating_sub(3));
+    let start = window(sel, list.len(), height);
+    let mut rows = vec![Line::styled(
+        format!(
+            "  {:<30} {:>5} {:>8}  {:<8} {}",
+            "SITE", "USES", "PROBLEMS", "LAST", "HOW IT ENDED"
+        ),
+        t.faint(),
+    )];
+    for (i, u) in list.iter().enumerate().skip(start).take(height) {
+        let text = format!(
+            "  {:<30} {:>5} {:>8}  {:<8} {} {}",
+            clip(&u.host, 30),
+            u.count,
+            u.problems,
+            format!("{} ago", ago(now, u.last)),
+            clip(&u.last_what, 18),
+            u.last_outcome
+        );
+        rows.push(match i == sel {
+            true => Line::styled(text, t.selected()),
+            false => Line::from(vec![
+                Span::raw(format!("  {:<30} {:>5} ", clip(&u.host, 30), u.count)),
+                Span::styled(
+                    format!("{:>8}", u.problems),
+                    if u.problems > 0 { t.warn() } else { t.faint() },
+                ),
+                Span::styled(
+                    format!("  {:<8} ", format!("{} ago", ago(now, u.last))),
+                    t.faint(),
+                ),
+                Span::raw(format!("{} ", clip(&u.last_what, 18))),
+                Span::styled(u.last_outcome.clone(), t.outcome(&u.last_outcome)),
+            ]),
+        });
+    }
+    f.render_widget(Paragraph::new(rows).block(t.block(title)), left);
+    if right.width > 0 {
+        let mut lines: Vec<Line> = vec![Line::styled(
+            format!("{:<18} {:>5}  LAST", "CLIENT", "CALLS"),
+            t.faint(),
+        )];
+        lines.extend(
+            d.clients[w]
+                .iter()
+                .take(usize::from(right.height.saturating_sub(3)))
+                .map(|c| {
+                    Line::raw(format!(
+                        "{:<18} {:>5}  {} ago",
+                        clip(&c.name, 18),
+                        c.calls,
+                        ago(now, c.last)
+                    ))
+                }),
+        );
+        f.render_widget(Paragraph::new(lines).block(t.block(" MCP clients ")), right);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::tests_support::*;
+
+    #[test]
+    fn only_a_command_that_has_not_ended_and_is_alive_is_running() {
+        let (_dir, a) = app();
+        // `alive` of the test env says yes to every pid. 4242 began and never ended; 4343 ended.
+        let d = &a.snap.services;
+        assert_eq!(d.running.len(), 1, "{:?}", d.running);
+        assert_eq!(
+            (d.running[0].command.as_str(), d.running[0].pid),
+            ("mcp", 4242)
+        );
+        assert_eq!(d.running[0].host, "mcp.example.com");
+    }
+
+    #[test]
+    fn a_process_that_started_at_another_time_is_not_the_command() {
+        let at = |t: &str| t.parse::<Timestamp>().unwrap();
+        let began = at("2026-12-10T11:30:00Z");
+        assert!(same_process(at("2026-12-10T11:29:59Z"), began));
+        assert!(same_process(at("2026-12-10T11:30:01Z"), began));
+        assert!(same_process(at("2026-12-10T11:28:30Z"), began));
+        // Started after the command, or long before it: the id was given to another program.
+        assert!(!same_process(at("2026-12-10T11:30:10Z"), began));
+        assert!(!same_process(at("2026-12-10T10:00:00Z"), began));
+        let (_dir, mut a) = app();
+        a.env.started = |_| "2026-12-10T11:59:00Z".parse().ok();
+        let snap = crate::data::Loader::quiet().load(&a.env, (a.env.now)());
+        assert!(snap.services.running.is_empty());
+        // Unknown start: the running process is taken for the command.
+        a.env.started = |_| None;
+        let snap = crate::data::Loader::quiet().load(&a.env, (a.env.now)());
+        assert_eq!(snap.services.running.len(), 1);
+    }
+
+    #[test]
+    fn pid_zero_and_one_are_never_a_command_and_a_rewritten_line_is_listed_once() {
+        let log = concat!(
+            r#"{"event":"mcp","at":"2026-12-10T11:30:00Z","command":"mcp","host":"a.example","outcome":"running","pid":0}"#,
+            "\n",
+            r#"{"event":"mcp","at":"2026-12-10T11:30:00Z","command":"mcp","host":"a.example","outcome":"running","pid":1}"#,
+            "\n",
+            r#"{"event":"mcp","at":"2026-12-10T11:30:00Z","command":"mcp","host":"a.example","outcome":"running","pid":4242}"#,
+            "\n",
+            r#"{"event":"mcp","at":"2026-12-10T11:30:00Z","command":"mcp","host":"a.example","outcome":"running","pid":4242}"#,
+            "\n",
+        );
+        let (_dir, a) = app_with(CONFIG, log);
+        assert_eq!(
+            a.snap.services.running.len(),
+            1,
+            "{:?}",
+            a.snap.services.running
+        );
+        assert_eq!(a.snap.services.running[0].pid, 4242);
+    }
+
+    #[test]
+    fn a_process_that_is_gone_is_not_running() {
+        let (dir, mut a) = app();
+        a.env.alive = |_| false;
+        let snap =
+            crate::data::Loader::quiet().load(&a.env, "2026-12-10T12:00:00Z".parse().unwrap());
+        assert!(snap.services.running.is_empty());
+        drop(dir);
+    }
+
+    #[test]
+    fn the_hours_count_uses_and_problems_per_host_and_per_client() {
+        let (_dir, a) = app();
+        let hour = &a.snap.services.used[1];
+        let www = hour.iter().find(|u| u.host == "www.example.com").unwrap();
+        // One tool call that was done and one fetch that failed.
+        assert_eq!((www.count, www.problems), (2, 1));
+        assert_eq!(www.last_outcome, "failed");
+        let nope = hour.iter().find(|u| u.host == "nope.example").unwrap();
+        assert_eq!(
+            (nope.count, nope.problems, nope.last_outcome.as_str()),
+            (1, 1, "needs_user")
+        );
+        // The five-minute window holds only what the last five minutes did.
+        assert!(
+            a.snap.services.used[0]
+                .iter()
+                .all(|u| u.host != "grafana.example.com")
+        );
+        assert_eq!(a.snap.services.clients[1].len(), 1);
+        assert_eq!(a.snap.services.clients[1][0].calls, 2);
+        // The running line is not a use.
+        assert!(hour.iter().all(|u| u.host != "mcp.example.com"));
+    }
+
+    #[test]
+    fn methods_are_grouped_by_browser() {
+        let (_dir, a) = app();
+        let m = &a.snap.services.methods;
+        assert!(
+            m.iter()
+                .any(|r| r.browser == "brave" && r.method == "cookies" && r.sites == ["grafana"])
+        );
+        assert!(m.iter().any(|r| r.browser == "auto"
+            && r.method == "extension"
+            && r.sites == ["ssoxy web", "wiki"]));
+    }
+
+    #[test]
+    fn w_widens_the_window_and_enter_opens_the_host_in_the_log() {
+        let (_dir, mut a) = app();
+        assert_eq!(a.tab, Tab::Services);
+        a.key(press(KeyCode::Char('w')));
+        assert_eq!(a.services.window, 2);
+        a.key(press(KeyCode::Enter));
+        assert_eq!(a.tab, Tab::Log);
+        assert!(!a.log.filter.is_empty());
+        assert!(
+            crate::tabs::log::shown(&a)
+                .iter()
+                .all(|e| e.host == a.log.filter)
+        );
+    }
+}
