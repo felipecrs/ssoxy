@@ -27,6 +27,28 @@ The template was tested with `brew style`, `brew audit`, `brew install` and `bre
 v0.10.0 Linux x86_64 archive, and the live tap with `brew tap`, `brew install` and `brew test`. The
 macOS and ARM branches follow the same shape but were not run.
 
+## Agent plugins
+
+`agent-plugins/` holds the text files of the plugin for Claude Code, GitHub Copilot and opencode
+that [felipecrs/agent-plugins](https://github.com/felipecrs/agent-plugins) serves: its README, the
+CI workflow it runs and the opencode entry point. `cargo xtask plugins [--version X.Y.Z] [OUT]`
+(`mise run plugins:build`) writes the whole tree from them, `xtask/src/plugins.rs` and the `skills/`
+folder, and a test in the `ssoxy` crate checks it. The `agent-plugins` job of
+`.github/workflows/ci.yaml` pushes the tree to `master` of the repository on each release, with a deploy
+key that can write to that one repository. The job runs only while the repository variable
+`AGENT_PLUGINS` is `true`.
+
+Setup, not done yet:
+
+1. The public repository `felipecrs/agent-plugins`, empty or with an earlier tree.
+2. A deploy key with write access on that repository. Its private half is the secret
+   `AGENT_PLUGINS_DEPLOY_KEY` of the environment `agent-plugins` in this repository, which accepts only
+   release tags (`ssh-keygen -t ed25519`; rotate it as the tap's).
+3. The repository variable `AGENT_PLUGINS` set to `true`.
+
+Until the repository has its first push, the install commands on
+[the guide](../site/src/content/docs/guides/agent-plugin.md) can't work.
+
 ## winget
 
 `winget/` holds the manifest of v0.10.0 as a portable package, so winget puts `ssoxy.exe` on `PATH`.

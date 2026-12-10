@@ -25,6 +25,7 @@ Commands:
   setup      Check that ssoxy works, and say in plain words what is missing: which browsers have its native messaging host, whether the extension is connected in each, and which of your sites it may read. With --browser, also register the host for that browser and add the extension to it: from its store once the extension is listed there, else written for you to load unpacked. Run it once per browser, and again after an upgrade
   uninstall  Remove a browser's native messaging host registration and the entry that adds the extension from its store, and the extension's unpacked files once no browser is registered
   shim       Answer to another name, such as `teamcity`, and run that command through ssoxy when started under it. See `shim add --help`
+  hook       What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit codes, not `--json`'s: it always exits 0, and fails open
   schema     Print what each command takes, changes and answers: its flags, what it does to your machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated from the commands themselves, so it is never out of date. Name a command to see one
   help       Print this message or the help of the given subcommand(s)
 
@@ -1389,6 +1390,68 @@ Arguments:
 Options:
   -h, --help
           Print help
+```
+
+## `ssoxy hook`
+
+```text
+What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit codes, not `--json`'s: it always exits 0, and fails open
+
+Usage: ssoxy hook <COMMAND>
+
+Commands:
+  pre-tool-use   Before a tool call: read the host's JSON for it on stdin, and answer in the host's own format to stop the host's page fetch (or web search) and send the agent to ssoxy. Prints nothing, and exits 0, for every call it leaves alone, and for every error
+  session-start  At the start of a session: print a notice, as the host takes it, when this ssoxy is older than the plugin needs
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+### `ssoxy hook pre-tool-use`
+
+```text
+Before a tool call: read the host's JSON for it on stdin, and answer in the host's own format to stop the host's page fetch (or web search) and send the agent to ssoxy. Prints nothing, and exits 0, for every call it leaves alone, and for every error
+
+Usage: ssoxy hook pre-tool-use --host <HOST>
+
+Options:
+      --host <HOST>
+          The host that started the hook
+
+          Possible values:
+          - claude-code: Claude Code: `hookSpecificOutput.permissionDecision`
+          - copilot:     GitHub Copilot CLI: a top-level `permissionDecision`
+          - vscode:      VS Code's Copilot: the same as the CLI's
+          - opencode:    opencode: the plugin's own script reads the same top-level answer, and throws
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy hook session-start`
+
+```text
+At the start of a session: print a notice, as the host takes it, when this ssoxy is older than the plugin needs
+
+Usage: ssoxy hook session-start [OPTIONS] --host <HOST>
+
+Options:
+      --host <HOST>
+          The host that started the hook
+
+          Possible values:
+          - claude-code: Claude Code: `hookSpecificOutput.permissionDecision`
+          - copilot:     GitHub Copilot CLI: a top-level `permissionDecision`
+          - vscode:      VS Code's Copilot: the same as the CLI's
+          - opencode:    opencode: the plugin's own script reads the same top-level answer, and throws
+
+      --min-version <VERSION>
+          The oldest ssoxy the plugin works with, as `0.11.0`
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `ssoxy schema`

@@ -60,6 +60,8 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   is a name on `PATH`, a full path, or a path under `~/`. ssoxy refuses another relative path, which
   would run a different program in each directory you call it from.
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
+- `hook` sets what the [agent plugin's hook](/guides/agent-plugin/) stops: `"fetch": false` leaves the
+  host's own page fetch alone, and `"search": true` sends its web search to ssoxy too.
 - `lang` is the language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR`: see
   [Which browser loads the pages](/web/browsers/).
 - Config keys are written in kebab-case, because they are flags (`login-url`). Everything else
@@ -157,6 +159,7 @@ Everything else ssoxy writes is in one folder, `ssoxy` in the OS's local data fo
 | `shims/`, `binaries.json` | The [shims](/guides/cli-shims/) and the ssoxy each runs |
 | `state/` | Which login pages ssoxy opened lately, the screen lock of the `capture` method, and the tokens `ssoxy mcp --port` gave a host |
 | `webtools/` | What `ssoxy web actions` remembers: the actions it ran, and what it showed you as new |
+| `hook-denied.json` | The calls the [agent plugin's hook](/guides/agent-plugin/) stopped in the last ten minutes, by a hash, so that a second try goes through |
 | `config.lock` | Held while a command changes the config file or the shims |
 
 Move it, and the browser still points at the old unpacked extension: run `ssoxy setup --browser

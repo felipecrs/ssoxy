@@ -67,6 +67,10 @@ run = "cargo xtask e2e"
 description = "Run the screen-method end-to-end tests in a Wayland desktop container. Name the desktop (gnome or kde) first; other arguments go to the tests."
 run = "cargo xtask e2e-wayland"
 
+[tasks."plugins:build"]
+description = "Write the tree of the felipecrs/agent-plugins repository (the agent plugin for Claude Code, Copilot and opencode) to target/agent-plugins, or to the folder named. --version X.Y.Z sets the version it names."
+run = "cargo xtask plugins"
+
 [tasks."e2e:sso"]
 description = "Run the SSO lab: MCP servers through ssoxy against apps behind a single sign-on, in Linux containers. Arguments name the scenarios; --argocd or --vault runs that app's lab instead of the Grafanas."
 run = "cargo xtask e2e-sso"

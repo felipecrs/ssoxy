@@ -38,6 +38,27 @@
       },
       "type": "object"
     },
+    "Hook": {
+      "additionalProperties": false,
+      "description": "What the agent plugin's hook steers to ssoxy: the host's own page fetch and web search.",
+      "properties": {
+        "fetch": {
+          "description": "Whether the hook stops the host's own page fetch for a host in `allow` or in the catalog, and tells the agent to use `ssoxy web fetch`. Default: `true`. `false` leaves every fetch to the host.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "search": {
+          "description": "Whether the hook also stops the host's own web search and tells the agent to use `ssoxy web search`. Default: `false`: a search names no site, so ssoxy has no reason to take it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Site": {
       "additionalProperties": false,
       "description": "A site: what `run`, `mcp`, `request`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
@@ -234,6 +255,17 @@
         "string",
         "null"
       ]
+    },
+    "hook": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Hook"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What `ssoxy hook` does for the agent plugin (ADR 0046)."
     },
     "lang": {
       "description": "The language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR` or `en-US,en`. Default: the browser's own, from the system.",

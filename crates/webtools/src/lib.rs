@@ -9,6 +9,7 @@ pub mod cli;
 mod dom;
 mod embedded;
 pub mod failure;
+pub mod hook;
 pub mod items;
 pub mod markdown;
 pub mod mcp;

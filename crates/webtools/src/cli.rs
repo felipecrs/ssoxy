@@ -848,7 +848,7 @@ fn acting() -> Result<Acting> {
 }
 
 /// The user's own catalog: the `catalog` folder next to ssoxy's config file.
-fn catalog(paths: &Paths) -> std::path::PathBuf {
+pub(crate) fn catalog(paths: &Paths) -> std::path::PathBuf {
     paths.config.with_file_name("catalog")
 }
 
