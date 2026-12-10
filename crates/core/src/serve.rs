@@ -86,9 +86,8 @@ pub struct ServeArgs {
     /// URL the sign-in page opens (default: the server's origin).
     #[arg(long)]
     pub login_url: Option<Url>,
-    /// Test hook: directory for the login dedupe file and the tokens instead of the OS cache dir.
-    /// Hidden.
-    #[arg(long, hide = true, env = crate::expiry::login::STATE_DIR_ENV)]
+    /// Where state goes, for core's own tests to name; not a flag. See `RunArgs::state_dir`.
+    #[arg(skip)]
     pub state_dir: Option<PathBuf>,
 }
 
@@ -165,7 +164,7 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
     notify::init(Notify::Never);
     ask::init(Ask::Never);
     let run = McpArgs {
-        url: args.url.clone(),
+        url: Some(args.url.clone()),
         login_url: args.login_url,
         notify: Notify::Never,
         ask: Ask::Never,
@@ -249,7 +248,7 @@ async fn listen(port: u16) -> Result<TcpListener> {
         .await
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::AddrInUse => anyhow!(
-                "port {port} on 127.0.0.1 is in use, maybe by another `ssoxy serve`; stop that or \
+                "port {port} on 127.0.0.1 is in use, maybe by another `ssoxy mcp --port`; stop that or \
                  pick another --port"
             ),
             // Windows refuses ports in its reserved ranges this way.

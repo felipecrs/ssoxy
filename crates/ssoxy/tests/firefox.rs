@@ -54,7 +54,7 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
-        .env("SSOXY_STATE_DIR", state.path())
+        .env("SSOXY_HOME", state.path())
         .stdin(Stdio::null())
         .output()
         .expect("spawn ssoxy")

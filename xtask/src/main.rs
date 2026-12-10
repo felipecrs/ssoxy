@@ -65,7 +65,10 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
     let linux = Linux::new(&sh)?;
     let repo = linux.repo(root)?;
     let cargo = |args: &str| linux.cargo(&repo, args);
-    let capture = built_executable(cargo("build --package ssoxy --locked"), "ssoxy")?;
+    let capture = built_executable(
+        cargo("build --package ssoxy --features test-hooks --locked"),
+        "ssoxy",
+    )?;
     let tests = built_executable(
         cargo("test --package ssoxy-e2e --locked --no-run"),
         "screen",
@@ -341,7 +344,10 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         (Some(capture), Some(test)) => (PathBuf::from(capture), PathBuf::from(test)),
         _ => (
             built_executable(
-                cmd!(sh, "cargo build --package ssoxy --release --locked"),
+                cmd!(
+                    sh,
+                    "cargo build --package ssoxy --release --features test-hooks --locked"
+                ),
                 "ssoxy",
             )?,
             built_executable(

@@ -1,5 +1,5 @@
-//! End-to-end test of the extension method in a real browser: the extension that `install` writes,
-//! loaded into Chrome on a throwaway profile, reached through the native messaging host `install`
+//! End-to-end test of the extension method in a real browser: the extension that `setup` writes,
+//! loaded into Chrome on a throwaway profile, reached through the native messaging host `setup`
 //! registers, against the fake upstream from core's test harness. It needs Chrome and runs only when
 //! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI). It also checks that the extension reconnects by
 //! itself once a missing host appears. On Windows the registration is the user's own
@@ -26,7 +26,7 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
-        .env("SSOXY_STATE_DIR", home)
+        .env("SSOXY_HOME", home)
         .env("XDG_CONFIG_HOME", home) // Linux: the host manifest
         .env("XDG_DATA_HOME", home) // Linux: the extension
         .env("HOME", home) // macOS: both
@@ -36,7 +36,7 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
 }
 
 /// The profile whose `NativeMessagingHosts` directory the browser reads, the host manifest that
-/// `install` writes, and the extension's directory.
+/// `setup` writes, and the extension's directory.
 fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let manifest = Path::new("NativeMessagingHosts").join("io.github.felipecrs.ssoxy.json");
     #[cfg(target_os = "linux")]
@@ -179,11 +179,8 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
 
     let (profile, host_manifest, extension) = paths(home.path());
     let hidden = host_manifest.with_extension("hidden");
-    let out = ssoxy(
-        home.path(),
-        &["install", "--browser", "chrome", "--unpacked"],
-    );
-    // Undoes `install` when the test ends, also when it fails: first the host manifest the test
+    let out = ssoxy(home.path(), &["setup", "--browser", "chrome", "--unpacked"]);
+    // Undoes `setup` when the test ends, also when it fails: first the host manifest the test
     // hides at `hidden`, then the rest.
     let _uninstall = DropGuard::new((), |()| {
         let _ = std::fs::remove_file(&hidden);

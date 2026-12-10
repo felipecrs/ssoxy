@@ -93,7 +93,7 @@ export function connection({ status, browser, name }, after) {
       state: "bad",
       title: "Not connected",
       detail: ["ssoxy isn't set up for this browser. Run this:"],
-      command: `ssoxy install --browser ${name ?? "<browser>"}`,
+      command: `ssoxy setup --browser ${name ?? "<browser>"}`,
       after,
     };
   }

@@ -21,11 +21,11 @@ extension once per browser profile.
    or `chromium`:
 
    ```sh
-   ssoxy install --browser chrome
+   ssoxy setup --browser chrome
    ```
 
    The browser adds the extension from its store: the Chrome Web Store, or Edge Add-ons in Edge.
-   Until the extension is listed there, `install` writes it for you to
+   Until the extension is listed there, `setup` writes it for you to
    [load unpacked](#load-it-unpacked) and prints the steps.
 
    - On Windows the browser adds the extension within a minute, and elsewhere the next time it
@@ -33,13 +33,13 @@ extension once per browser profile.
      browser's menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave
      and Chromium read the same entry, so each of them that is installed offers the extension.
    - Google Chrome on Linux adds extensions only from folders root owns, and a snap browser keeps
-     its profile in `~/snap`, so for those `install` prints the extension's store page, where you
+     its profile in `~/snap`, so for those `setup` prints the extension's store page, where you
      click "Add to Chrome".
-   - Edge also runs the extension from the Chrome Web Store. If you added it from there, `install`
+   - Edge also runs the extension from the Chrome Web Store. If you added it from there, `setup`
      keeps that copy rather than add a second one from Edge Add-ons. Where your organization allows
-     only the Edge Add-ons copy, remove that one on `edge://extensions` and run `install` again.
+     only the Edge Add-ons copy, remove that one on `edge://extensions` and run `setup` again.
 
-   A snap or Flatpak browser starts the host in its sandbox: `install` registers it for Chromium's
+   A snap or Flatpak browser starts the host in its sandbox: `setup` registers it for Chromium's
    Flatpak too, and Ubuntu's Chromium snap needs a few more steps, in
    [Snap and Flatpak browsers](/guides/company-machines/#snap-and-flatpak-browsers).
 
@@ -54,6 +54,40 @@ extension once per browser profile.
    ```
 
 </Steps>
+
+## Check the setup
+
+`ssoxy setup` with no flags checks the whole chain, changes nothing, and says in plain words what is
+missing:
+
+```sh
+ssoxy setup
+```
+
+```text
+Chrome
+  native messaging host: registered, starts /home/me/.local/bin/ssoxy
+  extension: connected, version 0.1.0
+
+Sites in your config file
+  app: allowed in Chrome (6 cookies)
+  tc: not allowed in Chrome
+
+Missing:
+  1. tc: open the site in Chrome, click the ssoxy icon in the toolbar (under the puzzle piece) and allow it
+```
+
+For each browser it says whether the native messaging host is registered and whether the extension
+is added and connected, and for each site in your config file whether the extension may read it (it
+counts the cookies it can send and prints none). It ends with what is missing, in order, and exits
+`0` when nothing is and `1` when something is. With `--browser` it registers first, as above, then
+checks, and exits `0` after registering.
+
+`--dry-run` lists every file `setup --browser` would write and every registry value it would set,
+and changes nothing. `ssoxy uninstall --browser <browser> --dry-run` does the same for what
+`uninstall` would remove.
+
+## The popup
 
 The popup says whether ssoxy is connected, and when it isn't, why and what to run. For the site in
 the current tab it offers one button to allow it, with the parent domain as the other choice, and
@@ -120,7 +154,7 @@ the command that repairs it.
 `ssoxy uninstall --browser <browser>` removes the registration, and the entry that adds the store's
 copy, which the browser then removes the next time it starts. If you remove the store's copy in the
 browser instead, the browser won't add it again by itself: add it from its store page, which
-`install` prints.
+`setup` prints.
 
 If you loaded the extension unpacked before, remove that copy on the extensions page once the
 store's copy is there, and allow your sites again in the store's copy. The two copies have
@@ -137,7 +171,7 @@ example because IT blocks extensions that other programs add, load it unpacked i
 1. Write the extension and register the host:
 
    ```sh
-   ssoxy install --browser chrome --unpacked
+   ssoxy setup --browser chrome --unpacked
    ```
 
    It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
@@ -151,7 +185,7 @@ example because IT blocks extensions that other programs add, load it unpacked i
 
 </Steps>
 
-After an upgrade, run `ssoxy install --browser <browser> --unpacked` again and click the
+After an upgrade, run `ssoxy setup --browser <browser> --unpacked` again and click the
 extension's reload button on the extensions page. `uninstall` removes the extension's folder once
 no browser is registered.
 
@@ -163,9 +197,9 @@ Developer mode for unpacked extensions
 ([`ExtensionDeveloperModeSettings`](https://chromeenterprise.google/policies/#ExtensionDeveloperModeSettings)),
 user-level native messaging hosts
 ([`NativeMessagingUserLevelHosts`](https://chromeenterprise.google/policies/#NativeMessagingUserLevelHosts)),
-or this one host (`NativeMessagingBlocklist`). `ssoxy install` names each policy in force that
+or this one host (`NativeMessagingBlocklist`). `ssoxy setup` names each policy in force that
 stops it, and what IT would change. Where only machine-wide hosts are allowed, an administrator
-registers the host with `ssoxy install --browser <browser> --system`.
+registers the host with `ssoxy setup --browser <browser> --system`.
 [Company machines](/guides/company-machines/#the-extension-method) has the details, and
 [ADR 0002](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0002-browser-extension.md) the
 design.

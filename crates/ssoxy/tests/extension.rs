@@ -92,7 +92,7 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir, more: &[&s
             "/echo",
         ])
         .env("SSOXY_ENDPOINT", endpoint)
-        .env("SSOXY_STATE_DIR", state.path())
+        .env("SSOXY_HOME", state.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -342,7 +342,7 @@ fn a_second_host_of_the_same_browser_says_the_endpoint_is_taken() {
 }
 
 /// What `run` says for each state of the setup, and what `uninstall` leaves. Unix only: on Windows
-/// `install` writes the user's own `HKCU` keys.
+/// `setup` writes the user's own `HKCU` keys.
 #[cfg(unix)]
 #[test]
 fn run_names_the_broken_registration_and_uninstall_cleans_up() {
@@ -355,7 +355,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             .env("XDG_CONFIG_HOME", home.join(".config")) // Linux: the host manifests
             .env("XDG_DATA_HOME", home.join(".local/share")) // Linux: the extension
             .env("SSOXY_ENDPOINT", home.join("host.sock"))
-            .env("SSOXY_STATE_DIR", home)
+            .env("SSOXY_HOME", home)
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ASK", "never") // nor dialogs
             .stdin(Stdio::null())
@@ -417,7 +417,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
         "{said}"
     );
     for browser in ["chrome", "chromium"] {
-        let out = cli(&["install", "--browser", browser, "--unpacked"]);
+        let out = cli(&["setup", "--browser", browser, "--unpacked"]);
         assert!(out.status.success(), "{}", stderr(&out));
     }
     let gone = "registered for chromium starts";

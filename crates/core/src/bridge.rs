@@ -68,8 +68,12 @@ const PAGES: usize = 100;
 /// The `mcp` subcommand: what to bridge, and the parts of `run` that apply to it.
 #[derive(Args, Debug, Clone)]
 pub struct McpArgs {
-    /// The remote MCP server's endpoint, e.g. https://mcp.example.org/mcp
-    pub url: Url,
+    /// The remote MCP server: a name in the config file, or its endpoint,
+    /// e.g. https://mcp.example.org/mcp
+    /// An `Option` that is `required`: clap's `subcommand_negates_reqs` (`ssoxy mcp config`) can't
+    /// make a derived `Url` absent without failing to build the struct.
+    #[arg(value_name = "SITE", required = true)]
+    pub url: Option<Url>,
     /// URL opened in the browser on session expiry (default: the server's origin).
     #[arg(long)]
     pub login_url: Option<Url>,
@@ -81,42 +85,54 @@ pub struct McpArgs {
     /// no dialog can show; then ssoxy notifies instead.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
     pub ask: Ask,
-    /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable.
-    /// The variable is as `run`'s. Hidden.
-    #[arg(
-        long = "seed-cookie",
-        value_name = "NAME=VALUE",
-        hide = true,
-        env = "SSOXY_SEED_COOKIE"
+    /// Test hook, only in a build with the `test-hooks` feature: seed the jar with `name=value`
+    /// directly instead of reading a browser. Repeatable. The variable is as `run`'s. Hidden.
+    #[cfg_attr(
+        feature = "test-hooks",
+        arg(
+            long = "seed-cookie",
+            value_name = "NAME=VALUE",
+            hide = true,
+            env = "SSOXY_SEED_COOKIE"
+        )
     )]
+    #[cfg_attr(not(feature = "test-hooks"), arg(skip))]
     pub seed_cookie: Vec<String>,
     /// Test hook: open no login page, as `SSOXY_NO_OPEN` does. Hidden.
     #[arg(long, hide = true, env = crate::browser::NO_OPEN_ENV, value_parser = crate::browser::no_open_parser())]
     pub no_open: bool,
-    /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
-    #[arg(long, hide = true, env = crate::expiry::login::STATE_DIR_ENV)]
+    /// Where state goes, for core's own tests to name; not a flag. See `RunArgs::state_dir`.
+    #[arg(skip)]
     pub state_dir: Option<PathBuf>,
 }
 
 impl McpArgs {
+    /// The server the user named: always there once the command line has parsed, which requires it.
+    pub fn site(&self) -> Result<&Url> {
+        self.url
+            .as_ref()
+            .context("ssoxy mcp needs the remote MCP server: a name in the config file, or its URL")
+    }
+
     /// The `run` behind `mcp`: the proxy attaches the session for the server's URL, and the command
     /// is this binary's own bridge, pointed at the proxy.
     pub fn into_run(self) -> Result<RunArgs> {
-        if !matches!(self.url.scheme(), "http" | "https") {
+        let url = self.site()?.clone();
+        if !matches!(url.scheme(), "http" | "https") {
             anyhow::bail!("the MCP server's URL must start with https:// or http://");
         }
-        let origin = Url::parse(&self.url.origin().ascii_serialization())?;
+        let origin = Url::parse(&url.origin().ascii_serialization())?;
         let exe = std::env::current_exe()
             .context("finding ssoxy's own path")?
             .into_string()
             .map_err(|p| anyhow!("ssoxy's own path is not valid Unicode: {p:?}"))?;
         Ok(RunArgs {
             // The whole URL, not just the origin, so cookies scoped to the endpoint's path are read.
-            target: self.url.clone(),
+            target: url.clone(),
             env: vec![
                 (
                     URL_ENV.to_owned(),
-                    format!("{{url}}{}", &self.url[url::Position::BeforePath..]),
+                    format!("{{url}}{}", &url[url::Position::BeforePath..]),
                 ),
                 (TOKEN_ENV.to_owned(), "{token}".to_owned()),
             ],
@@ -1212,7 +1228,7 @@ mod tests {
     /// `mcp <url>`'s `run`, which writes its login dedupe file to `state`.
     fn mcp_run(url: &str, state: &tempfile::TempDir) -> RunArgs {
         McpArgs {
-            url: Url::parse(url).unwrap(),
+            url: Some(Url::parse(url).unwrap()),
             login_url: None,
             notify: Notify::Never,
             ask: Ask::Never,

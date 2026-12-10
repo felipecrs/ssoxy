@@ -16,12 +16,12 @@ Run CLIs and MCP servers with the session you are already signed in to in your b
 Usage: ssoxy <COMMAND>
 
 Commands:
-  run        Run a command with a loopback proxy that attaches your browser session for TARGET
-  mcp        Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for its site attached to every request
-  serve      Serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that connect to a URL. Hosts sign in through ssoxy's own page, with your browser session for its site
-  cookies    Print the names (never values) of the cookies ssoxy would send to TARGET
+  run        Run a command with a loopback proxy that attaches your browser session for SITE
+  mcp        Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session for its site attached to every request. With --port, serve it over HTTP instead
+  cookies    Print the names (never values) of the cookies ssoxy would send to SITE
+  request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more
   web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
-  install    Register the native messaging host a browser starts for the extension method, and add the ssoxy extension to that browser: from its store once the extension is listed there, else written for you to load unpacked. Run once per browser, and again after an upgrade
+  setup      Check that ssoxy works, and say in plain words what is missing: which browsers have its native messaging host, whether the extension is connected in each, and which of your sites it may read. With --browser, also register the host for that browser and add the extension to it: from its store once the extension is listed there, else written for you to load unpacked. Run it once per browser, and again after an upgrade
   uninstall  Remove a browser's native messaging host registration and the entry that adds the extension from its store, and the extension's unpacked files once no browser is registered
   shim       Answer to another name, such as `teamcity`, and run that command through ssoxy when started under it. See `shim add --help`
   help       Print this message or the help of the given subcommand(s)
@@ -37,13 +37,13 @@ Options:
 ## `ssoxy run`
 
 ```text
-Run a command with a loopback proxy that attaches your browser session for TARGET
+Run a command with a loopback proxy that attaches your browser session for SITE
 
-Usage: ssoxy run [OPTIONS] <TARGET> -- <COMMAND>...
+Usage: ssoxy run [OPTIONS] <SITE> -- <COMMAND>...
 
 Arguments:
-  <TARGET>
-          Target origin, e.g. https://app.example.org
+  <SITE>
+          The site: a name in the config file, or its URL, e.g. https://app.example.org. Its session goes to this site and no other
 
   <COMMAND>...
           The command to run, after `--`. ssoxy replaces `{url}` in its arguments with the local proxy's URL, `http://127.0.0.1:<port>`: put it where the command takes the site's URL, such as `--url '{url}/api'`. ssoxy changes nothing else. In what the command prints, ssoxy's local URLs show as the site's, except where it prints to a Windows console
@@ -100,7 +100,7 @@ Options:
           [default: auto]
 
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`), and `capture` copies it on screen through the browser's DevTools (experimental, for stdio only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -113,7 +113,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
-          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the target, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
   -h, --help
           Print help (see a summary with '-h')
@@ -129,7 +129,7 @@ The capture method:
           The browser's profile directory. With --launch, a throwaway one to start the browser on; with --attach, the one the running browser was started with, if it was not the default
 
       --capture-url <CAPTURE_URL>
-          The page whose request is copied (default: the target; for `mcp`, the server's origin). Its cookies are the ones replayed, so pick a page under the path your session cookie is scoped to. Must be on the target's origin
+          The page whose request is copied (default: the site; for `mcp`, the server's origin). Its cookies are the ones replayed, so pick a page under the path your session cookie is scoped to. Must be on the site's origin
 
       --timeout <TIMEOUT>
           Seconds to wait for each step of the capture (default: 30)
@@ -138,13 +138,18 @@ The capture method:
 ## `ssoxy mcp`
 
 ```text
-Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for its site attached to every request
+Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session for its site attached to every request. With --port, serve it over HTTP instead
 
-Usage: ssoxy mcp [OPTIONS] <URL>
+Usage: ssoxy mcp [OPTIONS] <SITE>
+       ssoxy mcp <COMMAND>
+
+Commands:
+  config  Print the entry that adds a site to an MCP host's config file, ready to paste: Claude Code, VS Code, Cursor or Claude Desktop starts `ssoxy run SITE` for a stdio MCP server, or `ssoxy mcp SITE` for a remote one
+  help    Print this message or the help of the given subcommand(s)
 
 Arguments:
-  <URL>
-          The remote MCP server's endpoint, e.g. https://mcp.example.org/mcp
+  <SITE>
+          The remote MCP server: a name in the config file, or its endpoint, e.g. https://mcp.example.org/mcp An `Option` that is `required`: clap's `subcommand_negates_reqs` (`ssoxy mcp config`) can't make a derived `Url` absent without failing to build the struct
 
 Options:
       --login-url <LOGIN_URL>
@@ -172,8 +177,11 @@ Options:
           [env: SSOXY_ASK]
           [default: auto]
 
+      --port <PORT>
+          Serve over HTTP at http://127.0.0.1:PORT/mcp instead of on stdio, for MCP hosts that connect to a URL. Hosts sign in through ssoxy's own page, with your browser session for the site. The port is fixed, so a host's configuration can hold it; 0 picks a free one. Not for the `capture` method, which takes the screen
+
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`), and `capture` copies it on screen through the browser's DevTools (experimental, for stdio only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -186,7 +194,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
-          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the target, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
   -h, --help
           Print help (see a summary with '-h')
@@ -202,45 +210,38 @@ The capture method:
           The browser's profile directory. With --launch, a throwaway one to start the browser on; with --attach, the one the running browser was started with, if it was not the default
 
       --capture-url <CAPTURE_URL>
-          The page whose request is copied (default: the target; for `mcp`, the server's origin). Its cookies are the ones replayed, so pick a page under the path your session cookie is scoped to. Must be on the target's origin
+          The page whose request is copied (default: the site; for `mcp`, the server's origin). Its cookies are the ones replayed, so pick a page under the path your session cookie is scoped to. Must be on the site's origin
 
       --timeout <TIMEOUT>
           Seconds to wait for each step of the capture (default: 30)
 ```
 
-## `ssoxy serve`
+### `ssoxy mcp config`
 
 ```text
-Serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that connect to a URL. Hosts sign in through ssoxy's own page, with your browser session for its site
+Print the entry that adds a site to an MCP host's config file, ready to paste: Claude Code, VS Code, Cursor or Claude Desktop starts `ssoxy run SITE` for a stdio MCP server, or `ssoxy mcp SITE` for a remote one
 
-Usage: ssoxy serve [OPTIONS] --port <PORT> <URL>
+Usage: ssoxy mcp config [OPTIONS] --host <HOST> <SITE>
 
 Arguments:
-  <URL>
-          The remote MCP server's endpoint, e.g. https://mcp.example.org/mcp
+  <SITE>
+          The site to add: a name in the config, or the URL of a remote MCP server
 
 Options:
-      --port <PORT>
-          Port on 127.0.0.1 for the MCP endpoint, http://127.0.0.1:<PORT>/mcp. Fixed, so a host's configuration can hold it
-
-      --login-url <LOGIN_URL>
-          URL the sign-in page opens (default: the server's origin)
-
-      --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
+      --host <HOST>
+          The MCP host to write the entry for
 
           Possible values:
-          - cookies:   Read the browser's cookie store
-          - extension: Ask the ssoxy extension in your running browser
-          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+          - claude-code:    `.mcp.json` in a project, or the user's `~/.claude.json`
+          - vscode:         `.vscode/mcp.json` in a workspace, or the user profile's `mcp.json`
+          - cursor:         `.cursor/mcp.json` in a project, or `~/.cursor/mcp.json`
+          - claude-desktop: `claude_desktop_config.json`, which Settings > Developer > Edit Config opens
 
-      --browser <BROWSER>
-          The browser to read (`cookies`), ask through its ssoxy extension (`extension`), or drive (`capture`). The `extension` method needs it only when the extension is connected in more than one browser
-          
-          [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
+      --name <NAME>
+          The entry's name in the host (default: the site's name, or the server's host name)
 
-      --profile <PROFILE>
-          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the target, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+      --absolute
+          Name this ssoxy by its full path, for a host that starts programs without your `PATH` (a desktop app on macOS), instead of `ssoxy`
 
   -h, --help
           Print help (see a summary with '-h')
@@ -249,30 +250,100 @@ Options:
 ## `ssoxy cookies`
 
 ```text
-Print the names (never values) of the cookies ssoxy would send to TARGET
+Print the names (never values) of the cookies ssoxy would send to SITE
 
-Usage: ssoxy cookies [OPTIONS] <TARGET>
+Usage: ssoxy cookies [OPTIONS] <SITE>
 
 Arguments:
-  <TARGET>
-          Target origin, e.g. https://app.example.org
+  <SITE>
+          The site: a name in the config, or its URL, e.g. https://app.example.org
 
 Options:
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`). Default: `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
           - extension: Ask the ssoxy extension in your running browser
-          - capture:   Copy the session on screen through the browser's DevTools (experimental)
 
       --browser <BROWSER>
-          The browser to read (`cookies`), ask through its ssoxy extension (`extension`), or drive (`capture`). The `extension` method needs it only when the extension is connected in more than one browser
+          The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The `extension` method needs it only when the extension is connected in more than one browser
           
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
-          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the target, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `ssoxy request`
+
+```text
+Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more
+
+Usage: ssoxy request [OPTIONS] <URL>
+
+Arguments:
+  <URL>
+          The page or API endpoint to request: https://app.example.org/api/v1/me. Its site gets your session, and no other does
+
+Options:
+  -X, --request <METHOD>
+          The HTTP method (default: GET, or POST with --data or --json)
+
+  -H, --header <NAME: VALUE>
+          A header to send, as `'Name: value'`. Repeatable. Not `Authorization` or `Cookie`: your session is the credential
+
+      --data <BODY>
+          The body to send: text, `@file` to read a file, or `@-` to read standard input
+
+      --json <JSON>
+          A JSON body, in the same forms as --data, sent with `Content-Type` and `Accept` set to `application/json`
+
+  -i, --include
+          Print the status line and the response headers before the body
+
+      --login-url <LOGIN_URL>
+          URL opened in the browser when you need to log in (default: the site's origin)
+
+      --notify <NOTIFY>
+          Desktop notifications when you must act (log in, quit the browser, ...). `auto` turns them off when `CI` is set. stderr gets every message either way
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Native dialogs that guide you through signing in. `auto` turns them off when `CI` is set or no dialog can show; then ssoxy notifies instead
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --method <METHOD>
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`). Default: `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+
+      --browser <BROWSER>
+          The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The `extension` method needs it only when the extension is connected in more than one browser
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
+
+      --profile <PROFILE>
+          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
   -h, --help
           Print help (see a summary with '-h')
@@ -289,14 +360,13 @@ Commands:
   mcp       Serve the tools on stdio, for any MCP host
   search    Search the web
   fetch     Print a page as Markdown
-  shop      Search stores for a product
-  stay      Search hotels and other places to stay for a trip's dates
-  flight    Search flights between two airports on a date, one way or with a return
+  products  Search stores for a product
+  stays     Search hotels and other places to stay for a trip's dates
+  flights   Search flights between two airports on a date, one way or with a return
   promos    Points promotions that still run, such as a bonus for moving points to an airline
-  site      Search one website with its own search: a domain or URL, or the id of a site with a definition, such as `booking` (built in) or one in ssoxy's sites folder
-  add       Add a site definition to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
   cashback  What cashback sites and points programs pay at a store
-  check     Run each site's test case for real, in your own browser, and say which sites work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per site, one site at a time, and only the way the config picks: never another. Exit code: 0 every site works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the site needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/
+  website   Search one website with its own search: a domain or URL, or the id of a catalog entry that defines its search, such as `booking` (built in) or one you added
+  catalog   The catalog: the entries that tell `ssoxy web` how to search a store, a lodging site or a flight search, and what to do on a site
   actions   Act for yourself on a site, as an agent would through `list_actions` and `run_action`: claim a free game, turn on cashback at a store
   help      Print this message or the help of the given subcommand(s)
 
@@ -362,7 +432,7 @@ Arguments:
 
 Options:
       --engine <ENGINE>
-          An engine's id in the site catalog. Without it, the first default engine that answers
+          An engine's id in the catalog (`ssoxy web catalog list`). Without it, the first default engine that answers
 
       --page <PAGE>
           The results page, from 1
@@ -475,31 +545,43 @@ Options:
           Print help (see a summary with '-h')
 ```
 
-### `ssoxy web shop`
+### `ssoxy web products`
 
 ```text
 Search stores for a product
 
-Usage: ssoxy web shop [OPTIONS] <QUERY>
+Usage: ssoxy web products [OPTIONS] <QUERY>
 
 Arguments:
   <QUERY>
           
 
 Options:
-      --store <STORES>
-          A store to search, by its id in the site catalog. Repeatable. Without it, the default stores
+      --source <SOURCES>
+          A store to search, by its id in the catalog. Repeatable. Without it, the default stores
 
-      --by-price
-          Sort by price, cheapest first, instead of each store's own order
+      --sort <SORT>
+          The order of the products: each store's own, or the cheapest first
 
-      --per-store <PER_STORE>
+          Possible values:
+          - relevance: Each source's own order, taking turns between sources
+          - price:     Cheapest first; products without a price last
+          
+          [default: relevance]
+
+      --per-source <PER_SOURCE>
           The most products from each store
           
           [default: 5]
 
-      --full
-          Also print each product's seller, brand, units sold, shipping and installments
+      --detail <DETAIL>
+          How much of each product to print
+
+          Possible values:
+          - brief: What compares products: title, price, store, URL, rating, reviews, sponsored
+          - full:  also the seller, brand, units sold, shipping and installments
+          
+          [default: brief]
 
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
@@ -540,12 +622,12 @@ Options:
           Print help (see a summary with '-h')
 ```
 
-### `ssoxy web stay`
+### `ssoxy web stays`
 
 ```text
 Search hotels and other places to stay for a trip's dates
 
-Usage: ssoxy web stay [OPTIONS] --checkin <CHECKIN> --checkout <CHECKOUT> <PLACE>
+Usage: ssoxy web stays [OPTIONS] --checkin <CHECKIN> --checkout <CHECKOUT> <PLACE>
 
 Arguments:
   <PLACE>
@@ -561,14 +643,20 @@ Options:
       --adults <ADULTS>
           How many adults, 1 to 20 (2 without it). A site whose address can't take it prices for its own number, and says so when you name another
 
-      --site <SITES>
-          A lodging site to search, by its id in the site catalog. Repeatable. Without it, the default ones
+      --source <SOURCES>
+          A lodging search to use, by its id in the catalog. Repeatable. Without it, the default ones
 
-      --by-price
-          Sort by the price of a night, cheapest first, instead of each site's own order
+      --sort <SORT>
+          The order of the places: each source's own, or the cheapest night first
 
-      --per-site <PER_SITE>
-          The most places from each site
+          Possible values:
+          - relevance: Each source's own order, taking turns between sources
+          - price:     Cheapest first; products without a price last
+          
+          [default: relevance]
+
+      --per-source <PER_SOURCE>
+          The most places from each source
           
           [default: 10]
 
@@ -616,12 +704,12 @@ Options:
           Print help (see a summary with '-h')
 ```
 
-### `ssoxy web flight`
+### `ssoxy web flights`
 
 ```text
 Search flights between two airports on a date, one way or with a return
 
-Usage: ssoxy web flight [OPTIONS] --depart <DEPART> <FROM> <TO>
+Usage: ssoxy web flights [OPTIONS] --depart <DEPART> <FROM> <TO>
 
 Arguments:
   <FROM>
@@ -640,14 +728,20 @@ Options:
       --adults <ADULTS>
           How many adults, 1 to 20 (1 without it). A site whose address can't take it prices for its own number, and says so when you name another
 
-      --site <SITES>
-          A flight search site, by its id in the site catalog. Repeatable. Without it, the default ones
+      --source <SOURCES>
+          A flight search to use, by its id in the catalog. Repeatable. Without it, the default ones
 
-      --by-price
-          Sort by price, cheapest first, instead of each site's own order
+      --sort <SORT>
+          The order of the flights: each source's own, or the cheapest first
 
-      --per-site <PER_SITE>
-          The most flights from each site
+          Possible values:
+          - relevance: Each source's own order, taking turns between sources
+          - price:     Cheapest first; products without a price last
+          
+          [default: relevance]
+
+      --per-source <PER_SOURCE>
+          The most flights from each source
           
           [default: 10]
 
@@ -702,8 +796,8 @@ Arguments:
           Only those that name this program or bank (Smiles, Livelo)
 
 Options:
-      --site <SITES>
-          A promotions site, by its id in the site catalog. Repeatable. Without it, the default ones
+      --source <SOURCES>
+          A promotions page to read, by its id in the catalog. Repeatable. Without it, the default ones
 
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
@@ -742,87 +836,6 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
-```
-
-### `ssoxy web site`
-
-```text
-Search one website with its own search: a domain or URL, or the id of a site with a definition, such as `booking` (built in) or one in ssoxy's sites folder
-
-Usage: ssoxy web site [OPTIONS] <SITE> <QUERY>
-
-Arguments:
-  <SITE>
-          
-
-  <QUERY>
-          
-
-Options:
-      --page <PAGE>
-          Ten results per page, from 1
-          
-          [default: 1]
-
-      --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
-          
-          [possible values: chrome, edge, brave, chromium, vivaldi]
-
-      --show-challenges
-          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
-          
-          [env: SSOXY_SHOW_CHALLENGES]
-
-      --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
-
-          Possible values:
-          - auto:   On, except when the `CI` environment variable is set
-          - always
-          - never
-          
-          [env: SSOXY_NOTIFY]
-          [default: auto]
-
-      --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
-
-          Possible values:
-          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
-          - always
-          - never
-          
-          [env: SSOXY_ASK]
-          [default: auto]
-
-      --json
-          Print the answer as JSON, as the MCP tool's `structuredContent`
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
-### `ssoxy web add`
-
-```text
-Add a site definition to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
-
-Usage: ssoxy web add [OPTIONS] <SOURCE>
-
-Arguments:
-  <SOURCE>
-          A path, or an https URL such as a file's raw link on GitHub
-
-Options:
-      --force
-          Replace a file of the same name in the catalog
-
-      --yes
-          Add it without asking: its sites get your signed-in session on the hosts it lists
-
-  -h, --help
-          Print help
 ```
 
 ### `ssoxy web cashback`
@@ -876,23 +889,134 @@ Options:
           Print help (see a summary with '-h')
 ```
 
-### `ssoxy web check`
+### `ssoxy web website`
 
 ```text
-Run each site's test case for real, in your own browser, and say which sites work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per site, one site at a time, and only the way the config picks: never another. Exit code: 0 every site works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the site needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/
+Search one website with its own search: a domain or URL, or the id of a catalog entry that defines its search, such as `booking` (built in) or one you added
 
-Usage: ssoxy web check [OPTIONS] [SITES]...
+Usage: ssoxy web website [OPTIONS] <WEBSITE> <QUERY>
 
 Arguments:
-  [SITES]...
-          The sites to check, by id. Without any, every site that has a test case
+  <WEBSITE>
+          
+
+  <QUERY>
+          
+
+Options:
+      --page <PAGE>
+          Ten results per page, from 1
+          
+          [default: 1]
+
+      --browser <BROWSER>
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --show-challenges
+          When a captcha, sign-in or consent page stops a page in your own browser, bring its tab to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never answers one. Off: it only tells you, unless an MCP host asks you first
+          
+          [env: SSOXY_SHOW_CHALLENGES]
+
+      --notify <NOTIFY>
+          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --json
+          Print the answer as JSON, as the MCP tool's `structuredContent`
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web catalog`
+
+```text
+The catalog: the entries that tell `ssoxy web` how to search a store, a lodging site or a flight search, and what to do on a site
+
+Usage: ssoxy web catalog <COMMAND>
+
+Commands:
+  list   List the entries: the built-in ones and yours, with what each searches and where it comes from
+  add    Add an entry file to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
+  check  Run each entry's test case for real, in your own browser, and say which entries work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per entry, one entry at a time, and only the way the config picks: never another. Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+### `ssoxy web catalog list`
+
+```text
+List the entries: the built-in ones and yours, with what each searches and where it comes from
+
+Usage: ssoxy web catalog list
+
+Options:
+  -h, --help
+          Print help
+```
+
+### `ssoxy web catalog add`
+
+```text
+Add an entry file to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
+
+Usage: ssoxy web catalog add [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>
+          A path, or an https URL such as a file's raw link on GitHub
+
+Options:
+      --force
+          Replace a file of the same name in the catalog
+
+      --yes
+          Add it without asking: its entries get your signed-in session on the hosts it lists
+
+  -h, --help
+          Print help
+```
+
+### `ssoxy web catalog check`
+
+```text
+Run each entry's test case for real, in your own browser, and say which entries work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per entry, one entry at a time, and only the way the config picks: never another. Exit code: 0 every entry works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the entry needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/
+
+Usage: ssoxy web catalog check [OPTIONS] [ENTRIES]...
+
+Arguments:
+  [ENTRIES]...
+          The entries to check, by id. Without any, every entry that has a test case
 
 Options:
       --report
-          Print a GitHub issue body for the one broken site named, with nothing from your session in it, to file as a "Broken site" issue
+          Print a GitHub issue body for the one broken entry named, with nothing from your session in it, to file as a "Broken site" issue
 
       --write-status <FILE>
-          Record the sites that work and the ones that are broken, with today's date, in this JSON file, keeping what it holds of the others. The docs' catalog page is made from it
+          Record the entries that work and the ones that are broken, with today's date, in this JSON file, keeping what it holds of the others. The docs' catalog page is made from it
 
       --browser <BROWSER>
           ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
@@ -941,10 +1065,10 @@ Act for yourself on a site, as an agent would through `list_actions` and `run_ac
 Usage: ssoxy web actions <COMMAND>
 
 Commands:
-  list   Every site's actions, or what a site's actions could be done to now
-  check  Read every action that needs no params, and notify about what is new since the last check. Changes nothing: run it from cron or Task Scheduler, then act with `actions run`
-  run    Run an action after you confirm it here, or in ssoxy's dialog when this is no terminal
-  help   Print this message or the help of the given subcommand(s)
+  list    Every entry's actions, or what an entry's actions could be done to now
+  notify  Read every action that needs no params, and notify about what is new since the last run. Changes nothing: run it from cron or Task Scheduler, then act with `actions run`
+  run     Run an action after you confirm it here, or in ssoxy's dialog when this is no terminal
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -954,16 +1078,16 @@ Options:
 ### `ssoxy web actions list`
 
 ```text
-Every site's actions, or what a site's actions could be done to now
+Every entry's actions, or what an entry's actions could be done to now
 
-Usage: ssoxy web actions list [OPTIONS] [SITE] [ACTION]
+Usage: ssoxy web actions list [OPTIONS] [ENTRY] [ACTION]
 
 Arguments:
-  [SITE]
-          A site with actions, such as gog or meliuz. Without it, every action, and no page loads
+  [ENTRY]
+          A catalog entry with actions, such as gog or meliuz. Without it, every action, and no page loads
 
   [ACTION]
-          Only this action of the site
+          Only this action of the entry
 
 Options:
       --param <PARAMS>
@@ -1008,12 +1132,12 @@ Options:
           Print help (see a summary with '-h')
 ```
 
-### `ssoxy web actions check`
+### `ssoxy web actions notify`
 
 ```text
-Read every action that needs no params, and notify about what is new since the last check. Changes nothing: run it from cron or Task Scheduler, then act with `actions run`
+Read every action that needs no params, and notify about what is new since the last run. Changes nothing: run it from cron or Task Scheduler, then act with `actions run`
 
-Usage: ssoxy web actions check [OPTIONS]
+Usage: ssoxy web actions notify [OPTIONS]
 
 Options:
       --browser <BROWSER>
@@ -1060,11 +1184,11 @@ Options:
 ```text
 Run an action after you confirm it here, or in ssoxy's dialog when this is no terminal
 
-Usage: ssoxy web actions run [OPTIONS] <SITE> <ACTION>
+Usage: ssoxy web actions run [OPTIONS] <ENTRY> <ACTION>
 
 Arguments:
-  <SITE>
-          
+  <ENTRY>
+          The catalog entry that has the action
 
   <ACTION>
           
@@ -1115,16 +1239,16 @@ Options:
           Print help (see a summary with '-h')
 ```
 
-## `ssoxy install`
+## `ssoxy setup`
 
 ```text
-Register the native messaging host a browser starts for the extension method, and add the ssoxy extension to that browser: from its store once the extension is listed there, else written for you to load unpacked. Run once per browser, and again after an upgrade
+Check that ssoxy works, and say in plain words what is missing: which browsers have its native messaging host, whether the extension is connected in each, and which of your sites it may read. With --browser, also register the host for that browser and add the extension to it: from its store once the extension is listed there, else written for you to load unpacked. Run it once per browser, and again after an upgrade
 
-Usage: ssoxy install [OPTIONS] --browser <BROWSER>
+Usage: ssoxy setup [OPTIONS]
 
 Options:
       --browser <BROWSER>
-          Browser to register the host with
+          Register the native messaging host for this browser and add the extension to it. Without it, `setup` only checks, and changes nothing
           
           [possible values: chrome, edge, brave, chromium]
 
@@ -1133,6 +1257,9 @@ Options:
 
       --unpacked
           Write the extension for you to load unpacked in Developer mode, instead of having the browser add it from its store. For a browser that can't reach the store, or to try a change to the extension
+
+      --dry-run
+          List every file written and registry value set, and change nothing
 
   -h, --help
           Print help
@@ -1147,12 +1274,15 @@ Usage: ssoxy uninstall [OPTIONS] --browser <BROWSER>
 
 Options:
       --browser <BROWSER>
-          Browser to register the host with
+          The browser whose native messaging host registration to remove
           
           [possible values: chrome, edge, brave, chromium]
 
       --system
-          Register the host for every user of this machine, where the browser looks for hosts an administrator installed, instead of for you. Needs administrator rights (root on macOS and Linux). For a browser whose NativeMessagingUserLevelHosts policy is off. Run it on an ssoxy that only administrators can change, such as one in Program Files
+          Remove the registration made for every user of this machine (`setup --system`), instead of yours. Needs administrator rights
+
+      --dry-run
+          List every file and registry key that would be removed, and change nothing
 
   -h, --help
           Print help
@@ -1213,9 +1343,12 @@ Options:
 ```text
 Make the shims the config file asks for, point them at this ssoxy, and remove those it no longer asks for: on a new machine, after editing the file, or after moving ssoxy
 
-Usage: ssoxy shim sync
+Usage: ssoxy shim sync [OPTIONS]
 
 Options:
+      --dry-run
+          List every file that would be written or removed, and change nothing
+
   -h, --help
           Print help
 ```

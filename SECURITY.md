@@ -47,7 +47,7 @@ point its own domain at `127.0.0.1` (DNS rebinding).
   and never gets the session.
 - At ssoxy's own names, `{url}` and `http://ssoxy.invalid`, ssoxy rejects any request that carries
   an `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page at
-  `{url}/.ssoxy/sign-in`, which has its own checks (see [`serve`](#serve)). Browsers send these on
+  `{url}/.ssoxy/sign-in`, which has its own checks (see [Serving over HTTP](#serving-over-http)). Browsers send these on
   cross-origin requests and on most same-origin ones; a command usually sends neither, though a tool
   that imitates a browser may, and then gets `403` there. Inside the tunnel to the site, those
   headers decide instead (see [HTTPS through the proxy](#https-through-the-proxy)), and an `http://`
@@ -590,23 +590,23 @@ and the packslip, attestations and checksums above already cover integrity.
   cookie-replay tool like this may be judged to be. A traditional OV or EV certificate otherwise,
   which now needs a hardware token or a cloud HSM.
 
-## `serve`
+## Serving over HTTP
 
-`serve` gives a remote MCP server an address on loopback, `http://127.0.0.1:<port>/mcp`, for MCP
+`ssoxy mcp --port` gives a remote MCP server an address on loopback, `http://127.0.0.1:<port>/mcp`, for MCP
 hosts that connect to a URL instead of starting a command. ssoxy is that endpoint's OAuth
 authorization server: a host gets a token by sending the user through ssoxy's sign-in page, and
 only requests with a token go through to the site ([ADR 0014](docs/adr/0014-serve-over-http.md)).
 
 There is no per-run secret here: the host starts no command that ssoxy could hand one to. Every
 connection is checked instead, before ssoxy reads anything from it, and one that isn't from a
-program of the user who runs `serve` is closed:
+program of the user who runs it is closed:
 
 - Windows: the system's TCP table names the process at the other end, and its token's user SID
   must be the user's. A process ssoxy cannot open counts as another user's.
 - Linux: `/proc/net/tcp` (or `tcp6`) gives the uid that owns the other end.
 - macOS: `lsof`, limited to the user's own processes, must list the other end.
 
-The other end is looked up by its whole address, and must be on `127.0.0.1`, where `serve` listens.
+The other end is looked up by its whole address, and must be on `127.0.0.1`, where it listens.
 Another user's socket on `127.0.0.2` can take the port of one of the user's own connections, and a
 lookup by port alone took it for the user's. A connection that crosses between WSL and Windows is
 refused too, since ssoxy can't tell which program is at the other end, and the log says so.
@@ -636,8 +636,9 @@ back with an error.
 
 Codes are single-use, live 60 seconds and need PKCE with `S256`. Access tokens are 256 random bits
 and live an hour. Refresh tokens are used once and expire after 30 days unused. So that hosts stay
-signed in when `serve` restarts, it keeps the tokens' SHA-256 hashes, with when they expire and which
-client has them, in `<origin>.serve-<port>.json` in ssoxy's cache folder (`--state-dir` in tests).
+signed in when it restarts, it keeps the tokens' SHA-256 hashes, with when they expire and which
+client has them, in `<origin>.serve-<port>.json` in the `state` folder of ssoxy's data folder
+(`SSOXY_HOME` moves it, as the tests do).
 The file can't be used to connect, since a hash doesn't give back its token. On macOS and
 Linux it is readable only by the user; on Windows the cache folder already is. Deleting it signs
 every host out. Codes and sign-in pages are kept in memory only.
@@ -654,9 +655,9 @@ again. A `client_id` is at most 4096 bytes, and 64 sign-in pages at most are ope
 
 `mcp` serves the same sign-in page from its proxy, at `/.ssoxy/sign-in?id=<random>`, for hosts that
 open it through MCP's URL elicitation. The secret doesn't apply there, since the browser opens the
-page, so the page gets `serve`'s checks instead: `Host` must be the proxy's address, the id must
-match, only a program of the same user can connect, the button takes a post only as `serve`'s
-form does (the page's own `Origin`, or none and `Sec-Fetch-Site: same-origin`), and the session
+page, so the page gets the HTTP endpoint's checks instead: `Host` must be the proxy's address, the id must
+match, only a program of the same user can connect, the button takes a post only as the
+HTTP endpoint's form does (the page's own `Origin`, or none and `Sec-Fetch-Site: same-origin`), and the session
 check refuses other sites' pages (`Sec-Fetch-Site`). The page tells nothing but whether ssoxy has
 the session, and has no form: the host gets nothing from it. The bridge passes on only a sign-in
 page on the proxy's own address, so a server's error can't send the host elsewhere. It marks the

@@ -146,7 +146,7 @@ pub struct CookieReplayUpstream {
     last_refresh: Arc<tokio::sync::Mutex<Option<(Instant, Refresh)>>>,
     /// What the source gave last.
     seen: Arc<Mutex<Seen>>,
-    /// Where the sign-in lock is: `--state-dir`, or the cache dir.
+    /// Where the sign-in lock is: the folder named, or `state` in ssoxy's data folder.
     state_dir: Option<PathBuf>,
     /// `--quiet`: a read that works prints nothing.
     quiet: bool,
@@ -186,7 +186,7 @@ impl CookieReplayUpstream {
         })
     }
 
-    /// Looks for the sign-in lock in `dir` (`--state-dir`) instead of the cache dir.
+    /// Looks for the sign-in lock in `dir` instead of `state` in ssoxy's data folder.
     pub fn in_state_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.state_dir = dir;
         self

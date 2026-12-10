@@ -11,7 +11,7 @@ application control and a corporate proxy.
 Each section below says which method still works and what to ask IT for. The settings are ready to
 paste.
 
-When a browser policy is the problem, `ssoxy install` and `ssoxy run` name the policy and the
+When a browser policy is the problem, `ssoxy setup` and `ssoxy run` name the policy and the
 change IT would make.
 
 | | [Windows](#windows) | [macOS](#macos) | [Linux](#linux) |
@@ -20,7 +20,7 @@ change IT would make.
 | [Browser policies](#managed-chrome-and-edge) ssoxy reads | The registry, machine and user | Configuration profiles, device and user | JSON files under `/etc`, the Chromium snap's included |
 | The cookies method with Chrome or Edge | No: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
 | What can stop ssoxy | [AppLocker or App Control](#applocker-and-app-control-for-business), [security software](#remote-debugging-and-security-software) | [Gatekeeper](#downloads-and-gatekeeper), for a download from a browser | [`noexec` mounts](#noexec-mounts), [the Chromium snap's sandbox](#snap-and-flatpak-browsers), [SELinux confined users](#apparmor-and-selinux) |
-| Ask IT for | The policy change `install` prints, ssoxy in Program Files or a hash rule | The policy change `install` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for the capture method | The policy change `install` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
+| Ask IT for | The policy change `setup` prints, ssoxy in Program Files or a hash rule | The policy change `setup` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for the capture method | The policy change `setup` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
 | [Proxy](#proxies-and-tls-inspection) | The variables, or the manual proxy in Settings | The variables, or the proxy in System Settings | The variables |
 | Company CA for TLS inspection | The Windows certificate store | The System keychain | The CA bundle |
 
@@ -35,10 +35,10 @@ administrator rights to run.
   key in your [Keychain](#keychain) or [keyring](#the-keyring). On Windows, Chrome and Edge encrypt
   cookies with App-Bound Encryption, which ssoxy doesn't read
   (see [App-Bound Encryption](#app-bound-encryption)), so use the extension method with them.
-- `ssoxy install` registers its native messaging host for your user only (`HKCU` on
+- `ssoxy setup` registers its native messaging host for your user only (`HKCU` on
   Windows, the browser's data folder in your home on macOS and Linux). Until the extension is
   listed in the Chrome Web Store and Edge Add-ons, you load it unpacked, which needs Developer
-  mode; once it is listed, `install` has the browser add it from its store, for your user.
+  mode; once it is listed, `setup` has the browser add it from its store, for your user.
   Policies can stop each of these (next section).
 - The capture method needs the Accessibility permission on macOS for the app that runs it. Granting it there takes an administrator, or IT with a profile
   ([below](#accessibility-and-other-privacy-permissions)).
@@ -80,13 +80,13 @@ that ID:
 |---|---|
 | The Chrome Web Store, for Chrome, Brave and Chromium | `bmebbacmkblggiimciojidobpipgoedi` |
 | Edge Add-ons, for Edge | `jiblljakhldaophnamgbdkkalifdfgnj` |
-| Loaded unpacked (`install --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
+| Loaded unpacked (`setup --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
 
-Edge also runs the Chrome Web Store's copy when the user added it from there, and `install` keeps
+Edge also runs the Chrome Web Store's copy when the user added it from there, and `setup` keeps
 that copy rather than add a second one. So where IT allows only the Edge Add-ons ID in Edge, those
 users need the Chrome Web Store ID allowed in Edge too.
 
-Each row is a policy `ssoxy install` checks, with the fix it prints; it checks
+Each row is a policy `ssoxy setup` checks, with the fix it prints; it checks
 `BlockExternalExtensions` only once it adds the extension from its store. All of them are in
 Chrome's [policy list](https://chromeenterprise.google/policies/) and
 [Edge's](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies).
@@ -95,10 +95,10 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 |---|---|---|
 | `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | Only allowed extensions install, and no unpacked one loads, even one on the allowlist | Put the store ID on `ExtensionInstallAllowlist`. See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
 | `ExtensionInstallBlocklist` contains the extension's ID | The extension can't load | Remove it |
-| `BlockExternalExtensions` is `true` | Once the extension is listed, the browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
+| `BlockExternalExtensions` is `true` | Once the extension is listed, the browser ignores the entry `setup` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
 | `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting`, `tabGroups`, `declarativeNetRequest` or `storage` | The extension can't load | When the `*` entry blocks them, give the extension an entry of its own without them, with `"installation_mode": "allowed"`, since it otherwise takes `*`'s. Otherwise take them off the entry that lists them: the extension's own or the update URL's, which add up |
-| `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `install --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
+| `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `setup --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |
 | `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in the extension's entry. When the `*` entry blocks it, give the extension an entry of its own ([below](#a-site-under-runtime_blocked_hosts)) |
@@ -179,7 +179,7 @@ places that need administrator rights
 An administrator registers ssoxy there:
 
 ```sh
-ssoxy install --browser chrome --system
+ssoxy setup --browser chrome --system
 ```
 
 It writes the host manifest here:
@@ -192,11 +192,11 @@ It writes the host manifest here:
 
 Install ssoxy itself somewhere every user can read and no user can write, such as
 `C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it
-names. `install --system` warns when someone other than an administrator could change that file: on
+names. `setup --system` warns when someone other than an administrator could change that file: on
 macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
 Windows when it is outside Program Files. The Windows folder doesn't count, because users can
 create files in some of its folders, such as `C:\Windows\Temp`. Each user still runs
-`ssoxy install --browser chrome` for the extension itself, and loads it unpacked until it
+`ssoxy setup --browser chrome` for the extension itself, and loads it unpacked until it
 is listed in the stores.
 `ssoxy uninstall --browser chrome --system` removes the registration.
 
@@ -213,7 +213,7 @@ The extension from the store gets past the block once IT allows its store ID
 ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallBlocklist)):
 
 - On `ExtensionInstallAllowlist`, or with an `ExtensionSettings` entry of its own that allows it.
-  Once the extension is listed, `ssoxy install` has the browser add it as usual.
+  Once the extension is listed, `ssoxy setup` has the browser add it as usual.
 - With an `ExtensionSettings` entry that allows every extension from its store, by the store's
   update URL: `update_url:https://clients2.google.com/service/update2/crx` for the Chrome Web Store
   and `update_url:https://edge.microsoft.com/extensionwebstorebase/v1/crx` for Edge Add-ons.
@@ -224,7 +224,7 @@ The extension from the store gets past the block once IT allows its store ID
   ([`AccessById`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L1104-L1112)),
   so give such an entry `"installation_mode": "allowed"` too.
 - On `ExtensionInstallForcelist`, with the store's update URL, which installs it for every user
-  without `install`. For an extension from the store, this works on any managed machine
+  without `setup`. For an extension from the store, this works on any managed machine
   ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallForcelist),
   [Edge](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/extensioninstallforcelist)).
 
@@ -410,8 +410,8 @@ With Chromium 158 from the Snap Store and from Flathub, on an Ubuntu 26.04 runne
 | | Chromium snap | Chromium Flatpak |
 |---|---|---|
 | Policies | `/etc/chromium-browser/policies/managed` and `/var/snap/chromium/current/policies/managed`, which ssoxy reads | Only from inside the app, `/app/chromium/extensions/policies` ([Flathub](https://github.com/flathub/org.chromium.Chromium/blob/master/patches/chromium/flatpak-Adjust-paths-for-the-sandbox.patch)), which ssoxy doesn't read: check `chrome://policy` |
-| Host manifest | Only machine-wide, in `/etc/chromium/native-messaging-hosts` | `~/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts`, which `install` writes when the Flatpak is installed |
-| Host program and extension folder | Only in a folder of your home that isn't hidden, in files you own: not mise's `~/.local/share/mise`, `install`'s `~/.local/share/ssoxy/extension`, `/usr/local/bin` or `/opt` | Anywhere in your home |
+| Host manifest | Only machine-wide, in `/etc/chromium/native-messaging-hosts` | `~/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts`, which `setup` writes when the Flatpak is installed |
+| Host program and extension folder | Only in a folder of your home that isn't hidden, in files you own: not mise's `~/.local/share/mise`, `setup`'s `~/.local/share/ssoxy/extension`, `/usr/local/bin` or `/opt` | Anywhere in your home |
 | The host runs | Confined by the snap's AppArmor profile, and listens in `/run/user/<uid>/snap.chromium` | In the sandbox, and listens in the app's runtime folder, `/run/user/<uid>/.flatpak/<app ID>/xdg-run` |
 
 The extension method looks for the host in both runtime folders. For the Chromium snap, copy
@@ -421,15 +421,15 @@ and load the extension from `~/ssoxy/extension`:
 ```sh
 mkdir -p ~/ssoxy
 cp "$(mise which ssoxy)" ~/ssoxy/
-~/ssoxy/ssoxy install --browser chromium
+~/ssoxy/ssoxy setup --browser chromium
 cp -r ~/.local/share/ssoxy/extension ~/ssoxy/
-sudo ~/ssoxy/ssoxy install --system --browser chromium
+sudo ~/ssoxy/ssoxy setup --system --browser chromium
 ```
 
 Do it again after each ssoxy update. The snap runs only files that the user starting it owns, so
 other users' Chromium snaps can't start your copy. A Brave or Chromium installed from a package
 reads the same `/etc/chromium/native-messaging-hosts` and would start it for any user who can open
-your home folder, which is why `install --system` warns. Flathub's Chrome, Edge and Brave weren't
+your home folder, which is why `setup --system` warns. Flathub's Chrome, Edge and Brave weren't
 tested.
 
 ### The keyring

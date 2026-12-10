@@ -231,7 +231,17 @@ pub struct Place {
 }
 
 /// How much of each product to return.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Detail {
     /// What compares products: title, price, store, URL, rating, reviews, sponsored.
@@ -242,6 +252,7 @@ pub enum Detail {
     /// store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and
     /// installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller,
     /// brand and installments; Casas Bahia installments; Google Shopping seller and installments.
+    #[value(help = "also the seller, brand, units sold, shipping and installments")]
     Full,
 }
 

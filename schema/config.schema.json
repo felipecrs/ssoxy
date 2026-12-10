@@ -5,7 +5,7 @@
   "definitions": {
     "Site": {
       "additionalProperties": false,
-      "description": "A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
+      "description": "A site: what `run`, `mcp`, `request`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
       "properties": {
         "allow-anonymous": {
           "description": "Pass on requests that carry no `Authorization`, without your session.",
@@ -112,7 +112,7 @@
           ]
         },
         "port": {
-          "description": "The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.",
+          "description": "The local port: of the proxy `run` starts (default: a free one), or of the HTTP endpoint `mcp` serves with it.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,

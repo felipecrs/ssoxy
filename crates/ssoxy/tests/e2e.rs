@@ -16,7 +16,7 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
-        .env("SSOXY_STATE_DIR", state.path())
+        .env("SSOXY_HOME", state.path())
         .stdin(Stdio::null())
         .output()
         .expect("spawn ssoxy");
@@ -758,7 +758,7 @@ fn run_command_with(up: &common::FakeUpstream, flags: &[&str], command: &[&str])
         .env("SSOXY_ASK", "never") // nor dialogs
         // Nor the user's own ssoxy folder.
         .env(
-            "SSOXY_STATE_DIR",
+            "SSOXY_HOME",
             std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("state"),
         )
         .stdin(Stdio::null());

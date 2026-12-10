@@ -18,7 +18,6 @@ fn mcp(dir: &Path, cmd: &mut Command) -> (Child, ChildStdin) {
         .args(["web", "mcp", "--browser", "chrome"])
         .env("SSOXY_HOME", dir.join("home"))
         .env("SSOXY_CONFIG", &config)
-        .env("SSOXY_STATE_DIR", dir.join("state"))
         .env("SSOXY_NO_OPEN", "1")
         .env("SSOXY_NOTIFY", "never")
         .env("SSOXY_ASK", "never")

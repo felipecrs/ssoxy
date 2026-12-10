@@ -1,4 +1,4 @@
-//! `ssoxy web check`: a site's test case, run for real through the browser the config picked.
+//! `ssoxy web catalog check`: a site's test case, run for real through the browser the config picked.
 use super::Web;
 use crate::browser::Browse;
 use crate::case::Case;

@@ -43,7 +43,7 @@ impl<B: Acts + 'static> Server<B> {
         }
         let args = match stores.is_empty() {
             true => String::new(),
-            false => format!(", `stores: {}`", serde_json::json!(stores)),
+            false => format!(", `sources: {}`", serde_json::json!(stores)),
         };
         let text = format!(
             "Find the best offers for \"{product}\".\n\
@@ -57,7 +57,7 @@ impl<B: Acts + 'static> Server<B> {
              is the result's `list_price` (the card price; a product page may show only that): \
              then keep the result's `price`, which a buyer pays by PIX. Skip this for Google \
              Shopping offers: their link opens Google's own page, so keep their price.\n\
-             4. Call `cashback` for the stores of the three cheapest offers left, with each \
+             4. Call `search_cashback` for the stores of the three cheapest offers left, with each \
              store's id as `store`, or for a Google Shopping offer, its `seller`.\n\
              5. Answer with a table, cheapest first: store, product, price, shipping, seller, \
              cashback and link. Then say which stores or pages failed and why.",
@@ -181,10 +181,10 @@ mod tests {
         let text = serde_json::to_string(&got.unwrap().messages).unwrap();
         assert!(text.contains(r#"query: \"ssd nvme 1tb\""#), "{text}");
         assert!(
-            text.contains(r#"stores: [\"amazon\",\"mercadolivre\"]"#),
+            text.contains(r#"sources: [\"amazon\",\"mercadolivre\"]"#),
             "{text}"
         );
-        assert!(text.contains("`cashback`"), "{text}");
+        assert!(text.contains("`search_cashback`"), "{text}");
         assert!(
             text.contains("Call `fetch` on the cheapest offer"),
             "{text}"

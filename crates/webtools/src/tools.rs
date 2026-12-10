@@ -593,10 +593,20 @@ pub struct Cashback {
     pub notice: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Sort {
-    /// Each store's own order, taking turns between stores.
+    /// Each source's own order, taking turns between sources.
     #[default]
     Relevance,
     /// Cheapest first; products without a price last.
@@ -1057,7 +1067,7 @@ impl<B: Browse> Web<B> {
                      browser load pages."
                 ),
                 format!(
-                    "to let ssoxy load {host}, install the ssoxy extension (`ssoxy install`) \
+                    "to let ssoxy load {host}, install the ssoxy extension (`ssoxy setup`) \
                      and set `method` to `extension` in ssoxy's config file."
                 ),
             );
@@ -1873,7 +1883,7 @@ impl<B: Browse> Web<B> {
             Some(e) => ("search", format!("`engine: \"{}\"`", e.id)),
             None => {
                 let s = self.sites.of(Kind::Shop).find(at)?;
-                ("search_products", format!("`stores: [\"{}\"]`", s.id))
+                ("search_products", format!("`sources: [\"{}\"]`", s.id))
             }
         };
         let f = Failure::new(
@@ -1936,7 +1946,7 @@ impl<B: Browse> Web<B> {
     ) -> Result<Shopped> {
         self.in_call(async {
             given(query)?;
-            at_least_one("per_store", per_store)?;
+            at_least_one("per_source", per_store)?;
             let (chosen, skipped) = self.chosen(Kind::Shop, Some(stores)).await?;
             if chosen.is_empty() {
                 // Left out, each, because it needs the user's browser.
@@ -4798,7 +4808,7 @@ pub(crate) mod tests {
                 .unwrap(),
         );
         assert_eq!(f.code, Code::WrongTool);
-        assert!(f.agent.unwrap().contains("`stores: [\"shopee\"]`"));
+        assert!(f.agent.unwrap().contains("`sources: [\"shopee\"]`"));
     }
 
     #[tokio::test]
@@ -6002,7 +6012,7 @@ pub(crate) mod tests {
         let none = w.shop("ssd", &[], Sort::Relevance, 0).await.err().unwrap();
         let f = Failure::of(&none);
         assert_eq!(f.code, Code::InvalidInput);
-        assert!(f.message.contains("`per_store`"), "{f}");
+        assert!(f.message.contains("`per_source`"), "{f}");
         let zero = w.fetch("https://a.test/", Extract::Auto, 0, 0).await;
         assert_eq!(code(zero.err().unwrap()), Code::InvalidInput);
         let engine = w.search("x", Some("nope"), 1).await.err().unwrap();
@@ -6017,15 +6027,15 @@ pub(crate) mod tests {
         for (site, call) in [
             (
                 "mercadolivre.com.br",
-                r#"Call `search_products` with `query: "ssd"` and `stores: ["mercadolivre"]`."#,
+                r#"Call `search_products` with `query: "ssd"` and `sources: ["mercadolivre"]`."#,
             ),
             (
                 "www.mercadolivre.com.br",
-                r#"Call `search_products` with `query: "ssd"` and `stores: ["mercadolivre"]`."#,
+                r#"Call `search_products` with `query: "ssd"` and `sources: ["mercadolivre"]`."#,
             ),
             (
                 "amazon.com.br",
-                r#"Call `search_products` with `query: "ssd"` and `stores: ["amazon"]`."#,
+                r#"Call `search_products` with `query: "ssd"` and `sources: ["amazon"]`."#,
             ),
             (
                 "https://www.google.com/",

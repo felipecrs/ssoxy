@@ -12,6 +12,11 @@ sidebar:
 | `70` | ssoxy failed before or while running the command (details on stderr) |
 | `2` | the arguments to ssoxy are wrong (usage on stderr) |
 
+`ssoxy request` has its own, since its "command" is one HTTP request: `0` for a status below 400,
+`22` for 400 or more (curl's `--fail` code), `70` when ssoxy fails. See
+[Make one request](/guides/request/#exit-codes). `ssoxy setup` exits `0` when it found nothing
+missing, or after it registered a browser, and `1` when something is missing.
+
 ## Stopping
 
 To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kills the command if it
