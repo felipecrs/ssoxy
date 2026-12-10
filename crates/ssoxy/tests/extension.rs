@@ -324,6 +324,55 @@ fn setup_asks_the_extension_only_about_sites_in_allow() {
     ext.disconnect();
 }
 
+/// `ssoxy setup` counts `ssoxy web` as a user of the extension, in the browser `web` names: with
+/// every site on the cookies method it still wants the host there, and with `web` on the cookies
+/// method too it says the extension isn't needed (#247).
+#[test]
+fn setup_wants_the_extension_for_web_in_the_browser_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let setup = |config: Value| {
+        let file = dir.path().join("web.jsonc");
+        std::fs::write(&file, config.to_string()).unwrap();
+        let out = Command::new(BIN)
+            .args(["setup", "--json"])
+            .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_NO_OPEN", "1")
+            .env("SSOXY_ENDPOINT", endpoint(&dir))
+            .env("SSOXY_HOME", dir.path())
+            .env("SSOXY_CONFIG", &file)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_DATA_HOME", dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), said)
+    };
+    let sites =
+        json!({ "app": { "url": "https://app.test", "method": "cookies", "browser": "chrome" } });
+    let (code, said) = setup(json!({
+        "web": { "method": "extension", "browser": "brave" }, "sites": sites }));
+    let report = said["data"]["report"].as_str().unwrap();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        report.contains("`ssoxy web` loads pages through the extension, in Brave."),
+        "{report}"
+    );
+    assert!(!report.contains("None of your sites"), "{report}");
+    let missing = said["data"]["missing"].to_string();
+    assert!(missing.contains("ssoxy setup --browser brave"), "{missing}");
+    let (code, said) = setup(json!({
+        "web": { "method": "cookies" }, "sites": sites }));
+    let report = said["data"]["report"].as_str().unwrap();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        report.contains("not `ssoxy web`, uses the extension"),
+        "{report}"
+    );
+    assert_eq!(said["data"]["missing"], json!([]), "{said}");
+}
+
 #[test]
 fn run_fails_fast_when_no_host_is_listening() {
     let up = common::start();
