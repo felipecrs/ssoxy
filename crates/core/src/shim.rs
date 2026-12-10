@@ -415,17 +415,26 @@ fn is_program(p: &Path) -> bool {
 /// `shim sync` check a site's `run` with it, so they refuse options its `run` would.
 pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     let paths = Paths::get()?;
-    if !matches!(cmd, Cmd::List { .. }) {
-        // The shims go in the data folder, which the terminal that puts them on PATH must see.
-        for w in crate::packaged::warning("the shims") {
+    let warnings = writes_shims(&cmd, crate::packaged::warning("the shims"));
+    // `sync` puts them in its envelope, which prints them for a person; the others only print.
+    if !matches!(cmd, Cmd::Sync { .. }) {
+        for w in &warnings {
             crate::eprintln!("ssoxy: {w}");
         }
     }
     match cmd {
         Cmd::Add(add) => self::add(&paths, own, add, cli),
         Cmd::List { json } => list(&paths, own, json),
-        Cmd::Sync { json, dry_run } => sync(&paths, own, cli, json, dry_run),
+        Cmd::Sync { json, dry_run } => sync(&paths, own, cli, json, dry_run, &warnings),
         Cmd::Remove { name } => remove(&paths, &name),
+    }
+}
+
+/// `warning`, if `cmd` writes shims: `list` and `sync --dry-run` write nothing.
+fn writes_shims(cmd: &Cmd, warning: Vec<String>) -> Vec<String> {
+    match cmd {
+        Cmd::List { .. } | Cmd::Sync { dry_run: true, .. } => Vec::new(),
+        _ => warning,
     }
 }
 
@@ -871,6 +880,7 @@ fn sync(
     cli: fn() -> clap::Command,
     json: Json,
     dry_run: bool,
+    warnings: &[String],
 ) -> Result<u8> {
     let _lock = (!dry_run).then(|| paths.lock()).transpose()?;
     let config = Config::load(&paths.config)?;
@@ -926,7 +936,7 @@ fn sync(
             json,
             false,
             &serde_json::to_value(&data)?,
-            &[],
+            warnings,
             &data.would.join("\n"),
         );
         return Ok(1);
@@ -956,7 +966,13 @@ fn sync(
     }
     data.would = output::take_would();
     let text = data.would.join("\n");
-    output::emit(json, !failed, &serde_json::to_value(&data)?, &[], &text);
+    output::emit(
+        json,
+        !failed,
+        &serde_json::to_value(&data)?,
+        warnings,
+        &text,
+    );
     Ok(u8::from(failed))
 }
 
@@ -1035,6 +1051,28 @@ mod tests {
 
     fn strings(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// The packaged-app warning goes with the commands that write shims, and `sync --json` carries
+    /// it in the envelope's `warnings` (ADR 0038).
+    #[test]
+    fn only_a_command_that_writes_shims_gets_the_packaged_warning() {
+        let w = || strings(&["packaged"]);
+        let json = Json { json: true };
+        let add = Cmd::Add(AddArgs {
+            name: "x".into(),
+            run: Vec::new(),
+        });
+        let remove = Cmd::Remove { name: "x".into() };
+        assert_eq!(writes_shims(&add, w()), w());
+        assert_eq!(writes_shims(&remove, w()), w());
+        let sync = |dry_run| Cmd::Sync { json, dry_run };
+        assert_eq!(writes_shims(&sync(false), w()), w());
+        assert!(writes_shims(&sync(true), w()).is_empty());
+        assert!(writes_shims(&Cmd::List { json }, w()).is_empty());
+        let envelope = output::render(json, true, &serde_json::json!({}), &w(), "");
+        let envelope: serde_json::Value = serde_json::from_str(&envelope).unwrap();
+        assert_eq!(envelope["warnings"], serde_json::json!(["packaged"]));
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! Desktop), which sees a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and `HKCU`
 //! ([#229](https://github.com/felipecrs/ssoxy/issues/229), docs/adr/0037-the-command-tree.md).
 
-/// Whether this process has a package identity. A process that app starts has none unless the app
-/// started it inside its package, so this is false for most MCP servers and shims.
+/// Whether this process itself has a package identity. A process that such an app starts has none
+/// unless the app started it inside its package, and that is not detected: it may still see the
+/// app's private copy of the folders. Which launch paths do that is not known (#229).
 #[cfg(windows)]
 pub fn identity() -> bool {
     use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;

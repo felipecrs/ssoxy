@@ -361,22 +361,26 @@ and [flexible virtualization](https://learn.microsoft.com/en-us/windows/msix/des
   folder, so nothing of ssoxy's has been written there.
 - Every process in the tree under Desktop's `claude.exe` that I asked (`claude.exe` of the Code
   tab, `cmd`, `mcpproxy`, `wsl`, `python`, `ssoxy`) reports no package identity
-  (`GetPackageFullName`). A process from that tree and one started outside Desktop saw the same
-  `%LOCALAPPDATA%`: a folder that exists only in Desktop's private copy was missing for both. So
-  what Desktop starts like this runs against the real folders, and so does ssoxy.
+  (`GetPackageFullName`). In one check, a process from that tree and one started outside Desktop
+  saw the same `%LOCALAPPDATA%`: a folder that exists only in Desktop's private copy was missing
+  for both. That is one read of one folder, and the docs do not say whether a process a Store app
+  starts inherits the redirection, so I did not conclude that ssoxy started this way is safe.
 - Private copies of other tools (`pnpm`, `ms-playwright`, `scrapy`) do exist in that folder, so
   something in or under Desktop has written there. Which launch path does it is not known.
 - Desktop's own manifest turns the redirection off for its own folders and its browser host's
   keys, and for none of ssoxy's.
 
-Not verified: ssoxy started with a package identity, for example by an extension (MCPB) server run
-through Desktop's own Node. This is what that would mean for each place ssoxy writes:
+The warnings in `setup`, `uninstall` and `shim` fire only for a process that itself has a package
+identity. They do not detect a process that Desktop starts, such as the MCP servers and shims from
+its config, so they may stay silent in the case that matters. Not verified: ssoxy started with a
+package identity, or inheriting Desktop's redirection without one. This is what it would mean for
+each place ssoxy writes:
 
 | Where | Written by | With the identity |
 |---|---|---|
 | `~/.config/ssoxy` (config file, `catalog`) | you, `allow`, `shim` | Not redirected: terminal and Desktop read the same. |
-| `%LOCALAPPDATA%\ssoxy\hosts`, `extension`, `HKCU\Software\<browser>\NativeMessagingHosts` | `setup` | Private: your browser never sees them. `setup` and `uninstall` warn. |
-| `%LOCALAPPDATA%\ssoxy\shims`, `binaries.json` | `shim add`, `sync`, `remove` | Private: a terminal's `PATH` never sees the shims. They warn. |
+| `%LOCALAPPDATA%\ssoxy\hosts`, `extension`, `HKCU\Software\<browser>\NativeMessagingHosts` | `setup` | Private: your browser never sees them. `setup` and `uninstall` warn if the process has the identity. |
+| `%LOCALAPPDATA%\ssoxy\shims`, `binaries.json` | `shim add`, `sync`, `remove` | Private: a terminal's `PATH` never sees the shims. They warn if the process has the identity. |
 | `config.lock`, `state\` (sign-in dedupe, locks) | `run`, `web` | Private: no lock shared with your terminal, so a sign-in page may open twice. |
 | `log.jsonl`, `actions-seen.json` | every command | A file that exists is changed in place; a new one starts private. |
 | `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy` | the first toast | Private: the shell reads the real key and may drop the toast. The message is still on stderr. |
