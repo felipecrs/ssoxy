@@ -29,10 +29,14 @@ ssoxy has one maintainer, so upkeep should cost as little code as possible
 The toolchain and tasks are in `mise.toml`. Install [mise](https://mise.jdx.dev), then:
 
 ```sh
-mise run check   # fmt, clippy and tests
-mise run build   # release binary
-mise run install:local   # cargo install of this checkout, over the installed ssoxy; run it again after a git pull
+mise run check          # fmt, clippy and tests
+mise run build          # release binary
+mise run install:local  # cargo install of this checkout; run it again after a git pull to update
 ```
+
+`install:local` puts `ssoxy` in `~/.cargo/bin` (`%USERPROFILE%\.cargoin` on Windows), which has to be on the
+`PATH` your browser and MCP host see. On Windows it first moves a running `ssoxy.exe` aside as
+`ssoxy.old.exe`, which you can delete once the browser and the MCP host have closed.
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
 launch a real browser on a throwaway profile to reach that server, so those tests run only when

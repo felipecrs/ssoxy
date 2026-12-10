@@ -39,10 +39,17 @@ run = "cargo build --release --frozen"
 
 [tasks."install:local"]
 description = "Install the ssoxy of this checkout with cargo install, over the one installed. Run it again after a git pull to update."
-# --target-dir keeps the build in this checkout's target folder, so an update rebuilds only what
-# changed (cargo install builds in a temporary folder otherwise). --force replaces the installed
-# binary even when the version number is the same.
-run = "cargo install --locked --force --path crates/ssoxy --target-dir target"
+# --force takes over a ssoxy that another package put there, such as an earlier `cargo install --git`.
+run = "cargo install --locked --force --path crates/ssoxy"
+# Windows can't overwrite a running ssoxy.exe, and the browser runs it as the extension's host for as
+# long as it is open. So: build first, so that a failed build leaves the installed one alone, then
+# move the running one aside, as the install page does (ssoxy.old.exe, to delete once it has closed),
+# then install, which has nothing left to build.
+run_windows = [
+  "cargo build --release --locked -p ssoxy",
+  '''pwsh -NoProfile -Command "$r = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT } elseif ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }; $b = Join-Path $r 'bin\ssoxy.exe'; $o = Join-Path $r 'bin\ssoxy.old.exe'; if (Test-Path $b) { Remove-Item $o -ErrorAction SilentlyContinue; Move-Item $b $o }"''',
+  "cargo install --locked --force --path crates/ssoxy",
+]
 
 [tasks."build:linux"]
 description = "Build the release binaries for an older glibc, with zig as the linker. Pass the target with its glibc version, e.g. --target x86_64-unknown-linux-gnu.2.28"
