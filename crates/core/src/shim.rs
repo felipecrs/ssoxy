@@ -415,6 +415,12 @@ fn is_program(p: &Path) -> bool {
 /// `shim sync` check a site's `run` with it, so they refuse options its `run` would.
 pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     let paths = Paths::get()?;
+    if !matches!(cmd, Cmd::List { .. }) {
+        // The shims go in the data folder, which the terminal that puts them on PATH must see.
+        for w in crate::packaged::warning("the shims") {
+            crate::eprintln!("ssoxy: {w}");
+        }
+    }
     match cmd {
         Cmd::Add(add) => self::add(&paths, own, add, cli),
         Cmd::List { json } => list(&paths, own, json),
