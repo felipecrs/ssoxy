@@ -83,6 +83,16 @@ pub struct Product {
     /// The price before a discount, when the store shows one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was_price: Option<f64>,
+    /// The best a cashback or points program pays back at who sells it (its `store`, or its
+    /// `seller` for a store that lists other stores' offers), on this price: only when the call
+    /// asked for `cashback`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cashback: Option<Reward>,
+    /// `price` less `cashback`'s `amount`: what it costs after the program pays back, at most,
+    /// as the cashback site quotes the rate. Only when the call asked for `cashback` and a
+    /// program pays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_price: Option<f64>,
     /// The store searched (`stores` argument id, listed in the tool's description).
     pub store: String,
     /// Who sells it, when the store names a seller or, for Google Shopping, the merchant.
@@ -214,6 +224,14 @@ pub struct StayOffer {
     pub provider: String,
     /// One night, in the place's `currency`.
     pub price: f64,
+    /// The best a cashback or points program pays back at its `provider`, on this price: only when the call
+    /// asked for `cashback`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cashback: Option<Reward>,
+    /// `price` less `cashback`'s `amount`: what it costs after the program pays back, at most, as
+    /// the cashback site quotes the rate. Only when the call asked for `cashback` and a program pays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_price: Option<f64>,
     /// Free cancellation, as the site words it ("Cancelamento gratuito até 12 de dez."); absent
     /// when it shows none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -281,6 +299,21 @@ pub struct Offer {
     pub value: Option<f64>,
 }
 
+/// What a cashback or points program pays back at a seller, on one price (#146).
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Reward {
+    /// The program, such as Méliuz or Livelo.
+    pub program: String,
+    /// `cashback` (money back) or `points` (points or miles, worth what the config's
+    /// `points-value` says 1,000 points of `program` are, in reais).
+    pub kind: String,
+    /// What it pays, as the cashback site words it: "até 8% de Cashback", "2 pt(s)". Such sites
+    /// quote the most a program pays, which its rules may lower.
+    pub rate: String,
+    /// What it pays back on this price, in the price's currency.
+    pub amount: f64,
+}
+
 /// One flight as a flight search site lists it: paid in cash (`price`), in points (`points`
 /// of a `program`, plus `taxes`), or either. On a round trip it is the outbound leg, priced for
 /// both ways: the return legs are not listed.
@@ -292,6 +325,14 @@ pub struct Flight {
     /// site prices it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
+    /// The best a cashback or points program pays back at its `provider`, or else its `airline`, on this price: only when the call
+    /// asked for `cashback`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cashback: Option<Reward>,
+    /// `price` less `cashback`'s `amount`: what it costs after the program pays back, at most, as
+    /// the cashback site quotes the rate. Only when the call asked for `cashback` and a program pays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_price: Option<f64>,
     /// ISO 4217 code, such as BRL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
@@ -471,6 +512,8 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         .is_none()
         .then(|| no_price(&i, availability.as_deref()));
     Some(Product {
+        cashback: None,
+        effective_price: None,
         title,
         price: price.as_ref().map(|p| p.0),
         no_price,
@@ -520,6 +563,8 @@ fn flight(i: Item, site: &str, how: dom::Style) -> Option<Flight> {
         .and_then(|t| dom::number(t))
         .filter(|n| *n < 10.0);
     Some(Flight {
+        cashback: None,
+        effective_price: None,
         airline,
         currency: (i.remove("currency"))
             .or_else(|| price.as_ref().or(taxes.as_ref()).and_then(|p| p.1.clone())),
@@ -633,6 +678,8 @@ pub fn place(offers: Vec<Item>, about: Item, how: dom::Style) -> Place {
             continue;
         };
         let offer = StayOffer {
+            cashback: None,
+            effective_price: None,
             provider: provider.clone(),
             price,
             cancellation: i.get("cancellation").cloned(),

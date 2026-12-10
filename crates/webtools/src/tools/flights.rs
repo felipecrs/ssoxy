@@ -16,7 +16,8 @@ pub struct Flown {
     pub flights: Vec<Flight>,
     /// What each flight search site answered.
     pub sites: Vec<FlightSite>,
-    /// Default flight search sites left out, and why.
+    /// Default flight search sites left out, and why; with `cashback`, also the cashback site
+    /// when a lookup there failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
     /// How the pages were loaded.
@@ -97,7 +98,8 @@ impl Flown {
                 n => format!("{n} stops"),
             }));
             if let Some(p) = f.price {
-                facts.push(format!("{cur} {p:.2}").trim().to_owned());
+                let after = super::after_cashback(&f.cashback, f.effective_price);
+                facts.push(format!("{cur} {p:.2}{after}").trim().to_owned());
             }
             if let Some(n) = f.points {
                 let program = f.program.as_deref().map(net).unwrap_or_default();
