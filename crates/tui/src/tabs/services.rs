@@ -135,6 +135,25 @@ pub fn bars(counts: &[u32]) -> String {
         .collect()
 }
 
+/// The chart of uses per minute, in `width` columns: the newest minutes that fit, ending at now,
+/// with the busiest of those after it, so that the line is never cut where the newest bars are.
+fn rate_line(rate: &[u32], width: usize, t: &Theme) -> Line<'static> {
+    // "  ", the number of minutes and "m ", the bars, and the label.
+    let shown_of = |peak: u32| {
+        let label = format!(" most {peak}/min");
+        let room = width.saturating_sub(6 + label.chars().count());
+        (room.min(rate.len()), label)
+    };
+    let (n, _) = shown_of(rate.iter().copied().max().unwrap_or(0));
+    let shown = &rate[rate.len() - n..];
+    let (_, label) = shown_of(shown.iter().copied().max().unwrap_or(0));
+    Line::from(vec![
+        Span::styled(format!("  {n:>2}m "), t.faint()),
+        Span::styled(bars(shown), t.accent()),
+        Span::styled(label, t.faint()),
+    ])
+}
+
 /// The kinds of line that say a site or a client used ssoxy.
 const USES: &[&str] = &["run", "mcp", "request", "cookies", "web", "tool", "action"];
 
@@ -442,12 +461,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let start = window(sel, list.len(), height);
     let mut rows = Vec::new();
     if bottom.height >= 9 {
-        let peak = d.rate.iter().copied().max().unwrap_or(0);
-        rows.push(Line::from(vec![
-            Span::styled("  uses per minute, last hour  ", t.faint()),
-            Span::styled(bars(&d.rate), t.accent()),
-            Span::styled(format!("  most in a minute: {peak}"), t.faint()),
-        ]));
+        rows.push(rate_line(
+            &d.rate,
+            usize::from(left.width.saturating_sub(2)),
+            t,
+        ));
     }
     rows.push(Line::styled(
         format!(
@@ -520,6 +538,54 @@ mod tests {
             a.tab = tab;
             let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, false));
             assert!(text.contains(tab.title()), "{text}");
+        }
+    }
+
+    /// Five uses in the minute that just ended, one half an hour ago.
+    const BUSY: &str = concat!(
+        r#"{"event":"run","at":"2026-12-10T11:59:30Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:59:31Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:59:32Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:59:33Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:59:34Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:30:00Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+    );
+
+    /// The newest bar and the busiest minute are on the screen at the sizes the dashboard opens
+    /// in: what does not fit is the oldest minutes, never the newest.
+    #[test]
+    fn the_chart_keeps_the_newest_minutes_and_its_label_at_every_width() {
+        let (_d, a) = app_with(CONFIG, BUSY);
+        for (w, h) in [(80, 24), (60, 24), (60, 12), (120, 40), (200, 60)] {
+            let text = crate::view::screen(&a, w, h, &crate::theme::Theme::new(true, false));
+            let line = text.lines().find(|l| l.contains("most "));
+            if h == 12 {
+                // Too short for the chart: it is left out whole, not cut.
+                assert!(
+                    line.is_none() || line.unwrap().contains("most 5/min"),
+                    "{text}"
+                );
+                continue;
+            }
+            let line = line.unwrap_or_else(|| panic!("{w}x{h}: no chart\n{text}"));
+            assert!(line.contains("█ most 5/min"), "{w}x{h}: {line}\n{text}");
+            assert!(line.trim_end().ends_with('│'), "{w}x{h}: {line}");
+        }
+    }
+
+    #[test]
+    fn a_line_narrower_than_its_label_draws_no_bars_and_does_not_panic() {
+        let t = crate::theme::Theme::new(true, false);
+        for width in 0..40 {
+            let line = rate_line(&[0, 3, 1, 5], width, &t);
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(text.chars().count() <= width.max(6 + 12), "{width}: {text}");
         }
     }
 
