@@ -63,7 +63,7 @@ ssoxy's own state and write nothing.
 | `host` | The site's host the command used your session for (`run`, `mcp`, `request`, `cookies`), the page's (`web fetch`, `tool` with a `url`), always a host and never an address. |
 | `hosts` | The hosts `allow` added or removed, as `allow` has them: `www.example.com`, `*.example.com`. |
 | `client` | Your MCP host's name, when it gave one. |
-| `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). |
+| `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |
 | `outcome` | `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
 | `error` | The [error code](/web/errors/) of a failure, such as `site_not_allowed`: never its message. |
 | `exit` | The exit code, as [exit codes](/reference/exit-codes/) lists them. |

@@ -148,7 +148,8 @@ fn allow_logs_the_hosts_it_accepted_and_never_what_was_typed() {
     // Refused arguments: a query, and a password. They fail, and the log never sees them.
     for typed in ["x.example/a?token=SECRET1", "user:SECRET2@x.example"] {
         let out = home.ssoxy(&["allow", "add", typed]);
-        assert_ne!(out.status.code(), Some(0), "{typed}");
+        // A host that can't be added is a wrong argument: usage, exit code 2.
+        assert_eq!(out.status.code(), Some(2), "{typed}: {}", text(&out.stderr));
     }
     // A site's name is logged as the host `allow` stored, so `--host` finds it.
     assert_eq!(

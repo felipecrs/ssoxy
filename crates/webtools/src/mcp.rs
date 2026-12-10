@@ -809,18 +809,16 @@ impl<B: Acts + 'static> Server<B> {
             let u = url::Url::parse(&u).ok()?;
             u.host_str().map(str::to_owned)
         });
-        // What the agent sent is the agent's: only a tool or site that exists is logged as it
-        // was sent, and anything else cut short, with no query in an address.
-        let said = |text: &str| ssoxy_core::log::clip(&ssoxy_core::log::redact_urls(text), 40);
-        let tool = match self.tool_router.has_route(&tool) {
-            true => tool,
-            false => said(&tool),
-        };
-        let site = arg("site").map(|site| match self.web.sites().iter().any(|s| s.id == site) {
-            true => site,
-            false => said(&site),
-        });
-        let client = context.client_info().map(|i| i.name);
+        // What the agent sent is the agent's: only a tool or a site that exists is logged, as
+        // sent, and anything else is `unknown`, whatever it holds (an address, a password).
+        let known = |ok: bool, said: String| if ok { said } else { "unknown".to_owned() };
+        let tool = known(self.tool_router.has_route(&tool), tool);
+        let site =
+            arg("site").map(|site| known(self.web.sites().iter().any(|s| s.id == site), site));
+        // The client names itself, and may say anything: cut.
+        let client = context
+            .client_info()
+            .map(|i| ssoxy_core::log::clip(&i.name, 40));
         let log = self.acting.log.path().to_owned();
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let got = self.tool_router.call(call).await;

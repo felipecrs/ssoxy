@@ -329,18 +329,18 @@ fn named(arg: &str, config: &Config) -> String {
 /// The pattern to add for `arg`: it must pass [`check_pattern`], and is never `*`, which the user
 /// writes into the file themselves.
 fn written(arg: &str, config: &Config) -> Result<String> {
+    // A host that can't be added is a wrong argument: exit code 2 (ADR 0038).
     if arg.contains("://") {
-        Url::parse(arg).with_context(|| format!("{arg:?} is not a URL"))?;
+        Url::parse(arg).map_err(|e| output::usage(format!("{arg:?} is not a URL: {e}")))?;
     }
     let host = resolved(arg, config).unwrap_or_else(|| arg.to_owned());
     if host == "*" {
-        bail!(
-            "`*` allows every host, so no command adds it: if you mean it, write \
-             `\"allow\": [\"*\"]` in {} yourself",
+        crate::bail_usage!(
+            "`*` allows every host, so no command adds it: if you mean it, write              `\"allow\": [\"*\"]` in {} yourself",
             Paths::get()?.config.display()
         );
     }
-    check_pattern(&host).with_context(|| format!("{arg:?}"))?;
+    check_pattern(&host).map_err(|e| output::usage(format!("{arg:?}: {e}")))?;
     Ok(host)
 }
 
