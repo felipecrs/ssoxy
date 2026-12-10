@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use clap::ValueEnum;
 use jsonc_parser::cst::CstObject;
 use serde_json::Value;
-use ssoxy_core::config::{Browser, BrowserKind};
+use ssoxy_core::config::BrowserKind;
 use ssoxy_core::log::{self, Outcome, Timestamp};
 use ssoxy_core::settings::{self, Config, Method};
 
@@ -98,26 +98,15 @@ pub fn allow_remove(env: &Env, host: &str) -> Result<String> {
     Ok(pattern)
 }
 
-/// What a site's `key` may be, given the rest of the site: the combinations the commands refuse
-/// when they run, refused here before the file is written.
-fn check(config: &Config, site: &str) -> Result<()> {
-    let Some((name, s)) = config.site(site) else {
-        bail!("no site named {site}");
-    };
-    let method = Method::of(config, s);
-    if s.profile.is_some() && !method.takes("profile") {
-        bail!(
-            "{name} has a `profile`, which only the `cookies` method takes: remove it first, or \
-             keep the method"
-        );
+/// What the file may hold: the commands' own check of one site (or of every site and `ssoxy web`,
+/// for a key at the top), so that what is refused here is what they would refuse when they run.
+fn check(env: &Env, config: &Config, site: Option<&str>) -> Result<()> {
+    if let Some(name) = site
+        && config.site(name).is_none()
+    {
+        bail!("no site named {name}");
     }
-    if s.capture.is_some() && method != Method::Capture {
-        bail!("{name} has `capture` options, which only the `capture` method takes");
-    }
-    if matches!(s.browser.map(|b| b.0), Some(Browser::Firefox)) && method != Method::Cookies {
-        bail!("{name}'s browser is Firefox, which only the `cookies` method reads");
-    }
-    Ok(())
+    settings::check("ssoxy", &(env.cli)(), config, site)
 }
 
 /// Where a field is: the top of the file or one site.
@@ -129,12 +118,15 @@ pub enum Scope {
 
 /// What the config file holds at `path` in `scope`, as JSON; `None` for a key that is not there.
 pub fn current(config: &Config, scope: &Scope, path: &[String]) -> Option<Value> {
+    // The file's own text, not the structs written back: they leave out a `false` and what this
+    // version does not know.
+    let file = config.raw()?;
     let root = match scope {
-        Scope::Global => serde_json::to_value(config).ok()?,
-        Scope::Site(name) => serde_json::to_value(config.site(name)?.1).ok()?,
+        Scope::Global => &file,
+        Scope::Site(name) => file.get("sites")?.get(name.as_str())?,
     };
     path.iter()
-        .try_fold(&root, |v, key| v.get(key.as_str()))
+        .try_fold(root, |v, key| v.get(key.as_str()))
         .filter(|v| !v.is_null())
         .cloned()
 }
@@ -196,8 +188,8 @@ pub fn set_field(env: &Env, scope: &Scope, path: &[String], value: Option<Value>
             Ok(())
         },
         |config| match scope {
-            Scope::Site(name) => check(config, name),
-            Scope::Global => config.sites.keys().try_for_each(|name| check(config, name)),
+            Scope::Site(name) => check(env, config, Some(name)),
+            Scope::Global => check(env, config, None),
         },
     )?;
     let (command, host) = match scope {
@@ -373,9 +365,88 @@ mod tests {
         let e = site_set(&env, "grafana", Key::Method, Some("extension")).unwrap_err();
         assert!(e.to_string().contains("profile"), "{e}");
         let e = site_set(&env, "wiki", Key::Browser, Some("firefox")).unwrap_err();
-        assert!(e.to_string().contains("Firefox"), "{e}");
+        assert!(e.to_string().contains("firefox"), "{e}");
         assert!(site_set(&env, "missing", Key::Method, Some("cookies")).is_err());
         assert_eq!(std::fs::read_to_string(&env.config).unwrap(), CONFIG);
+    }
+
+    /// The combinations `settings::expand` refuses when a command runs, each tried through the
+    /// dashboard's own write, and the file is as it was after each.
+    #[test]
+    fn every_combination_the_commands_refuse_is_refused_here_too() {
+        use serde_json::json;
+        let cases: [(&str, Scope, &str, Value, &str); 6] = [
+            // The extension runs in neither Vivaldi nor Firefox, whether the site or the top says it.
+            (
+                r#"{"sites":{"a":{"url":"https://a.test"}}}"#,
+                Scope::Site("a".into()),
+                "browser",
+                json!("vivaldi"),
+                "vivaldi",
+            ),
+            (
+                r#"{"sites":{"a":{"url":"https://a.test","method":"extension"}}}"#,
+                Scope::Site("a".into()),
+                "browser",
+                json!("firefox"),
+                "firefox",
+            ),
+            // Capture drives DevTools, which Firefox lacks, also when the site gets the browser from the top.
+            (
+                r#"{"sites":{"a":{"url":"https://a.test","method":"capture"}}}"#,
+                Scope::Global,
+                "browser",
+                json!("firefox"),
+                "firefox",
+            ),
+            // A key only the cookies method takes.
+            (
+                r#"{"sites":{"a":{"url":"https://a.test","profile":"x","method":"cookies"}}}"#,
+                Scope::Site("a".into()),
+                "method",
+                json!("extension"),
+                "profile",
+            ),
+            // `ssoxy web` reads pages with a method and a browser of its own.
+            (
+                r#"{"web":{"method":"extension"}}"#,
+                Scope::Global,
+                "web.browser",
+                json!("firefox"),
+                "web",
+            ),
+            (
+                r#"{"browser":"firefox","web":{"method":"cookies"}}"#,
+                Scope::Global,
+                "web.method",
+                json!("capture"),
+                "capture",
+            ),
+        ];
+        for (config, scope, key, value, says) in cases {
+            let (_dir, env) = env_in(config);
+            let path: Vec<String> = key.split('.').map(str::to_owned).collect();
+            let e = set_field(&env, &scope, &path, Some(value))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(says), "{key}: {e}");
+            assert_eq!(
+                std::fs::read_to_string(&env.config).unwrap(),
+                config,
+                "{key}"
+            );
+        }
+        // What the commands accept is written: the top's browser suits sites that take it.
+        let (_dir, env) = env_in(r#"{"sites":{"a":{"url":"https://a.test","method":"cookies"}}}"#);
+        assert!(
+            set_field(
+                &env,
+                &Scope::Global,
+                &["browser".into()],
+                Some(json!("firefox"))
+            )
+            .unwrap()
+        );
     }
 
     #[test]

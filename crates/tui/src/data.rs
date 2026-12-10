@@ -32,14 +32,17 @@ pub struct Env {
     pub browsers: fn() -> Vec<ssoxy_extension::BrowserStatus>,
     /// The time.
     pub now: fn() -> Timestamp,
-    /// An environment variable that is set and not empty (the Settings tab shows what overrides
-    /// the file).
+    /// An environment variable that is set, an empty one included, as `settings::expand` counts it
+    /// (the Settings tab shows what overrides the file).
     pub var: fn(&str) -> Option<String>,
+    /// ssoxy's command line parser: what a change to the config is checked against, with the same
+    /// code the commands run (`settings::check`).
+    pub cli: fn() -> clap::Command,
 }
 
 impl Env {
     /// This machine's: `SSOXY_CONFIG` and `SSOXY_HOME` move the files, as for every command.
-    pub fn real() -> anyhow::Result<Env> {
+    pub fn real(cli: fn() -> clap::Command) -> anyhow::Result<Env> {
         let paths = ssoxy_core::settings::Paths::get()?;
         Ok(Env {
             config: paths.config,
@@ -50,7 +53,8 @@ impl Env {
             extension: services::connected,
             browsers: ssoxy_extension::browsers,
             now: Timestamp::now,
-            var: |k| std::env::var(k).ok().filter(|v| !v.is_empty()),
+            var: |k| ssoxy_core::settings::env_value(k),
+            cli,
         })
     }
 
@@ -346,8 +350,35 @@ pub mod tests {
             // The time of the fixture's log.
             now: || "2026-12-10T12:00:00Z".parse().unwrap(),
             var: |_| None,
+            cli: tests_cli,
         };
         (dir, env)
+    }
+
+    /// ssoxy's parser as far as the config reaches: `run` and `mcp` with the flags a site holds.
+    pub fn tests_cli() -> clap::Command {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            command: Sub,
+        }
+        #[derive(clap::Subcommand)]
+        enum Sub {
+            Run {
+                #[command(flatten)]
+                run: ssoxy_core::config::RunArgs,
+                #[arg(long, value_enum)]
+                method: Option<ssoxy_core::settings::Method>,
+                #[arg(long, value_enum)]
+                browser: Option<ssoxy_core::config::Browser>,
+                #[arg(long)]
+                profile: Option<String>,
+                #[arg(long)]
+                attach: bool,
+            },
+            Mcp(ssoxy_core::bridge::McpArgs),
+        }
+        <Cli as clap::CommandFactory>::command()
     }
 
     /// Four browsers: Chrome with the user's host (which Brave also reads), Edge not installed,

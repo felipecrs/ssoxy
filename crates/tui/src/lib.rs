@@ -135,14 +135,14 @@ fn handle(app: &mut App, event: Event) {
 }
 
 /// Opens the dashboard and returns when it is closed.
-pub fn run() -> Result<Opened> {
+pub fn run(cli: fn() -> clap::Command) -> Result<Opened> {
     if let Some(why) = refusal(
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     ) {
         return Ok(Opened::NoTerminal(why));
     }
-    let env = Env::real()?;
+    let env = Env::real(cli)?;
     // `try_init` starts the alternate screen and raw mode, and installs the panic hook that puts
     // the terminal back; `restore` puts it back when the loop ends.
     let mut terminal = match ratatui::try_init() {

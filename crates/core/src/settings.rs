@@ -470,6 +470,19 @@ impl Method {
         }
     }
 
+    /// The browsers this method can't use: the capture method drives a browser's DevTools, which
+    /// Firefox doesn't have, and the extension runs in neither Firefox nor Vivaldi.
+    pub fn refused_browsers(self) -> &'static [Browser] {
+        match self {
+            Self::Capture => &[Browser::Firefox],
+            Self::Extension => &[
+                Browser::Firefox,
+                Browser::Chromium(crate::config::BrowserKind::Vivaldi),
+            ],
+            Self::Cookies => &[],
+        }
+    }
+
     /// The name `--method` takes for it.
     pub fn id(self) -> &'static str {
         match self {
@@ -637,6 +650,14 @@ impl Config {
             }
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
+    }
+
+    /// What the file holds, as JSON with every key as written: a `false` that the structs leave
+    /// out when they write the config back is here, and so is a key this version does not know.
+    pub fn raw(&self) -> Option<Value> {
+        jsonc_parser::parse_to_serde_value(&self.text, &JSONC)
+            .ok()
+            .flatten()
     }
 
     /// The config in `text`, read from `path`.
@@ -1031,6 +1052,49 @@ fn quiet(args: &[OsString]) -> bool {
         || quiet.is_ok_and(|v| !off.contains(&v.as_str()))
 }
 
+/// The value of the environment variable `var` if it is set, an empty one included: a flag whose
+/// variable is set is not given the file's setting, and the flag's parser reads the variable (and
+/// refuses an empty one). [`expand`] and the dashboard ask the same way.
+pub fn env_value(var: impl AsRef<std::ffi::OsStr>) -> Option<String> {
+    std::env::var_os(var).map(|v| v.to_string_lossy().into_owned())
+}
+
+/// Whether `config` would be accepted by the commands that read it: the site called `only`, or
+/// every site and `ssoxy web`'s own `method` and `browser` for `None`, each with every subcommand
+/// that takes a site's name (the same [`expand`] they run). For a program that changes the file
+/// and must refuse what the commands would refuse when they run. `cli` is the binary's parser.
+pub fn check(own: &str, cli: &clap::Command, config: &Config, only: Option<&str>) -> Result<()> {
+    for name in config
+        .sites
+        .keys()
+        .filter(|n| only.is_none_or(|o| o == n.as_str()))
+    {
+        for sub in BY_SITE {
+            let args = vec![own.into(), sub.into(), name.into()];
+            expand(own, cli, args, config)?;
+        }
+    }
+    let Some(web) = config.web.as_ref().filter(|_| only.is_none()) else {
+        return Ok(());
+    };
+    // As for a site, the top-level browser is for the methods that need one.
+    let method = config.web_method();
+    let browser = match (web.browser, method) {
+        (Some(b), _) => Some(b.0),
+        (None, Method::Extension) => None,
+        (None, _) => config.browser.map(|b| b.0),
+    };
+    if let Some(b) = browser.filter(|b| method.refused_browsers().contains(b)) {
+        bail!(
+            "{}: `web` reads pages with the {} method, which doesn't take the browser {}",
+            config.path.display(),
+            method.id(),
+            b.id()
+        );
+    }
+    Ok(())
+}
+
 /// `args` with the settings of `config` that the subcommand has flags for: a site's when its name
 /// stands where the URL goes, else the defaults. A setting goes before the user's arguments and only
 /// when they don't give the flag, or set its environment variable. A site's `command` follows when
@@ -1121,7 +1185,7 @@ pub fn expand(
         let Some(arg) = cmd.get_arguments().find(|a| a.get_long() == Some(flag)) else {
             continue; // `url`, `command`, `shim`, and flags this subcommand lacks
         };
-        let env = arg.get_env().is_some_and(|v| std::env::var_os(v).is_some());
+        let env = arg.get_env().is_some_and(|v| env_value(v).is_some());
         let excluded = EITHER.iter().any(|pair| {
             pair.contains(&flag.as_str()) && pair.iter().any(|f| f != flag && given.contains(f))
         });
@@ -1156,12 +1220,8 @@ pub fn expand(
         // Checked here, or clap would name a flag the user never typed and not the file. The
         // capture method drives a browser's DevTools, which Firefox doesn't have, and the
         // extension runs in neither Firefox nor Vivaldi.
-        let not = match (method, flag.as_str()) {
-            (Method::Capture, "browser") => &[Browser::Firefox][..],
-            (Method::Extension, "browser") => &[
-                Browser::Firefox,
-                Browser::Chromium(crate::config::BrowserKind::Vivaldi),
-            ],
+        let not = match flag.as_str() {
+            "browser" => method.refused_browsers(),
             _ => &[],
         };
         let choices: Vec<_> = arg
@@ -2114,6 +2174,57 @@ mod tests {
             committed.replace("\r\n", "\n") == json,
             "schema/config.schema.json is out of date: run `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema`"
         );
+    }
+
+    #[test]
+    fn check_refuses_what_the_commands_refuse_when_they_run() {
+        let read = |text: &str| Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let refused = |text: &str| {
+            check("ssoxy", &cli(), &read(text), None)
+                .unwrap_err()
+                .to_string()
+        };
+        let accepted = |text: &str| check("ssoxy", &cli(), &read(text), None).unwrap();
+        // The extension runs in neither Vivaldi nor Firefox: a site's own, or the top's.
+        assert!(
+            refused(r#"{"sites":{"a":{"url":"https://a.test","browser":"vivaldi"}}}"#)
+                .contains("vivaldi")
+        );
+        assert!(
+            refused(r#"{"sites":{"a":{"url":"https://a.test","method":"extension","browser":"firefox"}}}"#)
+                .contains("firefox")
+        );
+        // The top's browser is for the sites it suits: the extension needs none.
+        accepted(r#"{"browser":"firefox","sites":{"a":{"url":"https://a.test"}}}"#);
+        // Capture drives DevTools, which Firefox lacks, even when the site gets it from the top.
+        assert!(
+            refused(
+                r#"{"browser":"firefox","sites":{"a":{"url":"https://a.test","method":"capture"}}}"#
+            )
+            .contains("gets \"browser\": \"firefox\"")
+        );
+        // A key only another method takes.
+        assert!(
+            refused(r#"{"sites":{"a":{"url":"https://a.test","profile":"Default"}}}"#)
+                .contains("profile")
+        );
+        accepted(
+            r#"{"sites":{"a":{"url":"https://a.test","method":"cookies","browser":"firefox","profile":"x"}}}"#,
+        );
+        // `ssoxy web`: its own method and browser, with the top's browser where it needs one.
+        assert!(refused(r#"{"web":{"method":"extension","browser":"firefox"}}"#).contains("`web`"));
+        assert!(refused(r#"{"browser":"firefox","web":{"method":"capture"}}"#).contains("capture"));
+        accepted(r#"{"browser":"firefox","web":{"method":"extension"}}"#);
+        accepted(r#"{"browser":"firefox","web":{"method":"cookies"}}"#);
+        accepted(r#"{}"#);
+    }
+
+    #[test]
+    fn an_empty_environment_variable_counts_as_set_like_the_flags_do() {
+        // SAFETY: a variable of this test alone.
+        unsafe { std::env::set_var("SSOXY_TEST_EMPTY_VAR", "") };
+        assert_eq!(env_value("SSOXY_TEST_EMPTY_VAR").as_deref(), Some(""));
+        assert_eq!(env_value("SSOXY_TEST_UNSET_VAR"), None);
     }
 
     #[test]

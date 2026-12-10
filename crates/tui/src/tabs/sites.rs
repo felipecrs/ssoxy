@@ -13,6 +13,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
+use serde_json::Value;
 use ssoxy_core::allow;
 use ssoxy_core::log::Timestamp;
 use ssoxy_core::settings::{Config, Method};
@@ -262,42 +263,29 @@ pub fn key(app: &mut App, k: KeyEvent) {
     }
 }
 
+/// Lists the values of the site's `key`; Enter on one writes it, and a value the config refuses
+/// (Firefox without `cookies`, a `profile` without it) says why and leaves the file as it was.
 fn cycle(app: &mut App, site: usize, key: Key) {
     let row = &app.snap.sites.sites[site];
     let name = row.name.clone();
-    let mut at = match key {
+    let current = match key {
         Key::Method => row.method_set.clone(),
         Key::Browser => row.browser_set.clone(),
-    };
-    // A value the config refuses for this site (Firefox without `cookies`, a `profile` without
-    // it) is skipped, so the key never sticks on one; the first refusal is what is said if none fits.
-    let mut first_error = None;
-    for _ in 0..=key.values().len() {
-        let to = key.next(at.as_deref());
-        match edit::site_set(&app.env, &name, key, to) {
-            Ok(_) => {
-                app.say(
-                    format!(
-                        "{name}: {} is now {}",
-                        key.name(),
-                        to.unwrap_or("not set (the default)")
-                    ),
-                    false,
-                );
-                return app.reload();
-            }
-            Err(e) => {
-                first_error.get_or_insert(e);
-                at = to.map(str::to_owned);
-                if to.is_none() {
-                    break;
-                }
-            }
-        }
     }
-    if let Some(e) = first_error {
-        app.say(clean(&format!("{e:#}")), true);
-    }
+    .map(Value::String);
+    let values = key
+        .values()
+        .into_iter()
+        .map(|v| Value::String(v.to_owned()))
+        .collect();
+    super::settings::open_pick(
+        app,
+        edit::Scope::Site(name),
+        vec![key.name().to_owned()],
+        false,
+        values,
+        current.as_ref(),
+    );
 }
 
 /// `host` typed in the prompt: allowed through the code of `ssoxy allow add`.
@@ -646,7 +634,10 @@ mod tests {
         // The first item is the first site, `grafana` (cookies, brave).
         assert_eq!(selected(&a), Some(Item::Site(0)));
         a.key(press(KeyCode::Char('m')));
-        // `grafana` has no profile, so cookies -> extension is fine.
+        // The list opens on `cookies`, what the file holds; Down is `extension`.
+        assert!(a.pick.is_some());
+        a.key(press(KeyCode::Down));
+        a.key(press(KeyCode::Enter));
         assert_eq!(
             a.snap.sites.sites[0].method_set.as_deref(),
             Some("extension"),
@@ -654,6 +645,7 @@ mod tests {
             a.toast().map(|t| &t.text)
         );
         a.key(press(KeyCode::Char('b')));
+        crate::tabs::settings::tests::choose(&mut a, Some("chromium"));
         assert_eq!(
             a.snap.sites.sites[0].browser_set.as_deref(),
             Some("chromium")
@@ -678,19 +670,23 @@ mod tests {
     }
 
     #[test]
-    fn a_key_skips_a_value_the_config_refuses_instead_of_sticking() {
-        let config = r#"{ "allow": ["w.example"], "sites": { "w": { "url": "https://w.example", "browser": "vivaldi" } } }"#;
+    fn a_value_the_config_refuses_says_why_and_the_file_stays_as_it_was() {
+        let config = r#"{ "allow": ["w.example"], "sites": { "w": { "url": "https://w.example", "method": "cookies", "browser": "vivaldi" } } }"#;
         let (_dir, mut a) = app_with(config, "");
         a.key(press(KeyCode::Char('2')));
-        // After vivaldi comes firefox, which only `cookies` reads: skipped, so the browser is unset.
+        // The extension runs in neither Vivaldi nor Firefox.
+        a.key(press(KeyCode::Char('m')));
+        crate::tabs::settings::tests::choose(&mut a, Some("extension"));
+        let t = a.toast().unwrap();
+        assert!(t.error && t.text.contains("vivaldi"), "{}", t.text);
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), config);
+        // Firefox is for `cookies`, which this site has.
         a.key(press(KeyCode::Char('b')));
+        crate::tabs::settings::tests::choose(&mut a, Some("firefox"));
         assert_eq!(
-            a.snap.sites.sites[0].browser_set,
-            None,
-            "{:?}",
-            a.toast().map(|t| &t.text)
+            a.snap.sites.sites[0].browser_set.as_deref(),
+            Some("firefox")
         );
-        assert!(!a.toast().unwrap().error);
     }
 
     #[test]

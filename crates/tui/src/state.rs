@@ -2,8 +2,10 @@
 //! The keys that every tab shares are handled by [`App::key`]; the rest go to the tab
 //! ([`crate::tabs`]).
 use crate::data::{Env, Loader, Snapshot};
+use crate::edit::Scope;
 use crate::tabs::{self, Tab, actions, catalog, extension, health, log, services, settings, sites};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde_json::Value;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,29 @@ pub enum Prompt {
 pub struct Input {
     pub prompt: Prompt,
     pub text: String,
+}
+
+/// The values a key can have, listed when Enter is pressed on its row. Moving in the list writes
+/// nothing: a value goes to the file only on Enter, so that a command that reads the file at that
+/// moment never sees a value the person walked past on the way to another.
+#[derive(Clone, Debug)]
+pub struct Pick {
+    pub title: String,
+    pub scope: Scope,
+    pub path: Vec<String>,
+    /// What each line writes; `None` takes the key out of the file.
+    pub options: Vec<Option<Value>>,
+    pub sel: usize,
+}
+
+impl Pick {
+    pub fn label(option: &Option<Value>) -> String {
+        match option {
+            None => "not set (the default applies)".to_owned(),
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+        }
+    }
 }
 
 /// A change waiting for `y`.
@@ -71,6 +96,7 @@ pub struct App {
     pub help: bool,
     pub quit: bool,
     pub input: Option<Input>,
+    pub pick: Option<Pick>,
     pub confirm: Option<Confirm>,
     pub toast: Option<Toast>,
     pub services: services::State,
@@ -134,6 +160,7 @@ impl App {
             help: false,
             quit: false,
             input: None,
+            pick: None,
             confirm: None,
             toast: None,
             services: services::State::default(),
@@ -235,6 +262,9 @@ impl App {
             self.help = false;
             return;
         }
+        if self.pick.is_some() {
+            return self.pick_key(k);
+        }
         if self.input.is_some() {
             return self.input_key(k);
         }
@@ -287,6 +317,32 @@ impl App {
             prompt: Prompt::AllowHost,
             text: text.to_owned(),
         });
+    }
+
+    /// A key in the list of values: it moves, Enter writes the one under the cursor, Esc closes.
+    fn pick_key(&mut self, k: KeyEvent) {
+        let Some(pick) = self.pick.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc => self.pick = None,
+            KeyCode::Enter => {
+                let Pick {
+                    scope,
+                    path,
+                    mut options,
+                    sel,
+                    ..
+                } = self.pick.take().expect("pick");
+                let value = options.swap_remove(sel);
+                settings::set(self, &scope, &path, value);
+            }
+            _ => {
+                if let Some(n) = Nav::of(&k) {
+                    pick.sel = n.apply(pick.sel, pick.options.len());
+                }
+            }
+        }
     }
 
     fn input_key(&mut self, k: KeyEvent) {

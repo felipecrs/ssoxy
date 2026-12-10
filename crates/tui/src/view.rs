@@ -32,9 +32,45 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
     tab_bar(f, tabs_bar, app, t);
     tabs::draw(f, body, app, t);
     footer(f, foot, app, t);
+    if let Some(pick) = &app.pick {
+        pick_list(f, area, pick, t);
+    }
     if app.help {
         help(f, area, app, t);
     }
+}
+
+/// The values of a key, in a box in the middle of the screen, with the cursor on one.
+fn pick_list(f: &mut Frame, area: Rect, pick: &crate::state::Pick, t: &Theme) {
+    let labels: Vec<String> = pick.options.iter().map(crate::state::Pick::label).collect();
+    let title = format!(" {} ", crate::fmt::clean(&pick.title));
+    let wide = labels
+        .iter()
+        .map(|l| l.chars().count() + 4)
+        .max()
+        .unwrap_or(0);
+    let w = (wide.max(title.chars().count() + 2) as u16).min(area.width);
+    let h = (labels.len() as u16 + 2).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    let rows = usize::from(h.saturating_sub(2));
+    let from = crate::view::window(pick.sel, labels.len(), rows);
+    let lines: Vec<Line> = labels
+        .iter()
+        .enumerate()
+        .skip(from)
+        .take(rows)
+        .map(|(i, l)| match i == pick.sel {
+            true => Line::styled(format!("> {l}"), t.selected()),
+            false => Line::raw(format!("  {l}")),
+        })
+        .collect();
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(t.block(title)), rect);
 }
 
 fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
@@ -101,6 +137,15 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             Span::styled(format!("{what}: "), t.accent()),
             Span::raw(format!("{}▏", input.text)),
             Span::styled(format!("   {hint}"), t.faint()),
+        ])
+    } else if app.pick.is_some() {
+        Line::from(vec![
+            Span::styled(" ↑↓ ", t.selected()),
+            Span::styled("choose ", t.faint()),
+            Span::styled(" Enter ", t.selected()),
+            Span::styled("writes the value to the file ", t.faint()),
+            Span::styled(" Esc ", t.selected()),
+            Span::styled("cancels", t.faint()),
         ])
     } else if let Some(confirm) = &app.confirm {
         Line::from(vec![

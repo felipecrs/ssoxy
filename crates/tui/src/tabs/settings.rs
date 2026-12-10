@@ -24,13 +24,18 @@ pub const KEYS: &[(&str, &str)] = &[
     ("/", "filter"),
 ];
 
-/// The environment variable that overrides a key of the file, for the keys that have one: it beats
-/// the file, a site's and the top level's alike. A test checks that the key's description says so.
-const ENV: &[(&str, &str)] = &[
-    ("ask", "SSOXY_ASK"),
-    ("notify", "SSOXY_NOTIFY"),
-    ("quiet", "SSOXY_QUIET"),
-];
+/// The environment variable that overrides a key of the file, for the keys that have one: the
+/// flag of `run` with that name reads it, and it beats the file, a site's and the top level's
+/// alike. The commands' own parser says which, so no list is kept here.
+fn env_var(env: &Env, name: &str) -> Option<String> {
+    let cli = (env.cli)();
+    let run = cli.find_subcommand("run")?;
+    let var = run
+        .get_arguments()
+        .find(|a| a.get_long() == Some(name))?
+        .get_env()?;
+    Some(var.to_string_lossy().into_owned())
+}
 
 /// The keys a site takes from the top level of the file when it has none of its own.
 const INHERITED: &[&str] = &["method", "browser", "ask", "notify", "quiet"];
@@ -102,10 +107,16 @@ fn effective(
     file: &Option<Value>,
 ) -> (String, String) {
     let name = field.name();
-    if let Some((_, var)) = ENV.iter().find(|(k, _)| *k == name)
-        && let Some(v) = (env.var)(var)
+    if let Some(var) = env_var(env, &name)
+        && let Some(v) = (env.var)(&var)
     {
-        return (clip(&clean(&v), 60), format!("env {var}"));
+        // Set but empty counts as set, as `settings::expand` has it.
+        let shown = if v.is_empty() {
+            "(empty)".to_owned()
+        } else {
+            clip(&clean(&v), 60)
+        };
+        return (shown, format!("env {var}"));
     }
     let site = match scope {
         Scope::Site(n) => config.site(n).map(|(_, s)| s),
@@ -367,23 +378,12 @@ fn change(app: &mut App, row: &Row) {
     let current = row.file.as_ref();
     match &field.kind {
         Kind::Bool => {
-            // not set, true, false, and back to not set (a required key has no "not set").
-            let to = match current.and_then(Value::as_bool) {
-                None => Some(true),
-                Some(true) => Some(false),
-                Some(false) => None,
-            };
-            apply(app, &field.path, to.map(Value::Bool));
+            let values = vec![Value::Bool(true), Value::Bool(false)];
+            pick(app, field, values, current);
         }
         Kind::Choice(values) => {
-            let at = current
-                .and_then(Value::as_str)
-                .and_then(|c| values.iter().position(|v| v == c));
-            let to = match at {
-                None => values.first().cloned(),
-                Some(i) => values.get(i + 1).cloned(),
-            };
-            apply(app, &field.path, to.map(Value::String));
+            let values = values.iter().cloned().map(Value::String).collect();
+            pick(app, field, values, current);
         }
         Kind::Text | Kind::Int { .. } => {
             // Nothing typed in yet: the current value may be an address with a password, which is
@@ -412,13 +412,52 @@ fn change(app: &mut App, row: &Row) {
     }
 }
 
+/// Lists `values` and, unless the key is needed, "not set", with the cursor on what the file holds.
+/// Nothing is written until Enter is pressed on a line ([`Pick`]).
+pub fn pick(app: &mut App, field: &Field, values: Vec<Value>, current: Option<&Value>) {
+    open_pick(
+        app,
+        scope_now(app),
+        field.path.clone(),
+        field.required,
+        values,
+        current,
+    );
+}
+
+/// As [`pick`], for the key at `path` of `scope`.
+pub fn open_pick(
+    app: &mut App,
+    scope: Scope,
+    path: Vec<String>,
+    required: bool,
+    values: Vec<Value>,
+    current: Option<&Value>,
+) {
+    let mut options: Vec<Option<Value>> = values.into_iter().map(Some).collect();
+    if !required {
+        options.push(None);
+    }
+    let sel = options
+        .iter()
+        .position(|o| o.as_ref() == current)
+        .unwrap_or(0);
+    app.pick = Some(crate::state::Pick {
+        title: path.join("."),
+        scope,
+        path,
+        options,
+        sel,
+    });
+}
+
 /// Writes `value` at `path` in the scope now showing and says what happened.
 fn apply(app: &mut App, path: &[String], value: Option<Value>) {
     let scope = scope_now(app);
     set(app, &scope, path, value);
 }
 
-fn set(app: &mut App, scope: &Scope, path: &[String], value: Option<Value>) {
+pub fn set(app: &mut App, scope: &Scope, path: &[String], value: Option<Value>) {
     let name = path.join(".");
     let unset = value.is_none();
     match edit::set_field(&app.env, scope, path, value) {
@@ -592,7 +631,7 @@ fn detail_lines<'a>(app: &'a App, item: Item, t: &Theme) -> Vec<Line<'a>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::state::tests_support::*;
     use ratatui::crossterm::event::KeyCode;
@@ -612,6 +651,30 @@ mod tests {
             .iter()
             .find(|r| r.field.name() == name)
             .unwrap()
+    }
+
+    /// Enter on the row opens the list; the cursor goes down to `want` (`None` is "not set") and
+    /// Enter writes it. Nothing is written by the walk itself.
+    pub fn choose(app: &mut App, want: Option<&str>) {
+        if app.pick.is_none() {
+            app.key(press(KeyCode::Enter));
+        }
+        assert!(app.pick.is_some(), "no list of values opened");
+        app.key(press(KeyCode::Home));
+        for _ in 0..30 {
+            let p = app.pick.as_ref().unwrap();
+            let here = match &p.options[p.sel] {
+                None => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(v) => Some(v.to_string()),
+            };
+            if here.as_deref() == want {
+                break;
+            }
+            app.key(press(KeyCode::Down));
+        }
+        app.key(press(KeyCode::Enter));
+        assert!(app.pick.is_none());
     }
 
     fn open() -> (tempfile::TempDir, App) {
@@ -712,11 +775,32 @@ mod tests {
     }
 
     #[test]
-    fn the_env_table_names_variables_the_descriptions_name() {
-        for (key, var) in ENV {
-            let f = fields::global().iter().find(|f| f.name() == *key).unwrap();
-            assert!(f.doc.contains(var), "{key}: {}", f.doc);
+    fn the_variables_come_from_the_commands_parser_and_the_descriptions_name_them() {
+        let (_d, a) = open();
+        let mut found = Vec::new();
+        for f in fields::global() {
+            if let Some(var) = env_var(&a.env, &f.name()) {
+                assert!(f.doc.contains(&var), "{}: {}", f.name(), f.doc);
+                found.push(f.name());
+            }
         }
+        found.sort();
+        found.dedup();
+        assert_eq!(found, ["ask", "notify", "quiet"]);
+    }
+
+    #[test]
+    fn an_empty_variable_counts_as_set_as_the_commands_have_it() {
+        let (_d, mut a) = open();
+        a.env.var = |k| (k == "SSOXY_ASK").then(String::new);
+        a.reload();
+        assert_eq!(
+            (
+                row(&a, "ask").effective.as_str(),
+                row(&a, "ask").source.as_str()
+            ),
+            ("(empty)", "env SSOXY_ASK")
+        );
     }
 
     #[test]
@@ -724,9 +808,9 @@ mod tests {
         let (_d, mut a) = open();
         let before = std::fs::read_to_string(&a.env.config).unwrap();
         on(&mut a, "ask");
-        a.key(press(KeyCode::Enter));
+        choose(&mut a, Some("auto"));
         assert_eq!(row(&a, "ask").file, Some(Value::String("auto".into())));
-        a.key(press(KeyCode::Enter));
+        choose(&mut a, Some("always"));
         assert_eq!(row(&a, "ask").file, Some(Value::String("always".into())));
         a.key(press(KeyCode::Char('d')));
         assert_eq!(row(&a, "ask").file, None);
@@ -741,7 +825,7 @@ mod tests {
     fn a_nested_key_is_created_and_the_empty_object_goes_with_it() {
         let (_d, mut a) = open();
         on(&mut a, "web.browser");
-        a.key(press(KeyCode::Enter));
+        choose(&mut a, Some("chrome"));
         let text = std::fs::read_to_string(&a.env.config).unwrap();
         assert!(
             text.contains("\"web\"") && text.contains("\"browser\": \"chrome\""),
@@ -756,13 +840,77 @@ mod tests {
     fn a_switch_walks_true_false_and_not_set() {
         let (_d, mut a) = open();
         on(&mut a, "quiet");
-        for want in [Some(true), Some(false), None] {
-            a.key(press(KeyCode::Enter));
+        for (want, label) in [
+            (Some(true), Some("true")),
+            (Some(false), Some("false")),
+            (None, None),
+        ] {
+            choose(&mut a, label);
             assert_eq!(
                 row(&a, "quiet").file.as_ref().and_then(Value::as_bool),
                 want
             );
         }
+    }
+
+    /// The structs leave a `false` out when they write the config back, so the tab reads the file's
+    /// own text: an explicit `false` shows as one, and the list can take it out again.
+    #[test]
+    fn a_false_in_the_file_shows_as_false_and_can_be_taken_out() {
+        let (_d, mut a) = app_with(
+            r#"{ "quiet": false, "sites": { "a": { "url": "https://a.test", "allow-anonymous": false } } }"#,
+            "",
+        );
+        a.tab = crate::tabs::Tab::Settings;
+        assert_eq!(row(&a, "quiet").file, Some(Value::Bool(false)));
+        assert_eq!(row(&a, "quiet").effective, "false");
+        assert_eq!(row(&a, "quiet").source, "file");
+        on(&mut a, "quiet");
+        a.key(press(KeyCode::Enter));
+        // The list opens on what the file holds.
+        let p = a.pick.as_ref().unwrap();
+        assert_eq!(p.options[p.sel], Some(Value::Bool(false)));
+        a.key(press(KeyCode::Esc));
+        choose(&mut a, None);
+        assert!(
+            !std::fs::read_to_string(&a.env.config)
+                .unwrap()
+                .contains("quiet")
+        );
+        a.key(press(KeyCode::Char('s')));
+        assert_eq!(row(&a, "allow-anonymous").file, Some(Value::Bool(false)));
+    }
+
+    /// A running shim reads the file whenever it starts: a value passed on the way to another must
+    /// never be in it.
+    #[test]
+    fn walking_the_list_writes_nothing_until_enter_and_esc_writes_nothing() {
+        let (d, mut a) = open();
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        on(&mut a, "ask");
+        a.key(press(KeyCode::Enter));
+        for _ in 0..3 {
+            a.key(press(KeyCode::Down));
+            assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        }
+        a.key(press(KeyCode::Esc));
+        assert!(a.pick.is_none());
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        assert!(
+            !d.path().join("log.jsonl").exists()
+                || !std::fs::read_to_string(d.path().join("log.jsonl"))
+                    .unwrap()
+                    .contains("tui")
+        );
+        // `never` is reached with one write.
+        choose(&mut a, Some("never"));
+        let after = std::fs::read_to_string(&a.env.config).unwrap();
+        assert!(
+            after.contains("\"ask\": \"never\"") && !after.contains("always"),
+            "{after}"
+        );
+        let log = std::fs::read_to_string(d.path().join("log.jsonl")).unwrap();
+        assert_eq!(log.matches("\"event\":\"tui\"").count(), 1, "{log}");
     }
 
     #[test]
@@ -811,7 +959,7 @@ mod tests {
             "{with_profile}"
         );
         on(&mut a, "method");
-        a.key(press(KeyCode::Enter)); // cookies -> extension: the profile needs cookies
+        choose(&mut a, Some("extension")); // the profile needs cookies
         assert!(a.toast().unwrap().error, "{:?}", a.toast().map(|t| &t.text));
         assert!(a.toast().unwrap().text.contains("profile"));
         assert_eq!(
@@ -853,7 +1001,7 @@ mod tests {
     fn a_change_is_logged_by_its_key_and_a_no_op_is_not() {
         let (d, mut a) = open();
         on(&mut a, "notify");
-        a.key(press(KeyCode::Enter));
+        choose(&mut a, Some("never"));
         a.key(press(KeyCode::Char('d')));
         a.key(press(KeyCode::Char('d')));
         let log = std::fs::read_to_string(d.path().join("log.jsonl")).unwrap();
