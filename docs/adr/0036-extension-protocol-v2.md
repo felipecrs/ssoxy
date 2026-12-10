@@ -79,8 +79,9 @@ When they differ, the older one updates:
   older than the extension keeps running until its port closes, so the extension lets it go at its
   next connect, when the popup opens or the minute alarm fires: that starts the binary on disk,
   which an update of ssoxy has replaced, and no browser restart is needed. It does so once a
-  minute at most: the welcome page asks for the status every three seconds, and an ssoxy that isn't
-  updated yet would be started and stopped each time. A host that is newer stays connected, to tell
+  host has run for a minute, and so once a minute at most: the welcome page asks for the status
+  every three seconds, and an ssoxy that isn't updated yet would be started and stopped each time,
+  with the host it replaces perhaps still holding the endpoint. A host that is newer stays connected, to tell
   `ssoxy` to update the extension. The popup says
   "Update ssoxy" when the host is older than it supports, or announced nothing, and "Update the
   extension" when it is newer: that is the side that has to change, and the extension can't change

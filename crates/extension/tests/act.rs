@@ -786,10 +786,12 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   // about the wait. The read's own time does: its wall time less what the tab, tab group and rule
   // calls it made took (the time the browser held it up, merged where calls overlapped). Not the
   // scripting calls: a wait for the load event moved into the script it injects would hide there.
-  // And a check that needs no clock: the page's tab never reached "complete" before the read
-  // returned. A stalled runner can break that on a good read (it returned after the page's lag), so
-  // such a try only counts as a slow one: each page gets up to three tries, and each try is logged
-  // with what it spent its time on: those calls that took 300 ms or more or threw, how often each
+  // And, for the page that can't complete before a read ends (its image is held longer than the
+  // 25 s a read waits), a check that needs no clock: its tab never reached "complete". The 3 s
+  // page has none: a runner that is slow throughout returns after its lag on every try, and the
+  // read's own time is what says it wasn't waited for. Each page gets up to three tries for a
+  // stall that comes once, and each try is logged with what it spent its time on: those calls that
+  // took 300 ms or more or threw, how often each
   // ran, and the tabs' load states.
   const watching = () => {
     const seen = { slow: [], calls: {}, states: [], heavy: [], spans: [] };
@@ -843,7 +845,7 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   };
   out.slow = {};
   out.tries = [];
-  for (const [ms, tries, limit] of [[3000, 3, 2500], [30000, 3, 10000]]) {
+  for (const [ms, tries, limit, neverLoaded] of [[3000, 3, 2500, false], [30000, 3, 10000, true]]) {
     for (let i = 0; i < tries; i++) {
       const { seen, stop } = watching();
       const t = Date.now();
@@ -857,9 +859,7 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
       const { spans, ...logged } = seen;
       out.tries.push({ ms, took, own, loads, ...logged });
       out.slow[ms] = [page, took, own, loads];
-      // A try on which the tab reached "complete" returned after the page's lag, as a stalled runner
-      // does: it says nothing of the wait, so it is tried again.
-      if (own < limit && !loads.includes("complete")) break;
+      if (own < limit && !(neverLoaded && loads.includes("complete"))) break;
     }
   }
   out.inScope = ok(await readPage("BASE/page", { scope: ["127.0.0.1"] }));
@@ -924,8 +924,8 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
         eprintln!("READ GUARD try: {try_}");
     }
     // The content is there at once: the read doesn't wait for the load event, which would add the
-    // page's 3 s or 25 s to its own time however slow the browser's calls were, and its tab never
-    // reached "complete" before the read returned (it was seen loading, so it was watched).
+    // page's 3 s or 25 s to its own time however slow the browser's calls were, and the tab of the
+    // page that loads last never reached "complete" (it was seen loading, so it was watched).
     for (ms, limit) in [("3000", 2500), ("30000", 10000)] {
         assert_eq!(out["slow"][ms][0], json!([true, false]), "{out:#}");
         assert!(out["slow"][ms][2].as_u64().unwrap() < limit, "{out:#}");
@@ -935,7 +935,7 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
             "the page's tab was not watched: {out:#}"
         );
         assert!(
-            !loads.contains(&json!("complete")),
+            ms == "3000" || !loads.contains(&json!("complete")),
             "the read waited for the load: {out:#}"
         );
     }
@@ -1180,8 +1180,9 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
   await onMessage({ id: 8, url: "BASE/" });
   out.older = { code: statusCode, host, kept: port !== null, disconnects };
   out.refused = sent.splice(0);
-  // The next connect() (the popup, or the alarm) lets it go and starts the host on disk, which an
-  // update of ssoxy has replaced. A newer host would have stayed.
+  // The next connect() (the popup, or the alarm) lets it go, once it has run a minute, and starts
+  // the host on disk, which an update of ssoxy has replaced. A newer host would have stayed.
+  startedAt = 0;
   const again = [];
   chrome.runtime.connectNative = () => fake(again);
   connect();
@@ -1189,24 +1190,32 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
   out.again = { status, hello: again[0]?.type, kept: port !== null, disconnects };
   await onMessage({ type: "ready", protocol: 2, version: "0.11.0", browser: "chrome" });
   out.fixed = { status, code: statusCode, host };
-  // An ssoxy that isn't updated yet: the welcome page asks for the status every 3 s, and a host
-  // that answers a mismatch is let go once, not each time (a minute passes in between).
-  await onMessage({ ready: true });
-  letGoAt = 0;
-  let respawns = 0;
+  // An ssoxy that isn't updated yet: the welcome page asks for the status every 3 s.
+  let spawned = 0;
   chrome.runtime.connectNative = () => {
-    respawns++;
+    spawned++;
     return fake([]);
   };
-  for (let i = 0; i < 30; i++) {
-    const before = respawns;
-    connect();
-    // The one it started is old too.
-    if (respawns > before) await onMessage({ ready: true });
-    await pause(100);
-  }
+  const poll = async () => {
+    for (let i = 0; i < 30; i++) {
+      const before = spawned;
+      connect();
+      // The one it started is old too.
+      if (spawned > before) await onMessage({ ready: true });
+      await pause(100);
+    }
+  };
+  // A worker that has just started spawns its host, and lets nothing go in the next 3 s.
+  port = null;
+  startedAt = 0;
+  await poll();
+  out.fresh = { spawned, code: statusCode };
+  // A host that has run a minute is let go once, not at each ask.
+  startedAt = 0;
+  spawned = 0;
+  await poll();
   chrome.runtime.connectNative = connectNative;
-  out.polled = { respawns, status, code: statusCode };
+  out.polled = { respawns: spawned, status, code: statusCode };
   // The host that can't serve this browser says why, by code and in words.
   await onMessage({ type: "error", protocol: 2, version: "0.11.0", code: "endpoint_taken", error: "another Chrome profile is serving" });
   out.taken = { status, code: statusCode, host };
@@ -1279,6 +1288,11 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
     assert_eq!(
         out["fixed"],
         json!({ "status": "ready", "code": null, "host": { "protocol": 2, "version": "0.11.0" } })
+    );
+    assert_eq!(
+        out["fresh"],
+        json!({ "spawned": 1, "code": "protocol_mismatch" }),
+        "{out:#}"
     );
     assert_eq!(out["polled"]["respawns"], 1, "{out:#}");
     assert_eq!(out["polled"]["code"], "protocol_mismatch", "{out:#}");

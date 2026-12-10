@@ -49,10 +49,12 @@ let host = null;
 // browser `browserId` doesn't know).
 let servedAs = null;
 
-// When a host older than this extension was last let go: at most one a minute, as the welcome page
-// asks for the status every 3 seconds, and an ssoxy that isn't updated yet would be started and
-// stopped again each time.
-let letGoAt = 0;
+// When a host was last started here, by connect(): one older than this extension is let go once it
+// has run a minute, no sooner. The welcome page asks for the status every 3 seconds, and an ssoxy
+// that isn't updated yet would be started and stopped again each time; a host that started a
+// minute ago is the binary on disk already, and the one that it replaces may still hold the
+// endpoint.
+let startedAt = 0;
 
 function connect() {
   if (port) {
@@ -61,8 +63,7 @@ function connect() {
     // far with what to update. One newer than this extension stays, so `ssoxy` can ask for the
     // extension to be updated.
     if (statusCode !== "protocol_mismatch" || host?.protocol > PROTOCOL) return;
-    if (Date.now() - letGoAt < 60000) return;
-    letGoAt = Date.now();
+    if (Date.now() - startedAt < 60000) return;
     port.disconnect();
     port = null;
   }
@@ -70,6 +71,7 @@ function connect() {
   statusCode = null;
   host = null;
   servedAs = null;
+  startedAt = Date.now();
   port = chrome.runtime.connectNative(HOST);
   port.onMessage.addListener(onMessage);
   // First, so the host listens on this browser's endpoint: one per browser. A port whose host is
