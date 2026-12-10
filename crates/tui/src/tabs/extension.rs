@@ -245,7 +245,23 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         };
         return empty(f, area, &title, text, t);
     }
-    let (list, detail) = split(area);
+    // The list is one line per browser; what is known of the one under the cursor goes below it,
+    // or beside it on a wide screen.
+    let (list, detail) = match area.width >= 140 {
+        true => {
+            let (l, d) = split(area);
+            (l, d)
+        }
+        false => {
+            let rows = (all.len() as u16 + 2).min(area.height);
+            let [a, b] = ratatui::layout::Layout::vertical([
+                ratatui::layout::Constraint::Length(rows),
+                ratatui::layout::Constraint::Min(0),
+            ])
+            .areas(area);
+            (a, (b.height >= 6).then_some(b))
+        }
+    };
     let sel = app.ext.sel.min(all.len() - 1);
     let ext = &app.snap.services.ext;
     let lines: Vec<Line> = all

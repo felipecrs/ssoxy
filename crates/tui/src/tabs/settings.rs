@@ -498,6 +498,18 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         return empty(f, area, &title, "Nothing matches the filter.", t);
     }
     let (list, detail) = split(area);
+    // No room beside the list: the key's description goes in a box under it.
+    let (list, detail) = match (detail, area.height >= 16) {
+        (None, true) => {
+            let [a, b] = ratatui::layout::Layout::vertical([
+                ratatui::layout::Constraint::Min(6),
+                ratatui::layout::Constraint::Length(7),
+            ])
+            .areas(area);
+            (a, Some(b))
+        }
+        (d, _) => (list, d),
+    };
     let sel = app.settings.sel.min(all.len() - 1);
     let width = usize::from(list.width.saturating_sub(4));
     let name_w = 20.min(width / 3);

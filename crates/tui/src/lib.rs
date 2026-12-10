@@ -12,6 +12,7 @@ mod data;
 mod edit;
 mod fields;
 mod fmt;
+mod keys;
 mod state;
 mod tabs;
 mod theme;

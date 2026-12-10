@@ -423,6 +423,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let list = used(app);
     if list.is_empty() {
         let text = match app.services.filter.is_empty() {
+            true if app.snap.events.is_empty() => {
+                "ssoxy has not been used yet. Health checks the setup, Sites allows the hosts that may use your session, Settings sets the defaults."
+            }
             true => "Nothing used ssoxy in this window. `w` widens it.",
             false => "Nothing matches the filter in this window.",
         };
@@ -507,6 +510,18 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
 mod tests {
     use super::*;
     use crate::state::tests_support::*;
+
+    #[test]
+    fn a_first_run_says_what_to_do() {
+        let (_d, mut a) = app_with("", "");
+        let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, false));
+        assert!(text.contains("has not been used yet"), "{text}");
+        for tab in crate::tabs::Tab::ALL {
+            a.tab = tab;
+            let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, false));
+            assert!(text.contains(tab.title()), "{text}");
+        }
+    }
 
     #[test]
     fn the_bars_scale_to_the_busiest_minute() {

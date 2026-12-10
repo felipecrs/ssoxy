@@ -33,7 +33,7 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
     tabs::draw(f, body, app, t);
     footer(f, foot, app, t);
     if app.help {
-        help(f, area, t);
+        help(f, area, app, t);
     }
 }
 
@@ -160,30 +160,40 @@ pub fn window(sel: usize, len: usize, height: usize) -> usize {
     sel.saturating_sub(height / 2).min(len - height)
 }
 
-fn help(f: &mut Frame, area: Rect, t: &Theme) {
-    let mut lines = vec![
-        Line::styled("Every tab", t.bold()),
-        Line::raw("  1-4, Tab, Shift-Tab   switch tab        / filter the list      ? this help"),
-        Line::raw(
-            "  ↑ ↓ j k PgUp PgDn g G  move               r read the files again q or Ctrl-C quit",
-        ),
-        Line::raw(""),
-    ];
-    for tab in Tab::ALL {
-        lines.push(Line::styled(
-            format!("{}: {}", tab.title(), tabs::about(tab)),
-            t.bold(),
-        ));
-        let keys: Vec<String> = tab.keys().iter().map(|(k, w)| format!("{k} {w}")).collect();
-        lines.push(Line::raw(format!("  {}", keys.join("   "))));
+/// The keys of the tab that is open, and those of every tab, from the one table the docs page is
+/// checked against ([`crate::keys`]).
+fn help(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let plain = |keys: &str| keys.replace('`', "");
+    let mut lines: Vec<Line> = vec![Line::styled("Every tab", t.bold())];
+    for (keys, what) in crate::keys::every() {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {}  ", plain(&keys)), t.accent()),
+            Span::raw(what),
+        ]));
     }
     lines.push(Line::raw(""));
     lines.push(Line::styled(
-        "It reads ssoxy's own files. It changes the allow list and a site's method and browser, the way `ssoxy allow` does, and logs each change.",
+        format!("{}: {}", app.tab.title(), tabs::about(app.tab)),
+        t.bold(),
+    ));
+    for (keys, what) in crate::keys::of(app.tab) {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {}  ", plain(&keys)), t.accent()),
+            Span::raw(what),
+        ]));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "It reads ssoxy's own files and changes only what a key above says, the way the commands do, logging each change as a `tui` line.",
         t.faint(),
     ));
-    let h = (lines.len() as u16 + 2).min(area.height);
     let w = area.width.min(100);
+    // Lines wrap inside the box: count the rows they take.
+    let rows: usize = lines
+        .iter()
+        .map(|l| (l.width().max(1)).div_ceil(usize::from(w.saturating_sub(2)).max(1)))
+        .sum();
+    let h = (rows as u16 + 2).min(area.height);
     let rect = Rect {
         x: area.x + (area.width - w) / 2,
         y: area.y + (area.height - h) / 2,
@@ -322,9 +332,32 @@ mod tests {
         a.key(press(KeyCode::Char('?')));
         let help = screen(&a, 120, 40, &theme());
         assert!(
-            help.contains("Help (any key closes)") && help.contains("a allow"),
+            help.contains("Help (any key closes)")
+                && help.contains("Switch tab")
+                && help.contains("Actions:"),
             "{help}"
         );
+    }
+
+    #[test]
+    fn the_help_lists_the_keys_of_the_tab_that_is_open() {
+        let (_d, mut a) = app();
+        for (key, tab_keys) in [
+            ('2', ["Allow a host", "Take the host"]),
+            ('5', ["Change the key", "Take the key out"]),
+        ] {
+            a.key(press(KeyCode::Char(key)));
+            a.key(press(KeyCode::Char('?')));
+            let help = screen(&a, 120, 40, &theme());
+            for want in tab_keys {
+                assert!(help.contains(want), "{want}\n{help}");
+            }
+            a.key(press(KeyCode::Char('x'))); // any key closes it
+            assert!(!a.help);
+        }
+        // On a small screen it still draws, cut to the box, and closes.
+        a.key(press(KeyCode::Char('?')));
+        assert!(screen(&a, 60, 12, &theme()).contains("Help"));
     }
 
     #[test]
