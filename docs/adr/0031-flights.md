@@ -1,6 +1,6 @@
 # ADR 0031: Flights are a `flight` kind, with one-way and round-trip addresses
 
-Status: proposed (2026-12-09)
+Status: accepted (2026-12-09)
 
 ## Context
 

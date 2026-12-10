@@ -452,11 +452,11 @@ impl Marks {
         if has_content {
             return Ok(());
         }
-        if self.subscription.path(&path).is_some() || self.subscription.body(page, &title) {
-            return Err(Refusal::Subscription { site, url });
-        }
         if self.sign_in.path(&path).is_some() || self.sign_in.body(page, &title) {
             return Err(Refusal::SignIn { site, url });
+        }
+        if self.subscription.path(&path).is_some() || self.subscription.body(page, &title) {
+            return Err(Refusal::Subscription { site, url });
         }
         if let Some(p) = self.captcha.path(&path) {
             let by = format!("path {p:?}");
@@ -727,6 +727,12 @@ mod tests {
         let f = crate::failure::Failure::from(&e);
         assert_eq!(f.code, crate::failure::Code::NeedsUser);
         assert!(f.user.unwrap().contains("comparemania.com.br's paid plan"));
+        // A sign-in page that also carries the subscriber notice asks for the sign-in first.
+        let html =
+            "<main><h1>Entrar</h1><p>Somente assinantes podem visualizar as passagens.</p></main>";
+        let login = page("https://www.comparemania.com.br/login", html);
+        let e = check(&login, false).unwrap_err();
+        assert!(matches!(e, Refusal::SignIn { .. }), "{e:?}");
     }
 
     #[test]

@@ -116,6 +116,17 @@ extension moves there and the browser, which remembers the path it loaded it fro
 folder. And `mcp --port`'s tokens moved, so a host signs in once more. Both are one command,
 `ssoxy setup --browser <browser> [--unpacked]`, which the release notes say.
 
+A Windows process that runs with the package identity of a Store (MSIX) app, such as Claude
+Desktop's own, may see a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and `HKCU`
+([#229](https://github.com/felipecrs/ssoxy/issues/229)). The config file is in the home folder,
+which is not redirected. The data folder is, so such a run keeps its lock, state and log apart from
+the terminal's, and what `setup` writes there is not seen by the browser: `setup` and `uninstall`
+warn when `GetCurrentPackageFullName` says the process has a package identity. On the machine of
+the review, the stdio MCP servers that the current Claude Desktop started (`mcpproxy.exe`,
+`wsl.exe`) had no package identity, so they most likely see the real folders. The OS cache folder
+is no longer used. Not verified: an extension (MCPB) server run through Desktop's own Node, and
+the warning inside a real packaged ssoxy.
+
 ### Test hooks are a cargo feature
 
 `--seed-cookie` and `SSOXY_SEED_COOKIE`, the `probe` client and `SSOXY_ENDPOINT` exist only in a
