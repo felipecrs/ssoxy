@@ -19,7 +19,8 @@ let host = null;
 chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
   try {
     const url = new URL(tab?.url);
-    if (url.protocol === "https:" || url.protocol === "http:") host = url.hostname;
+    // A trailing dot (`example.com.`) is the same host, and the browser grants the pattern without it.
+    if (url.protocol === "https:" || url.protocol === "http:") host = url.hostname.replace(/\.$/, "");
   } catch {}
   render();
 });

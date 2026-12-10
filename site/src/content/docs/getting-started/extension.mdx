@@ -107,7 +107,7 @@ it lists the sites you allowed, each with a Remove button. When you add the exte
 welcome page that checks the connection and says what to do next. The pages follow your system's
 light or dark setting.
 
-A permission on a public suffix (`*.com.br`, `*.github.io`) would allow every site under it, so the
+A wildcard permission over public suffixes (`*.com.br`, `*.github.io`, `*.amazonaws.com`) would allow sites of many owners, so the
 extension never asks for one and ignores one it has: a version before 0.11 offered `*.com.br`
 on a `.com.br` site. The popup and the options page list such a permission with a note and remove
 it when you click Remove.

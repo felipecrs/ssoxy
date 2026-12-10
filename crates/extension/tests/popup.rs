@@ -392,6 +392,32 @@ async fn a_public_suffix_is_never_offered_nor_counted() {
         ]
     );
 
+    // A trailing dot is the same host: the offers carry none, and the browser grants the same.
+    let s = state(
+        ready("brave"),
+        "https://shop.example.com.br./cart",
+        &[],
+        &[],
+    );
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow shop.example.com.br",
+            "Allow *.example.com.br instead"
+        ]
+    );
+
+    // Parents with suffixes beneath them (`s3.amazonaws.com` is one) aren't offered either.
+    let s = state(ready("chrome"), "https://a.b.amazonaws.com/", &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        ["Allow a.b.amazonaws.com", "Allow *.b.amazonaws.com instead"]
+    );
+
     // A page under a private suffix is its own site: the host only.
     let s = state(ready("chrome"), "https://alice.github.io/", &[], &[]);
     let tab = chrome.open("popup.html", &s, false, POPUP).await;

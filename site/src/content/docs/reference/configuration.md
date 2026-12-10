@@ -86,9 +86,10 @@ own browser, so a site works the same everywhere or fails the same way:
 ```
 
 - A host is written as a URL writes it: `www.example.com`, or `*.example.com` for the domain and its
-  subdomains. A port, capital letters, a trailing dot, a wildcard on an IP address, or a public
-  suffix (`*.com.br`, `*.co.uk`, `*.github.io`, or `com.br` itself) is refused, and the error says
-  the right form: for a suffix, the site's own domain, `*.example.com.br`. `"*"` allows every host: write it
+  subdomains. A port, capital letters, a trailing dot, or a wildcard on an IP address or over
+  public suffixes (`*.com.br`, `*.co.uk`, `*.github.io`, `*.kawasaki.jp`) is refused, and the error
+  says the right form: for a suffix, the site's own domain, `*.example.com.br`. A suffix named
+  whole (`carrd.co`) is a host like another. `"*"` allows every host: write it
   in the file yourself, since no command adds it, and `ssoxy allow list` says so when it is there.
 - `cookies` and `capture` read a site's cookies, or copy its session, only when its host is in the
   list. `extension` needs the host in the list too, and the extension's own permission for the site,

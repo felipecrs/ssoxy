@@ -1,4 +1,4 @@
-# ADR 0047: No permission or `allow` entry names a public suffix
+# ADR 0047: No permission or `allow` wildcard covers public suffixes
 
 Status: accepted (2026-12-10). Narrows ADR 0040 (what an `allow` pattern may be) and the popup of
 ADR 0030.
@@ -11,35 +11,43 @@ and `*.com.br`. The last one is a public suffix: allowing it grants the extensio
 permission. The popup built its choices from the host's labels, with no notion of a suffix
 (`labels.slice(1, -1)`: everything above the top level).
 
-The binary already refused `*.com.br` in `allow` (ADR 0040, with the `psl` crate), but not the bare
-host `com.br`, and its error didn't say what to write. The extension had no check at all: the
-options page and the sync list kept and offered back whatever pattern was granted, and the
-worker took any granted pattern covering the host as the user's yes.
+The binary already refused `*.com.br` in `allow` (ADR 0040, with the `psl` crate), but its error
+didn't say what to write, and a wildcard just above suffixes (`*.kawasaki.jp`) passed. The
+extension had no check at all: the options page and the sync list kept and offered back whatever
+pattern was granted, and the worker took any granted pattern covering the host as the user's yes.
 
 ## Decision
 
-A pattern never names a public suffix: the Public Suffix List's ICANN and private sections
-(`com.br`, `co.uk`, `github.io`, `blogspot.com`). The list's default rule counts too: an unknown
-top level (`corp`, `localhost`) is a suffix of its own, so `*.corp` is refused.
+A **wildcard** never covers sites of many owners: `*.domain` is refused when `domain` is a public
+suffix of the Public Suffix List (ICANN and private sections: `com.br`, `co.uk`, `github.io`,
+`blogspot.com`), or has suffixes under it (`kawasaki.jp`, `compute.amazonaws.com`, `amazonaws.com`).
+The list's default rule counts: an unknown top level (`corp`, `localhost`) is a suffix of its own.
+
+An **exact host** is never refused, suffix or not. A host pattern matches only that host
+(`allow::matches`), the popup offers the exact host a user is on, and some suffixes are sites with
+sessions (`carrd.co`, `s3.amazonaws.com`). An earlier draft of this ADR refused them; that broke
+valid entries and any config that already had one.
 
 - **Binary** (`ssoxy_core::allow::check_pattern`, so `allow`, `ssoxy allow add`, a catalog entry's
-  `session` and the config check): `*.<suffix>` is refused, and so is a host that is a listed
-  suffix of two labels or more (`com.br`, `github.io`). A single label stays a host (`wiki`,
-  `localhost`: how an intranet names one; `wiki` is also a top level). The error names a site to
-  write instead: ``"*.com.br" is a public suffix: it covers every site under it, not one. Name the
-  site's own domain, as in `*.example.com.br` ``. It uses `psl`, already a dependency of core and
-  webtools: no new dependency. `*` is its own case in ADR 0040
-  and is unchanged.
+  `session` and the config check): the wildcard is refused with ``"*.com.br" is a public suffix, or
+  has some under it: it covers sites of many owners, not one. Name the site's own domain, as in
+  `*.example.com.br` ``. It uses `psl`, already a dependency of core and webtools: no new
+  dependency. A suffix under a wildcard rule is found by asking for the suffix of `x.<domain>`: if
+  it is longer than `domain`, a wildcard rule applies (`*.kawasaki.jp`, `*.ck`). **Limit:** a
+  suffix named by an explicit rule (`s3.amazonaws.com` under `amazonaws.com`) can't be found this
+  way, because the `psl` crate answers a name and doesn't list its rules, so the binary lets
+  `*.amazonaws.com` through. The extension's list sees it. `*` is its own case in ADR 0040 and is
+  unchanged.
 - **Extension**: the popup offers the host and each parent domain below the host's public suffix
-  (`shop.example.com.br`: itself and `*.example.com.br`). A permission on a public suffix is wide:
-  `allow()` never asks for one (the "allow again" button of a synced list included), the sync list
-  never records one, and the worker doesn't count one as the user's yes for a site, so a grant an
-  older popup made stops working. The popup and the options page list it, say that ssoxy ignores
-  it, and still remove it. The extension gets no new permission, no content script and no
-  `debugger`.
+  that has none beneath it (`shop.example.com.br`: itself and `*.example.com.br`;
+  `bucket.s3.amazonaws.com`: itself only). A permission that is such a wildcard is wide: `allow()`
+  never asks for one (the "allow again" button of a synced list included), the sync list never
+  records one, and the worker doesn't count one as the user's yes for a site, so a grant an older
+  popup made stops working. The popup and the options page list it, say that ssoxy ignores it, and
+  still remove it. The extension gets no new permission, no content script and no `debugger`.
 - **Older extensions** (0.4.0 in the stores, whose popup still offers `*.com.br`) are covered by
   the binary where the binary decides: every command except `ssoxy web` with the extension reads
-  `allow`, which now never holds a suffix. `ssoxy web` with the extension reads no `allow` (ADR
+  `allow`, which now never holds the wildcard. `ssoxy web` with the extension reads no `allow` (ADR
   0040, #225), and the binary can't see the patterns a browser granted, so there an old extension
   keeps its bug until the user updates it. Protocol 2 is unchanged (ADR 0036).
 
@@ -55,14 +63,22 @@ How the extension can know a suffix, by what I tried:
 
 Encodings measured on psl 2.1.273's 10,556 rules: the rules one per line, 161 KB (the raw file);
 grouped by top level, 123 KB (40 KB gzipped); as a trie, 87 KB (34 KB gzipped). The trie costs a
-20-line reader, so it won. The list changes slowly, so a stale one only makes the popup offer a
-parent domain that has since become a suffix, which the binary refuses.
+20-line reader, so it won.
 
 `crates/extension/gen-suffixes.mjs` writes `suffixes.js` from the `psl` crate's own rules, so the
 binary and the extension read one list. `crates/extension/tests/scopes.rs` runs the real files
 under node and compares them to the `psl` crate for all 10,556 rules, each as a host and one
 level up. It found a bug in the generator at once: node's `domainToASCII("4")` returns `0.0.0.4`
 (the URL parser reads a lone number as an address), which broke the rule `4.at`.
+
+**The list can't go stale unnoticed.** The same test file runs `gen-suffixes.mjs --check`, which
+regenerates the trie from the crate and fails when it differs from `suffixes.js`, naming the
+command that refreshes it. Checked by deleting the `vercel.app` rule: the check fails. A `psl`
+bump that changes no rule passes. A stale list is not covered by the binary: `ssoxy web` with the
+extension reads no `allow`, so nothing else would refuse what the popup offers.
+
+**Licence.** The list is Mozilla's, under MPL-2.0. `suffixes.js` says so in its header with the
+source and the `psl` version, and the README's licence section names it.
 
 ## Consequences
 
@@ -71,5 +87,5 @@ level up. It found a bug in the generator at once: node's `domainToASCII("4")` r
 - A permission an older popup granted on a suffix stays in the browser until the user removes it
   (the extension can't ask for the removal without a click), but it no longer lets ssoxy read
   anything.
-- Updating the list is `node crates/extension/gen-suffixes.mjs` after `psl` moves, and a store
-  upload.
+- Updating the list is `node crates/extension/gen-suffixes.mjs` after a `psl` bump that changes a
+  rule, and a store upload.

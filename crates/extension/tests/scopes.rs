@@ -6,23 +6,35 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-/// What `scopes.mjs` says of `input`, or `None` when there is no node to ask.
-fn node(input: &Value) -> Option<Value> {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/scopes.mjs");
-    let child = Command::new("node")
-        .arg(script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn();
-    let Ok(mut child) = child else {
+/// Whether node runs here. A machine without one skips these tests; CI must have it.
+fn has_node() -> bool {
+    let ok = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
         assert!(
             std::env::var_os("CI").is_none(),
             "node is needed to test the extension's scopes.js"
         );
-        eprintln!("skipped: no node on the PATH");
+        eprintln!("skipped: no working node on the PATH");
+    }
+    ok
+}
+
+/// What `scopes.mjs` says of `input`, or `None` when there is no node to ask.
+fn node(input: &Value) -> Option<Value> {
+    if !has_node() {
         return None;
-    };
+    }
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/scopes.mjs");
+    let mut child = Command::new("node")
+        .arg(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
     child
         .stdin
         .take()
@@ -66,6 +78,18 @@ fn the_popup_offers_the_host_and_the_domains_below_its_public_suffix() {
             &["blog.alice.github.io", "*.alice.github.io"],
         ),
         ("github.io", &["github.io"]),
+        // Rules beneath a parent: `*.amazonaws.com` covers `s3.amazonaws.com` and its neighbours,
+        // so it is not offered, and the bucket under `s3` is its own site.
+        ("bucket.s3.amazonaws.com", &["bucket.s3.amazonaws.com"]),
+        (
+            "a.b.amazonaws.com",
+            &["a.b.amazonaws.com", "*.b.amazonaws.com"],
+        ),
+        (
+            "a.eu-west-1.compute.amazonaws.com",
+            &["a.eu-west-1.compute.amazonaws.com"],
+        ),
+        ("a.b.kawasaki.jp", &["a.b.kawasaki.jp"]),
         // A wildcard rule (`*.ck`) and its exception (`!www.ck`).
         ("a.b.ck", &["a.b.ck"]),
         ("www.ck", &["www.ck"]),
@@ -117,11 +141,20 @@ fn a_permission_on_a_public_suffix_is_wide() {
         ("*://*.xn--55qx5d.cn/*", true),
         ("*://*.com.ck/*", true),
         ("*://*.corp/*", true),
+        // Just above suffixes: wildcard rules (`*.kawasaki.jp`) and explicit ones
+        // (`s3.amazonaws.com` under `amazonaws.com`).
+        ("*://*.amazonaws.com/*", true),
+        ("*://*.compute.amazonaws.com/*", true),
+        ("*://*.kawasaki.jp/*", true),
+        ("*://*.kobe.jp/*", true),
+        ("*://*.s3.amazonaws.com/*", true),
+        ("*://*.ck/*", true),
         ("*://*.example.com.br/*", false),
         ("*://*.alice.github.io/*", false),
-        ("*://*.kawasaki.jp/*", false),
         ("*://*.city.kawasaki.jp/*", false),
         ("*://shop.example.com.br/*", false),
+        ("*://*.carrd.co/*", true),
+        ("*://*.example.amazonaws.com/*", false),
         // A host named whole covers nothing else, and `All sites` is its own, documented case.
         ("*://com.br/*", false),
         ("*://*/*", false),
@@ -157,4 +190,24 @@ fn every_rule_of_the_bundled_list_reads_as_the_psl_crate_reads_it() {
         let psl = psl.split(|b| *b == b'.').count();
         assert_eq!(said["suffix"][host], json!(psl), "{host}");
     }
+}
+
+#[test]
+fn the_bundled_list_is_the_one_the_psl_crate_ships() {
+    // A `psl` update that changes a rule fails here, with the command that refreshes the list.
+    if !has_node() {
+        return;
+    }
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let out = Command::new("node")
+        .args(["crates/extension/gen-suffixes.mjs", "--check"])
+        .current_dir(root)
+        .env("CARGO", env!("CARGO"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

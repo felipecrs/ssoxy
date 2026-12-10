@@ -28,7 +28,8 @@ const PATTERN_MAX: usize = 255;
 
 /// Refuses a host pattern that never matches or matches too much. An exact host is written as a
 /// URL writes it (`www.example.com`, `localhost`, `127.0.0.1`, `[::1]`); `*.example.com` is a
-/// domain and its subdomains, never an IP address or a public suffix (`*.com.br`). An error
+/// domain and its subdomains, never an IP address, a public suffix (`*.com.br`) or a domain with
+/// some under it (`*.kawasaki.jp`). A suffix named whole is a host like another. An error
 /// shows the entry only escaped, and suggests only what passes.
 pub fn check_pattern(p: &str) -> Result<()> {
     // Before any parsing: an entry no host can be as long as.
@@ -56,12 +57,17 @@ pub fn check_pattern(p: &str) -> Result<()> {
 }
 
 /// Whether `domain` (a lowercase, punycode name) is itself a public suffix of the Public Suffix
-/// List, its private section too (`github.io`, `blogspot.com`): allowing it would allow every
-/// site under it. `listed` is whether a name the list doesn't know (`localhost`, whose suffix the
-/// list's default rule makes the last label) counts as not one.
-fn is_suffix(domain: &str, listed: bool) -> bool {
-    psl::suffix(domain.as_bytes())
-        .is_some_and(|s| s.as_bytes() == domain.as_bytes() && (!listed || s.typ().is_some()))
+/// List, its private section too (`github.io`, `blogspot.com`), or has public suffixes under it by
+/// a wildcard rule (`kawasaki.jp`, `compute.amazonaws.com`): `*.domain` would allow sites of many
+/// owners, not one. A name the list doesn't know (`corp`) counts as a suffix, as the list's
+/// default rule has it.
+///
+/// A suffix the list names by an explicit rule under `domain` (`s3.amazonaws.com` under
+/// `amazonaws.com`) is out of reach: the `psl` crate answers a name, it doesn't list its rules.
+/// The extension's bundled list sees them (docs/adr/0047-no-public-suffix-in-allow.md).
+fn is_suffix(domain: &str) -> bool {
+    let suffix = |name: &str| psl::suffix(name.as_bytes()).map(|s| s.as_bytes().len());
+    suffix(domain) == Some(domain.len()) || suffix(&format!("x.{domain}")) > Some(domain.len())
 }
 
 /// [`check_pattern`] without the hints for a port or a leading dot, so it never calls itself.
@@ -85,11 +91,11 @@ fn pattern(p: &str) -> Result<()> {
             return Err(not_host());
         }
         // A public suffix is everyone's sites, not one; checked before the spelling, so the
-        // spelling's suggestion passes. Every single label counts, listed or not (`*.corp`).
-        if is_suffix(&domain, false) {
+        // spelling's suggestion passes.
+        if is_suffix(&domain) {
             bail!(
-                "{p:?} is a public suffix: it covers every site under it, not one. Name the \
-                 site's own domain, as in `*.example.{domain}`"
+                "{p:?} is a public suffix, or has some under it: it covers sites of many \
+                 owners, not one. Name the site's own domain, as in `*.example.{domain}`"
             );
         }
         if domain != rest {
@@ -104,16 +110,6 @@ fn pattern(p: &str) -> Result<()> {
         && !labels_ok(domain)
     {
         return Err(not_host());
-    }
-    // The same for a host named whole: `com.br` is no site. Only a suffix of two labels or more
-    // that the list names: a single label (`wiki`, `localhost`) is how an intranet names a host.
-    if let url::Host::Domain(domain) = &host
-        && domain.contains('.')
-        && is_suffix(domain, true)
-    {
-        bail!(
-            "{p:?} is a public suffix, not a site: name the site's own domain, as in `example.{domain}`"
-        );
     }
     let written = host.to_string();
     if written != p {
@@ -408,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn a_public_suffix_is_never_allowed_and_the_error_gives_a_site_instead() {
+    fn a_wildcard_over_public_suffixes_is_never_allowed_and_the_error_gives_a_site_instead() {
         for ok in [
             "*.example.com",
             "*.example.com.br",
@@ -420,11 +416,21 @@ mod tests {
             "*.alice.github.io",
             "alice.github.io",
             "*.xn--caf-dma.com.br",
+            // An exception of the list is a site.
+            "*.city.kawasaki.jp",
             "localhost",
             "wiki",
-            "com",
             "127.0.0.1",
             "[::1]",
+            // A host named whole matches only itself, so a suffix that is a site (`carrd.co`
+            // serves pages) is as good as any host. Only a wildcard widens.
+            "com",
+            "com.br",
+            "co.uk",
+            "github.io",
+            "carrd.co",
+            "s3.amazonaws.com",
+            "xn--55qx5d.cn",
         ] {
             check_pattern(ok).unwrap_or_else(|e| panic!("{ok}: {e:#}"));
         }
@@ -436,27 +442,34 @@ mod tests {
             ("*.github.io", "*.example.github.io"),
             ("*.blogspot.com", "*.example.blogspot.com"),
             ("*.herokuapp.com", "*.example.herokuapp.com"),
+            ("*.carrd.co", "*.example.carrd.co"),
             // IDN suffixes arrive as punycode (`公司.cn`, `укр`).
             ("*.xn--55qx5d.cn", "*.example.xn--55qx5d.cn"),
             ("*.xn--j1amh", "*.example.xn--j1amh"),
-            // A wildcard rule of the list: `*.ck` makes `com.ck` a suffix.
-            ("*.com.ck", "*.example.com.ck"),
             // A name the list doesn't know is still a whole top level.
             ("*.corp", "*.example.corp"),
             ("*.localhost", "*.example.localhost"),
-            ("com.br", "example.com.br"),
-            ("co.uk", "example.co.uk"),
-            ("github.io", "example.github.io"),
-            ("xn--55qx5d.cn", "example.xn--55qx5d.cn"),
         ] {
             let e = format!("{:#}", check_pattern(bad).unwrap_err());
             assert!(e.contains("is a public suffix"), "{bad}: {e}");
             assert!(e.contains(&format!("`{example}`")), "{bad}: {e}");
             check_pattern(example).unwrap();
         }
-        // The exceptions of the list are sites: `city.kawasaki.jp` is registrable, its parent not.
-        check_pattern("*.city.kawasaki.jp").unwrap();
-        check_pattern("*.kawasaki.jp").unwrap();
+        // A wildcard just above suffixes: the list's wildcard rules (`*.ck`, `*.kawasaki.jp`,
+        // `*.compute.amazonaws.com`) make every name under it a suffix.
+        for bad in [
+            "*.ck",
+            "*.kawasaki.jp",
+            "*.kobe.jp",
+            "*.compute.amazonaws.com",
+            "*.com.ck",
+        ] {
+            let e = format!("{:#}", check_pattern(bad).unwrap_err());
+            assert!(e.contains("or has some under it"), "{bad}: {e}");
+        }
+        // `amazonaws.com` has only explicit rules under it (`s3.amazonaws.com`): the `psl` crate
+        // can't list them, so `*.amazonaws.com` passes here. The extension's list refuses it.
+        check_pattern("*.amazonaws.com").unwrap();
         for bad in ["*", "*.", ".com.br", "*.*.com.br", "", "com.br."] {
             check_pattern(bad).unwrap_err();
         }
@@ -473,6 +486,7 @@ mod tests {
         Allow::of(&config(&["*", "*.example.com.br"])).unwrap();
         let e = Allow::of(&config(&["*.example.com.br", "*.com.br"])).unwrap_err();
         assert!(format!("{e:#}").starts_with("allow: \"*.com.br\" is a public suffix"));
-        Allow::of(&config(&["com.br"])).unwrap_err();
+        // A suffix named whole is a host like another.
+        Allow::of(&config(&["com.br", "carrd.co"])).unwrap();
     }
 }

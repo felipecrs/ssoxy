@@ -55,7 +55,7 @@ e2e, the benchmarks, a manual try) is `cargo build -p ssoxy --features test-hook
 ssoxy writes is in one data folder that `SSOXY_HOME` moves, so a test points it at a temporary
 folder.
 
-Four files are generated from the code or the site files, and a test fails when one is stale:
+Five files are generated from the code or the site files, and a test fails when one is stale:
 
 | File | Regenerate with |
 |------|-----------------|
@@ -63,6 +63,7 @@ Four files are generated from the code or the site files, and a test fails when 
 | `schema/catalog-entry.schema.json` | `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema` |
 | `site/src/content/docs/reference/cli.mdx` | `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference` |
 | `site/src/content/docs/web/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
+| `crates/extension/extension/suffixes.js` | `node crates/extension/gen-suffixes.mjs`, after a `psl` update that changes a rule (the extension's copy of the Public Suffix List; the `scopes` test needs node) |
 
 ## Sites
 

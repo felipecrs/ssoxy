@@ -2027,8 +2027,8 @@ pub(crate) mod tests {
         let e = allow(&["intranet.example.org", "*.com.br"]).unwrap_err();
         assert_eq!(
             format!("{e:#}"),
-            "allow: \"*.com.br\" is a public suffix: it covers every site under it, not one. \
-             Name the site's own domain, as in `*.example.com.br`"
+            "allow: \"*.com.br\" is a public suffix, or has some under it: it covers sites of many \
+             owners, not one. Name the site's own domain, as in `*.example.com.br`"
         );
     }
 
