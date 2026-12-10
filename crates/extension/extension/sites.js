@@ -50,31 +50,15 @@ export async function sites() {
 export const allow = (patterns) => {
   const origins = patterns.filter((p) => !wide(p));
   if (!origins.length) return Promise.resolve(false);
-  const asked = chrome.permissions.request({ origins });
-  // Allowed for good: not "once" any more. Not awaited, the browser wants the request first.
-  wanted.unmark(chrome.storage.session, origins).catch(() => {});
-  return asked;
-};
-
-/**
- * [`allow`] for one page read: background.js takes the permission back with the first read of the
- * site, or after ten minutes. The mark is written beside the request, before the user answers,
- * since the popup closes for the browser's prompt and can't write it after. Needs the click too.
- */
-export const allowOnce = (patterns) => {
-  const origins = patterns.filter((p) => !wide(p));
-  if (!origins.length) return Promise.resolve(false);
-  const asked = chrome.permissions.request({ origins });
-  wanted.mark(chrome.storage.session, origins).catch(() => {});
-  // A no leaves no mark behind (unless the popup closed first: the mark then runs out by itself).
-  return asked.then((ok) => ok || wanted.unmark(chrome.storage.session, origins).then(() => false));
+  return chrome.permissions.request({ origins });
 };
 
 /** The sites ssoxy asked for that this browser still doesn't allow, newest first. */
 export async function requested() {
   const all = await wanted.list(chrome.storage.session);
-  const here = await Promise.all(all.map((e) => chrome.permissions.contains({ origins: [pattern(e.allow)] })));
-  return all.filter((_, i) => !here[i]);
+  // An entry whose pattern the browser rejects stays listed rather than hide the others.
+  const here = await Promise.allSettled(all.map((e) => chrome.permissions.contains({ origins: [pattern(e.allow)] })));
+  return all.filter((_, i) => here[i].value !== true);
 }
 
 /** A note for a pattern the extension ignores: it covers sites of many owners. */
@@ -124,11 +108,13 @@ export function connection({ status, code, host, protocol, needs, browser, name 
       // apart, and neither can an extension, which can't read the manifest).
       said: String(status),
       hint: [
-        "Already ran it? Then the browser looks for the host in another folder than the one ssoxy wrote to. ",
+        "Already ran it? Then the browser looks for the host in another folder than the one ssoxy wrote to: ",
         h("code", {}, "ssoxy setup"),
-        " lists what is registered, and Brave on macOS reads Chrome's folder: also run ",
-        h("code", {}, "ssoxy setup --browser chrome"),
-        ".",
+        " lists what is registered.",
+        // Brave reads Chrome's folder on macOS and Linux (brave/brave-browser#5272).
+        ...(name === "brave" && /^(macOS|Linux)$/.test(globalThis.navigator?.userAgentData?.platform ?? "")
+          ? [" Brave reads Chrome's folder here, so also run ", h("code", {}, "ssoxy setup --browser chrome"), "."]
+          : []),
       ],
       after,
     };

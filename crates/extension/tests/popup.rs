@@ -234,8 +234,8 @@ const POPUP: (u32, u32, u32) = (340, 800, 2);
 const PAGE: (u32, u32, u32) = (900, 700, 1);
 const GRAFANA: &str = "https://grafana.example.org/dashboards";
 
-/// The sites ssoxy asked for are listed at the top, newest first, each with Allow and Once; a site
-/// leaves the list once it is allowed, and "once" leaves a mark for background.js to act on.
+/// The sites ssoxy asked for are listed at the top, newest first, each with Allow; a site leaves
+/// the list once it is allowed.
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn the_popup_lists_what_ssoxy_asked_for() {
@@ -267,34 +267,27 @@ async fn the_popup_lists_what_ssoxy_asked_for() {
     let names = tab
         .eval("[...document.querySelectorAll('#requested .name')].map((n) => n.textContent)")
         .await;
+    // A parent domain says so: the button allows that, not just the host.
     assert_eq!(
         names,
         json!([
             "taskwarrior.orgasked 3 times, 2 min ago",
-            "a.example.orgasked once, 30 min ago"
+            "a.example.orgasked once, 30 min agoAllows *.example.org"
         ])
     );
-    assert_eq!(
-        tab.buttons("#requested").await,
-        ["Allow", "Once", "Allow", "Once"]
-    );
+    assert_eq!(tab.buttons("#requested").await, ["Allow", "Allow"]);
     // Allow: granted for good, and the host leaves the list.
     tab.click("#requested", "Allow").await;
     tab.wait("document.querySelectorAll('#requested li').length === 1")
         .await;
     assert_eq!(tab.granted().await, ["*://taskwarrior.org/*"]);
-    // Once: the parent domain it names is granted, and its mark is left for the worker.
-    tab.click("#requested", "Once").await;
+    // The second, which names a parent domain, grants that.
+    tab.click("#requested", "Allow").await;
     tab.wait("document.querySelector('#requested').classList.contains('hidden')")
         .await;
     assert_eq!(
         tab.granted().await,
         ["*://taskwarrior.org/*", "*://*.example.org/*"]
-    );
-    assert_eq!(
-        tab.eval("Object.keys(window.__session).filter((k) => k.startsWith('once:'))")
-            .await,
-        json!(["once:*://*.example.org/*"])
     );
 }
 

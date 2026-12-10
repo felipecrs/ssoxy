@@ -25,7 +25,7 @@
   window.__asked = 0;
   const granted = [...S.granted];
   const sync = Object.fromEntries(S.synced.map((p) => ["site:" + p, 1]));
-  // storage.session: the sites ssoxy asked for (`want:<host>`) and the marks of "allow once".
+  // storage.session: the sites ssoxy asked for (`want:<host>`).
   const session = {};
   for (const r of S.requested ?? []) {
     const at = Date.now() - r.agoMin * 60000;

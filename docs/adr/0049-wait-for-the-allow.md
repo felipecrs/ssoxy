@@ -20,23 +20,35 @@ tab's site.
 ### The call waits, and polls the permission
 
 When the extension refuses a host and somebody can be told (the MCP host asks, or `Web::attended`:
-a terminal, dialogs or notifications, as for a page check), the call keeps going:
+a terminal, dialogs or notifications, as for a page check, unless `--ask never`), the call keeps
+going:
 
-1. It tells the user once per wait: `ssoxy_core::notify::tell` (stderr and the desktop
-   notification, which `--notify never` and `SSOXY_NO_OPEN` turn off) with the extension's own
-   words for the click, and the MCP host's question as before.
+1. It tells the user: `ssoxy_core::notify::tell` (a line on stderr, and the desktop notification
+   unless `--notify never` or `CI` turned notifications off; `SSOXY_NO_OPEN` doesn't, it only keeps
+   login pages from opening) with the extension's own words for the click, and the MCP host's
+   question as before. Not again for the same host within a minute, so a call that was cancelled
+   and made again doesn't tell twice; a later call does. Two calls waiting on one host share the
+   one question.
 2. It loads the page again every `POLL` (2 s). The extension answers a refusal before it opens a
    tab or reads anything, so a poll costs one native message; the load that finds the host allowed
    is the real one. No new request type: nothing was added to the protocol for the wait.
 3. It goes on with the same call the moment the extension serves the host. The MCP host's question
    is only the way to say "no": an open question never keeps a call waiting once the host is
    allowed.
-4. After `ANSWER_WITHIN` (5 minutes, as for a bot check, question included) it fails with
-   `site_not_allowed` and today's words. The user's no, or a silence, is remembered for the run, as
-   before: the next call fails at once instead of waiting again.
+4. Each call's own `ANSWER_WITHIN` (5 minutes from when it began, as for a bot check, question
+   included) ends it with `site_not_allowed` and today's words. A call that began later keeps its
+   own five minutes: the question is shared, its clock is not. The user's no, or a silence, is
+   remembered for the run, as before: the next call fails at once instead of waiting again.
 
-When nobody can be told (no MCP host that asks, no terminal, `--ask never --notify never`), the call
-fails at once with `site_not_allowed`, as before, and loads nothing again. A redirect to a site the
+When nobody can be told, the call fails at once with `site_not_allowed`, as before, and loads
+nothing again. That is: no MCP host that asks, and either `--ask never`, or no terminal and no
+notifications (`--notify never`, or `CI`). **`--ask never` wins over a terminal**: a terminal is
+not a person who agreed to be asked, and scripts and tests pass `--ask never --notify never` so
+that nothing waits. The wait for a *page check* (ADR 0038, 0043) is unchanged and still counts a
+terminal or a notification as somebody there; this one is new, and takes the stricter reading.
+Nothing in the repository's tests or CI runs `ssoxy web` against a refused host (the tests use
+fakes for the extension, with nobody to tell unless the test says so), and `CI` turns the
+notification and dialogs off. A redirect to a site the
 browser doesn't name (below) is not waited for either: there is nothing to allow, and polling would
 repeat the redirect.
 
@@ -52,8 +64,10 @@ would grant (the host, or the parent domain that holds the session, as `grant()`
 out), when it was first and last asked, and how many separate requests that was (polls less than 10
 seconds apart count once). The popup lists them at the top under "Requested by ssoxy", newest first,
 each with **Allow** (the click supplies the gesture `chrome.permissions.request` needs, as in
-`sites.js`) and **Once**. An entry goes when its pattern is allowed (`permissions.onAdded`), when
-the popup finds the permission already there, and after a day. At most 20 are kept.
+`sites.js`); when the button allows a parent domain, the row says so. An entry goes when its pattern
+is allowed (`permissions.onAdded` removes it); the popup also leaves out any entry the browser says
+is allowed already, without removing it, and an entry goes after a day. At most 20 are kept, and a
+name longer than a host can be is not kept.
 
 **Why `storage.session`, not `storage.local`:** it stays in memory, so the host names never reach the
 disk, the sync list or another device; the browser clears it on restart, which is right for
@@ -66,16 +80,6 @@ host names of the user's internal sites on disk for no gain. It needs no permiss
 only offers; nothing is granted without the user's click, and the popup says to allow only the sites
 they expect. It is capped, host names only (never a path), and a pattern on a public suffix is never
 offered (ADR 0047). The click is the same decision the popup already asked for on the site's own tab.
-
-### Allow once
-
-**Once** grants the pattern and takes it back with the first page read of the host that ends (not a
-tab kept for a captcha: its alarm), or after ten minutes. The popup closes for the browser's
-prompt, so it can't note "once" after the answer: it writes `once:<pattern>` in the same click, before
-the prompt, and a **Allow** for good clears it. A site allowed once is not written to the sync list.
-If the mark outlives a "no", it runs out by itself after ten minutes, and removing a permission the
-user gave for good needs a fresh mark and a read inside that window: the worst case is a permission
-taken back that the user gave through the browser's own settings within ten minutes of a "no".
 
 ### Naming the host of a redirect: not possible, and said so
 
@@ -108,6 +112,15 @@ that ssoxy still fails at once, and the popup list shows the host it asked for.
 
 ### Not built
 
+- **Allow once** (a button that grants a host and takes the permission back when the call ends).
+  Left out: the extension doesn't know when a call ends, so it was the first finished page read of
+  the host. Two calls waiting on one host share one grant, so the first read removes the permission
+  under the second; a call that reads a host twice is refused on its second read; a "no" in the
+  browser's prompt can leave a mark that later removes a grant the user made for good; and the
+  worker side, which needs a real browser to test, would have shipped untested. Each is a way to
+  lose a permission the user gave, or to ask again for no reason. The list and the wait already
+  make the click cheap. A version that is right needs the binary to say when a call is done, which
+  is a new message and a protocol decision: not here.
 - **`chrome.action.openPopup()` from the refusal, to bring the popup forward.** The docs say it is
   available to every extension from Chrome 127 (policy-installed ones only from 118 to 126; the
   manifest's minimum is 119) and are silent on whether it needs a user gesture or a focused window.
@@ -127,13 +140,12 @@ All of it headless: no browser, MCP host or desktop was used.
 
 - `tools.rs` tests (paused time, no real sleeps): the call goes on 8 s in when the user allows the
   host at 7 s (looks at 0, 2, 4, 6 and 8 s); an open question that never ends doesn't hold it;
-  two loads wait together; the call fails after exactly 5 minutes with 151 looks, and the next call
-  fails at once; with nobody to tell it fails at once with one load; a redirect to a host the browser
-  hides is not waited for.
+  two loads wait together, and one that began later keeps its own five minutes; the call fails
+  after exactly 5 minutes with 151 looks, and the next call fails at once; a no during the wait
+  ends it there; a cancelled call leaves nothing behind and doesn't tell the user twice in a
+  minute; with nobody to tell, or with `--ask never` at a terminal, it fails at once with one load;
+  a redirect to a host the browser hides is not waited for.
 - `crates/extension/tests/wanted.mjs` (node): one request however many polls, the day's limit, the
-  cap, what an allowed pattern clears, and the once marks.
+  cap, the host length, and what an allowed pattern clears.
 - `crates/extension/tests/popup.rs` (a real browser, CI only, not run here): the list's order,
-  counts and ages, Allow and Once.
-
-Not measured: a real browser's prompt for Once, and that the worker takes the permission back (the
-`chrome.permissions` calls are the documented ones).
+  counts and ages, the parent domain's note, and Allow.

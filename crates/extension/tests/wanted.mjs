@@ -1,4 +1,4 @@
-// Runs the extension's wanted.js (the "Requested by ssoxy" list and the "allow once" marks, ADR 0049)
+// Runs the extension's wanted.js (the "Requested by ssoxy" list, ADR 0049)
 // against an in-memory storage area, for tests/wanted.rs. Exits non-zero, saying what failed.
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -82,14 +82,10 @@ const hosts = async (s, now) => (await W.list(s, now)).map((e) => e.host);
   assert.deepEqual(await hosts(s, T), []);
 }
 
-// Allow once: a mark lasts ONCE_MS, goes when taken away, and never touches other keys.
+// A name that can't be a host is not kept.
 {
   const s = area();
-  await W.mark(s, ["*://a.example/*", "*://b.example/*"], T);
-  assert.deepEqual((await W.marks(s, T + 1000)).sort(), ["*://a.example/*", "*://b.example/*"]);
-  await W.unmark(s, ["*://a.example/*"]);
-  assert.deepEqual(await W.marks(s, T + 1000), ["*://b.example/*"]);
-  assert.deepEqual(await W.marks(s, T + W.ONCE_MS), [], "a mark that ran out is not one");
-  assert.equal(s.m.size, 0, "and is cleaned up");
+  await W.ask(s, "a".repeat(254) + ".example", "x.example", T);
+  assert.deepEqual(await hosts(s, T), []);
 }
 console.log("ok");

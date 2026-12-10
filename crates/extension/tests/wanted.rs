@@ -1,12 +1,11 @@
 //! The extension's `wanted.js` (docs/adr/0049-wait-for-the-allow.md): the list of sites ssoxy asked
-//! for and the extension refused, which the popup shows under "Requested by ssoxy", and the marks
-//! of a site the user allowed once. It runs the real file under `node` (`tests/wanted.mjs`) against
-//! an in-memory storage area: one entry for a wait however often ssoxy polls, a day's life, a short
-//! list, and marks that run out. Skipped on a machine without node, never in CI.
+//! for and the extension refused, which the popup shows under "Requested by ssoxy". It runs the real
+//! file under `node` (`tests/wanted.mjs`) against an in-memory storage area: one entry for a wait
+//! however often ssoxy polls, a day's life, a short list. Skipped on a machine without node, never in CI.
 use std::process::Command;
 
 #[test]
-fn the_request_list_and_the_once_marks_follow_their_rules() {
+fn the_request_list_follows_its_rules() {
     let ran = Command::new("node")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/wanted.mjs"))
         .output();

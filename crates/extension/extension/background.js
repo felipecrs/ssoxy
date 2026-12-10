@@ -416,9 +416,6 @@ async function readPage(url, read) {
       await dropRead(tab.id, allow);
       await untrack(tab.id);
     }
-    // A site the user allowed once is allowed for this one read. A page kept for the user is still
-    // being answered: its alarm takes the permission back.
-    if (!keep) await spendOnce(u.hostname);
   }
 }
 
@@ -731,7 +728,6 @@ async function onInstall({ reason }) {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT) connect();
   else if (alarm.name.startsWith(KEEP)) letGo(Number(alarm.name.slice(KEEP.length)));
-  else if (alarm.name.startsWith(wanted.ONCE)) takeBack([alarm.name.slice(wanted.ONCE.length)]);
 });
 // Try to connect each minute; connect() does nothing while connected. The host may be installed or
 // repaired later, another profile that holds the endpoint may close, or the browser may stop this
@@ -757,39 +753,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
 // again. A site removed from the list by another browser is removed here.
 const SITE = "site:";
 const siteKeys = (origins) => (origins ?? []).filter((o) => typeof o === "string" && !wide(o)).map((o) => SITE + o);
-// A site allowed once is not on the list: the user's other browsers would offer it again.
-const recordSites = async ({ origins }) => {
-  const once = await wanted.marks(chrome.storage.session).catch(() => []);
-  const keys = siteKeys((origins ?? []).filter((o) => !once.includes(o)));
-  await chrome.storage.sync.set(Object.fromEntries(keys.map((k) => [k, 1]))).catch(() => {});
-};
+const recordSites = ({ origins }) =>
+  chrome.storage.sync.set(Object.fromEntries(siteKeys(origins).map((k) => [k, 1]))).catch(() => {});
 function revokeSites(changes, area) {
   const gone = Object.keys(changes).filter((k) => area === "sync" && k.startsWith(SITE) && changes[k].newValue === undefined);
   if (gone.length) chrome.permissions.remove({ origins: gone.map((k) => k.slice(SITE.length)) }).catch(() => {});
 }
 chrome.permissions.onAdded.addListener(recordSites);
-// What was granted is no longer asked for, and a site allowed once is taken back after ONCE_MS
-// when no page read has used it.
-chrome.permissions.onAdded.addListener(async ({ origins }) => {
-  const added = (origins ?? []).filter((o) => !wide(o));
-  await wanted.granted(chrome.storage.session, added, covers).catch(() => {});
-  const once = (await wanted.marks(chrome.storage.session).catch(() => [])).filter((p) => added.includes(p));
-  for (const p of once) chrome.alarms.create(wanted.ONCE + p, { when: Date.now() + wanted.ONCE_MS });
-});
-
-// Takes the permissions `patterns` back, and their once marks with them. Nothing else about them
-// is kept: they never reached the sync list.
-async function takeBack(patterns) {
-  await wanted.unmark(chrome.storage.session, patterns).catch(() => {});
-  for (const p of patterns) chrome.alarms.clear(wanted.ONCE + p);
-  await chrome.permissions.remove({ origins: patterns }).catch(() => {});
-}
-// The page read of `host` is over: the permission the user gave once for it goes.
-async function spendOnce(host) {
-  const once = await wanted.marks(chrome.storage.session).catch(() => []);
-  const spent = once.filter((p) => covers(p, host));
-  if (spent.length) await takeBack(spent);
-}
+// What was granted is no longer asked for.
+chrome.permissions.onAdded.addListener(({ origins }) =>
+  wanted.granted(chrome.storage.session, (origins ?? []).filter((o) => !wide(o)), covers).catch(() => {}),
+);
 chrome.storage.onChanged.addListener(revokeSites);
 // Sites allowed before the list existed, or while this worker wasn't running, join it.
 async function keepSites() {
