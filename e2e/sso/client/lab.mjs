@@ -1287,6 +1287,11 @@ async function main() {
   for (const name of names) check(own.includes(name), `this lab has no scenario named ${name}; it has: ${own.join(', ')}`);
   log('waiting for the lab');
   await lab.ready();
+  // As a user does once per site; without it ssoxy won't use the browser's session there.
+  for (const site of Object.values(SITES)) {
+    const r = await run('ssoxy', ['allow', 'add', site.url]);
+    check(r.code === 0, `ssoxy allow add ${site.url}: ${r.stderr.trim()}`);
+  }
   log(`the lab is up; running ${names.join(', ')}`);
   let timedOut = false;
   for (const name of names) {

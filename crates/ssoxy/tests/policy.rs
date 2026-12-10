@@ -20,6 +20,7 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .env("SSOXY_NOTIFY", "never")
         .env("SSOXY_ASK", "never")
         .env("SSOXY_STATE_DIR", home)
+        .env("SSOXY_CONFIG", common::allow_all(home)) // the fake site is not the test's subject
         .env("XDG_CONFIG_HOME", home)
         .env("XDG_DATA_HOME", home)
         .env("HOME", home)
