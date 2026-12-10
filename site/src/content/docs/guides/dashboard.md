@@ -50,29 +50,29 @@ What is in use now and lately. The frames in this page are drawn by the dashboar
 a sample config file and log.
 
 ```text
-◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                      2026-12-10 12:00:00 UTC
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
  1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
-╭ In use now ──────────────────────────────────────────────────────────────────────────────────────╮
-│● mcp         mcp.example.com             for 30m    pid 4242                                     │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Extension ────────────────────────────────╮╭ How each session is read ───────────────────────────╮
-│Connected in no browser.                   ││default: extension in the browser that answers       │
-│Health explains what is missing.           ││auto       extension  ssoxy web, wiki                │
-│                                           ││brave      cookies    grafana                        │
-│                                           ││                                                     │
-│                                           ││                                                     │
-╰───────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
-╭ Used in the last hour ───────────────────────────────────────────────────────────────────────────╮
-│  uses per minute, last hour  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▅▁▁▁▁▁▁▁▁▁▅▁▁▁▁▅▁▁▅█▁  most i│
-│  SITE                            USES PROBLEMS  LAST     HOW IT ENDED                            │
-│  www.gog.com                        1        0  1m ago   gog claim_free_gam… done                │
-│  www.example.com                    2        1  1m ago   web fetch failed                        │
-│  nope.example                       1        1  5m ago   run needs_user                          │
-│  grafana.example.com                1        0  10m ago  run done                                │
-│  old.example.com                    1        1  20m ago  run exited                              │
-│                                                                                                  │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ In use now ────────────────────────────────────────────────────────────────────────────────────────────────╮
+│● mcp         mcp.example.com             for 30m    pid 4242                                               │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Extension ─────────────────────────────────────╮╭ How each session is read ────────────────────────────────╮
+│Connected in no browser.                        ││default: extension in the browser that answers            │
+│Health explains what is missing.                ││auto       extension  ssoxy web, wiki                     │
+│                                                ││brave      cookies    grafana                             │
+│                                                ││                                                          │
+│                                                ││                                                          │
+╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+╭ Used in the last hour ─────────────────────────────────────────────────────────────────────────────────────╮
+│  60m ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▅▁▁▁▁▁▁▁▁▁▅▁▁▁▁▅▁▁▅█▁ most 2/min                               │
+│  SITE                            USES PROBLEMS  LAST     HOW IT ENDED                                      │
+│  www.gog.com                        1        0  1m ago   gog claim_free_gam… done                          │
+│  www.example.com                    2        1  1m ago   web fetch failed                                  │
+│  nope.example                       1        1  5m ago   run needs_user                                    │
+│  grafana.example.com                1        0  10m ago  run done                                          │
+│  old.example.com                    1        1  20m ago  run exited                                        │
+│                                                                                                            │
+│                                                                                                            │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
  w window 5m/1h/24h  Enter see it in the Log  / filter  Tab next  ? help  q quit
 ```
 
@@ -173,31 +173,33 @@ from: the file, the site, the top-level key it follows, an environment variable 
 in turn.
 
 ```text
-◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                      2026-12-10 12:00:00 UTC
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
  1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
-╭ Settings: the top of the file (`s` for a site) ──────────────────────────────────────────────────╮
-│allow                2 entries                file                                                │
-│ask                  auto                     default                                             │
-│browser              not set                  default                                             │
-│hook.fetch           true                     default                                             │
-│hook.search          false                    default                                             │
-│lang                 not set                  default                                             │
-│method               extension                file                                                │
-│notify               auto                     default                                             │
-│points-value         not set                  default                                             │
-│quiet                false                    default                                             │
-│web.browser          not set                  default                                             │
-│web.method           extension                top-level `method`                                  │
-│                                                                                                  │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Detail ──────────────────────────────────────────────────────────────────────────────────────────╮
-│allow                                                                                             │
-│The hosts whose pages may use your session: the one answer to "may this site use my session", read│
-│by `run`, `mcp`, `request`, `cookies` and `web` for every method. A host is written as a URL      │
-│writes it, `www.example.com` or `*.example.com` for a domain and its subdomains; `*` allows every │
-│host, and no command adds it: write it yourself. `ssoxy allow add` and **Always allow** in `ssoxy │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Settings: the top of the file (`s` for a site) ──────────────────╮╭ Detail ────────────────────────────────╮
+│allow                2 entries             file                   ││allow                                   │
+│ask                  auto                  default                ││The hosts whose pages may use your      │
+│browser              not set               default                ││session: the one answer to "may this    │
+│hook.fetch           true                  default                ││site use my session", read by `run`,    │
+│hook.search          false                 default                ││`mcp`, `request`, `cookies` and `web`   │
+│lang                 not set               default                ││for every method. A host is written as a│
+│method               extension             file                   ││URL writes it, `www.example.com` or     │
+│notify               auto                  default                ││`*.example.com` for a domain and its    │
+│points-value         not set               default                ││subdomains; `*` allows every host, and  │
+│quiet                false                 default                ││no command adds it: write it yourself.  │
+│web.browser          not set               default                ││`ssoxy allow add` and **Always allow**  │
+│web.method           extension             top-level `method`     ││in `ssoxy web` write the list. A catalog│
+│                                                                  ││entry's `session` hosts never give it   │
+│                                                                  ││your session. A host that isn't allowed │
+│                                                                  ││fails with `site_not_allowed`, except in│
+│                                                                  ││`ssoxy web`, where its page loads in a  │
+│                                                                  ││private browser context with no cookies,│
+│                                                                  ││or, with the `extension` method, in your│
+│                                                                  ││running browser if you allowed its site │
+│                                                                  ││in the extension. Read when a command   │
+│                                                                  ││starts. A host is a name (`wiki`,       │
+│                                                                  ││`xn--caf-dma.com.br` for `café.com.br`),│
+│                                                                  ││an IPv4 address or `[::1]`, with no     │
+╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
  Enter change  d unset  s scope  / filter  Tab next  ? help  q quit
 ```
 
@@ -230,31 +232,31 @@ has the extension, from a store or unpacked. Brave reads Chrome's folder for the
 and the tab says so.
 
 ```text
-◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                      2026-12-10 12:00:00 UTC
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
  1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
-╭ Extension ───────────────────────────────────────────────────────────────────────────────────────╮
-│chrome    installed     host registered (your user)       extension not connected                 │
-│edge      not installed host not registered               extension not connected                 │
-│brave     installed     host not registered               extension not connected                 │
-│chromium  installed     host not registered               extension not connected                 │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Detail ──────────────────────────────────────────────────────────────────────────────────────────╮
-│Chrome                                                                                            │
-│host registered; the extension is not connected (browser closed, or no extension)                 │
-│Extension copy: none seen (add it from the store, or `ssoxy setup --unpacked`)                    │
-│                                                                                                  │
-│Host registered for your user                                                                     │
-│/home/me/.config/google-chrome/NativeMessagingHosts/ssoxy.json                                    │
-│starts /home/me/ssoxy                                                                             │
-│also read by Brave                                                                                │
-│                                                                                                  │
-│What ssoxy may use a session for                                                                  │
-│2 hosts in `allow` (the Sites tab edits it)                                                       │
-│turned away 1x: nope.example                                                                      │
-│Which sites the extension itself allows is kept in the extension.                                 │
-│                                                                                                  │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Extension ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+│chrome    installed     host registered (your user)       extension not connected                           │
+│edge      not installed host not registered               extension not connected                           │
+│brave     installed     host not registered               extension not connected                           │
+│chromium  installed     host not registered               extension not connected                           │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Detail ────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│Chrome                                                                                                      │
+│host registered; the extension is not connected (browser closed, or no extension)                           │
+│Extension copy: none seen (add it from the store, or `ssoxy setup --unpacked`)                              │
+│                                                                                                            │
+│Host registered for your user                                                                               │
+│/home/me/.config/google-chrome/NativeMessagingHosts/ssoxy.json                                              │
+│starts /home/me/ssoxy                                                                                       │
+│also read by Brave                                                                                          │
+│                                                                                                            │
+│What ssoxy may use a session for                                                                            │
+│2 hosts in `allow` (the Sites tab edits it)                                                                 │
+│turned away 1x: nope.example                                                                                │
+│Which sites the extension itself allows is kept in the extension.                                           │
+│                                                                                                            │
+│                                                                                                            │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
  i set up  u uninstall  / filter  r reload  Tab next  ? help  q quit
 ```
 
@@ -281,31 +283,33 @@ pane holds the file an entry came from, whether it replaces a built-in one, its 
 whether it needs you signed in.
 
 ```text
-◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                      2026-12-10 12:00:00 UTC
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
  1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
-╭ Catalog: 21 entries ─────────────────────────────────────────────────────────────────────────────╮
-│google           www.google.com           not allowed never used                                  │
-│bing             www.bing.com             not allowed never used                                  │
-│duckduckgo       html.duckduckgo.com      not allowed never used                                  │
-│mercadolivre     lista.mercadolivre.com.b… not allowed never used                                 │
-│amazon           www.amazon.com.br        not allowed never used                                  │
-│aliexpress       www.aliexpress.com       not allowed never used                                  │
-│kabum            www.kabum.com.br         not allowed never used                                  │
-│magalu           www.magazineluiza.com.br not allowed never used                                  │
-│casasbahia       www.casasbahia.com.br    not allowed never used                                  │
-│shopee           shopee.com.br            not allowed never used                                  │
-│google_shopping  www.google.com           not allowed never used                                  │
-│comparemania     www.comparemania.com.br  not allowed never used                                  │
-│comparemania_pro… www.comparemania.com.br  not allowed never used                                 │
-│booking          www.booking.com          not allowed never used                                  │
-│google_flights   www.google.com           not allowed never used                                  │
-│google_hotels    www.google.com           not allowed never used                                  │
-│epic             store.epicgames.com      not allowed never used                                  │
-│gog              www.gog.com              not allowed done 1m                                     │
-│indiegala        www.indiegala.com        not allowed never used                                  │
-│luna             luna.amazon.com          not allowed never used                                  │
-│meliuz           www.meliuz.com.br        not allowed never used                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Catalog: 21 entries ─────────────────────────────────────────────╮╭ Detail ────────────────────────────────╮
+│google           www.google.com           not allowed never used  ││Google (google)                         │
+│bing             www.bing.com             not allowed never used  ││A search engine                         │
+│duckduckgo       html.duckduckgo.com      not allowed never used  ││Built in                                │
+│mercadolivre     lista.mercadolivre.co…   not allowed never used  ││www.google.com: not in `allow`, so its  │
+│amazon           www.amazon.com.br        not allowed never used  ││pages load without your session (`a`    │
+│aliexpress       www.aliexpress.com       not allowed never used  ││allows it)                              │
+│kabum            www.kabum.com.br         not allowed never used  ││                                        │
+│magalu           www.magazineluiza.com…   not allowed never used  ││Not used yet, as far as the log says.   │
+│casasbahia       www.casasbahia.com.br    not allowed never used  ││                                        │
+│shopee           shopee.com.br            not allowed never used  ││                                        │
+│google_shopping  www.google.com           not allowed never used  ││                                        │
+│comparemania     www.comparemania.com.…   not allowed never used  ││                                        │
+│comparemania_pro… www.comparemania.com.…   not allowed never used ││                                        │
+│booking          www.booking.com          not allowed never used  ││                                        │
+│google_flights   www.google.com           not allowed never used  ││                                        │
+│google_hotels    www.google.com           not allowed never used  ││                                        │
+│epic             store.epicgames.com      not allowed never used  ││                                        │
+│gog              www.gog.com              not allowed done 1m     ││                                        │
+│indiegala        www.indiegala.com        not allowed never used  ││                                        │
+│luna             luna.amazon.com          not allowed never used  ││                                        │
+│meliuz           www.meliuz.com.br        not allowed never used  ││                                        │
+│                                                                  ││                                        │
+│                                                                  ││                                        │
+╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
  a allow host  / filter  r reload  Tab next  ? help  q quit
 ```
 
@@ -325,18 +329,33 @@ What ssoxy can do for you on a site, from the catalog: each action's title, what
 account, its params, the origins it may act on, its daily limit, and its last runs in the log.
 
 ```text
-◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                      2026-12-10 12:00:00 UTC
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
  1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
-╭ Actions: 6 ──────────────────────────────────────────────────────────────────────────────────────╮
-│mercadolivre activate_coupons         never run                                                   │
-│epic         claim_free_games         never run                                                   │
-│gog          claim_free_games         done 1m ago                                                 │
-│indiegala    spin_wheel               never run                                                   │
-│luna         claim_free_games         never run                                                   │
-│meliuz       activate_cashback        never run                                                   │
-│                                                                                                  │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Actions: 6 ──────────────────────────────────────────────────────╮╭ Detail ────────────────────────────────╮
+│mercadolivre activate_coupons         never run                   ││Activate the coupons on Mercado Livre   │
+│epic         claim_free_games         never run                   ││On Mercado Livre (mercadolivre)         │
+│gog          claim_free_games         done 1m ago                 ││                                        │
+│indiegala    spin_wheel               never run                   ││What it changes                         │
+│luna         claim_free_games         never run                   ││Activates each coupon on your Mercado   │
+│meliuz       activate_cashback        never run                   ││Livre account. Mercado Livre then       │
+│                                                                  ││applies an active coupon by itself at   │
+│                                                                  ││checkout, to the products it covers,    │
+│                                                                  ││until it expires.                       │
+│                                                                  ││                                        │
+│                                                                  ││Acts only on                            │
+│                                                                  ││https://www.mercadolivre.com.br/        │
+│                                                                  ││                                        │
+│                                                                  ││To run it, in a shell (ssoxy asks you   │
+│                                                                  ││there)                                  │
+│                                                                  ││ssoxy web actions run mercadolivre      │
+│                                                                  ││activate_coupons                        │
+│                                                                  ││To see what it would act on (loads the  │
+│                                                                  ││page):                                  │
+│                                                                  ││ssoxy web actions list mercadolivre     │
+│                                                                  ││activate_coupons                        │
+│                                                                  ││                                        │
+│                                                                  ││Never run, as far as the log says.      │
+╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
  / filter  r reload  Tab next  ? help  q quit
 ```
 

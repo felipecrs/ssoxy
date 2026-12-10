@@ -53,7 +53,10 @@ pub fn of(tab: Tab) -> Vec<Row> {
                 "`m`",
                 "List the values of the site's `method` (`cookies`, `extension`, `capture`, and not set, where the site follows the defaults): `↑` `↓` choose, `Enter` writes the one under the cursor, `Esc` cancels. A value the config refuses says why and writes nothing.",
             ),
-            row("`b`", "List the values of the site's `browser` the same way."),
+            row(
+                "`b`",
+                "List the values of the site's `browser` the same way.",
+            ),
         ],
         Tab::Log => vec![
             row("`Enter`", "Show or hide the line."),

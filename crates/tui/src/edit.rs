@@ -42,6 +42,7 @@ impl Key {
         }
     }
 
+    #[cfg(test)]
     /// The value after `current` in the walk: the first, ..., the last, and then not set.
     pub fn next(self, current: Option<&str>) -> Option<&'static str> {
         let values = self.values();
@@ -207,6 +208,7 @@ pub fn set_field(env: &Env, scope: &Scope, path: &[String], value: Option<Value>
 }
 
 /// Sets `key` of the site called `site` to `value`, or removes it for `None`; see [`set_field`].
+#[cfg(test)]
 pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<bool> {
     set_field(
         env,
