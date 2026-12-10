@@ -29,7 +29,8 @@ pub mod code {
     pub const ENDPOINT_TAKEN: &str = "endpoint_taken";
     /// The host could not listen for ssoxy.
     pub const ENDPOINT_FAILED: &str = "endpoint_failed";
-    /// The extension did not answer in time.
+    /// The extension's answer never came: in time, or the connection ended first. What was asked
+    /// may have been done (ADR 0043).
     pub const NO_ANSWER: &str = "no_answer";
     /// A request that is not one: no `url`, or a `type` the host doesn't know.
     pub const BAD_REQUEST: &str = "bad_request";

@@ -7,7 +7,10 @@
 // the top-level loads the run's sites start in tabs that weren't open before it. A run ends with
 // `close`, after `idle_ms` without an op, when its last tab closes, or when the host disconnects
 // or this worker restarts; its rules go with it, and its tabs close unless one is handed to the
-// user. Pages are read and clicked with chrome.scripting in the extension's own world; clicks are
+// user. `open` may name the run (`run`, a positive integer), so that a `close` can end a run whose
+// answer was lost, even one still opening (docs/adr/0043-ask-through-the-host.md). `hold` frees a
+// tab's rule while the user answers a page in it, and the next op that loads or clicks guards it
+// again. Pages are read and clicked with chrome.scripting in the extension's own world; clicks are
 // not trusted input, and a hook in the page's world hands this extension each tab a click would
 // open, so it opens guarded.
 
@@ -27,9 +30,14 @@ const ruleOf = (tab) => tab + 1000;
 let clickRule = 1;
 const dnr = chrome.declarativeNetRequest;
 
-// Run id (its first tab's id) -> {scope, domains, tabs, handed, idle, timer}. `handed`: tabs a
-// hand-off gave the user, which the run no longer drives.
+// Run id (the one `open` named, else its first tab's id) -> {scope, domains, tabs, handed,
+// unguarded, idle, timer}. `handed`: tabs a hand-off gave the user, which the run no longer
+// drives. `unguarded`: tabs `hold` freed for the user to answer.
 const runs = new Map();
+// The runs `open` is still making, by id, so that a `close` for one waits for it.
+const opening = new Map();
+// The ops that load or click in a tab: they guard a held tab again first.
+const GUARDED = new Set(["goto", "frame", "aim", "click"]);
 
 // Each tab of a run is listed in storage.local as `act:<tab id>`, which outlives this service worker
 // and an update, reload or disabling of the extension. A worker that stopped mid-run leaves a list
@@ -85,7 +93,12 @@ chrome.runtime.onStartup.addListener(() => cleanup.then(async () => chrome.stora
 async function act(a) {
   await cleanup;
   try {
-    if (a.op === "open") return await actOpen(a);
+    if (a.op === "open") {
+      const made = actOpen(a);
+      if (a.run != null) opening.set(a.run, made.catch(() => {}));
+      return await made.finally(() => opening.get(a.run) && opening.delete(a.run));
+    }
+    if (a.op === "close") await opening.get(a.run);
     const r = runs.get(a.run);
     // A run a hand-off ended (its last tab went to the user) has nothing left to close.
     if (!r) return a.op === "close" ? {} : fail("tab_gone", "the action's tab is gone");
@@ -96,7 +109,13 @@ async function act(a) {
     }
     if (r.handed.has(a.tab)) return fail("tab_handed", "ssoxy handed this tab to the user, so it no longer drives it");
     if (!r.tabs.has(a.tab)) return fail("tab_gone", "the action's tab is gone");
+    if (r.unguarded.has(a.tab) && GUARDED.has(a.op)) {
+      r.unguarded.delete(a.tab);
+      await guardTab(a.tab, r);
+    }
     switch (a.op) {
+      case "hold":
+        return await actHold(r, a);
       case "goto":
         return await actGoto(r, a);
       case "read":
@@ -121,27 +140,44 @@ async function actOpen(a) {
   if (!scope.length || scope.some((p) => !/^(\*\.)?[^*/:]+$/.test(p))) {
     return fail("bad_request", "an action needs the sites it may use, as hosts or *.domain");
   }
+  const id = a.run == null ? null : Number(a.run);
+  if (id != null && (!Number.isSafeInteger(id) || id < 1 || runs.has(id))) {
+    return fail("bad_request", "the run id must be a positive integer that no open run has");
+  }
   const tab = await makeTab({ url: "about:blank", active: false });
+  const run = id ?? tab.id;
   const r = {
     scope,
     // `*.d` -> `d`: a rule's domains cover their subdomains.
     domains: scope.map((p) => p.replace(/^\*\./, "")),
     tabs: new Set([tab.id]),
     handed: new Set(),
+    unguarded: new Set(),
     idle: Number(a.idle_ms) || IDLE_MS,
   };
-  runs.set(tab.id, r);
+  runs.set(run, r);
   try {
     await track(tab.id);
     await guardTab(tab.id, r);
     await guardTabless();
   } catch (e) {
-    await endRun(tab.id);
+    await endRun(run);
     throw e;
   }
-  lease(tab.id, r);
+  lease(run, r);
   await group(tab);
-  return { run: tab.id, tab: tab.id };
+  return { run, tab: tab.id };
+}
+
+// The user answers a page of the run (a captcha, a sign-in) in tab `a.tab`: its rule goes, so they
+// can follow the site on to another host, and the tab is kept as a page read's tab is, so that
+// `ssoxy web` brings it to the front and looks at it (background.js `keptTab`). Reads of it still
+// show nothing off the run's sites.
+async function actHold(r, a) {
+  await dnr.updateSessionRules({ removeRuleIds: [ruleOf(a.tab)] });
+  r.unguarded.add(a.tab);
+  keepTab(a.tab);
+  return { held: true };
 }
 
 function lease(id, r) {
@@ -157,7 +193,12 @@ async function endRun(id, keep) {
   runs.delete(id);
   clearTimeout(r.timer);
   await Promise.all([...r.tabs].filter((t) => t !== keep).map(closeTab));
-  if (r.tabs.has(keep)) await edit(() => chrome.tabs.ungroup(keep)).catch(() => {});
+  if (r.tabs.has(keep)) {
+    await edit(() => chrome.tabs.ungroup(keep)).catch(() => {});
+    // The user's now: no alarm of a hold closes it.
+    chrome.alarms.clear(KEEP + keep);
+    chrome.storage.session.remove(KEEP + keep);
+  }
   await dnr.updateSessionRules({ removeRuleIds: [...r.tabs].map(ruleOf) }).catch(() => {});
   await guardTabless().catch(() => {});
   await Promise.all([...r.tabs].map(untrack));

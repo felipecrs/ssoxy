@@ -958,6 +958,135 @@ mod tests {
         assert_eq!(*sent.lock().unwrap(), numbered);
     }
 
+    /// An MCP host that can ask (or not) whose user answers the question about allowing a site
+    /// in the ssoxy extension: `Accept` after allowing it, `Decline`, or never.
+    #[derive(Clone)]
+    struct Asking {
+        can: bool,
+        action: Option<ElicitationAction>,
+        allowed: Arc<std::sync::atomic::AtomicBool>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl rmcp::ClientHandler for Asking {
+        fn get_info(&self) -> rmcp::model::InitializeRequestParams {
+            let caps = match self.can {
+                true => rmcp::model::ClientCapabilities::builder()
+                    .enable_elicitation()
+                    .build(),
+                false => rmcp::model::ClientCapabilities::default(),
+            };
+            let host = rmcp::model::Implementation::new("test-host", "0");
+            rmcp::model::InitializeRequestParams::new(caps, host)
+                .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
+        }
+
+        async fn create_elicitation(
+            &self,
+            request: ElicitRequestParams,
+            _: rmcp::service::RequestContext<rmcp::RoleClient>,
+        ) -> Result<ElicitResult, ErrorData> {
+            let ElicitRequestParams::FormElicitationParams { message, .. } = request else {
+                panic!("a form");
+            };
+            self.asked.lock().unwrap().push(message);
+            let Some(action) = self.action.clone() else {
+                return std::future::pending().await;
+            };
+            if action == ElicitationAction::Accept {
+                self.allowed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ElicitResult::new(action))
+        }
+    }
+
+    /// `fetch` on a site the extension isn't allowed on, from `host`: its answer.
+    async fn fetch_unallowed(host: Asking) -> CallToolResult {
+        let web = crate::tools::tests::web_until_allowed(host.allowed.clone());
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
+        let info = rmcp::model::ClientInfo::from(rmcp::ClientHandler::get_info(&host));
+        let mut seen = rmcp::model::InitializeResult::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        );
+        seen.protocol_version = rmcp::model::ProtocolVersion::V_2025_11_25;
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let s = tokio::spawn(async move {
+            let _ = rmcp::service::serve_directly::<RoleServer, _, _, _, _>(server, a, Some(info))
+                .waiting()
+                .await;
+        });
+        let client = rmcp::service::serve_directly::<rmcp::RoleClient, _, _, _, _>(
+            host,
+            b,
+            Some(seen.into()),
+        );
+        let args = serde_json::json!({ "url": "https://gated.example/" });
+        let call = rmcp::model::CallToolRequestParams::new("fetch")
+            .with_arguments(serde_json::from_value(args).unwrap());
+        let got = client.call_tool(call).await.unwrap();
+        s.abort();
+        got
+    }
+
+    fn asking(can: bool, action: Option<ElicitationAction>) -> Asking {
+        Asking {
+            can,
+            action,
+            allowed: Arc::default(),
+            asked: Arc::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_can_ask_waits_for_the_user_and_goes_on_with_the_same_call() {
+        let host = asking(true, Some(ElicitationAction::Accept));
+        let got = fetch_unallowed(host.clone()).await;
+        assert_eq!(got.is_error, Some(false), "{got:?}");
+        assert!(format!("{got:?}").contains("Welcome in."), "{got:?}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_host_whose_user_says_no_gets_site_not_allowed_with_the_click() {
+        for action in [ElicitationAction::Decline, ElicitationAction::Cancel] {
+            let host = asking(true, Some(action));
+            let got = fetch_unallowed(host.clone()).await;
+            assert_eq!(got.is_error, Some(true));
+            let error = &got.structured_content.unwrap()["error"];
+            assert_eq!(error["code"], "site_not_allowed", "{error}");
+            assert!(
+                error["user"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Allow gated.example")
+            );
+            assert_eq!(host.asked.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cannot_ask_gets_the_error_at_once() {
+        let host = asking(false, Some(ElicitationAction::Accept));
+        let got = fetch_unallowed(host.clone()).await;
+        assert_eq!(got.is_error, Some(true));
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert!(host.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_user_who_never_answers_the_host_is_left_after_five_minutes() {
+        let host = asking(true, None);
+        let got = fetch_unallowed(host.clone()).await;
+        assert_eq!(got.is_error, Some(true));
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+    }
+
     #[test]
     fn tool_descriptions_name_the_loaded_sites() {
         let web = crate::tools::tests::web(Vec::new());

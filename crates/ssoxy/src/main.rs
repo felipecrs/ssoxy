@@ -330,6 +330,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Run(RunCmd { run, method }) => {
             allowed(&run.target, &run.seed_cookie)?;
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
+            let source = starts_unallowed(&run, source);
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Mcp(McpCmd {
@@ -365,6 +366,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let run = mcp.into_run()?;
             allowed(&run.target, &run.seed_cookie)?;
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
+            let source = starts_unallowed(&run, source);
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Cookies(cmd) => {
@@ -411,6 +413,16 @@ fn dispatch(cli: Cli) -> Result<u8> {
             output::emit(cmd.json, true, &data, &[], &schema::text(&schema));
             Ok(0)
         }
+    }
+}
+
+/// An MCP server's source starts the command even while the user hasn't allowed the site in the
+/// extension: its host can't restart it after they click, and answers the agent's calls with what
+/// to click until they do (ADR 0043). Any other command stops at once, with the same words.
+fn starts_unallowed(run: &RunArgs, source: Arc<dyn CookieSource>) -> Arc<dyn CookieSource> {
+    match run.mcp || run.bridge {
+        true => Arc::new(ssoxy_extension::UntilAllowed(source)),
+        false => source,
     }
 }
 

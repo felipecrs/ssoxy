@@ -78,6 +78,47 @@ impl CookieSource for ExtensionSource {
     }
 }
 
+/// A source of an MCP server, whose host cannot restart it when the user allows a site: a read
+/// the extension refuses (the user hasn't allowed the site in it) is [`NotReady`], so the command
+/// starts anyway and answers each request with the extension's own words, which name the click,
+/// until a later read works (ADR 0043). Any other result is `inner`'s.
+pub struct UntilAllowed(pub std::sync::Arc<dyn CookieSource>);
+
+impl CookieSource for UntilAllowed {
+    fn load(&self, target: &Url) -> Result<Found> {
+        self.0
+            .load(target)
+            .map_err(|e| match e.downcast_ref::<NotAllowed>() {
+                Some(refused) => NotReady(refused.0.clone()).into(),
+                None => e,
+            })
+    }
+
+    fn open_login(&self, login_url: &Url) {
+        self.0.open_login(login_url);
+    }
+
+    fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
+        self.0.sign_in()
+    }
+
+    fn start_logged_out(&self) -> bool {
+        self.0.start_logged_out()
+    }
+
+    fn read_at_start(&self) -> bool {
+        self.0.read_at_start()
+    }
+
+    fn reread_after(&self) -> std::time::Duration {
+        self.0.reread_after()
+    }
+
+    fn reads_silently(&self) -> bool {
+        self.0.reads_silently()
+    }
+}
+
 /// Frames `msg` as one native messaging message.
 pub fn encode(msg: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + msg.len());
@@ -357,9 +398,23 @@ fn exchange(request: &serde_json::Value) -> Result<(Said, Option<HostBrowser>)> 
     let (mut conn, browser) = open()?;
     conn.write_all(&encode(request.to_string().as_bytes()))
         .context("sending the request to the ssoxy native host")?;
-    let reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
-        .context("the ssoxy native host sent a malformed answer")?;
+    let body = match read_answer(conn) {
+        Ok(body) => body,
+        Err(e) => return Ok((lost(&e), browser)),
+    };
+    let reply: serde_json::Value =
+        serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")?;
     Ok((said(reply), browser))
+}
+
+/// The answer of a request that went out and got none (a host that died, a connection that
+/// closed, no word in time): `no_answer`, as the host's own timeout is. The extension may have
+/// done what was asked, so whoever asked must end it (ADR 0043).
+fn lost(e: &anyhow::Error) -> Said {
+    Said::Error {
+        code: code::NO_ANSWER.to_owned(),
+        text: format!("{e:#}"),
+    }
 }
 
 /// `reply` as the extension or the host meant it: an `error` carries a `code`.
@@ -1342,6 +1397,16 @@ mod tests {
                 ),
             "{too_old}"
         );
+    }
+
+    #[test]
+    fn an_answer_that_never_came_is_no_answer_for_whoever_asked() {
+        let e = anyhow::anyhow!("the ssoxy native host closed the connection without answering");
+        let got = settled(lost(&e), "act", None).unwrap_err();
+        let failed = got.downcast_ref::<ExtensionFailed>().expect("typed");
+        assert_eq!(failed.code, code::NO_ANSWER);
+        assert_eq!(failed.what, "act");
+        assert!(failed.message.contains("closed the connection"), "{failed}");
     }
 
     #[test]

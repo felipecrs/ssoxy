@@ -43,7 +43,10 @@ browser (Epic, Méliuz), an action fails with `extension_required`. With the `ex
 (the default), they run in your browser through the extension, on the sites you allowed in its
 popup, and fail with `extension_not_connected` when ssoxy can't reach it, as a page load does (see
 [Errors](/web/errors/)). Either way a
-captcha stops the item, as `needs_user`. Before each page load and click, and after each item, an `action` event goes to [ssoxy's one log](/reference/log/), `log.jsonl` in its data folder.
+captcha stops the item, as `needs_user`, unless your MCP host can ask you: through the extension,
+ssoxy then frees the tab for you (so that a sign-in may go through another site), brings it to the
+front, asks you in the host's form, and goes on from the same item once the page is past the check
+([Errors](/web/errors/)). Before each page load and click, and after each item, an `action` event goes to [ssoxy's one log](/reference/log/), `log.jsonl` in its data folder.
 Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
 toward the action's daily limit, and the ones not started don't.
 
