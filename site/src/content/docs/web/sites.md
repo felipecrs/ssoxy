@@ -201,7 +201,7 @@ or article text`.
 
 Two built-in sites rely on this. Shopee (`search_products`, only when named) draws its results with
 scripts and shows a bot check, or its sign-in page, to a browser that isn't signed in to it; the
-definition lists `shopee.com.br` as its `session` and waits for a product link. Booking.com
+definition lists `shopee.com.br` as its `session`, and waits for 20 cards with a product link (it draws its cards as they scroll into view, leaving empty ones). Booking.com
 (`search_website`, as `booking` or `booking.com`) loads only in your browser and names its own
 CAPTCHA page. When either shows a check, the tool says the page needs you and, in your running
 browser, waits for you to answer it there.
