@@ -84,16 +84,17 @@ globalThis.ssoxyScopes = (() => {
   /**
    * The host itself, then each parent domain below its public suffix: a site may set its session
    * cookie on a parent domain, and the browser only hands an extension the cookies of domains it
-   * may access. `sacola.example.com.br` gives itself and `*.example.com.br`, never `*.com.br`, nor
-   * a parent with a public suffix beneath it (`*.amazonaws.com`).
+   * may access. `sacola.example.com.br` gives itself and `*.example.com.br`, never `*.com.br`. A
+   * parent with a public suffix beneath it (`amazonaws.com`) is offered as that host alone, never
+   * as `*.amazonaws.com`.
    */
   function scopes(host) {
     if (/^[\d.]+$/.test(host) || host.startsWith("[")) return [host];
     const labels = host.split(".");
     const parents = [];
     for (let i = 1; i < labels.length - suffixLabels(labels); i++) {
-      const parent = `*.${labels.slice(i).join(".")}`;
-      if (!wide(parent)) parents.push(parent);
+      const parent = labels.slice(i).join(".");
+      parents.push(wide(`*.${parent}`) ? parent : `*.${parent}`);
     }
     return [host, ...parents];
   }

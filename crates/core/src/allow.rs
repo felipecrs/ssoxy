@@ -93,9 +93,15 @@ fn pattern(p: &str) -> Result<()> {
         // A public suffix is everyone's sites, not one; checked before the spelling, so the
         // spelling's suggestion passes.
         if is_suffix(&domain) {
+            // `*.example.<domain>` when that is a site's domain; under a wildcard rule
+            // (`*.kawasaki.jp`) it is a suffix too, so name a host there.
+            let site = match is_suffix(&format!("example.{domain}")) {
+                true => format!("www.example.{domain}"),
+                false => format!("*.example.{domain}"),
+            };
             bail!(
                 "{p:?} is a public suffix, or has some under it: it covers sites of many \
-                 owners, not one. Name the site's own domain, as in `*.example.{domain}`"
+                 owners, not one. Name the site's own domain, as in `{site}`"
             );
         }
         if domain != rest {
@@ -494,6 +500,9 @@ mod tests {
         ] {
             let e = format!("{:#}", check_pattern(bad).unwrap_err());
             assert!(e.contains("or has some under it"), "{bad}: {e}");
+            // What it suggests passes: a host where the wildcard rule makes `example.<domain>` a suffix.
+            let (_, rest) = e.split_once("as in `").unwrap();
+            check_pattern(rest.split('`').next().unwrap()).unwrap();
         }
         // `amazonaws.com` has only explicit rules under it (`s3.amazonaws.com`): the `psl` crate
         // can't list them, so `*.amazonaws.com` passes here. The extension's list refuses it.

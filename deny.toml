@@ -47,6 +47,8 @@ exceptions = [
   { crate = "cssparser-macros", allow = ["MPL-2.0"] },
   { crate = "dtoa-short", allow = ["MPL-2.0"] },
   { crate = "selectors", allow = ["MPL-2.0"] },
+  # The extension's copy of the Public Suffix List (suffixes.js), Mozilla's data: file-level copyleft.
+  { crate = "ssoxy-extension", allow = ["MPL-2.0"] },
 ]
 
 # rookie-cookies sets only `license-file`, with no SPDX `license` field. Its LICENSE.md is MIT.

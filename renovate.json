@@ -57,6 +57,14 @@
       "description": "The benchmarks' tool versions are the ones the published numbers came from: a new version needs a new run, so it is not a dependency update",
       "matchFileNames": ["benchmarks/mise.toml"],
       "enabled": false
+    },
+    {
+      "description": "psl is pinned exactly: crates/extension/extension/suffixes.js is the extension's copy of its list, and every change to the list is a store upload. So it updates alone, monthly, never automerged, and not with the weekly lock maintenance. This rule stays last: a later rule wins over the grouping rules above",
+      "matchPackageNames": ["psl"],
+      "groupName": "psl",
+      "schedule": ["before 6am on the first day of the month"],
+      "automerge": false,
+      "prBodyNotes": ["Run `node crates/extension/gen-suffixes.mjs` and commit the new `crates/extension/extension/suffixes.js`: the `scopes` test fails until you do. If the list changed, the extension needs a store upload (docs/adr/0047-no-public-suffix-in-allow.md)."]
     }
   ]
 }

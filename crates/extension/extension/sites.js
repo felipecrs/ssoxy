@@ -50,8 +50,8 @@ export const allow = (patterns) => {
   return origins.length ? chrome.permissions.request({ origins }) : Promise.resolve(false);
 };
 
-/** A note for a pattern the extension ignores: it names every site under a public suffix. */
-export const tooWide = (p) => wide(p) && h("span", { className: "muted small" }, "covers a whole public suffix, so ssoxy ignores it");
+/** A note for a pattern the extension ignores: it covers sites of many owners. */
+export const tooWide = (p) => wide(p) && h("span", { className: "muted small" }, "covers public suffixes, so ssoxy ignores it");
 
 /**
  * Takes the patterns out of this browser and out of the list the user's other browsers share, the

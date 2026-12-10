@@ -409,13 +409,17 @@ async fn a_public_suffix_is_never_offered_nor_counted() {
         ]
     );
 
-    // Parents with suffixes beneath them (`s3.amazonaws.com` is one) aren't offered either.
+    // A parent with suffixes beneath it (`s3.amazonaws.com`) is offered as that host alone.
     let s = state(ready("chrome"), "https://a.b.amazonaws.com/", &[], &[]);
     let tab = chrome.open("popup.html", &s, false, POPUP).await;
     tab.wait("document.querySelector('#site button')").await;
     assert_eq!(
         tab.buttons("#site").await,
-        ["Allow a.b.amazonaws.com", "Allow *.b.amazonaws.com instead"]
+        [
+            "Allow a.b.amazonaws.com",
+            "Allow *.b.amazonaws.com instead",
+            "Allow amazonaws.com instead"
+        ]
     );
 
     // A page under a private suffix is its own site: the host only.

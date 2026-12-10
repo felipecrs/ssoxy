@@ -83,8 +83,15 @@ fn the_popup_offers_the_host_and_the_domains_below_its_public_suffix() {
         ("bucket.s3.amazonaws.com", &["bucket.s3.amazonaws.com"]),
         (
             "a.b.amazonaws.com",
-            &["a.b.amazonaws.com", "*.b.amazonaws.com"],
+            &["a.b.amazonaws.com", "*.b.amazonaws.com", "amazonaws.com"],
         ),
+        // A site that keeps its session cookie on a parent with suffixes under it: the parent
+        // host alone (it matches only itself), never `*.salesforce.com`.
+        (
+            "login.salesforce.com",
+            &["login.salesforce.com", "salesforce.com"],
+        ),
+        ("x.windows.net", &["x.windows.net", "windows.net"]),
         (
             "a.eu-west-1.compute.amazonaws.com",
             &["a.eu-west-1.compute.amazonaws.com"],
