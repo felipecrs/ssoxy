@@ -1,22 +1,26 @@
-# Notion (as a guest)
+# Notion
 
 <!-- Copied from site/src/content/docs/recipes/mcp-servers/notion.md: edit that page, then run `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills`. -->
 
-A Notion guest reads the pages shared with them in the browser, and Notion's own routes for tools
-and agents refuse them. Your browser is signed in, though, and ssoxy lends that session to a
-program. This page covers two ways to use it. `ssoxy web fetch` and the web API calls that the
-unofficial MCP server makes were tried with a guest account on 2026-12-09. The MCP server itself
-has not run: what was tested, and the check a guest can run, are at the end.
+Notion has its own routes for tools and agents, and a workspace member should start there. ssoxy
+adds one more: it lends your browser's signed-in session to a program, which works for a guest, whom
+Notion's own routes refuse, and for anyone who would rather not create a token. On 2026-12-10 the
+unofficial MCP server below read and wrote pages with an account that can edit, and read them as a
+guest, through ssoxy. Notion's own routes answered `401` to ssoxy's session, as their docs say they
+will, so ssoxy lends them nothing. What was tested, and the check a guest can run, are at the end.
 
-## What a guest can't use
+## Which route
 
-| Route | A guest? | Why |
-|-------|----------|-----|
-| Notion's hosted MCP server, `https://mcp.notion.com/mcp` | No | [Notion's FAQ](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs): only workspace members can connect, and Notion refuses a guest's authorization |
-| The official open-source server (`@notionhq/notion-mcp-server`) and any server that asks for an integration token | No, alone | An [internal connection](https://developers.notion.com/guides/connections-and-tokens/internal-connections) takes a workspace owner, and guests can't own one. An owner could create a token and hand it over |
-| A personal access token, and the `ntn` CLI | No | [Notion's docs](https://developers.notion.com/guides/connections-and-tokens/personal-access-tokens#who-can-create-pats): guests and restricted members can't create one or run `ntn login` |
+| You | Use | Notes |
+|-----|-----|-------|
+| A member | Notion's hosted MCP server, `https://mcp.notion.com/mcp` | Notion's own route: your MCP host signs in with OAuth. ssoxy has no part in it. [Notion's docs](https://developers.notion.com/guides/mcp/get-started-with-mcp) |
+| A member, for scripts | The `ntn` CLI, or the official open-source server (`@notionhq/notion-mcp-server`), with a token | They need `ntn login` or an integration token. ssoxy has no part in them either. Notion also calls the open-source server no longer actively maintained |
+| A member or a guest, with no token or OAuth | [`ssoxy web fetch`](#read-pages-with-ssoxy-web), or the [unofficial MCP server](#an-mcp-server-on-notions-web-api) | They use your browser's session. The server can also write |
+| A guest | The same two | [Notion's routes refuse a guest](#as-a-guest) |
 
-Read on 2026-12-09. Notion also calls the open-source server no longer actively maintained.
+Notion's own routes need an account that can create a token or authorize an app, and they are
+Notion's supported way: prefer them where you can use them. I didn't run them with a real token or
+login: that needs the account's owner to create one. What ran is in [What was tested](#what-was-tested).
 
 ## Allow Notion in the extension
 
@@ -34,8 +38,8 @@ a `200` and no redirect (checked 2026-12-09). Use `app.notion.com` links, or all
 ## Read pages with ssoxy web
 
 The `fetch` tool of [`ssoxy web`](https://ssoxy.felipecrs.com/web/) loads a page in your browser, signed in as you, and
-returns it as Markdown. It works for a guest because it needs no token and no API: the page loads
-as it does when you open it. Add the server to your MCP host once:
+returns it as Markdown. It needs no token and no API: the page loads as it does when you open it.
+Add the server to your MCP host once:
 
 ```json
 {
@@ -71,7 +75,7 @@ Three things to expect:
 The website itself talks to a web API, authenticated by your session's `token_v2` cookie. Notion
 doesn't document or support that API, it can change without notice, and Notion's terms may not
 allow using it this way: read them first. Several open-source tools speak it. In the
-[test](#what-was-tested), a guest's session reached a page shared with the guest.
+[test](#what-was-tested), it read the pages a guest can see and edited the pages an editor can.
 
 [notion-private-mcp](https://github.com/kirvigen/notion-private-api-mcp) 0.2.0 (MIT, Node.js, May
 2026) is the one that fits ssoxy: it sends `Cookie: token_v2=<NOTION_TOKEN_V2>` with Node's `fetch`
@@ -120,22 +124,40 @@ cookies of your browser's session in its place. The real `token_v2` never reache
 environment or its logs, and the placeholder is no secret.
 
 Its tools are `get_page`, `get_block` and `get_block_children`, which return Notion's raw block
-JSON, plus `markdown_to_blocks` and `get_style_documentation`. It has three catches:
+JSON (read a page's text with `get_block_children`: `get_page` returns the page record), plus
+`markdown_to_blocks` and `get_style_documentation`. It has three catches:
 
 - It can write. `create_page`, `append_blocks`, `replace_page_content`, `update_block_text`,
   `delete_blocks` and `sync_markdown_file` change the pages you can edit, and the server has no
-  read-only mode. Deny them in your MCP host.
+  read-only mode. Deny them in your MCP host unless you want an agent to edit your workspace.
+  `sync_markdown_file` can copy a local file into a Notion page.
 - It has no search. The agent needs a page's link or ID, and walks a page's blocks to read it.
 - Its page links point at `www.notion.so`, which redirects.
 
+## As a guest
+
+A Notion guest reads the pages shared with them in the browser, and Notion's own routes refuse them.
+Your browser is signed in, though, so [`ssoxy web fetch`](#read-pages-with-ssoxy-web) and the
+[MCP server above](#an-mcp-server-on-notions-web-api) work for a guest, with one difference: a guest
+who can only comment on a page can read it, and every write tool answers `400 ValidationError`.
+
+| Route | A guest? | Why |
+|-------|----------|-----|
+| Notion's hosted MCP server, `https://mcp.notion.com/mcp` | No | [Notion's FAQ](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs): only workspace members can connect, and Notion refuses a guest's authorization |
+| The official open-source server (`@notionhq/notion-mcp-server`) and any server that asks for an integration token | No, alone | An [internal connection](https://developers.notion.com/guides/connections-and-tokens/internal-connections) takes a workspace owner, and guests can't own one. An owner could create a token and hand it over |
+| A personal access token, and the `ntn` CLI | No | [Notion's docs](https://developers.notion.com/guides/connections-and-tokens/personal-access-tokens#who-can-create-pats): guests and restricted members can't create one or run `ntn login` |
+
+Read on 2026-12-09.
+
 ## What was tested
 
-On 2026-12-09, with a guest account: the browser was signed in as a guest of someone else's
-workspace (Notion's banner on a page said "You're a guest in ...'s Notion"). Windows 11, Brave
-159.1.101.63, ssoxy built from master (`0.0.0-development`) with its unpacked extension, and
-`*.notion.com` allowed in the extension's popup. Unless it says otherwise, an answer is the HTTP
-status of a request through `ssoxy run`, or the output of `ssoxy web fetch`. The page was a Notion starter page
-shared with the guest.
+Everything ran on Windows 11, with ssoxy built from master (`0.0.0-development`) and its extension,
+and `*.notion.com` allowed in the extension's popup. An answer is the HTTP status of a request
+through `ssoxy run`, the output of `ssoxy web fetch`, or a tool's answer over stdio.
+
+**As a guest, 2026-12-09**, in Brave 159.1.101.63, signed in as a guest of someone else's workspace
+(Notion's banner on a page said "You're a guest in ...'s Notion"), on a Notion starter page shared
+with the guest:
 
 - `ssoxy web fetch` on the page's `app.notion.com/p/...` link returned the title and the body text
   in 4.9 seconds, with the banner and the buttons of the page around it. The body was there, so
@@ -151,13 +173,35 @@ shared with the guest.
 - `getRecordValues`, the call notion-private-mcp tries first, answered `500`
   (`MemcachedCrossCellError`) for that page. The server's own source says its fallback, which is
   the `loadPageChunk` call above, exists for this case.
-- Notion's own routes refused the same session. `GET https://api.notion.com/v1/users/me`, which the
-  official open-source server and `ntn` call, and `POST https://mcp.notion.com/mcp` with an
-  `initialize` request, the hosted MCP server, both answered `401` through ssoxy with the browser's
-  cookies attached. The cookies don't stand in for the token or the OAuth login those routes ask
-  for.
 
-Earlier that day, with a development build of ssoxy on Windows 11:
+**The MCP server, 2026-12-10.** notion-private-mcp 0.2.0 was read first (its one network call is a
+`fetch` to the base URL, and its one file read is a Markdown file you name; it has no install
+scripts and two dependencies, `@modelcontextprotocol/sdk` and `zod`), installed with
+`--ignore-scripts`, and run under `ssoxy run --mcp` with the configuration above, driven over stdio
+by a small script.
+
+- In Brave, as the guest (its role on the page was `comment_only`, through an invite), it listed its
+  eleven tools. `get_page`, `get_block` and `get_block_children` returned the starter page, with
+  `"source": "private_api"`, and `markdown_to_blocks` and `get_style_documentation` answered. ssoxy
+  sent 14 of the browser's cookies, `token_v2` among them. The five write tools all answered
+  `400 ValidationError`: Notion refused the change, and the page's children afterwards showed
+  nothing written.
+- In Chrome, signed in to an account that can edit the page, every tool answered. `create_page`
+  made a page under the starter page, `append_blocks` and `update_block_text` changed it,
+  `replace_page_content` archived its three blocks and wrote one, and `sync_markdown_file` made a
+  second page from a local file. `get_block_children` showed the appended text. `delete_blocks`
+  then removed both pages, and the starter page's children no longer listed them. They go to
+  Notion's trash.
+
+**Notion's own routes, 2026-12-10**, in Brave, each with a placeholder token and the session: the
+official open-source server 2.6.1 (`API-get-self` and `API-post-search` over stdio), `ntn` 0.23.36
+(`ntn api v1/users/me`) and an `initialize` request to `https://mcp.notion.com/mcp` all answered
+`401`. ssoxy sent seven cookies to each host, and `token_v2` was not among them: it isn't set on
+`api.notion.com` or `mcp.notion.com`. Without ssoxy, the same server and `ntn` call answered `401
+API token is invalid`. The cookies don't stand in for the token or the OAuth login those routes ask
+for. `ntn login` was not run: it needs a browser sign-in.
+
+**Before that, 2026-12-09:**
 
 - ssoxy's proxy tests, with a fake site at an `https://` address and a client that uses ssoxy as
   its HTTPS proxy, as the configuration above does: the session goes to the site, the client's own
@@ -168,24 +212,18 @@ Earlier that day, with a development build of ssoxy on Windows 11:
   files ssoxy writes, in an end-to-end run with the real `ssoxy` binary against a fake site.
 - Notion's docs and redirects above, read with `curl` and web search, with no account.
   `POST https://mcp.notion.com/mcp` with no login answers `401`, with an OAuth challenge.
-- notion-private-mcp 0.2.0, read before anything ran it: its one network call is a `fetch` to the
-  base URL, and its one file read is a Markdown file you name.
 
-Not tested: `notion-private-mcp` never ran through ssoxy, so the placeholder `NOTION_TOKEN_V2`
-and the proxy variables are the guides' recipe applied to it, and unverified. The test replayed
-its requests with `curl` instead, because it is a third-party package. The official open-source
-server and `ntn` never ran either: they need a token that a guest can't create, and the API they
-call answered `401` above. Writing to a page, searching, a database, a guest of another workspace,
-and any system other than Windows 11 with Brave were not tried. `token_v2` is among the cookies
-ssoxy sent to `app.notion.com`; whether it is set on that host alone or on `notion.com` is
+Not tested: Notion's own routes with a real integration token or login, a search, a database,
+systems other than Windows 11, and browsers other than Brave and Chrome. `token_v2` is among the
+cookies ssoxy sent to `app.notion.com`; whether it is set on that host alone or on `notion.com` is
 second-hand: [CodexBar's notes](https://github.com/steipete/CodexBar/blob/HEAD/docs/notion.md) say
 the web app takes it from `app.notion.com`.
 
 ## Live check for a guest account
 
-Steps 2 to 4 ran on 2026-12-09 with a guest account, and gave the answers above. Step 5, the MCP
-server itself, has not run. Please run these in the browser and account you read Notion with, and
-send back the answers marked **Send**. None of them needs you to send a page's content.
+Steps 2 to 4 ran on 2026-12-09 with a guest account, and step 5 on 2026-12-10, and gave the answers
+above. Please run these in the browser and account you read Notion with, and send back the answers
+marked **Send**. None of them needs you to send a page's content.
 
 1. [Install ssoxy](https://ssoxy.felipecrs.com/getting-started/install/) and the extension, and allow `app.notion.com` as
    above. Pick a page that is shared with you and not published to the web: its Share menu shows
@@ -236,7 +274,6 @@ send back the answers marked **Send**. None of them needs you to send a page's c
    page that doesn't exist: check the ID, then send it as a finding about guest access.
 5. To try the MCP server, add the configuration above, and first deny its write tools in your MCP
    host: `create_page`, `append_blocks`, `replace_page_content`, `update_block_text`,
-   `delete_blocks` and `sync_markdown_file`, which can copy a local file into a Notion page.
-   Restart your MCP host and ask the agent to read the page by its link. **Send**: whether
-   `get_page` returned a title, the text of any error, and the version of notion-private-mcp
-   (`mise ls` lists it).
+   `delete_blocks` and `sync_markdown_file`. Restart your MCP host and ask the agent to read the
+   page by its link. **Send**: whether `get_block_children` returned the page's blocks, the text of
+   any error, and the version of notion-private-mcp (`mise ls` lists it).
