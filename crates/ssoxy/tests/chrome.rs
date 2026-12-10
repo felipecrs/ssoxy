@@ -402,7 +402,18 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let answer = named("/data.json").unwrap_or_else(|| panic!("{said}"));
     assert_eq!(answer["source"], "request");
     assert_eq!(answer["shape"][4], "/list/0/price number", "{answer}");
-    assert_eq!(probe["cookies"], json!(["sid"]), "{said}");
+    // The page's own `sid`, and `session`, which this test set earlier on 127.0.0.1 with
+    // `Storage.setCookies` (not HttpOnly; a cookie has no port, so the lab's page sees it, as it
+    // sees the extension's). Their names, never their values.
+    let mut cookies: Vec<&str> = probe["cookies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    cookies.sort_unstable();
+    assert_eq!(cookies, ["session", "sid"], "{said}");
+    assert!(!said.contains("from-chrome"), "a cookie's value: {said}");
     // Not asked, not answered: an ordinary read has no `probe`.
     let page =
         ssoxy_extension::read_page(&from("/probe"), &json!({ "ready": "main", "scope": scope }))
