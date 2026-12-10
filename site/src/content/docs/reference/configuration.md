@@ -78,22 +78,27 @@ own browser, so a site works the same everywhere or fails the same way:
 ```
 
 - A host is written as a URL writes it: `www.example.com`, or `*.example.com` for the domain and its
-  subdomains. `*` allows every host. A port, capital letters, a trailing dot, or a wildcard on an IP
-  address or a public suffix (`*.com`) is refused, and the error says the right form.
+  subdomains. A port, capital letters, a trailing dot, or a wildcard on an IP address or a public
+  suffix (`*.com`) is refused, and the error says the right form. `"*"` allows every host: write it
+  in the file yourself, since no command adds it, and `ssoxy allow list` says so when it is there.
 - `cookies` and `capture` read a site's cookies, or copy its session, only when its host is in the
   list. `extension` needs the host in the list too, and the extension's own permission for the site,
   which the browser grants from a click in the extension's popup. A site that isn't in the list
   fails with `site_not_allowed`, and the message says which one is missing.
 - `ssoxy allow add <host>...` adds hosts and keeps your comments and layout; `ssoxy allow remove`
-  takes them out, and `ssoxy allow list` prints them. A URL gives its host, and a site's name in the
-  file gives its URL's. **Always allow** in `ssoxy web` writes the list too.
+  takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them. A
+  URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`
+  writes the list too, which also lets `ssoxy run`, `serve` and `cookies` read that host's cookies.
 - `ssoxy web` with the extension loads every page in your browser behind the extension's own
   permission for the site ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)),
-  so `allow` doesn't gate it: that is the one place where the extension's permission is the only
-  check.
-- For `ssoxy web`, the [catalog](/web/sites/) counts as well: each entry's `session` names the hosts
-  it loads with your session (by default the host of its `url`), and `session_paths` limits them to
-  some paths. A page on any other host loads without your session until you allow it.
+  so `allow` doesn't gate it: that permission is a gate only you can open, so it is the one check
+  there ([ADR 0040](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0040-one-allow-list.md)).
+- In ssoxy's own browser, a [catalog](/web/sites/) entry's `session` names the hosts the entry
+  uses, by default the host of its `url`, and `session_paths` limits them to some paths. That never
+  gives it your session: ssoxy copies your cookies for a host only when it is in `allow`, however an
+  entry, built-in or yours, names it. Until you allow it, its pages load without your session.
+- `allow` is read when a command starts: a running `run` or `serve` keeps the session it began with
+  until it restarts.
 
 ## Precedence
 

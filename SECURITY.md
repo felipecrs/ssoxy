@@ -671,8 +671,8 @@ headless browser, as the config's `method` says, and never switches between them
 starts on a new, private temporary profile that ssoxy deletes when it exits, on Ctrl-C and on
 SIGTERM, and talks to ssoxy only over the DevTools pipe, so no other program can connect to it. A
 run that is killed can't delete its profile: the next run does, for any profile whose lock file no
-live process holds. ssoxy copies the user's cookies into it only for a host in its site catalog or
-in `allow`, or one the user let in for one call, and only after that host showed a
+live process holds. ssoxy copies the user's cookies into it only for a host in `allow`, or one
+the user let in for one call, whatever a catalog entry claims, and only after that host showed a
 sign-in page or, under `cookies`, answered 401 or 403. They go away with the profile; a host let in
 once has them deleted when its call ends, or the whole profile when that fails (else the call
 fails). ssoxy's own browser opens no window. Under `capture`,
@@ -681,11 +681,32 @@ few seconds, as the capture method does.
 
 A page on any other host loads without ssoxy copying the user's session into it: in a private
 browser context with no cookies in ssoxy's own browser, or, under the extension, in a background
-tab of the user's browser, which holds whatever session the browser has for that host. The
-extension reads only a site the user allowed in it, and a tab there stays on its own site: a
-redirect to another one ends the load (ADR 0030). When the user
+tab of the user's browser, which holds whatever session the browser has for that host. Under the
+extension, `allow` is not read: the extension reads only a site the user allowed in it, a gate
+only the user can open, from a click in the extension's popup, and a tab there stays on its own
+site: a redirect to another one ends the load (ADR 0030, ADR 0040). When the user
 answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
 `allow`. Only the MCP host's form answers it: no tool argument can add a host.
+
+## The allow list
+
+`allow` in the config file is the one answer to "may this site use my session" for `run`, `mcp`,
+`serve`, `cookies` and `ssoxy web` in its own browser, whichever method reads the session
+([ADR 0040](docs/adr/0040-one-allow-list.md)). A host outside it fails with `site_not_allowed`
+before ssoxy reads a cookie. A site's own catalog entry or config entry can't put its host there.
+
+What stops an agent from widening it, and what doesn't:
+
+- The MCP tools never write `allow`, and no tool argument can. Only the user's answer to the
+  question `ssoxy web` asks in their MCP host does ("Always allow").
+- An agent with a shell can run `ssoxy allow add <host>`, or edit `config.jsonc`, as it can edit
+  any file its account can write. ssoxy can't tell that agent from you: if an agent has a shell on
+  your account, it has your browser's files too. Keep agents that must not use your sessions
+  away from a shell, or run them as another user. `*` is never added by a command, but a hand
+  edit can put it there, and `ssoxy allow list` says so when it is.
+- `allow` is read when a command starts. A running `run` or `serve` keeps the session it began
+  with until it restarts, and a host removed from `allow` stays usable by the commands already
+  running.
 
 ## Reporting a vulnerability
 

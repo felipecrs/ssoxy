@@ -730,6 +730,43 @@ pub(crate) fn lenient<T: serde::de::DeserializeOwned>(
     })
 }
 
+/// The result fields an earlier version named, and what they are now (ADR 0039).
+const RENAMED_FIELDS: &[(&str, &str)] = &[
+    ("list_price", "card_price"),
+    ("original_price", "was_price"),
+];
+
+/// The URL placeholder an earlier version took, and what it is now.
+const RENAMED_PLACEHOLDER: (&str, &str) = ("{query:ascii-slug}", "{query:ascii_slug}");
+
+impl Site {
+    /// What this entry still names as an earlier version did: not a key, so nothing skips it, but
+    /// a result field that is no longer read as a price, or a placeholder left as it is in a URL.
+    fn old_names(&self) -> Vec<String> {
+        let id = &self.id;
+        let maps = [
+            Some(&self.fields),
+            Some(&self.page),
+            self.place.as_ref().map(|p| &p.fields),
+            self.place.as_ref().map(|p| &p.page),
+            self.product.as_ref().map(|p| &p.fields),
+        ];
+        let mut found = Vec::new();
+        for field in maps.into_iter().flatten().flat_map(BTreeMap::keys) {
+            if let Some((_, new)) = RENAMED_FIELDS.iter().find(|(old, _)| old == field) {
+                found.push(format!("entry `{id}`: the field `{field}` is `{new}` now"));
+            }
+        }
+        let urls = [self.url.as_ref(), self.round_trip_url.as_ref()];
+        let urls = urls.into_iter().flatten().chain(self.stores.values());
+        let (old, new) = RENAMED_PLACEHOLDER;
+        if urls.into_iter().any(|u| u.contains(old)) {
+            found.push(format!("entry `{id}`: `{old}` is `{new}` now"));
+        }
+        found
+    }
+}
+
 /// The keys an earlier version read, and what they are now (ADR 0039): a skipped key that is one
 /// says so, since an entry that lost its `select` would read the whole result as the value.
 const RENAMED: &[(&str, &str)] = &[
@@ -880,6 +917,17 @@ impl Sites {
             Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
         };
         files.sort();
+        // Where user files were before the catalog had its own folder: not read now, and not moved.
+        let old = dir.with_file_name("sites");
+        if old.is_dir() {
+            let note = format!(
+                "{} is not read now: put its files in {} (their `sites` key is `entries`)",
+                old.display(),
+                dir.display()
+            );
+            eprintln!("ssoxy: {note}");
+            sites.2.push(note);
+        }
         for path in files {
             // One bad file leaves out its own sites, not the catalog.
             let stem = path
@@ -1083,6 +1131,7 @@ impl Sites {
                 }
             }
         }
+        skipped.extend(sites.iter().flat_map(Site::old_names));
         Ok(Sites(sites, marks, skipped))
     }
 
@@ -3237,6 +3286,47 @@ mod tests {
             let e = format!("{:#}", Sites::parse(&bad).unwrap_err());
             assert!(e.contains("an id is lowercase"), "{id}: {e}");
         }
+    }
+
+    /// What an earlier version named that is not a key warns too, and the old folder is said to
+    /// be unread, without a migration.
+    #[test]
+    fn old_names_that_are_not_keys_warn_and_name_the_new_one() {
+        let entry = |fields: &str, url: &str| {
+            format!(
+                r#"{{"entries": [{{"id": "t", "name": "T", "kind": "shop", "currency": "BRL",
+                    "url": "{url}", "each": "li", "fields": {{{fields}}}}}]}}"#
+            )
+        };
+        let warnings = |text: String| Sites::parse(&text).unwrap().warnings().to_vec();
+        let old = entry(
+            r#""title": "a", "list_price": "b", "original_price": "c""#,
+            "https://t.example/{query:ascii-slug}",
+        );
+        assert_eq!(
+            warnings(old),
+            [
+                "entry `t`: the field `list_price` is `card_price` now",
+                "entry `t`: the field `original_price` is `was_price` now",
+                "entry `t`: `{query:ascii-slug}` is `{query:ascii_slug}` now",
+            ]
+        );
+        let new = entry(
+            r#""title": "a", "card_price": "b", "was_price": "c""#,
+            "https://t.example/{query:ascii_slug}",
+        );
+        assert!(warnings(new).is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = dir.path().join("catalog");
+        assert!(Sites::load(&catalog).unwrap().warnings().is_empty());
+        std::fs::create_dir(dir.path().join("sites")).unwrap();
+        let w = Sites::load(&catalog).unwrap().warnings().to_vec();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("is not read now") && w[0].contains("`entries`"),
+            "{w:?}"
+        );
     }
 
     #[test]

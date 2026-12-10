@@ -32,11 +32,15 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   `skipped`, and an agent that names one gets a `extension_required` error that says how to
   switch to `extension`.
 
-With ssoxy's own browser, only the sites in the catalog load with your session: each site's own host,
-or the hosts its `session` key lists, and on those only the paths its `session_paths` key lists when
-it has one (Google's, Bing's and Google Shopping's `/search`). Any other page loads in a private
-context with no cookies, like a private window, so a page an agent picks can't read what you see
-signed in. Google Hotels is in the catalog, but www.google.com shares your session only with
+With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
+entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and
+`session_paths` the paths of those hosts that may carry a session (Google's, Bing's and Google
+Shopping's `/search`), but ssoxy copies your cookies for a host only when you allowed it
+([ADR 0040](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0040-one-allow-list.md)). Any
+other page loads in a private context with no cookies, like a private window, so a page an agent
+picks can't read what you see signed in; the catalog's sites still search, without your session,
+until you allow them (`ssoxy allow add www.mercadolivre.com.br`, or **Always allow** when a page
+asks for it). Google Hotels is in the catalog, but www.google.com shares your session only with
 `/search`, so `search_stays` loads it in a private context; a captcha, which comes at times, is
 reported as it is.
 
@@ -71,7 +75,7 @@ one with `ssoxy allow add intranet.example.org`:
 
 ```jsonc
 {
-  // Hosts besides the catalog's that may load with your session: exact or *.example.org,
+  // Hosts that may load with your session: exact or *.example.org,
   // as a URL writes them, never a wildcard on a public suffix such as *.com.br.
   "allow": ["intranet.example.org", "*.example.com"],
   // The language ssoxy's own browser asks sites for. Default: the system's.
@@ -81,10 +85,12 @@ one with `ssoxy allow add intranet.example.org`:
 
 `"*"` lets every host load with your session: any page an agent opens could then read what you
 see signed in. An agent can't change the list. Here the list is for ssoxy's own browser; under
-`extension` your permission in the extension decides, and `allow` is not read. When a host outside it sends ssoxy's own browser to a
+`extension` your permission in the extension decides, and `allow` is not read. An agent with a shell can
+run `ssoxy allow add`, as it can edit any of your files; the MCP tools can't. When a host outside it sends ssoxy's own browser to a
 sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
-adds it to `allow` in your config file, keeping its comments and layout, and uses it at once) or
+adds it to `allow` in your config file, keeping its comments and layout, and uses it at once; that also lets `ssoxy run`,
+`serve` and `cookies` read that host's cookies) or
 **No** (not asked again until `ssoxy web` restarts). Only your answer in the host counts, never
 anything the agent passes. Other hosts tell the agent to ask you, and so does HTTP 401; a bare 403
 from an API host doesn't.
@@ -93,7 +99,7 @@ from an API host doesn't.
 
 Some sites show their content only to a signed-in visitor: Mercado Livre sends every browser
 without its session to a sign-in page. With `extension` your browser already has your session.
-ssoxy's own browser starts with none: when a site in the catalog (or in `allow`) shows
+ssoxy's own browser starts with none: when a site in `allow` shows
 it a sign-in page, ssoxy reads your cookies for that site's host from your browser, by your
 config's method, copies them into its browser and loads the page once more. With `cookies`, an
 HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so

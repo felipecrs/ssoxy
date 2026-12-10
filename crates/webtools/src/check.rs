@@ -960,9 +960,13 @@ mod tests {
         ] {
             let text = std::fs::read_to_string(root.join(doc)).unwrap();
             assert!(text.contains(STATUS_FILE), "{doc} names {STATUS_FILE}");
-            assert!(!text.contains("webtools/sites/"), "{doc} names the old folder");
+            assert!(
+                !text.contains("webtools/sites/"),
+                "{doc} names the old folder"
+            );
         }
-        let check = std::fs::read_to_string(root.join("site/src/content/docs/web/check.md")).unwrap();
+        let check =
+            std::fs::read_to_string(root.join("site/src/content/docs/web/check.md")).unwrap();
         assert!(check.contains(&format!("--write-status {STATUS_FILE}")));
     }
 

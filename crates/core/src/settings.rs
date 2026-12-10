@@ -77,11 +77,12 @@ pub struct Config {
     /// The hosts whose pages may use your session: the one answer to "may this site use my
     /// session", read by `run`, `mcp`, `serve`, `cookies` and `web` for every method. A host is
     /// written as a URL writes it, `www.example.com` or `*.example.com` for a domain and its
-    /// subdomains; `*` allows every host. `ssoxy allow add` and **Always allow** in `ssoxy web`
-    /// write it. For `ssoxy web`, the sites of its catalog count too, each for the hosts its
-    /// `session` names. A host that isn't allowed fails with `site_not_allowed`, except in
-    /// `ssoxy web`, where its page loads in a private browser context with no cookies, or, with
-    /// the `extension` method, in your running browser if you allowed its site in the extension.
+    /// subdomains; `*` allows every host, and no command adds it: write it yourself. `ssoxy
+    /// allow add` and **Always allow** in `ssoxy web` write the list. A catalog entry's `session`
+    /// hosts never give it your session. A host that isn't allowed fails with `site_not_allowed`,
+    /// except in `ssoxy web`, where its page loads in a private browser context with no cookies,
+    /// or, with the `extension` method, in your running browser if you allowed its site in the
+    /// extension. Read when a command starts.
     /// A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or
     /// `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals,
     /// `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or
@@ -654,21 +655,21 @@ impl Config {
 
 /// What replaced the key at `keys` in the file of an earlier version, written as a hint. A skipped
 /// key is never read as before: the hint says what to write instead.
-fn renamed(keys: &[String]) -> Option<&'static str> {
+fn renamed(keys: &[String]) -> Option<String> {
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-    Some(match keys.as_slice() {
-        ["webtools"] => {
-            "`allow` (was `webtools.allow`) and `lang` (was `webtools.lang`), at the top"
+    match keys.as_slice() {
+        ["webtools"] => Some(
+            "`allow` (was `webtools.allow`) and `lang` (was `webtools.lang`), at the top".into(),
+        ),
+        ["sites", _, old] => {
+            let (_, path, negated, _) = FLAG_KEYS.iter().find(|(.., was)| was == old)?;
+            Some(match negated {
+                true => format!("`\"{}\": false`", path.join(".")),
+                false => format!("`{}`", path.join(".")),
+            })
         }
-        ["sites", _, "no-xhr-header"] => "`\"xhr-header\": false`",
-        ["sites", _, "no-rewrite"] => "`\"rewrite\": false`",
-        ["sites", _, "attach"] => "`capture.attach`",
-        ["sites", _, "launch"] => "`capture.launch`",
-        ["sites", _, "user-data-dir"] => "`capture.user-data-dir`",
-        ["sites", _, "capture-url"] => "`capture.url`",
-        ["sites", _, "timeout"] => "`capture.timeout`",
-        _ => return None,
-    })
+        _ => None,
+    }
 }
 
 /// A config and the keys serde skipped reading it, each as the names that lead to it.
@@ -763,55 +764,66 @@ fn members(v: &impl Serialize) -> Map<String, Value> {
     }
 }
 
-/// The capture options' keys that a flag spells with the method's name before them.
-const CAPTURE_PREFIXED: [&str; 2] = ["url", "timeout"];
+/// The flags a site's file spells another way (ADR 0039), each with the path of its key in the
+/// site, whether that key is the flag's opposite (`"rewrite": false` is `--no-rewrite`), and the
+/// key's name before 0.11. Config keys are positive and grouped, flags are what a command line
+/// reads best: the capture method's flags sit in `capture` without their prefix.
+const FLAG_KEYS: [(&str, &[&str], bool, &str); 7] = [
+    ("attach", &["capture", "attach"], false, "attach"),
+    ("launch", &["capture", "launch"], false, "launch"),
+    (
+        "user-data-dir",
+        &["capture", "user-data-dir"],
+        false,
+        "user-data-dir",
+    ),
+    ("capture-url", &["capture", "url"], false, "capture-url"),
+    ("capture-timeout", &["capture", "timeout"], false, "timeout"),
+    ("no-xhr-header", &["xhr-header"], true, "no-xhr-header"),
+    ("no-rewrite", &["rewrite"], true, "no-rewrite"),
+];
 
-/// The flag that sets the option `key` of a site's `capture`.
-fn capture_flag(key: &str) -> String {
-    match CAPTURE_PREFIXED.contains(&key) {
-        true => format!("capture-{key}"),
-        false => key.to_owned(),
-    }
-}
-
-/// `members` as the flags that set them. Config keys are positive and grouped, flags are what a
-/// command line reads best: `capture` holds the capture method's flags without their prefix, and
-/// `"xhr-header": false` and `"rewrite": false` are `--no-xhr-header` and `--no-rewrite`.
+/// `members` as the flags that set them.
 fn flags(mut members: Map<String, Value>) -> Map<String, Value> {
-    if let Some(Value::Object(capture)) = members.remove("capture") {
-        for (key, value) in capture {
-            members.insert(capture_flag(&key), value);
+    let mut capture = match members.remove("capture") {
+        Some(Value::Object(capture)) => capture,
+        _ => Map::new(),
+    };
+    for (flag, path, negated, _) in FLAG_KEYS {
+        let [.., key] = path else { continue };
+        let from = match path.len() {
+            1 => &mut members,
+            _ => &mut capture,
+        };
+        match (from.remove(*key), negated) {
+            (Some(v), false) => {
+                members.insert(flag.to_owned(), v);
+            }
+            (Some(Value::Bool(false)), true) => {
+                members.insert(flag.to_owned(), Value::Bool(true));
+            }
+            _ => {}
         }
     }
-    for (key, flag) in [("xhr-header", "no-xhr-header"), ("rewrite", "no-rewrite")] {
-        if members.remove(key).and_then(|v| v.as_bool()) == Some(false) {
-            members.insert(flag.to_owned(), Value::Bool(true));
-        }
-    }
+    // What `capture` holds that no flag is: left to be reported as unknown, by its own name.
+    members.extend(capture);
     members
 }
 
 /// [`flags`] the other way: the keys of a site's file for the flags a run was given.
 fn unflag(mut site: Map<String, Value>) -> Map<String, Value> {
     let mut capture = Map::new();
-    for flag in [
-        "attach",
-        "launch",
-        "user-data-dir",
-        "capture-url",
-        "capture-timeout",
-    ] {
-        if let Some(v) = site.remove(flag) {
-            capture.insert(flag.strip_prefix("capture-").unwrap_or(flag).to_owned(), v);
-        }
+    for (flag, path, negated, _) in FLAG_KEYS {
+        let Some(v) = site.remove(flag) else { continue };
+        let [.., key] = path else { continue };
+        match (negated, path.len()) {
+            (true, _) => site.insert((*key).to_owned(), Value::Bool(false)),
+            (false, 1) => site.insert((*key).to_owned(), v),
+            (false, _) => capture.insert((*key).to_owned(), v),
+        };
     }
     if !capture.is_empty() {
         site.insert("capture".to_owned(), Value::Object(capture));
-    }
-    for (flag, key) in [("no-xhr-header", "xhr-header"), ("no-rewrite", "rewrite")] {
-        if site.remove(flag).is_some() {
-            site.insert(key.to_owned(), Value::Bool(false));
-        }
     }
     site
 }
@@ -819,13 +831,9 @@ fn unflag(mut site: Map<String, Value>) -> Map<String, Value> {
 /// Where the flag `flag` is in a site: the names to follow from the site's object, for a message
 /// that says where a value is.
 fn key_path(flag: &str) -> Vec<&str> {
-    match flag {
-        "no-xhr-header" => vec!["xhr-header"],
-        "no-rewrite" => vec!["rewrite"],
-        "attach" | "launch" | "user-data-dir" => vec!["capture", flag],
-        "capture-url" => vec!["capture", "url"],
-        "capture-timeout" => vec!["capture", "timeout"],
-        _ => vec![flag],
+    match FLAG_KEYS.iter().find(|(f, ..)| *f == flag) {
+        Some((_, path, ..)) => path.to_vec(),
+        None => vec![flag],
     }
 }
 

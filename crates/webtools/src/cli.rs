@@ -843,8 +843,9 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
             .collect();
         if !hosts.is_empty() {
             eprintln!(
-                "{source} loads these hosts with your signed-in session, in your browser or \
-                 with cookies copied from it:\n  {}",
+                "{source} loads these hosts, with your signed-in session in your browser if you \
+                 allowed the site in the extension, and with cookies copied from it only for a \
+                 host in your `allow` list:\n  {}",
                 hosts.join("\n  ")
             );
         }
