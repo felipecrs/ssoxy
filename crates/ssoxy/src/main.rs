@@ -321,6 +321,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(RunCmd { run, method }) => {
             allowed(&run.target, &run.seed_cookie)?;
+            starts_unallowed(&run);
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
@@ -356,6 +357,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             }
             let run = mcp.into_run()?;
             allowed(&run.target, &run.seed_cookie)?;
+            starts_unallowed(&run);
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
@@ -403,6 +405,16 @@ fn dispatch(cli: Cli) -> Result<u8> {
             output::emit(cmd.json, true, &data, &[], &schema::text(&schema));
             Ok(0)
         }
+    }
+}
+
+/// A local MCP server (`run --mcp`) starts even while the user hasn't allowed the site in the
+/// extension: its host can't restart it after they click, and answers the agent's calls with what
+/// to click until they do (ADR 0043). Not `mcp`, whose bridge would tell the host to sign in, nor
+/// a plain command: those stop at once, with the same words.
+fn starts_unallowed(run: &RunArgs) {
+    if run.mcp && !run.bridge {
+        ssoxy_extension::start_unallowed();
     }
 }
 
