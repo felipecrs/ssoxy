@@ -19,7 +19,8 @@ pub struct Note {
     began: Instant,
     command: String,
     host: Option<String>,
-    hosts: Vec<String>,
+    /// Whether it is `allow add` or `remove`, which log the hosts `allow` accepted.
+    allows: bool,
 }
 
 /// The host of the site's URL.
@@ -27,17 +28,8 @@ fn host_of(url: &Url) -> Option<String> {
     url.host_str().map(str::to_owned)
 }
 
-/// A host as `allow` was given it: its host when it is a URL, else as written (`*.example.com`).
-fn written(arg: &str) -> String {
-    match Url::parse(arg).ok().as_ref().and_then(Url::host_str) {
-        Some(host) => host.to_owned(),
-        None => arg.to_owned(),
-    }
-}
-
 /// Notes `cli` before it runs, unless it only reads ssoxy's own state.
 pub fn begin(cli: &Cli) -> Option<Note> {
-    let mut hosts = Vec::new();
     let (command, host) = match &cli.command {
         Command::Run(c) => ("run".to_owned(), host_of(&c.run.target)),
         Command::Mcp(McpCmd {
@@ -52,22 +44,16 @@ pub fn begin(cli: &Cli) -> Option<Note> {
             words => (words.to_owned(), w.host()),
         },
         Command::Allow(ssoxy_core::allow::Cmd::List { .. }) => return None,
-        Command::Allow(ssoxy_core::allow::Cmd::Add { hosts: h }) => {
-            hosts = h.iter().map(|h| written(h)).collect();
-            ("allow add".to_owned(), None)
-        }
-        Command::Allow(ssoxy_core::allow::Cmd::Remove { hosts: h }) => {
-            hosts = h.iter().map(|h| written(h)).collect();
-            ("allow remove".to_owned(), None)
-        }
+        Command::Allow(ssoxy_core::allow::Cmd::Add { .. }) => ("allow add".to_owned(), None),
+        Command::Allow(ssoxy_core::allow::Cmd::Remove { .. }) => ("allow remove".to_owned(), None),
         Command::Setup(_) => ("setup".to_owned(), None),
         Command::Uninstall(_) => ("uninstall".to_owned(), None),
-        Command::Shim(ssoxy_core::shim::Cmd::List { .. }) => return None,
         Command::Shim(c) => (
             match c {
                 ssoxy_core::shim::Cmd::Add(_) => "shim add",
                 ssoxy_core::shim::Cmd::Sync { .. } => "shim sync",
-                _ => "shim remove",
+                ssoxy_core::shim::Cmd::Remove { .. } => "shim remove",
+                ssoxy_core::shim::Cmd::List { .. } => return None,
             }
             .to_owned(),
             None,
@@ -77,9 +63,9 @@ pub fn begin(cli: &Cli) -> Option<Note> {
     Some(Note {
         at: Timestamp::now(),
         began: Instant::now(),
+        allows: command.starts_with("allow "),
         command,
         host,
-        hosts,
     })
 }
 
@@ -99,7 +85,11 @@ impl Note {
             at: self.at,
             command: &self.command,
             host: self.host,
-            hosts: self.hosts,
+            hosts: if self.allows {
+                ssoxy_core::allow::take_accepted()
+            } else {
+                Vec::new()
+            },
             outcome: Outcome::of(exit, error),
             error,
             exit,

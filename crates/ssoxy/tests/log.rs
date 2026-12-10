@@ -136,3 +136,43 @@ fn the_reader_tolerates_a_half_written_line_and_an_unknown_event() {
     let out = home.ssoxy(&["log", "--since", "yesterday"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
 }
+
+#[test]
+fn allow_logs_the_hosts_it_accepted_and_never_what_was_typed() {
+    let home = Home::new();
+    std::fs::write(
+        home.dir.path().join("config.jsonc"),
+        r#"{ "sites": { "mysite": { "url": "https://app.example.org/x" } } }"#,
+    )
+    .unwrap();
+    // Refused arguments: a query, and a password. They fail, and the log never sees them.
+    for typed in ["x.example/a?token=SECRET1", "user:SECRET2@x.example"] {
+        let out = home.ssoxy(&["allow", "add", typed]);
+        assert_ne!(out.status.code(), Some(0), "{typed}");
+    }
+    // A site's name is logged as the host `allow` stored, so `--host` finds it.
+    assert_eq!(
+        home.ssoxy(&["allow", "add", "mysite"]).status.code(),
+        Some(0)
+    );
+    let file = std::fs::read_to_string(home.log()).unwrap();
+    assert!(!file.contains("SECRET"), "{file}");
+    let got = home.entries(&["--event", "allow"]);
+    let lines = got["entries"].as_array().unwrap();
+    assert_eq!(lines.len(), 3, "{file}");
+    assert_eq!(lines[0]["outcome"], "failed");
+    assert!(lines[0].get("hosts").is_none() && lines[1].get("hosts").is_none());
+    assert_eq!(lines[2]["hosts"][0], "app.example.org");
+    assert_eq!(
+        home.entries(&["--host", "app.example.org"])["entries_total"],
+        1
+    );
+    // Taking out a host that isn't there logs no host either.
+    let out = home.ssoxy(&["allow", "remove", "never-was.example/p?token=SECRET3"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        !std::fs::read_to_string(home.log())
+            .unwrap()
+            .contains("SECRET")
+    );
+}

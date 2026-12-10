@@ -394,14 +394,15 @@ fn save_allow(host: &str) -> Result<()> {
     let saved = ssoxy_core::allow::save(&[host.to_owned()], &[]);
     // The local log says who allowed what, as `ssoxy allow add` does.
     let error = saved.is_err().then_some("other");
+    let exit = error.map_or(0, |_| ssoxy_core::code::EXIT_FAILED);
     let line = ssoxy_core::log::Command {
         at,
         command: "allow add",
         host: None,
         hosts: vec![host.to_owned()],
-        outcome: ssoxy_core::log::Outcome::of(0, error),
+        outcome: ssoxy_core::log::Outcome::of(exit, error),
         error,
-        exit: 0,
+        exit,
         duration_ms: began.elapsed().as_millis() as u64,
     };
     if let Err(e) = line.write(&ssoxy_core::log::path(&paths)) {

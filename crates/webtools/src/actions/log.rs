@@ -113,9 +113,14 @@ impl Log {
     pub fn today(&self, site: &str, now: Timestamp) -> usize {
         let day = |t: Timestamp| t.as_second().div_euclid(86_400);
         // A rotation sets the log aside as a whole, and today's items may be in either half.
-        [ssoxy_core::log::older(&self.path), self.path.clone()]
-            .iter()
-            .filter_map(|p| std::fs::File::open(p).ok())
+        // Both files are opened before either is read, the current one first: a rotation in
+        // between then moves what we hold open into `.1`, and a line may count twice (the safe
+        // way), never be missed.
+        let current = std::fs::File::open(&self.path);
+        let older = std::fs::File::open(ssoxy_core::log::older(&self.path));
+        [older, current]
+            .into_iter()
+            .filter_map(Result::ok)
             .flat_map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok))
             .filter(|l| match serde_json::from_str::<Entry>(l) {
                 Ok(e) => {

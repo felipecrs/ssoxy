@@ -809,7 +809,17 @@ impl<B: Acts + 'static> Server<B> {
             let u = url::Url::parse(&u).ok()?;
             u.host_str().map(str::to_owned)
         });
-        let site = arg("site");
+        // What the agent sent is the agent's: only a tool or site that exists is logged as it
+        // was sent, and anything else cut short, with no query in an address.
+        let said = |text: &str| ssoxy_core::log::clip(&ssoxy_core::log::redact_urls(text), 40);
+        let tool = match self.tool_router.has_route(&tool) {
+            true => tool,
+            false => said(&tool),
+        };
+        let site = arg("site").map(|site| match self.web.sites().iter().any(|s| s.id == site) {
+            true => site,
+            false => said(&site),
+        });
         let client = context.client_info().map(|i| i.name);
         let log = self.acting.log.path().to_owned();
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);

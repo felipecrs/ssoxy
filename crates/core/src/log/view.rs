@@ -2,11 +2,11 @@
 //! file, which it reads whole, newest last, from `log.jsonl.1` and `log.jsonl`. A line it can't
 //! read (the last one, while another ssoxy is writing it) is counted and skipped; an event it
 //! doesn't know is shown as it was written.
-use super::{FILE, older};
+use super::older;
 use crate::output::{self, Json, printable};
 use crate::settings::Paths;
 use anyhow::Result;
-use jiff::{Timestamp, ToSpan};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
@@ -152,17 +152,24 @@ fn matches(v: &Value, at: Timestamp, f: &Filter) -> bool {
 /// `since` as a moment: how long before `now` (`30m`, `2h`, `7d`, `2w`), a date, or a timestamp.
 pub fn parse_since(since: &str, now: Timestamp) -> Result<Timestamp> {
     let since = since.trim();
-    let split = since.len().saturating_sub(1);
-    if let (Some(unit), Ok(n)) = (since.get(split..), since[..split].parse::<i64>()) {
-        let span = match unit {
-            "m" => Some(n.minutes()),
-            "h" => Some(n.hours()),
-            "d" => Some((n * 24).hours()),
-            "w" => Some((n * 24 * 7).hours()),
-            _ => None,
-        };
-        if let Some(span) = span {
-            return Ok(now.checked_sub(span)?);
+    // `30m`, `2h`, `7d`, `2w`: a number and one letter. Anything that is out of range is a usage
+    // error like any other text that is no time, never a panic.
+    if let Some((split, unit)) = since.char_indices().last() {
+        if let Ok(n) = since[..split].parse::<i64>() {
+            let hours = |per: i64| {
+                n.checked_mul(per)
+                    .and_then(|h| jiff::Span::new().try_hours(h).ok())
+            };
+            let span = match unit {
+                'm' => jiff::Span::new().try_minutes(n).ok(),
+                'h' => hours(1),
+                'd' => hours(24),
+                'w' => hours(24 * 7),
+                _ => None,
+            };
+            if let Some(at) = span.and_then(|span| now.checked_sub(span).ok()) {
+                return Ok(at);
+            }
         }
     }
     if let Ok(at) = since.parse::<Timestamp>() {
@@ -298,10 +305,7 @@ pub fn command(args: Args) -> Result<u8> {
         ));
     }
     let text = match got.entries.is_empty() {
-        true => format!(
-            "No entries in {}.",
-            path.parent().unwrap_or(&path).join(FILE).display()
-        ),
+        true => format!("No entries in {}.", path.display()),
         false => table(&got.entries),
     };
     if !args.json.json && got.more {
@@ -324,6 +328,7 @@ pub fn command(args: Args) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log::FILE;
     use serde_json::json;
 
     fn log(dir: &Path, lines: &[Value]) -> std::path::PathBuf {
@@ -495,8 +500,26 @@ mod tests {
         assert_eq!(at("2w"), "2026-11-26T12:00:00Z");
         assert_eq!(at("2026-12-09"), "2026-12-09T00:00:00Z");
         assert_eq!(at("2026-12-09T14:00:00Z"), "2026-12-09T14:00:00Z");
-        let e = parse_since("yesterday", now).unwrap_err();
-        assert!(e.downcast_ref::<output::Usage>().is_some(), "{e:#}");
+        // Text that is no time, and values out of range, are usage errors, never panics: a
+        // multi-byte last character, a span too long for jiff, and a product that overflows.
+        for bad in [
+            "yesterday",
+            "1é",
+            "é",
+            "",
+            "m",
+            "99999999999m",
+            "9999999999999d",
+            "9223372036854775807w",
+            "-99999999999h",
+            "1x",
+        ] {
+            let e = parse_since(bad, now).unwrap_err();
+            assert!(
+                e.downcast_ref::<output::Usage>().is_some(),
+                "{bad:?}: {e:#}"
+            );
+        }
     }
 
     #[test]

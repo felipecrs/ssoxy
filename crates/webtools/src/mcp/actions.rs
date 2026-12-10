@@ -689,4 +689,32 @@ mod tests {
         assert_eq!(t.chars().count(), net);
         assert!(audit(&log).is_empty());
     }
+
+    /// What an agent sends as a `site` or a tool name is not trusted into the log as it was sent.
+    #[tokio::test]
+    async fn the_log_cuts_what_an_unknown_site_or_tool_says() {
+        let v = ProtocolVersion::V_2025_11_25;
+        let shop = web("meliuz-magazine-luiza.html", Via::User);
+        let args = json!({ "site": "https://x.example/p?token=SECRET and a very long tail that goes on and on" });
+        let (_, log) = call_on(shop, host(v.clone(), None), None, "list_actions", args).await;
+        assert!(!log.contains("SECRET"), "{log}");
+        let tool: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert_eq!(tool["tool"], "list_actions");
+        let site = tool["site"].as_str().unwrap();
+        assert!(
+            site.starts_with("https://x.example/p?…") && site.chars().count() <= 41,
+            "{site}"
+        );
+        // A known site stays as it is.
+        let shop = web("meliuz-magazine-luiza.html", Via::User);
+        let (_, log) = call_on(
+            shop,
+            host(v, None),
+            None,
+            "list_actions",
+            json!({"site": "meliuz"}),
+        )
+        .await;
+        assert!(log.contains(r#""site":"meliuz""#), "{log}");
+    }
 }
