@@ -156,6 +156,84 @@ which fits Google.
 Where ssoxy adds value: avoiding a Cloud project and OAuth client for a **read of unread Gmail** and
 for a **Calendar through its secret URL** (which doesn't need ssoxy). Where it does not: everything
 that needs write access, search, bodies, Tasks or Contacts, and every host that already has the Claude
-connectors. A tool that speaks the official REST API cannot be pointed at cookies: the public hosts
-`gmail.googleapis.com`, `www.googleapis.com/calendar/v3` and `tasks.googleapis.com` answer `401`
-without an OAuth bearer, as Google's docs say.
+connectors. A tool that speaks the official REST API cannot simply be pointed at cookies: Google's docs
+require an OAuth bearer for `gmail.googleapis.com`, `www.googleapis.com/calendar/v3` and
+`tasks.googleapis.com` (I could not probe them: `googleapis.com` is not allowed in the extension).
+
+## Phase 2 (end): internal endpoints with `SAPISIDHASH`
+
+A last search for projects that read Google through the web app's own endpoints:
+
+- **Calendar**: several do it, with `clients6.google.com/calendar/v3/...`, the web app's first-party
+  API key (hard-coded or scraped from the Calendar page) and `SAPISIDHASH` with `Origin:
+  https://calendar.google.com`: [GHunt](https://github.com/mxrch/GHunt) (last commit 2026-04, key in
+  `ghunt/knowledge/keys.py`), [LumaBrowser](https://github.com/amurgola/LumaBrowser) (2026-12),
+  [felipefdl/working](https://github.com/felipefdl/working) (2026). The same pattern covers
+  `people-pa` (GHunt, purple-googlechat) and Drive (gdrivac). None reports an account warning; none is
+  a maintained general MCP or CLI. Not run by me.
+- **Gmail**: nothing uses `SAPISIDHASH`. The one cookie-based reader found (BasedHardware/omi) scrapes
+  the `mail/u/0/` HTML and falls back to `mail/feed/atom`. gmail.js reads the page's DOM.
+- **Tasks**: nothing found.
+- The public `www.googleapis.com/calendar/v3` with `SAPISIDHASH` and your own key: no evidence it
+  works; GHunt issue 453 reports `INVALID_ARGUMENT` (one user's report). So a stock Calendar MCP cannot
+  be pointed at the browser session, even with a signed header: the key and the origin are the web
+  app's own.
+
+### Could ssoxy's proxy serve it?
+
+- Cookie-only: the Gmail atom feed works in a browser navigation (phase 3). Through ssoxy's
+  cookie-adding proxy it is untested (needs `ssoxy allow add mail.google.com`). Nothing else Google
+  serves is known to work cookie-only.
+- Signed header: the proxy would compute `Authorization: SAPISIDHASH <ts>_<sha1("<ts> <SAPISID> <origin>")>`
+  (plus `X-Origin`, `X-Goog-AuthUser`) from the jar. That is a new "derived header" in the proxy,
+  next to `csrf.rs` (which already reads a token from a site-specific issuer, so there is precedent
+  for site-shaped logic in the proxy). It keeps the rule that cookie values never reach the child, the
+  log or a file, since the child sees only a header it can't reverse. It could be catalog data
+  (`auth: {scheme: "google-sapisid", cookies: [...]}`) but the scheme is one vendor's: AGENTS.md says
+  core stays generic and prefers removing to adding. It would also need the child to speak the first-party
+  protocol, and no maintained tool does. So it builds a lock with no key to put in it. Not recommended.
+
+## Phase 5: verdict
+
+Ranked, with what each needs.
+
+1. **Do nothing in ssoxy for Gmail, Calendar, Tasks; point the owner at Google's own routes.**
+   Inside Claude the desktop connectors already cover all three. For hosts without them (Copilot CLI,
+   opencode), Google's GA remote MCP servers (`gmailmcp`, `calendarmcp`, `tasksmcp.googleapis.com/mcp/v1`)
+   with a one-time personal-mode Cloud project and OAuth client give search, drafts, events and tasks,
+   and are supported. Cost to the owner: about ten minutes in the Cloud console, once. Open
+   question: whether refresh tokens in personal mode last past 7 days (the page says personal mode needs
+   no verification or consent screen; it does not say what it does to the Testing-app expiry).
+   The owner asked for no Cloud project; this is the honest answer: for read/write on all three,
+   there is no supported way without one.
+2. **A docs recipe, "Google Workspace", in the style of the Notion page** (effort: half a day). A
+   route table (connectors, remote MCP, `gwscli`, calendar secret iCal URL, IMAP) plus the one
+   thing ssoxy does: `ssoxy web fetch https://mail.google.com/mail/feed/atom`, tested above, 20 newest
+   unread, metadata only. Risk: low; Google's own page says the feed is Workspace-only with OAuth, and
+   it worked on a consumer account today, so say "worked on 2026-12-10, can change". Needs from the
+   owner: `ssoxy allow add mail.google.com` and one run, to be able to say the proxy path works too.
+   Not built: it is small, and the value is mostly the route table.
+3. **A "derived header" auth scheme and a Calendar tool on `clients6.google.com`** (effort: days in
+   Rust plus a new tool, and a first-party API key that Google can rotate). Risk: high (ToS gray area,
+   DBSC, key rotation, no Gmail or Tasks). Not recommended.
+4. **Gmail and Tasks internals** (batchexecute, `/sync/`): no evidence anyone does it, so research
+   first, not build. Not recommended.
+
+**Recommendation: option 1 now; option 2 only if the owner wants the doc, after the one allow-list
+test.** No prototype was built: the evidence supports only a narrow unread-mail reader, and Google's
+own supported routes and the owner's connectors cover the need better. Where ssoxy does not help:
+Calendar, Tasks, Gmail search or bodies, and any write.
+
+## Open questions for the owner (nothing waits on them)
+
+1. Does ssoxy's proxy path work for the atom feed? Needs `ssoxy allow add mail.google.com` (owner's
+   decision), then `ssoxy request https://mail.google.com/mail/feed/atom -i`.
+2. Is the owner's Brave on DBSC? It would end the cookies route for Google but not the extension route.
+3. Personal-mode Google Cloud project: do refresh tokens last past 7 days for a gmail.com account?
+4. Does the owner want recipe 2, or is Claude's connectors enough?
+
+## What was not done
+
+No third-party package was installed or run. `gwscli` license, GA label and release notes: not shown on
+the page. Brave's DBSC status, Gmail/Workspace program policies, and every claim marked "unverified"
+above were not checked. The scratch files of phase 3 held private mail metadata and were deleted.
