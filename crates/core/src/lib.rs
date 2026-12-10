@@ -51,8 +51,10 @@ pub mod config;
 pub mod cookie;
 pub mod expiry;
 pub mod jar;
+pub mod log;
 pub mod mcp_config;
 pub mod notify;
+pub mod output;
 pub mod policy;
 #[cfg(feature = "test-hooks")]
 pub mod probe;

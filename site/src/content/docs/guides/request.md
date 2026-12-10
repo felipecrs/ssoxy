@@ -69,6 +69,8 @@ It is a `run` underneath, with the same rules:
 | `2` | The arguments are wrong. |
 
 A script tells the site's refusal (`22`) from what you have to do (`1`) and from ssoxy's own
-failure (`70`) by the code. A body over 64 MiB for `--data @file` is refused with `70`, not cut.
+failure (`70`) by the code. `--json` here is curl's, a JSON body to send, so `request` prints no
+[JSON envelope](/reference/for-agents/): its stdout is the site's answer, and ssoxy's own failures
+are text on stderr. A body over 64 MiB for `--data @file` is refused with `70`, not cut.
 
 See [ADR 0037](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0037-the-command-tree.md).

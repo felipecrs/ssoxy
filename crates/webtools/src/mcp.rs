@@ -365,8 +365,14 @@ fn answer<T: serde::Serialize>(got: anyhow::Result<T>, failed: bool) -> CallTool
     let mut got = match got.and_then(|got| crate::tools::netted(&got)) {
         Ok(got) => CallToolResult::structured(got),
         Err(e) => {
-            let f = serde_json::json!({ "error": Failure::of(&e) });
-            CallToolResult::structured_error(crate::tools::netted(&f).unwrap_or(f))
+            let f = Failure::of(&e);
+            let mut answer = serde_json::json!({ "error": f });
+            // What the call noted, next to the error: not in it.
+            let warnings = Failure::warnings_of(&e);
+            if !warnings.is_empty() {
+                answer["warnings"] = serde_json::json!(warnings);
+            }
+            CallToolResult::structured_error(crate::tools::netted(&answer).unwrap_or(answer))
         }
     };
     got.is_error = Some(failed);
@@ -773,12 +779,14 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
     with `search_promos`. To act for the user on a site (claim a free game, turn on cashback), \
     call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
-    the user's accounts and always asks them first. When a site shows a captcha or a sign-in \
-    page in the user's browser, a tool may ask the user to answer it there and wait for them; \
-    ssoxy never solves captchas. A failed call \
-    answers `isError` with an `error` object: branch on its `code` (`site_not_allowed` and \
-    `extension_not_connected` need the user to act in their browser), do what its `agent` says, \
-    ask the user what its `user` says, and leave its `site` alone for `retry_after_s` seconds.";
+    the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
+    consent page in the user's browser, ssoxy brings its tab to the front, says which site and \
+    what to do, and waits for the user; it never answers one and never looks for another way \
+    (another engine, a plain request). A failed call answers `isError` with an `error` object: \
+    branch on its `code` (`needs_user`, `site_not_allowed` and `extension_not_connected` need \
+    the user to act in their browser; `reason` says why for `needs_user`), do what its `agent` \
+    says, ask the user what its `user` says, call again once they have, and leave its `host` \
+    alone for `retry_after_s` seconds.";
 
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler]
@@ -1078,15 +1086,23 @@ mod tests {
     #[test]
     fn a_failure_answers_one_object_the_schemas_describe() {
         use crate::failure::Code;
-        let failed = Failure::new(Code::RateLimited, "slow down").site("a.test");
+        let failed = Failure::new(Code::RateLimited, "slow down").host("a.test");
         let got = answer::<()>(Err(failed.into()), true);
         assert_eq!(got.is_error, Some(true));
         let json = got.structured_content.unwrap();
         assert_eq!(json["error"]["code"], "rate_limited");
-        assert_eq!(json["error"]["site"], "a.test");
+        assert_eq!(json["error"]["host"], "a.test");
+        assert!(json.get("warnings").is_none());
         // The same JSON as text.
         let text = got.content[0].as_text().unwrap().text.clone();
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json);
+        // What the call noted goes next to the error, not in it.
+        let slow = Failure::new(Code::RateLimited, "slow down").into();
+        let noted = Failure::with_warnings(&slow, vec!["a fallback profile".into()]);
+        let json = answer::<()>(Err(noted), true).structured_content.unwrap();
+        assert_eq!(json["warnings"], serde_json::json!(["a fallback profile"]));
+        assert_eq!(json["error"]["code"], "rate_limited");
+        assert!(json["error"].get("warnings").is_none());
         let server = Server::new(
             crate::tools::tests::web(Vec::new()),
             Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),

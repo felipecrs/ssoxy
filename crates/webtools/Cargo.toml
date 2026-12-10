@@ -65,6 +65,8 @@ unicode-normalization = "0.1.26"
 tempfile = "3.27.0"
 
 [dev-dependencies]
+# `testkit::golden`: what each command prints with `--json` is checked against a file.
+ssoxy-core = { path = "../core", features = ["schema", "testkit"] }
 # Tests point the extension method at a host of their own with `SSOXY_ENDPOINT`.
 ssoxy-extension = { path = "../extension", features = ["test-hooks"] }
 # A host for `run_action`'s confirmation tests, over an in-memory stream.

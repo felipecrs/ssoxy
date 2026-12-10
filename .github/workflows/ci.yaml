@@ -162,13 +162,16 @@ jobs:
             policy_disallowing_unpacked_extensions 1 "${prefs:+$USER}"
           # With only machine-wide hosts allowed, `setup` asks for one; once root registers it,
           # the extension reaches ssoxy through it.
+          # `setup` says what it did and what is left for the person on stderr (stdout is for the
+          # data, and with `--json` the envelope), and exits 0: it did its job, and the policy is
+          # what IT has to change.
           set_policy '{"NativeMessagingUserLevelHosts": false}'
-          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" setup --browser chrome | tee "$RUNNER_TEMP/install.out"
+          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" setup --browser chrome 2>&1 | tee "$RUNNER_TEMP/install.out"
           grep -F -- '--browser chrome --system' "$RUNNER_TEMP/install.out"
           clear_policy
           # Under a strict umask too, the browser, running as the user, must read the manifest. The
           # host is in the runner's home, which setup says others than root can change.
-          sudo sh -c 'umask 027 && exec "$0" setup --browser chrome --system' "$bin" | tee "$RUNNER_TEMP/system.out"
+          sudo sh -c 'umask 027 && exec "$0" setup --browser chrome --system' "$bin" 2>&1 | tee "$RUNNER_TEMP/system.out"
           grep -F 'Someone other than an administrator can change' "$RUNNER_TEMP/system.out"
           with_policy '{"NativeMessagingUserLevelHosts": false}' policy_disallowing_user_level_hosts 1
           sudo "$bin" uninstall --browser chrome --system
@@ -177,7 +180,7 @@ jobs:
           # `setup` says so. No Chrome starts while this made-up token is in place.
           sudo mkdir -p "$(dirname "$enrollment")"
           echo ssoxy-ci-not-a-token | sudo tee "$enrollment"
-          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" setup --browser chrome | tee "$RUNNER_TEMP/install.out"
+          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" setup --browser chrome 2>&1 | tee "$RUNNER_TEMP/install.out"
           sudo rm "$enrollment"
           grep -F 'enrolled in Chrome Enterprise Core' "$RUNNER_TEMP/install.out"
       # The extension method reads the policies Group Policy writes to the registry and an MDM profile
@@ -194,7 +197,8 @@ jobs:
           Set-ItemProperty $key ExtensionDeveloperModeSettings 1 -Type DWord
           Set-ItemProperty $key ExtensionSettings '{"*": {"installation_mode": "blocked"}}'
           Set-ItemProperty "$key\NativeMessagingBlocklist" 1 '*'
-          $out = ./target/debug/ssoxy.exe setup --browser edge --unpacked | Out-String
+          # `setup` says what it did on stderr, and exits 0: read both streams as text.
+          $out = ./target/debug/ssoxy.exe setup --browser edge --unpacked 2>&1 | ForEach-Object { "$_" } | Out-String
           $out
           ./target/debug/ssoxy.exe uninstall --browser edge
           Remove-Item -Recurse $key
@@ -202,7 +206,7 @@ jobs:
             if (-not $out.Contains($want)) { throw "setup did not say: $want" }
           }
           # A machine-wide host: a manifest in Program Files that the HKLM key points Edge at.
-          $out = ./target/debug/ssoxy.exe setup --browser edge --system | Out-String
+          $out = ./target/debug/ssoxy.exe setup --browser edge --system 2>&1 | ForEach-Object { "$_" } | Out-String
           $out
           $reg = 'HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\io.github.felipecrs.ssoxy'
           $manifest = (Get-ItemProperty $reg).'(default)'
@@ -224,7 +228,7 @@ jobs:
           echo '{"ExtensionDeveloperModeSettings": 0}' > "$RUNNER_TEMP/edge-machine.json"
           sudo plutil -convert binary1 -o "$prefs/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge-machine.json"
           bin=target/debug/ssoxy
-          "$bin" setup --browser edge --unpacked | tee "$RUNNER_TEMP/install.out"
+          "$bin" setup --browser edge --unpacked 2>&1 | tee "$RUNNER_TEMP/install.out"
           "$bin" uninstall --browser edge
           sudo rm "$prefs/$USER/com.microsoft.Edge.plist" "$prefs/com.microsoft.Edge.plist"
           grep -F 'ExtensionDeveloperModeSettings is 1' "$RUNNER_TEMP/install.out"
@@ -239,7 +243,7 @@ jobs:
           # plutil writes no JSON for a plist with a date in it, which ssoxy must say it couldn't read.
           printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Since</key><date>2026-01-01T00:00:00Z</date></dict></plist>' > "$RUNNER_TEMP/brave.plist"
           sudo cp "$RUNNER_TEMP/brave.plist" "$prefs/com.brave.Browser.plist"
-          "$bin" setup --browser brave | tee "$RUNNER_TEMP/brave.out"
+          "$bin" setup --browser brave 2>&1 | tee "$RUNNER_TEMP/brave.out"
           "$bin" uninstall --browser brave
           sudo rm "$prefs/com.brave.Browser.plist"
           grep -F "couldn't read Brave's policies in $prefs/com.brave.Browser.plist" "$RUNNER_TEMP/brave.out"

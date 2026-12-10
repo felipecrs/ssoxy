@@ -47,7 +47,7 @@ pub struct Action {
     pub signed_out: Option<Target>,
     /// Pages only the user may deal with: linking an account, an age gate, a parental PIN.
     #[serde(default)]
-    pub needs_you: Vec<Wall>,
+    pub needs_user: Vec<Wall>,
     /// The site's own captcha or bot check, as selectors: a match counts, as the built-in
     /// captchas do, only while the browser renders it, since a site keeps one in the page,
     /// hidden, until it needs it. A page read without a browser to judge that counts none.
@@ -321,7 +321,7 @@ pub enum Expect {
 pub struct StopIf {
     #[serde(flatten)]
     pub target: Target,
-    /// `done` (nothing left to do, such as a game already in the library) or `needs_you`.
+    /// `done` (nothing left to do, such as a game already in the library) or `needs_user`.
     pub outcome: Stop,
     /// Said to the user.
     pub why: String,
@@ -331,7 +331,7 @@ pub struct StopIf {
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
     Done,
-    NeedsYou,
+    NeedsUser,
 }
 
 /// The members of a target written as an object.
@@ -531,8 +531,8 @@ impl Action {
             }
         }
         ensure!(!self.steps.is_empty(), "an action needs steps");
-        for w in &self.needs_you {
-            line("a `needs_you` `why`", &w.why, 300)?;
+        for w in &self.needs_user {
+            line("a `needs_user` `why`", &w.why, 300)?;
         }
         for (n, s) in self.steps.iter().enumerate() {
             match s {
@@ -612,9 +612,9 @@ impl Action {
         .filter_map(|(what, t, browser)| Some((what, t.as_ref()?.css.as_str(), browser)))
         .collect();
         all.extend(
-            self.needs_you
+            self.needs_user
                 .iter()
-                .map(|w| ("needs_you", w.target.css.as_str(), false)),
+                .map(|w| ("needs_user", w.target.css.as_str(), false)),
         );
         all.extend(
             self.challenge
@@ -665,7 +665,7 @@ impl Action {
             .into_iter()
             .flatten()
             .collect();
-        all.extend(self.needs_you.iter().map(|w| &w.target));
+        all.extend(self.needs_user.iter().map(|w| &w.target));
         if let Some(List::Page(p)) = &self.list {
             all.extend(p.states.values());
         }

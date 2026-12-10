@@ -725,7 +725,7 @@ mod tests {
         assert!(matches!(e, Refusal::Subscription { .. }), "{e:?}");
         assert_eq!(e.page(), None);
         let f = crate::failure::Failure::from(&e);
-        assert_eq!(f.code, crate::failure::Code::Subscription);
+        assert_eq!(f.code, crate::failure::Code::NeedsUser);
         assert!(f.user.unwrap().contains("comparemania.com.br's paid plan"));
     }
 

@@ -646,7 +646,7 @@ fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
     let host = url.host_str().unwrap_or_default();
     let message = format!("the user hasn't allowed {host} in the ssoxy extension");
     Failure::new(Code::SiteNotAllowed, message)
-        .site(host)
+        .host(host)
         .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
         .user(refused.0.clone())
         .into()
@@ -663,7 +663,7 @@ fn hop_not_allowed(url: &Url) -> Failure {
              which the browser doesn't name, so the tab closed unread"
         ),
     )
-    .site(host)
+    .host(host)
     .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
     .user(format!(
         "open {} in your browser, see which site it ends on, open that site, click the ssoxy \
@@ -688,7 +688,7 @@ fn look() -> Reach {
             [only] => only.browser,
             _ => None,
         })
-        .map(|b| b.kind().name().to_owned());
+        .map(|b| b.kind().id().to_owned());
     Reach { why, browser }
 }
 
@@ -733,7 +733,7 @@ impl Browse for Browser {
 
     async fn browser(&self) -> Option<String> {
         match self.via {
-            Via::Own => Some(self.kind.name().to_owned()),
+            Via::Own => Some(self.kind.id().to_owned()),
             Via::User => self.reach().await.browser,
         }
     }
@@ -1549,7 +1549,7 @@ pub(crate) mod tests {
     fn a_hop_the_browser_hides_asks_for_the_site_it_ends_on() {
         let f = hop_not_allowed(&Url::parse("https://bugs.kde.org/x").unwrap());
         assert_eq!(f.code, Code::SiteNotAllowed);
-        assert_eq!(f.site.as_deref(), Some("bugs.kde.org"));
+        assert_eq!(f.host.as_deref(), Some("bugs.kde.org"));
         assert!(f.agent.is_some_and(|a| a.contains("`user`")));
         assert!(f.user.is_some_and(|u| u.contains("click \"Allow\"")));
     }

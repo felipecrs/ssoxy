@@ -4,6 +4,7 @@
 //! never on the strength of the command alone. A site that isn't in it fails with
 //! `site_not_allowed`. The extension keeps its own per-site permission, which the browser grants
 //! from a click; the error says which of the two is missing.
+use crate::output::{self, Json};
 use crate::settings::{self, Config, Paths};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
@@ -195,32 +196,56 @@ pub enum Cmd {
         hosts: Vec<String>,
     },
     /// Print the hosts in `allow`, one per line.
-    List,
+    List {
+        #[command(flatten)]
+        json: Json,
+    },
+}
+
+/// What `allow list` answers (`data`).
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Allowed {
+    /// The config file the list is in.
+    pub file: String,
+    /// The hosts that may use your session, as the file has them: `www.example.com`,
+    /// `*.example.com` or `*`.
+    pub allow: Vec<String>,
 }
 
 /// Runs `cmd` and returns the exit code.
 pub fn command(cmd: Cmd) -> Result<u8> {
     let paths = Paths::get()?;
     match cmd {
-        Cmd::List => {
+        Cmd::List { json } => {
             let config = Config::load(&paths.config)?;
             config.warn();
             check_allow(&config.allow)?;
+            let mut warnings = Vec::new();
             if config.allow.is_empty() {
-                crate::eprintln!(
+                warnings.push(format!(
                     "No host is allowed in {}: `ssoxy allow add <host>` adds one.",
                     paths.config.display()
-                );
-            }
-            for host in &config.allow {
-                println!("{host}");
+                ));
             }
             if config.allow.iter().any(|p| p == "*") {
-                crate::eprintln!(
+                warnings.push(
                     "`*` is in `allow`: every site may use your session, for every command and \
                      every page an agent opens."
+                        .into(),
                 );
             }
+            let data = Allowed {
+                file: paths.config.display().to_string(),
+                allow: config.allow.clone(),
+            };
+            output::emit(
+                json,
+                true,
+                &serde_json::to_value(&data)?,
+                &warnings,
+                &config.allow.join("\n"),
+            );
         }
         Cmd::Add { hosts } => {
             let config = Config::load(&paths.config)?;

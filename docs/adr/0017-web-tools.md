@@ -1,6 +1,6 @@
 # ADR 0017: Web tools for agents load pages in a real browser and don't hide that it is automated
 
-Status: accepted (2026-12-04). Partly superseded by ADR 0025 (2026-12-05): the dedicated profile, `--devtools` and `login` are replaced by two backends picked by the config, with no fallback. Partly superseded by [ADR 0026](0026-own-browser-looks-regular.md) (2026-12-05): ssoxy's own browser hides the marks of automation. Its `webtools.allow` and site-file names are changed by [ADR 0039](0039-catalog-format-and-naming-rules.md) and [ADR 0040](0040-one-allow-list.md) (2026-12-09): `allow` and `catalog/`, and one vocabulary.
+Status: accepted (2026-12-04). Partly superseded by ADR 0025 (2026-12-05): the dedicated profile, `--devtools` and `login` are replaced by two backends picked by the config, with no fallback. Partly superseded by [ADR 0026](0026-own-browser-looks-regular.md) (2026-12-05): ssoxy's own browser hides the marks of automation. Partly superseded by [ADR 0038](0038-one-output-contract.md) (2026-12-09): `--show-challenges` is gone, a check is waited for wherever somebody can be asked, a search tries no other engine by itself, and the errors, `notice` and the other names of the answers are the ones that ADR sets. Its `webtools.allow` and site-file names are changed by [ADR 0039](0039-catalog-format-and-naming-rules.md) and [ADR 0040](0040-one-allow-list.md) (2026-12-09): `allow` and `catalog/`, and one vocabulary.
 
 ## Context
 

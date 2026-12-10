@@ -1,0 +1,10 @@
+{
+  "ok": false,
+  "error": {
+    "code": "invalid_input",
+    "message": "no such site"
+  },
+  "warnings": [
+    "a warning"
+  ]
+}

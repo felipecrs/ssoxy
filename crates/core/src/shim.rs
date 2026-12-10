@@ -3,6 +3,7 @@
 //! `run <site>` with the real program found on `PATH` past the shim directory. `shim sync` makes on
 //! this machine the shims the config file asks for. See docs/adr/0012-cli-shims.md and
 //! docs/adr/0015-config-file.md.
+use crate::output::{self, Json};
 use crate::settings::{self, Config, Method, Paths, Site};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
@@ -33,11 +34,16 @@ pub enum Cmd {
     /// typed as a new site NAME first. With `SSOXY_SHIM_BYPASS=1` the shim runs the real NAME alone.
     Add(AddArgs),
     /// List the shims the config file asks for, with what stops any of them from working.
-    List,
+    List {
+        #[command(flatten)]
+        json: Json,
+    },
     /// Make the shims the config file asks for, point them at this ssoxy, and remove those it no
     /// longer asks for: on a new machine, after editing the file, or after
     /// moving ssoxy.
     Sync {
+        #[command(flatten)]
+        json: Json,
         /// List every file that would be written or removed, and change nothing.
         #[arg(long)]
         dry_run: bool,
@@ -411,8 +417,8 @@ pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     let paths = Paths::get()?;
     match cmd {
         Cmd::Add(add) => self::add(&paths, own, add, cli),
-        Cmd::List => list(&paths, own),
-        Cmd::Sync { dry_run } => sync(&paths, own, cli, dry_run),
+        Cmd::List { json } => list(&paths, own, json),
+        Cmd::Sync { json, dry_run } => sync(&paths, own, cli, json, dry_run),
         Cmd::Remove { name } => remove(&paths, &name),
     }
 }
@@ -660,42 +666,93 @@ fn orphans(paths: &Paths, config: &Config) -> Vec<PathBuf> {
         .collect()
 }
 
-fn list(paths: &Paths, own: &str) -> Result<u8> {
+/// What `shim list` answers (`data`).
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Shims {
+    /// The folder the shims are in.
+    pub directory: String,
+    /// Whether it is on `PATH`.
+    pub on_path: bool,
+    /// The shims the config file asks for.
+    pub shims: Vec<ShimInfo>,
+    /// Files in the folder that no site asks for: `shim sync` removes them.
+    pub orphans: Vec<String>,
+}
+
+/// One shim of [`Shims`].
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ShimInfo {
+    pub name: String,
+    /// What it runs through ssoxy, the real program first.
+    pub command: Vec<String>,
+    /// What stops it from working, each with what to do.
+    pub problems: Vec<String>,
+}
+
+fn list(paths: &Paths, own: &str, json: Json) -> Result<u8> {
     let config = Config::load(&paths.config)?;
     config.warn();
     let binaries = load_binaries(paths)?;
     let orphans = orphans(paths, &config);
+    let shim_dir = shims_dir(paths);
+    let mut data = Shims {
+        directory: shim_dir.display().to_string(),
+        on_path: on_path(&shim_dir),
+        shims: Vec::new(),
+        orphans: orphans.iter().map(|o| o.display().to_string()).collect(),
+    };
+    let mut text = Vec::new();
     if shims(&config).next().is_none() && orphans.is_empty() {
-        println!("no shims; add one with `{own} shim add <name> <url> ...`");
-        return Ok(0);
+        text.push(format!(
+            "no shims; add one with `{own} shim add <name> <url> ...`"
+        ));
+        return answer(json, &data, &text);
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let shim_dir = shims_dir(paths);
     let source = binaries.get(own);
     for (name, site) in shims(&config) {
-        println!(
-            "{name}: {own} run {name} -- {}",
-            site.command(name).join(" ")
-        );
+        let command = site.command(name);
+        text.push(format!("{name}: {own} run {name} -- {}", command.join(" ")));
         let shim = shim_file(paths, name);
-        for problem in problems(&shim, name, site, own, source, &shim_dir, &path) {
-            println!("  ! {problem}");
-        }
+        let problems = problems(&shim, name, site, own, source, &shim_dir, &path);
+        text.extend(problems.iter().map(|p| format!("  ! {p}")));
+        data.shims.push(ShimInfo {
+            name: name.clone(),
+            command,
+            problems,
+        });
     }
     let fix = match config.found {
         true => format!("`{own} shim sync` removes it"),
         false => format!("there is no {}", paths.config.display()),
     };
     for orphan in &orphans {
-        println!("! {} is a shim no site asks for: {fix}", orphan.display());
+        text.push(format!(
+            "! {} is a shim no site asks for: {fix}",
+            orphan.display()
+        ));
     }
-    if !on_path(&shim_dir) {
-        println!(
+    if !data.on_path {
+        text.push(format!(
             "! {} is not on PATH; add it ahead of the real tools:\n  {}",
             shim_dir.display(),
             path_hint(&shim_dir)
-        );
+        ));
     }
+    answer(json, &data, &text)
+}
+
+/// A shim command's answer: `data` as the envelope, or `text` on stdout.
+fn answer(json: Json, data: &impl serde::Serialize, text: &[String]) -> Result<u8> {
+    output::emit(
+        json,
+        true,
+        &serde_json::to_value(data)?,
+        &[],
+        &text.join("\n"),
+    );
     Ok(0)
 }
 
@@ -774,7 +831,41 @@ fn path_hint(dir: &Path) -> String {
 /// Make the shims the config file asks for, linked to this ssoxy. A shim that runs it already
 /// stays. Files in the shim directory that no site asks for go. With `dry_run`, it lists what it
 /// would write or remove and changes nothing, the lock file included.
-fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command, dry_run: bool) -> Result<u8> {
+/// What `shim sync` answers (`data`).
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Synced {
+    /// What each shim the config file asks for came to.
+    pub shims: Vec<SyncedShim>,
+    /// Files removed from the shim folder: no site asks for them.
+    pub removed: Vec<String>,
+    /// Files no site asks for that stayed: there is no config file to say they should go.
+    pub kept: Vec<String>,
+    /// With `--dry-run`, each change `shim sync` would make, and none was made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub would: Vec<String>,
+}
+
+/// One shim of [`Synced`].
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SyncedShim {
+    pub name: String,
+    /// `linked` (made now), `would_link` (with `--dry-run`), `current` (ran this ssoxy already) or
+    /// `failed`.
+    pub state: &'static str,
+    /// Why, with `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn sync(
+    paths: &Paths,
+    own: &str,
+    cli: fn() -> clap::Command,
+    json: Json,
+    dry_run: bool,
+) -> Result<u8> {
     let _lock = (!dry_run).then(|| paths.lock()).transpose()?;
     let config = Config::load(&paths.config)?;
     config.warn();
@@ -784,17 +875,36 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command, dry_run: bool) -> 
     binaries.insert(own.to_owned(), exe);
     match dry_run {
         false => save_binaries(paths, &binaries)?,
-        true if binaries != before => println!("would write {}", binaries_file(paths).display()),
+        true if binaries != before => {
+            output::would(format!("would write {}", binaries_file(paths).display()));
+        }
         true => {}
     }
     let mut failed = false;
+    let mut data = Synced {
+        shims: Vec::new(),
+        removed: Vec::new(),
+        kept: Vec::new(),
+        would: Vec::new(),
+    };
     for (name, site) in shims(&config) {
         let made = check(own, cli, &config, name, site)
             .and_then(|()| make(paths, name, &binaries[own], dry_run));
-        if let Err(e) = made {
-            eprintln!("ssoxy: {name}: {e:#}");
-            failed = true;
-        }
+        let (state, error) = match made {
+            Ok(true) if dry_run => ("would_link", None),
+            Ok(true) => ("linked", None),
+            Ok(false) => ("current", None),
+            Err(e) => {
+                eprintln!("ssoxy: {name}: {e:#}");
+                failed = true;
+                ("failed", Some(format!("{e:#}")))
+            }
+        };
+        data.shims.push(SyncedShim {
+            name: name.clone(),
+            state,
+            error,
+        });
     }
     // No file, say a typo in SSOXY_CONFIG: it asks for nothing, but it doesn't take every shim away.
     let orphans = orphans(paths, &config);
@@ -804,19 +914,34 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command, dry_run: bool) -> 
             paths.config.display(),
             shims_dir(paths).display()
         );
+        data.kept = orphans.iter().map(|o| o.display().to_string()).collect();
+        data.would = output::take_would();
+        output::emit(
+            json,
+            false,
+            &serde_json::to_value(&data)?,
+            &[],
+            &data.would.join(
+                "
+",
+            ),
+        );
         return Ok(1);
     }
     for orphan in orphans {
         if dry_run {
-            println!("would remove {}", orphan.display());
+            output::would(format!("would remove {}", orphan.display()));
             continue;
         }
         match std::fs::remove_file(&orphan) {
-            Ok(()) => eprintln!(
-                "ssoxy: removed {}: no site in {} asks for it",
-                orphan.display(),
-                paths.config.display()
-            ),
+            Ok(()) => {
+                eprintln!(
+                    "ssoxy: removed {}: no site in {} asks for it",
+                    orphan.display(),
+                    paths.config.display()
+                );
+                data.removed.push(orphan.display().to_string());
+            }
             Err(e) => {
                 eprintln!("ssoxy: removing {}: {e}", orphan.display());
                 failed = true;
@@ -826,11 +951,18 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command, dry_run: bool) -> 
     if let Some((name, _)) = shims(&config).next() {
         path_warning(paths, name);
     }
+    data.would = output::take_would();
+    let text = data.would.join(
+        "
+",
+    );
+    output::emit(json, !failed, &serde_json::to_value(&data)?, &[], &text);
     Ok(u8::from(failed))
 }
 
-/// Make the shim `name` run `source`, unless it does already; with `dry_run`, say it would.
-fn make(paths: &Paths, name: &str, source: &Path, dry_run: bool) -> Result<()> {
+/// Make the shim `name` run `source`, unless it does already: whether it was made now, or with
+/// `dry_run`, would be (which it says with [`output::would`]).
+fn make(paths: &Paths, name: &str, source: &Path, dry_run: bool) -> Result<bool> {
     let shim = shim_file(paths, name);
     if current(&shim, source) {
         eprintln!(
@@ -838,7 +970,7 @@ fn make(paths: &Paths, name: &str, source: &Path, dry_run: bool) -> Result<()> {
             shim.display(),
             source.display()
         );
-        return Ok(());
+        return Ok(false);
     }
     if !source.is_file() {
         bail!(
@@ -847,8 +979,12 @@ fn make(paths: &Paths, name: &str, source: &Path, dry_run: bool) -> Result<()> {
         );
     }
     if dry_run {
-        println!("would link {} to {}", shim.display(), source.display());
-        return Ok(());
+        output::would(format!(
+            "would link {} to {}",
+            shim.display(),
+            source.display()
+        ));
+        return Ok(true);
     }
     let how = link(source, &shim)?;
     eprintln!(
@@ -856,7 +992,7 @@ fn make(paths: &Paths, name: &str, source: &Path, dry_run: bool) -> Result<()> {
         shim.display(),
         source.display()
     );
-    Ok(())
+    Ok(true)
 }
 
 fn remove(paths: &Paths, name: &str) -> Result<u8> {

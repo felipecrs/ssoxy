@@ -1,0 +1,21 @@
+{
+  "ok": false,
+  "data": {
+    "shims": [
+      {
+        "name": "tool",
+        "state": "linked"
+      },
+      {
+        "name": "other",
+        "state": "failed",
+        "error": "it is a directory"
+      }
+    ],
+    "removed": [
+      "old"
+    ],
+    "kept": []
+  },
+  "warnings": []
+}

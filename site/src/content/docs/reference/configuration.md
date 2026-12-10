@@ -89,7 +89,7 @@ own browser, so a site works the same everywhere or fails the same way:
   which the browser grants from a click in the extension's popup. A site that isn't in the list
   fails with `site_not_allowed`, and the message says which one is missing.
 - `ssoxy allow add <host>...` adds hosts and keeps your comments and layout; `ssoxy allow remove`
-  takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them. A
+  takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them (`--json` for the file and the list as data). A
   URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`
   writes the list too, which also lets `ssoxy run`, `mcp`, `request` and `cookies` read that host's cookies.
 - `ssoxy web` with the extension loads every page in your browser behind the extension's own
@@ -169,13 +169,12 @@ write before it does, pass it `--dry-run`: `setup`, `uninstall` and `shim sync` 
 | Variable | What it does |
 |----------|--------------|
 | `SSOXY_CONFIG` | The config file to read, as a full path. |
-| `SSOXY_HOME` | A full path to a folder for all of ssoxy's own files: `config.jsonc` (unless `SSOXY_CONFIG` names one) and the [data folder's](#the-data-folder) files. By default those are in `ssoxy` in the OS's local data folder (`~/.local/share` on macOS). |
+| `SSOXY_HOME` | A full path to a folder for all of ssoxy's own files: `config.jsonc` (unless `SSOXY_CONFIG` names one) and the [data folder's](#the-data-folder) files, such as [the log](/reference/log/). By default those are in `ssoxy` in the OS's local data folder (`~/.local/share` on macOS). |
 | `XDG_CONFIG_HOME` | Moves the config file to `$XDG_CONFIG_HOME/ssoxy/config.jsonc`. |
 | `SSOXY_ASK` | `--ask`: `never` (or `off`, `false`, `0`) turns [dialogs](/reference/dialogs-and-notifications/#dialogs) off. |
 | `SSOXY_NOTIFY` | `--notify`: `never` (or `off`, `false`, `0`) turns [notifications](/reference/dialogs-and-notifications/#notifications) off. |
 | `SSOXY_QUIET` | `0` makes a shim say when it reads your session and how many cookies it sends. |
 | `SSOXY_BROWSER_PATH` | The browser's executable, for a browser installed where ssoxy doesn't look. |
-| `SSOXY_SHOW_CHALLENGES` | Same as `ssoxy web --show-challenges`: bring a captcha or sign-in page in your own browser to the front, and wait for you to answer it. |
 | `SSOXY_SHIM_BYPASS` | `1` runs a shimmed tool without ssoxy. |
 | `SSOXY_WEB_DUMP` | A folder where `ssoxy web` writes each refused page, for debugging ([When a site says no](/web/errors/)). |
 | `CI` | When set, dialogs and notifications are off unless `--ask always` or `--notify always`. |

@@ -31,7 +31,7 @@
           ],
           "description": "What the action could be done to now, read-only. Without one, the action runs once."
         },
-        "needs_you": {
+        "needs_user": {
           "description": "Pages only the user may deal with: linking an account, an age gate, a parental PIN.",
           "items": {
             "$ref": "#/definitions/Wall"
@@ -1204,7 +1204,7 @@
     "Stop": {
       "enum": [
         "done",
-        "needs_you"
+        "needs_user"
       ],
       "type": "string"
     },

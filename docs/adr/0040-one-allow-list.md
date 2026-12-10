@@ -26,6 +26,10 @@ or a capital letter is refused). `run`, `mcp` (which runs a tool the same way, o
 `cookies` read it for every method, before ssoxy reads a cookie or copies a session. A host
 that is not in it fails with `site_not_allowed`, whose hint says what is missing: ssoxy's list
 (`ssoxy allow add <host>`) or the extension's permission for the site (the popup).
+In the output contract ([ADR 0038](0038-one-output-contract.md)) it is the code `site_not_allowed`, with the `host` and
+a `user` hint, for every command: it is the user's to fix, so a command exits `1`, as for a sign-in, and `ssoxy request`,
+which prints no envelope, exits `1` with the message on stderr. `ssoxy setup` reports a configured site outside the list as
+missing: with `--json`, `ok` is `false` and `data.missing` names `ssoxy allow add <host>`.
 
 - The extension keeps its per-site permission, which the browser grants from a click and the user
   can revoke in the browser. `allow` does not replace it and the extension does not read it: the

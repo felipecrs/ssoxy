@@ -14,7 +14,7 @@
             "https://luna.amazon.com"
           ],
           "signed_out": "[data-a-target=sign-in-button]",
-          "needs_you": [
+          "needs_user": [
             {
               "css": "[data-a-target=LinkAccountButton]",
               "why": "Luna gives this game on another store: link that store's account on Luna in your browser, once"

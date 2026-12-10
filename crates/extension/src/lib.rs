@@ -25,9 +25,9 @@ pub mod store;
 #[cfg(windows)]
 mod win;
 
-pub use install::{Changes, HostBrowser, SetupArgs, UninstallArgs};
+pub use install::{Changes, HostBrowser, Installed, SetupArgs, UninstallArgs, Uninstalled};
 pub use protocol::{PROTOCOL, code};
-pub use setup::{setup, uninstall};
+pub use setup::{Setup, setup, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -436,13 +436,13 @@ fn refusal(code: &str, text: String, what: &str, browser: Option<HostBrowser>) -
 
 /// [`read_page`]'s, [`act`]'s and [`load_for`]'s error for a site the user hasn't allowed in the
 /// extension: the extension's own text, which names what to click (the site, or a parent domain).
-/// It prints under the code `site_not_allowed`, as ssoxy's own `allow` list does.
+/// ssoxy's commands report it as `site_not_allowed`, the user's to fix (ADR 0038).
 #[derive(Debug)]
 pub struct NotAllowed(pub String);
 
 impl std::fmt::Display for NotAllowed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "site_not_allowed: {}", self.0)
+        f.write_str(&self.0)
     }
 }
 
@@ -1373,8 +1373,7 @@ mod tests {
             None,
         );
         assert!(e.is::<NotAllowed>(), "{e:#}");
-        // `ssoxy run` and `ssoxy cookies` print it as ssoxy's own `allow` list does.
-        assert_eq!(e.to_string(), "site_not_allowed: allow it");
+        assert_eq!(e.to_string(), "allow it");
         let e = refusal(code::TAB_GONE, "gone".to_owned(), "act", None);
         let failed = e.downcast_ref::<ExtensionFailed>().unwrap();
         assert_eq!(

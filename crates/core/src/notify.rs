@@ -83,6 +83,12 @@ fn enabled(mode: Notify, ci: bool) -> bool {
     }
 }
 
+/// Whether desktop notifications are on, so that a line ssoxy tells the user reaches their
+/// desktop. `--notify never` and `CI` turn them off.
+pub fn is_on() -> bool {
+    on()
+}
+
 /// Print `msg` to stderr and, when notifications are on, show it on the desktop under a title made of
 /// the program's name and `status`, such as `ssoxy is done`.
 pub fn tell(status: &str, msg: &str) {

@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "data": {
+    "entries": [
+      {
+        "id": "kabum",
+        "name": "KaBuM!",
+        "kind": "a store"
+      },
+      {
+        "id": "mine",
+        "name": "My store",
+        "kind": "a store",
+        "file": "/home/user/.config/ssoxy/sites/mine.jsonc"
+      }
+    ]
+  },
+  "warnings": []
+}

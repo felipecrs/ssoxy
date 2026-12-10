@@ -67,6 +67,18 @@ pub struct ConfigArgs {
     /// desktop app on macOS), instead of `ssoxy`.
     #[arg(long)]
     pub absolute: bool,
+    #[command(flatten)]
+    pub json: crate::output::Json,
+}
+
+/// What `mcp config` answers (`data`).
+#[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Printed {
+    /// The JSON the host's file takes the entry in, as printed: merge its server into the file's.
+    pub config: serde_json::Value,
+    /// Where it goes and what else to do, as a person reads it on stderr.
+    pub note: String,
 }
 
 /// What the host starts, or connects to.
@@ -200,6 +212,7 @@ mod tests {
             host,
             name: None,
             absolute: false,
+            json: Default::default(),
         }
     }
 
@@ -209,6 +222,21 @@ mod tests {
         "daemon": { "url": "https://mcp.daemon.test/mcp", "port": 8123 },
         "tc": { "url": "https://tc.test", "shim": true, "command": ["teamcity"] }
     } }"#;
+
+    /// What `mcp config --json` prints, as the golden file says (ADR 0038).
+    #[test]
+    fn the_json_of_mcp_config_is_the_contract() {
+        let c = config(SITES);
+        let (text, note) = entry(&args("daemon", Host::ClaudeCode), &c, "ssoxy").unwrap();
+        let printed = Printed {
+            config: serde_json::from_str(&text).unwrap(),
+            note,
+        };
+        let json = crate::output::Json { json: true };
+        let data = serde_json::to_value(&printed).unwrap();
+        let out = crate::output::render(json, true, &data, &[], "");
+        crate::testkit::golden("mcp_config", &out);
+    }
 
     #[test]
     fn a_stdio_server_is_started_through_run_with_each_hosts_shape() {

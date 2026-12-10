@@ -76,8 +76,9 @@ fn a_host_outside_allow_is_refused_by_every_method_before_any_session_is_read() 
     ] {
         let o = call(&home, &run(method));
         let e = err(&o);
-        assert!(!o.status.success(), "{method:?}: {e}");
-        assert!(e.contains("site_not_allowed"), "{method:?}: {e}");
+        // The user's to fix, as a sign-in is: exit 1, not 70 (ADR 0038).
+        assert_eq!(o.status.code(), Some(1), "{method:?}: {e}");
+        assert!(e.contains("is not in `allow`"), "{method:?}: {e}");
         assert!(
             e.contains("ssoxy allow add app.allow-test.example"),
             "the error says the fix, for {method:?}: {e}"
@@ -131,15 +132,38 @@ fn a_host_outside_allow_is_refused_by_every_method_before_any_session_is_read() 
     ] {
         let o = home.ssoxy(args);
         assert!(
-            err(&o).contains("site_not_allowed"),
+            err(&o).contains("is not in `allow`"),
             "{args:?}: {}",
             err(&o)
         );
-        // `request` says it is the user's to act on, as for an expired session: 1, not 70.
-        if args[0] == "request" {
-            assert_eq!(o.status.code(), Some(1), "{args:?}: {}", err(&o));
-        }
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {}", err(&o));
     }
+}
+
+/// With `--json` the refusal is the contract's error: code `site_not_allowed`, the host, and what
+/// to ask the user, on stdout, and the exit code is 1 (ADR 0038).
+#[test]
+fn the_refusal_is_the_contracts_site_not_allowed() {
+    let home = Home::new();
+    let o = home.ssoxy(&[
+        "cookies",
+        SITE,
+        "--method",
+        "extension",
+        "--browser",
+        "chrome",
+        "--json",
+    ]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    let said: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(said["ok"], false, "{said}");
+    assert_eq!(said["error"]["code"], "site_not_allowed", "{said}");
+    assert_eq!(said["error"]["host"], "app.allow-test.example", "{said}");
+    let user = said["error"]["user"].as_str().unwrap();
+    assert!(
+        user.contains("ssoxy allow add app.allow-test.example"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -155,7 +179,7 @@ fn a_host_in_allow_gets_past_the_gate() {
     );
     let e = err(&o);
     assert!(!o.status.success(), "{e}");
-    assert!(!e.contains("site_not_allowed"), "{e}");
+    assert!(!e.contains("is not in `allow`"), "{e}");
 }
 
 #[test]
@@ -166,7 +190,7 @@ fn a_wildcard_and_a_seeded_cookie_need_no_entry_of_their_own() {
         &home,
         &run(&["--method", "extension", "--browser", "chrome"]),
     );
-    assert!(!err(&o).contains("site_not_allowed"), "{}", err(&o));
+    assert!(!err(&o).contains("is not in `allow`"), "{}", err(&o));
 
     // A cookie the caller gives is no browser's session: no list to ask.
     let seeded = Home::new();
@@ -181,7 +205,7 @@ fn a_wildcard_and_a_seeded_cookie_need_no_entry_of_their_own() {
             "s=1",
         ]),
     );
-    assert!(!err(&o).contains("site_not_allowed"), "{}", err(&o));
+    assert!(!err(&o).contains("is not in `allow`"), "{}", err(&o));
 }
 
 #[test]

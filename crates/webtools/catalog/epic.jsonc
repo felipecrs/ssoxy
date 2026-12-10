@@ -24,7 +24,7 @@
           "challenge": [
             "[id^=talon_error_container]"
           ],
-          "needs_you": [
+          "needs_user": [
             {
               "css": "section[class*='_modalFullSc']",
               "text": "due to your age",
@@ -113,7 +113,7 @@
               "stop_if": {
                 "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
                 "text": "requires base game",
-                "outcome": "needs_you",
+                "outcome": "needs_user",
                 "why": "This needs its base game first: get that in your browser"
               }
             },

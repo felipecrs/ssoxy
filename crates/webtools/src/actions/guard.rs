@@ -338,7 +338,7 @@ pub fn cause(action: &Action, page: &Snapshot, halt: &Halt) -> Option<String> {
 
 fn judge(action: &Action, p: &Parsed, settled: bool) -> Option<(Halt, String)> {
     // Payment first, in the top page and the frame a step entered (other frames by their
-    // `src`): it is never waited for, so a captcha, a sign-in or a `needs_you` beside it
+    // `src`): it is never waited for, so a captcha, a sign-in or a `needs_user` beside it
     // mustn't make it a wait that ends with the item run again.
     if let Some(h) = p.all().find_map(|(page, doc)| paying(action, page, doc)) {
         return Some(h);
@@ -449,11 +449,11 @@ fn paying(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt, Str
     None
 }
 
-/// What the recipe names in `needs_you`.
+/// What the recipe names in `needs_user`.
 fn walled(action: &Action, doc: &Document) -> Option<Halt> {
     let root = doc.select("html");
     action
-        .needs_you
+        .needs_user
         .iter()
         .find(|w| matches(&root, &w.target) > 0)
         .map(|w| Halt::Wall(w.why.clone()))

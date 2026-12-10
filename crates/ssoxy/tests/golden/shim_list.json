@@ -1,0 +1,24 @@
+{
+  "ok": true,
+  "data": {
+    "directory": "/home/user/.local/share/ssoxy/shims",
+    "on_path": true,
+    "shims": [
+      {
+        "name": "tool",
+        "command": [
+          "ssoxy",
+          "run",
+          "tool"
+        ],
+        "problems": [
+          "tool is not on the PATH: install it"
+        ]
+      }
+    ],
+    "orphans": [
+      "old"
+    ]
+  },
+  "warnings": []
+}

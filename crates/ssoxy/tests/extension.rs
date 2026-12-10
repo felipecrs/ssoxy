@@ -197,11 +197,10 @@ fn run_stops_when_the_extension_may_not_read_the_site() {
     }));
 
     let out = run.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(70));
-    // Under the code `site_not_allowed`, as ssoxy's own `allow` list refuses, with the extension's words.
+    // `site_not_allowed`: the user's to fix, so exit 1, with the extension's own words to say it.
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
-        stderr(&out)
-            .contains("site_not_allowed: allow 127.0.0.1 in the ssoxy extension, then try again"),
+        stderr(&out).contains("allow 127.0.0.1 in the ssoxy extension, then try again"),
         "{}",
         stderr(&out)
     );
@@ -223,9 +222,10 @@ fn setup_asks_the_extension_only_about_sites_in_allow() {
         json!({ "method": "extension", "sites": { "app": { "url": up.origin() } } }).to_string(),
     )
     .unwrap();
-    let setup = |ep: &str| {
+    let setup = |ep: &str, args: &[&str]| {
         Command::new(BIN)
             .arg("setup")
+            .args(args)
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ENDPOINT", ep)
             .env("SSOXY_HOME", dir.path())
@@ -241,14 +241,24 @@ fn setup_asks_the_extension_only_about_sites_in_allow() {
             .expect("spawn ssoxy setup")
     };
 
-    // Not in `allow`: said missing, with the fix, and the extension is never asked.
+    // Not in `allow`: said missing, with the fix, and the extension is never asked. Under `--json`
+    // that is the contract's partial answer: `ok` false, `data.missing`, exit code 1 (ADR 0038).
     let mut ext = FakeExtension::connect(&ep, Some("chrome"));
     ext.recv(); // ready
-    let out = setup(&ep).wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_eq!(out.status.code(), Some(1), "{said}{}", stderr(&out));
-    assert!(said.contains("app: not in `allow`"), "{said}");
-    assert!(said.contains(&format!("ssoxy allow add {host}")), "{said}");
+    let out = setup(&ep, &["--json"]).wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["ok"], false, "{said}");
+    let report = said["data"]["report"].as_str().unwrap();
+    assert!(report.contains("app: not in `allow`"), "{said}");
+    let missing = said["data"]["missing"].as_array().unwrap();
+    assert!(
+        missing.iter().any(|m| m
+            .as_str()
+            .unwrap()
+            .contains(&format!("ssoxy allow add {host}"))),
+        "{said}"
+    );
     drop(ext.to_host);
     assert!(
         read_frame(&mut ext.from_host).unwrap().is_none(),
@@ -266,7 +276,7 @@ fn setup_asks_the_extension_only_about_sites_in_allow() {
     assert!(added.status.success(), "{}", stderr(&added));
     let mut ext = FakeExtension::connect(&ep, Some("chrome"));
     ext.recv(); // ready
-    let child = setup(&ep);
+    let child = setup(&ep, &[]);
     let req = ext.recv();
     assert_eq!(req["type"], "cookies", "{req}");
     ext.send(
@@ -373,11 +383,11 @@ fn browser_picks_one_of_several_extensions_and_none_is_picked_alone() {
         "{}",
         stderr(&out)
     );
-    // One the extension doesn't run in is a mistake.
+    // One the extension doesn't run in is a mistake in the arguments: exit code 2.
     let out = spawn_run(&up.origin(), &ep, &dir, &["--browser", "firefox"])
         .wait_with_output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(70));
+    assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("the ssoxy extension doesn't run in Firefox"),
         "{}",
