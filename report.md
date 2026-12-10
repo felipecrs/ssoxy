@@ -1,0 +1,99 @@
+# Google Workspace (Gmail, Calendar, Tasks) through ssoxy: research report
+
+Dated 2026-12-10. Written by a research session; every web fact is from a Sonnet subagent that
+read the primary page, and is marked "unverified" where it did not. Nothing third-party was
+installed or run. No private data appears here (phase 3 rules).
+
+## Phase 1: landscape
+
+Google now ships its own routes, so the question changed: the supported route has no
+"scrape a token" gap left for ssoxy to fill, apart from the Cloud project and OAuth client.
+
+| Project | Version, date | Auth | License | Covers | Via ssoxy? |
+|---|---|---|---|---|---|
+| Google remote MCP servers (`gmailmcp.googleapis.com/mcp/v1`, `calendarmcp.googleapis.com/mcp/v1`, `tasksmcp.googleapis.com/mcp/v1`, Drive, Docs, Sheets, Slides, Chat, People) | listed GA, [configure-mcp-servers](https://developers.google.com/workspace/guides/configure-mcp-servers), seen 2026-12-10 | OAuth 2.0 and a Cloud project; a "quick setup for personal use" flow exists | Google service | Gmail, Calendar, Tasks, Drive | No: a remote server wants an OAuth bearer, not cookies |
+| Google `gwscli` (official) | [workspace-cli](https://developers.google.com/workspace/guides/workspace-cli), release not shown | own OAuth desktop client in your Cloud project (`gwscli auth setup/login`), `--oauth_token`, or domain-wide-delegation service account | not shown | Gmail, Calendar, Tasks, with agent skills and JSON output | Only with a bearer token it is given |
+| `googleworkspace/cli` (`gws`) | v0.22.5, 2026-03-31, Apache-2.0, Rust, ~32.7k stars | own OAuth client (`gws auth setup`, needs gcloud), `GOOGLE_WORKSPACE_CLI_TOKEN`, service account | Apache-2.0 | all Workspace APIs | Same. Community, "not an officially supported Google product"; README points at `gwscli` |
+| `taylorwilsdon/google_workspace_mcp` (`workspace-mcp`) | v2.10.0, 2026-12-08, MIT, Python, ~3.7k | OAuth 2.0/2.1, own Cloud project | MIT | Gmail, Calendar, Tasks, Drive, Docs, Sheets, Slides, Chat, Forms | OAuth only |
+| `steipete/gogcli` (`gog`) | v0.49.0, 2026-12-09, MIT, Go, ~8.6k | OAuth desktop client | MIT | Gmail, Calendar, Drive, Tasks, Docs, Sheets, Contacts, Keep, Chat; `gog mcp` | OAuth only |
+| `nspady/google-calendar-mcp` | v2.8.1, 2026-10-29, MIT, TS, ~1.2k | OAuth | MIT | Calendar | OAuth only |
+| `zcaceres/gtasks-mcp` | ?, pushed 2026-12-04, ~180 | OAuth | ? | Tasks | OAuth only |
+| `GongRzhe/Gmail-MCP-Server` | no releases, **archived** 2025-08 | OAuth | MIT | Gmail | skip |
+| `insanum/gcalcli` | v4.5.1, 2024-10-04, MIT, Python, ~3.8k | OAuth | MIT | Calendar | OAuth only |
+| `mbrt/gmailctl` | v0.13.0, 2026-09-28, MIT, Go | OAuth | MIT | Gmail filters | not an agent tool |
+| `pimalaya/himalaya` | v3.0.0, 2026-11-26, Apache-2.0, Rust, ~7.8k | IMAP/SMTP, app password or OAuth | Apache-2.0 | mail only | IMAP is not HTTP: ssoxy can't carry it |
+
+Facts that bear on the rest:
+
+- Every maintained Google tool uses OAuth: an OAuth client in a Cloud project, or a bearer token you
+  pass. None uses a browser session. A search for SAPISID/cookie-based Gmail tools found nothing
+  above 2 stars (searched once; not proof that none exists).
+- OAuth app in "Testing" status, External: refresh tokens expire in 7 days, unless the app asks only
+  for `openid`, `email`, `profile`
+  ([oauth2 doc](https://developers.google.com/identity/protocols/oauth2#expiration)). `gmail.readonly`
+  and `gmail.modify` are restricted scopes, `gmail.send` is sensitive
+  ([scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)). Tokens also die after 6
+  months unused, and after a password change when Gmail scopes are held. Not checked: Calendar and
+  Tasks scope classes. Forum reports from 2026 say "Publish app" is disabled for personal-use apps
+  (unresolved thread, link in the research notes below).
+- Not run: `gwscli` release notes, license and MCP mode; checked by a later subagent (see phase 1b).
+
+## Phase 2 (first part): what a browser session can do
+
+Sources: yt-dlp `_base.py` (`_make_sid_authorization`), YouTube.js `Utils.ts` (`generateSidAuth`),
+ytmusicapi `helpers.py` (`get_authorization`), a Photos gist. None was run.
+
+- Scheme: `Authorization: SAPISIDHASH <ts>_<sha1hex>`, where the hash is SHA-1 of
+  `"<unix-seconds> <cookie value> <origin>"`. yt-dlp sends up to three space-joined hashes
+  (`SAPISIDHASH` from `SAPISID` or `__Secure-3PAPISID`, `SAPISID1PHASH` from `__Secure-1PAPISID`,
+  `SAPISID3PHASH` from `__Secure-3PAPISID`), plus `X-Origin` and `Origin` equal to the hashed origin
+  and `X-Goog-AuthUser` for the account index. Delegated/brand sessions add a prefix: unconfirmed.
+- Fragile: a July 2026 comment says `SAPISID` was absent from `document.cookie` while the header still
+  worked, which is why yt-dlp falls back to `__Secure-3PAPISID`.
+- Cookie-only calls: no source found that confirms any Gmail/Calendar/Tasks internal endpoint works
+  with cookies alone. Calendar's secret iCal URL carries its own secret. Google's docs still list the
+  Gmail atom feed (`mail.google.com/mail/feed/atom`) with OAuth, say Workspace-only, and are silent
+  on cookies or basic auth. Live probes in phase 3 decide these.
+
+## Phase 1b: Google's own routes in detail
+
+From [workspace-cli](https://developers.google.com/workspace/guides/workspace-cli) and
+[configure-mcp-servers](https://developers.google.com/workspace/guides/configure-mcp-servers), read
+2026-12-10 through a page summarizer, not verbatim.
+
+- `gwscli` installs from a script or a prebuilt binary (Linux, macOS, Windows, x86_64 and ARM64). Two
+  auth routes: your own Desktop OAuth client in a Cloud project (`gwscli auth setup`, `auth login`,
+  browser redirect to `127.0.0.1`), or `--oauth_token` with an access token you already hold (no
+  refresh). No auth environment variable, no proxy setting, no MCP mode documented. License, GA/preview
+  label and release notes not shown on the page.
+- The remote MCP servers (`<service>mcp.googleapis.com/mcp/v1`; Gmail, Calendar, Tasks, Drive, Docs,
+  Sheets, Slides, Chat, People GA) accept OAuth, and a raw Bearer token works (`gcloud auth
+  print-access-token`, valid 1 hour). A "Personal mode" quick setup in the Cloud console: pick or
+  create a personal-mode project, name the client, add the host's redirect URI, accept the API Services
+  User Data Policy, and the console enables the APIs. The page says personal mode needs no app
+  verification or consent screen; whether this also lifts the 7-day refresh-token limit of Testing
+  apps is not stated (unverified). Documented hosts: Antigravity, Claude (paid plans); others work
+  with Streamable HTTP plus OAuth; Gemini CLI, Copilot, opencode: not stated. Online access is the
+  default for web clients, so ask for offline access to avoid hourly sign-ins.
+- Neither page mentions `HTTPS_PROXY`.
+
+## Phase 2 (continued): terms, session lifetime, DBSC (from research, not tested)
+
+- [Google Terms of Service](https://policies.google.com/terms) (effective 2026-07-30), "Don't abuse
+  our services": bars "automated means to access content" against machine-readable instructions;
+  suspension can follow "scraping content that doesn't belong to you". Own mail is the user's content,
+  so the clause bites on the automation, not the ownership. [APIs Terms](https://developers.google.com/terms)
+  2(c): use an API "by the means described in the documentation". Gmail/Workspace program policies not
+  read (unverified).
+- DBSC: [Google blog 2026-04-09](https://blog.google/security/protecting-cookies-with-device-bound-session-credentials/):
+  public on Windows in Chrome 146, macOS "upcoming"; [Workspace Updates 2026-05-28](https://workspaceupdates.googleblog.com/2026/05/prevent-account-takeovers-with-DBSC-now-generally-available-in-the-Chrome-browser-for-Windows.html):
+  GA for Chrome on Windows, personal and Workspace accounts, rollout up to 60 days from 2026-05-25. The
+  [Chrome docs](https://developer.chrome.com/docs/web-platform/device-bound-session-credentials) show a
+  short-lived (about 10 minutes) session cookie refreshed by the browser, bound to the device's TPM.
+  Without a TPM it falls back to normal cookies. Brave support and macOS status: not found. The owner
+  uses Brave: probably no DBSC there, but it may arrive.
+- Rotation: `__Secure-1PSIDTS` rotates about every 10 minutes in a live browser
+  ([notebooklm-py notes](https://github.com/teng-lin/notebooklm-py/blob/main/docs/auth-cookie-lifecycle.md));
+  an exported snapshot can be superseded. yt-dlp's wiki warns an account used this way "run[s] the risk
+  of being banned". No report of a lockout found. ssoxy re-reads the session from the browser, so
+  rotation is its strength (see ADR 0044, rotation reader).
