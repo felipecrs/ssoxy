@@ -115,6 +115,43 @@ pub struct Data {
     /// Per [`WINDOWS`] entry.
     pub used: [Vec<Used>; 3],
     pub clients: [Vec<Client>; 3],
+    /// Uses in each of the last [`RATE_MINUTES`] minutes, the oldest first.
+    pub rate: Vec<u32>,
+}
+
+/// How many minutes the chart of uses per minute covers.
+pub const RATE_MINUTES: usize = 60;
+
+/// The bars of a chart: `▁` for none, then eight heights, the tallest for the busiest minute.
+pub fn bars(counts: &[u32]) -> String {
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let top = counts.iter().copied().max().unwrap_or(0);
+    counts
+        .iter()
+        .map(|&n| match (n, top) {
+            (0, _) | (_, 0) => LEVELS[0],
+            (n, top) => LEVELS[(1 + (n as usize * 7).saturating_sub(1) / top as usize).min(7)],
+        })
+        .collect()
+}
+
+/// The chart of uses per minute, in `width` columns: the newest minutes that fit, ending at now,
+/// with the busiest of those after it, so that the line is never cut where the newest bars are.
+fn rate_line(rate: &[u32], width: usize, t: &Theme) -> Line<'static> {
+    // "  ", the number of minutes and "m ", the bars, and the label.
+    let shown_of = |peak: u32| {
+        let label = format!(" most {peak}/min");
+        let room = width.saturating_sub(6 + label.chars().count());
+        (room.min(rate.len()), label)
+    };
+    let (n, _) = shown_of(rate.iter().copied().max().unwrap_or(0));
+    let shown = &rate[rate.len() - n..];
+    let (_, label) = shown_of(shown.iter().copied().max().unwrap_or(0));
+    Line::from(vec![
+        Span::styled(format!("  {n:>2}m "), t.faint()),
+        Span::styled(bars(shown), t.accent()),
+        Span::styled(label, t.faint()),
+    ])
 }
 
 /// The kinds of line that say a site or a client used ssoxy.
@@ -127,6 +164,18 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], sites: &sites::Data, ex
         default_browser: sites.default_browser.clone(),
         ..Data::default()
     };
+    // Uses per minute: the lines that say something was used, by the minute they ended in.
+    data.rate = vec![0; RATE_MINUTES];
+    for e in events {
+        let Some(at) = e.at else { continue };
+        let ago = (now.as_second() - at.as_second()).max(0) as usize / 60;
+        if ago >= RATE_MINUTES {
+            break; // newest first: the rest is older
+        }
+        if USES.contains(&e.kind.as_str()) && !matches!(e.outcome.as_str(), "running" | "acting") {
+            data.rate[RATE_MINUTES - 1 - ago] += 1;
+        }
+    }
     // A command is running while its `running` line has no ending and its process is there.
     let ended: HashSet<(&str, &str, Option<Timestamp>)> = events
         .iter()
@@ -393,6 +442,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let list = used(app);
     if list.is_empty() {
         let text = match app.services.filter.is_empty() {
+            true if app.snap.events.is_empty() => {
+                "ssoxy has not been used yet. Health checks the setup, Sites allows the hosts that may use your session, Settings sets the defaults."
+            }
             true => "Nothing used ssoxy in this window. `w` widens it.",
             false => "Nothing matches the filter in this window.",
         };
@@ -404,15 +456,24 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         [bottom, Rect::default()]
     };
     let sel = app.services.sel.min(list.len() - 1);
-    let height = usize::from(left.height.saturating_sub(3));
+    let chart = usize::from(bottom.height >= 9);
+    let height = usize::from(left.height.saturating_sub(3)).saturating_sub(chart);
     let start = window(sel, list.len(), height);
-    let mut rows = vec![Line::styled(
+    let mut rows = Vec::new();
+    if bottom.height >= 9 {
+        rows.push(rate_line(
+            &d.rate,
+            usize::from(left.width.saturating_sub(2)),
+            t,
+        ));
+    }
+    rows.push(Line::styled(
         format!(
             "  {:<30} {:>5} {:>8}  {:<8} {}",
             "SITE", "USES", "PROBLEMS", "LAST", "HOW IT ENDED"
         ),
         t.faint(),
-    )];
+    ));
     for (i, u) in list.iter().enumerate().skip(start).take(height) {
         let text = format!(
             "  {:<30} {:>5} {:>8}  {:<8} {} {}",
@@ -467,6 +528,92 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
 mod tests {
     use super::*;
     use crate::state::tests_support::*;
+
+    #[test]
+    fn a_first_run_says_what_to_do() {
+        let (_d, mut a) = app_with("", "");
+        let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, false));
+        assert!(text.contains("has not been used yet"), "{text}");
+        for tab in crate::tabs::Tab::ALL {
+            a.tab = tab;
+            let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, false));
+            assert!(text.contains(tab.title()), "{text}");
+        }
+    }
+
+    /// Five uses in the minute that just ended, one half an hour ago.
+    const BUSY: &str = concat!(
+        r#"{"event":"run","at":"2026-12-10T11:59:30Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:59:31Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:59:32Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:59:33Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:59:34Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+        r#"{"event":"run","at":"2026-12-10T11:30:00Z","command":"run","host":"a.example.com","outcome":"done","exit":0,"duration_ms":10}"#,
+        "\n",
+    );
+
+    /// The newest bar and the busiest minute are on the screen at the sizes the dashboard opens
+    /// in: what does not fit is the oldest minutes, never the newest.
+    #[test]
+    fn the_chart_keeps_the_newest_minutes_and_its_label_at_every_width() {
+        let (_d, a) = app_with(CONFIG, BUSY);
+        for (w, h) in [(80, 24), (60, 24), (60, 12), (120, 40), (200, 60)] {
+            let text = crate::view::screen(&a, w, h, &crate::theme::Theme::new(true, false));
+            let line = text.lines().find(|l| l.contains("most "));
+            if h == 12 {
+                // Too short for the chart: it is left out whole, not cut.
+                assert!(
+                    line.is_none() || line.unwrap().contains("most 5/min"),
+                    "{text}"
+                );
+                continue;
+            }
+            let line = line.unwrap_or_else(|| panic!("{w}x{h}: no chart\n{text}"));
+            assert!(line.contains("█ most 5/min"), "{w}x{h}: {line}\n{text}");
+            assert!(line.trim_end().ends_with('│'), "{w}x{h}: {line}");
+        }
+    }
+
+    #[test]
+    fn a_line_narrower_than_its_label_draws_no_bars_and_does_not_panic() {
+        let t = crate::theme::Theme::new(true, false);
+        for width in 0..40 {
+            let line = rate_line(&[0, 3, 1, 5], width, &t);
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(text.chars().count() <= width.max(6 + 12), "{width}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_bars_scale_to_the_busiest_minute() {
+        assert_eq!(bars(&[]), "");
+        assert_eq!(bars(&[0, 0, 0]), "▁▁▁");
+        assert_eq!(bars(&[0, 1, 4, 8]), "▁▂▅█");
+        // One use in a quiet hour is a bar, not nothing.
+        assert_eq!(bars(&[0, 0, 1]), "▁▁█");
+        assert_eq!(bars(&[1, 1000]), "▂█");
+    }
+
+    #[test]
+    fn uses_are_counted_per_minute_and_a_running_line_is_not_a_use() {
+        let (_d, a) = app();
+        let rate = &a.snap.services.rate;
+        assert_eq!(rate.len(), RATE_MINUTES);
+        // The fixture's log, at 12:00: the action of 11:59:00 and the web fetch of 11:58:30 are
+        // in the minute that began 1 minute ago, the tool call of 11:58 in the one before, and the
+        // runs of 11:55, 11:50 and 11:40 further back. The two `running` lines are no use.
+        assert_eq!(rate.iter().sum::<u32>(), 6, "{rate:?}");
+        assert_eq!(rate[RATE_MINUTES - 2], 2);
+        assert_eq!(rate[RATE_MINUTES - 3], 1);
+        assert_eq!(rate[RATE_MINUTES - 6], 1);
+        assert_eq!(rate[RATE_MINUTES - 11], 1);
+        assert_eq!(rate[RATE_MINUTES - 21], 1);
+    }
 
     #[test]
     fn only_a_command_that_has_not_ended_and_is_alive_is_running() {

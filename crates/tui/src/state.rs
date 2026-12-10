@@ -2,8 +2,10 @@
 //! The keys that every tab shares are handled by [`App::key`]; the rest go to the tab
 //! ([`crate::tabs`]).
 use crate::data::{Env, Loader, Snapshot};
-use crate::tabs::{self, Tab, health, log, services, sites};
+use crate::edit::Scope;
+use crate::tabs::{self, Tab, actions, catalog, extension, health, log, services, settings, sites};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde_json::Value;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -12,6 +14,8 @@ pub enum Msg {
     Snapshot(Box<Snapshot>),
     /// The answer of the Health tab's slow check, or why it gave none.
     Health(Result<health::Report, String>),
+    /// A `setup` or `uninstall` of the Extension tab ended: what it was, and what it said.
+    Child(String, Result<String, String>),
 }
 
 pub struct Toast {
@@ -27,6 +31,8 @@ pub enum Prompt {
     Filter,
     /// A host for the allow list.
     AllowHost,
+    /// A value for a key of the config file (the Settings tab).
+    Setting,
 }
 
 pub struct Input {
@@ -34,11 +40,70 @@ pub struct Input {
     pub text: String,
 }
 
+/// The values a key can have, listed when Enter is pressed on its row. Moving in the list writes
+/// nothing: a value goes to the file only on Enter, so that a command that reads the file at that
+/// moment never sees a value the person walked past on the way to another.
+#[derive(Clone, Debug)]
+pub struct Pick {
+    pub title: String,
+    pub scope: Scope,
+    pub path: Vec<String>,
+    /// What each line writes; `None` takes the key out of the file.
+    pub options: Vec<Option<Value>>,
+    pub sel: usize,
+}
+
+impl Pick {
+    pub fn label(option: &Option<Value>) -> String {
+        match option {
+            None => "not set (the default applies)".to_owned(),
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+        }
+    }
+}
+
 /// A change waiting for `y`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Confirm {
     /// Take this pattern out of the allow list.
     RemoveHost(String),
+    /// Allow this host, the one a catalog entry loads (`entry` says which, and it may be a file the
+    /// person wrote or got from someone).
+    AllowHost { host: String, entry: String },
+    /// Register the native messaging host for this browser (`ssoxy setup --browser`). `also` names
+    /// the other browsers that read the same manifest file.
+    Setup { id: String, also: Vec<String> },
+    /// Remove it (`ssoxy uninstall --browser`).
+    Uninstall { id: String, also: Vec<String> },
+}
+
+impl Confirm {
+    /// The question the footer asks.
+    pub fn question(&self) -> String {
+        match self {
+            Confirm::RemoveHost(host) => format!("Take {host} out of `allow`? "),
+            Confirm::AllowHost { host, entry } => format!(
+                "Allow {host}, the host of catalog entry {entry}? Commands may then use your session there. "
+            ),
+            Confirm::Setup { id, also } => format!(
+                "Run `ssoxy setup --browser {id}`? It writes the native messaging host's manifest (and on Windows a registry key) outside ssoxy's folders{}",
+                shared(also, "which they read as well")
+            ),
+            Confirm::Uninstall { id, also } => format!(
+                "Run `ssoxy uninstall --browser {id}`? It deletes the native messaging host's manifest (and on Windows its registry key) outside ssoxy's folders{}",
+                shared(also, "so they lose the host too")
+            ),
+        }
+    }
+}
+
+/// ", and the file is the one that X read too" for the browsers that share a manifest, then `?`.
+fn shared(also: &[String], what: &str) -> String {
+    match also.is_empty() {
+        true => "? ".to_owned(),
+        false => format!(": {} use the same file, {what}? ", also.join(", ")),
+    }
 }
 
 pub struct App {
@@ -48,12 +113,17 @@ pub struct App {
     pub help: bool,
     pub quit: bool,
     pub input: Option<Input>,
+    pub pick: Option<Pick>,
     pub confirm: Option<Confirm>,
     pub toast: Option<Toast>,
     pub services: services::State,
     pub sites: sites::State,
     pub log: log::State,
     pub health: health::State,
+    pub settings: settings::State,
+    pub ext: extension::State,
+    pub catalog: catalog::State,
+    pub actions: actions::State,
     pub tx: Sender<Msg>,
     /// Reads again right after a change, so that the screen shows what the file now holds.
     loader: Loader,
@@ -107,12 +177,17 @@ impl App {
             help: false,
             quit: false,
             input: None,
+            pick: None,
             confirm: None,
             toast: None,
             services: services::State::default(),
             sites: sites::State::default(),
             log: log::State::default(),
             health: health::State::default(),
+            settings: settings::State::default(),
+            ext: extension::State::default(),
+            catalog: catalog::State::default(),
+            actions: actions::State::default(),
             tx,
             loader: Loader::quiet(),
         }
@@ -139,6 +214,10 @@ impl App {
             Tab::Sites => &self.sites.filter,
             Tab::Log => &self.log.filter,
             Tab::Health => "",
+            Tab::Settings => &self.settings.filter,
+            Tab::Extension => &self.ext.filter,
+            Tab::Catalog => &self.catalog.filter,
+            Tab::Actions => &self.actions.filter,
         }
     }
 
@@ -147,6 +226,10 @@ impl App {
             Tab::Services => self.services.filter = text,
             Tab::Sites => self.sites.filter = text,
             Tab::Log => self.log.filter = text,
+            Tab::Settings => self.settings.filter = text,
+            Tab::Extension => self.ext.filter = text,
+            Tab::Catalog => self.catalog.filter = text,
+            Tab::Actions => self.actions.filter = text,
             Tab::Health => {}
         }
     }
@@ -166,11 +249,16 @@ impl App {
                 // What a config or an events change did to the cursors.
                 log::resync(self);
                 sites::resync(self);
+                settings::resync(self);
+                extension::resync(self);
+                catalog::resync(self);
+                actions::resync(self);
                 for line in ssoxy_core::take_held() {
                     self.say(crate::fmt::clean(&line), true);
                 }
             }
             Msg::Health(r) => health::done(self, r),
+            Msg::Child(what, r) => extension::done(self, &what, r),
         }
     }
 
@@ -190,6 +278,9 @@ impl App {
         if self.help {
             self.help = false;
             return;
+        }
+        if self.pick.is_some() {
+            return self.pick_key(k);
         }
         if self.input.is_some() {
             return self.input_key(k);
@@ -245,6 +336,32 @@ impl App {
         });
     }
 
+    /// A key in the list of values: it moves, Enter writes the one under the cursor, Esc closes.
+    fn pick_key(&mut self, k: KeyEvent) {
+        let Some(pick) = self.pick.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc => self.pick = None,
+            KeyCode::Enter => {
+                let Pick {
+                    scope,
+                    path,
+                    mut options,
+                    sel,
+                    ..
+                } = self.pick.take().expect("pick");
+                let value = options.swap_remove(sel);
+                settings::set(self, &scope, &path, value);
+            }
+            _ => {
+                if let Some(n) = Nav::of(&k) {
+                    pick.sel = n.apply(pick.sel, pick.options.len());
+                }
+            }
+        }
+    }
+
     fn input_key(&mut self, k: KeyEvent) {
         let Some(input) = self.input.as_mut() else {
             return;
@@ -259,9 +376,7 @@ impl App {
             }
             KeyCode::Enter => {
                 let Input { prompt, text } = self.input.take().expect("input");
-                if prompt == Prompt::AllowHost {
-                    tabs::submitted(self, &text);
-                }
+                tabs::submitted(self, prompt, &text);
             }
             KeyCode::Backspace => {
                 input.text.pop();
@@ -321,6 +436,23 @@ pub mod tests_support {
         (dir, App::new(env, snap, tx))
     }
 
+    /// As [`app_with`], with the files of a user catalog folder written first.
+    pub fn app_with_catalog(
+        config: &str,
+        log: &str,
+        catalog: &[(&str, &str)],
+    ) -> (tempfile::TempDir, App) {
+        let (dir, env) = env_in(config);
+        std::fs::write(dir.path().join("log.jsonl"), log).unwrap();
+        std::fs::create_dir(dir.path().join("catalog")).unwrap();
+        for (name, text) in catalog {
+            std::fs::write(dir.path().join("catalog").join(name), text).unwrap();
+        }
+        let snap = Loader::quiet().load(&env, (env.now)());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        (dir, App::new(env, snap, tx))
+    }
+
     pub const CONFIG: &str = r#"{
   "method": "extension",
   "allow": ["grafana.example.com", "*.example.org"],
@@ -349,12 +481,16 @@ mod tests {
         assert_eq!(a.tab, Tab::Log);
         a.key(press(KeyCode::Tab));
         assert_eq!(a.tab, Tab::Health);
-        a.key(press(KeyCode::Tab));
-        assert_eq!(a.tab, Tab::Services);
+        // Tab wraps round the whole bar, and Shift-Tab goes back.
+        for _ in 0..Tab::ALL.len() {
+            a.key(press(KeyCode::Tab));
+        }
+        assert_eq!(a.tab, Tab::Health);
         a.key(press(KeyCode::BackTab));
-        assert_eq!(a.tab, Tab::Health);
+        assert_eq!(a.tab, Tab::Log);
+        // A number past the last tab does nothing.
         a.key(press(KeyCode::Char('9')));
-        assert_eq!(a.tab, Tab::Health);
+        assert_eq!(a.tab, Tab::Log);
         a.key(press(KeyCode::Char('q')));
         assert!(a.quit);
     }

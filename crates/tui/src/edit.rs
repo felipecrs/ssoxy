@@ -7,8 +7,9 @@
 use crate::data::Env;
 use anyhow::{Result, bail};
 use clap::ValueEnum;
+use jsonc_parser::cst::CstObject;
 use serde_json::Value;
-use ssoxy_core::config::{Browser, BrowserKind};
+use ssoxy_core::config::BrowserKind;
 use ssoxy_core::log::{self, Outcome, Timestamp};
 use ssoxy_core::settings::{self, Config, Method};
 
@@ -41,6 +42,7 @@ impl Key {
         }
     }
 
+    #[cfg(test)]
     /// The value after `current` in the walk: the first, ..., the last, and then not set.
     pub fn next(self, current: Option<&str>) -> Option<&'static str> {
         let values = self.values();
@@ -97,77 +99,127 @@ pub fn allow_remove(env: &Env, host: &str) -> Result<String> {
     Ok(pattern)
 }
 
-/// What a site's `key` may be, given the rest of the site: the combinations the commands refuse
-/// when they run, refused here before the file is written.
-fn check(config: &Config, site: &str) -> Result<()> {
-    let Some((name, s)) = config.site(site) else {
-        bail!("no site named {site}");
-    };
-    let method = Method::of(config, s);
-    if s.profile.is_some() && !method.takes("profile") {
-        bail!(
-            "{name} has a `profile`, which only the `cookies` method takes: remove it first, or \
-             keep the method"
-        );
+/// What the file may hold: the commands' own check of one site (or of every site and `ssoxy web`,
+/// for a key at the top), so that what is refused here is what they would refuse when they run.
+fn check(env: &Env, config: &Config, site: Option<&str>) -> Result<()> {
+    if let Some(name) = site
+        && config.site(name).is_none()
+    {
+        bail!("no site named {name}");
     }
-    if s.capture.is_some() && method != Method::Capture {
-        bail!("{name} has `capture` options, which only the `capture` method takes");
-    }
-    if matches!(s.browser.map(|b| b.0), Some(Browser::Firefox)) && method != Method::Cookies {
-        bail!("{name}'s browser is Firefox, which only the `cookies` method reads");
-    }
-    Ok(())
+    settings::check("ssoxy", &(env.cli)(), config, site)
 }
 
-/// Sets `key` of the site called `site` to `value`, or removes it for `None` (the site then
-/// follows the defaults). Comments and layout of the file stay, and a value the config would
-/// refuse leaves the file as it was. Returns whether the file changed: a value the site already
-/// had is no change and is not logged.
-pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<bool> {
+/// Where a field is: the top of the file or one site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Site(String),
+}
+
+/// What the config file holds at `path` in `scope`, as JSON; `None` for a key that is not there.
+pub fn current(config: &Config, scope: &Scope, path: &[String]) -> Option<Value> {
+    // The file's own text, not the structs written back: they leave out a `false` and what this
+    // version does not know.
+    let file = config.raw()?;
+    let root = match scope {
+        Scope::Global => &file,
+        Scope::Site(name) => file.get("sites")?.get(name.as_str())?,
+    };
+    path.iter()
+        .try_fold(root, |v, key| v.get(key.as_str()))
+        .filter(|v| !v.is_null())
+        .cloned()
+}
+
+/// Makes `path` hold `value` in the object `obj`, or removes it for `None`, and with it the
+/// objects above that are left empty.
+fn apply(obj: &CstObject, path: &[String], value: &Option<Value>) {
+    match path {
+        [] => {}
+        [key] => match value {
+            Some(v) => settings::set(obj, key, v),
+            None => settings::unset(obj, key),
+        },
+        [key, rest @ ..] => {
+            let child = match value {
+                Some(_) => Some(obj.object_value_or_set(key)),
+                None => obj.object_value(key),
+            };
+            let Some(child) = child else { return };
+            apply(&child, rest, value);
+            if value.is_none() && child.properties().is_empty() {
+                settings::unset(obj, key);
+            }
+        }
+    }
+}
+
+/// Sets the key at `path` of `scope` to `value`, or removes it for `None` (it then follows the
+/// defaults). Comments and layout of the file stay, and a value the config would refuse leaves the
+/// file as it was. Returns whether the file changed: a value that is already there is no change and
+/// is not logged. The log line names the key and never the value.
+pub fn set_field(env: &Env, scope: &Scope, path: &[String], value: Option<Value>) -> Result<bool> {
     let began = (env.now)();
     let config = Config::load(&env.config)?;
-    if config.site(site).is_none() {
-        bail!("no site named {site}");
+    if let Scope::Site(name) = scope
+        && config.site(name).is_none()
+    {
+        bail!("no site named {name}");
     }
-    let had = site_value(&config, site, key);
-    if had.as_deref() == value {
+    if current(&config, scope, path) == value {
         return Ok(false);
     }
     let paths = env.paths();
     let _lock = paths.lock()?;
-    let want = value.map(|v| Value::String(v.to_owned()));
     let saved = settings::update(
         &env.config,
         |top| {
-            let Some(site) = top
-                .object_value("sites")
-                .and_then(|sites| sites.object_value(site))
-            else {
-                bail!("no site named {site} in the config file");
+            let obj = match scope {
+                Scope::Global => top.clone(),
+                Scope::Site(name) => {
+                    let sites = top.object_value("sites");
+                    let Some(site) = sites.and_then(|s| s.object_value(name)) else {
+                        bail!("no site named {name} in the config file");
+                    };
+                    site
+                }
             };
-            match &want {
-                Some(v) => settings::set(&site, key.name(), v),
-                None => settings::unset(&site, key.name()),
-            }
+            apply(&obj, path, &value);
             Ok(())
         },
-        |config| check(config, site),
+        |config| match scope {
+            Scope::Site(name) => check(env, config, Some(name)),
+            Scope::Global => check(env, config, None),
+        },
     )?;
-    let host = saved
-        .site(site)
-        .and_then(|(_, s)| url::Url::parse(&s.url).ok())
-        .and_then(|u| u.host_str().map(str::to_owned));
-    audit(
-        env,
-        &format!("tui site set {}", key.name()),
-        host,
-        Vec::new(),
-        began,
-    );
+    let (command, host) = match scope {
+        Scope::Global => (format!("tui set {}", path.join(".")), None),
+        Scope::Site(name) => (
+            format!("tui site set {}", path.join(".")),
+            saved
+                .site(name)
+                .and_then(|(_, s)| url::Url::parse(&s.url).ok())
+                .and_then(|u| u.host_str().map(str::to_owned)),
+        ),
+    };
+    audit(env, &command, host, Vec::new(), began);
     Ok(true)
 }
 
+/// Sets `key` of the site called `site` to `value`, or removes it for `None`; see [`set_field`].
+#[cfg(test)]
+pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<bool> {
+    set_field(
+        env,
+        &Scope::Site(site.to_owned()),
+        &[key.name().to_owned()],
+        value.map(|v| Value::String(v.to_owned())),
+    )
+}
+
 /// The value of `key` in the config file for `site`, as the file spells it.
+#[cfg(test)]
 pub fn site_value(config: &Config, site: &str, key: Key) -> Option<String> {
     let (_, s) = config.site(site)?;
     match key {
@@ -315,9 +367,88 @@ mod tests {
         let e = site_set(&env, "grafana", Key::Method, Some("extension")).unwrap_err();
         assert!(e.to_string().contains("profile"), "{e}");
         let e = site_set(&env, "wiki", Key::Browser, Some("firefox")).unwrap_err();
-        assert!(e.to_string().contains("Firefox"), "{e}");
+        assert!(e.to_string().contains("firefox"), "{e}");
         assert!(site_set(&env, "missing", Key::Method, Some("cookies")).is_err());
         assert_eq!(std::fs::read_to_string(&env.config).unwrap(), CONFIG);
+    }
+
+    /// The combinations `settings::expand` refuses when a command runs, each tried through the
+    /// dashboard's own write, and the file is as it was after each.
+    #[test]
+    fn every_combination_the_commands_refuse_is_refused_here_too() {
+        use serde_json::json;
+        let cases: [(&str, Scope, &str, Value, &str); 6] = [
+            // The extension runs in neither Vivaldi nor Firefox, whether the site or the top says it.
+            (
+                r#"{"sites":{"a":{"url":"https://a.test"}}}"#,
+                Scope::Site("a".into()),
+                "browser",
+                json!("vivaldi"),
+                "vivaldi",
+            ),
+            (
+                r#"{"sites":{"a":{"url":"https://a.test","method":"extension"}}}"#,
+                Scope::Site("a".into()),
+                "browser",
+                json!("firefox"),
+                "firefox",
+            ),
+            // Capture drives DevTools, which Firefox lacks, also when the site gets the browser from the top.
+            (
+                r#"{"sites":{"a":{"url":"https://a.test","method":"capture"}}}"#,
+                Scope::Global,
+                "browser",
+                json!("firefox"),
+                "firefox",
+            ),
+            // A key only the cookies method takes.
+            (
+                r#"{"sites":{"a":{"url":"https://a.test","profile":"x","method":"cookies"}}}"#,
+                Scope::Site("a".into()),
+                "method",
+                json!("extension"),
+                "profile",
+            ),
+            // `ssoxy web` reads pages with a method and a browser of its own.
+            (
+                r#"{"web":{"method":"extension"}}"#,
+                Scope::Global,
+                "web.browser",
+                json!("firefox"),
+                "web",
+            ),
+            (
+                r#"{"browser":"firefox","web":{"method":"cookies"}}"#,
+                Scope::Global,
+                "web.method",
+                json!("capture"),
+                "capture",
+            ),
+        ];
+        for (config, scope, key, value, says) in cases {
+            let (_dir, env) = env_in(config);
+            let path: Vec<String> = key.split('.').map(str::to_owned).collect();
+            let e = set_field(&env, &scope, &path, Some(value))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(says), "{key}: {e}");
+            assert_eq!(
+                std::fs::read_to_string(&env.config).unwrap(),
+                config,
+                "{key}"
+            );
+        }
+        // What the commands accept is written: the top's browser suits sites that take it.
+        let (_dir, env) = env_in(r#"{"sites":{"a":{"url":"https://a.test","method":"cookies"}}}"#);
+        assert!(
+            set_field(
+                &env,
+                &Scope::Global,
+                &["browser".into()],
+                Some(json!("firefox"))
+            )
+            .unwrap()
+        );
     }
 
     #[test]
