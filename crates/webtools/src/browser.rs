@@ -732,6 +732,7 @@ fn hop_not_allowed(url: &Url) -> Failure {
         ),
     )
     .host(host)
+    .hop()
     .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
     .user(format!(
         "open {} in your browser, see which site it ends on, open that site, click the ssoxy \
@@ -1673,6 +1674,7 @@ pub(crate) mod tests {
         let f = hop_not_allowed(&Url::parse("https://bugs.kde.org/x").unwrap());
         assert_eq!(f.code, Code::SiteNotAllowed);
         assert_eq!(f.host.as_deref(), Some("bugs.kde.org"));
+        assert!(f.hop);
         assert!(f.agent.is_some_and(|a| a.contains("`user`")));
         assert!(f.user.is_some_and(|u| u.contains("click \"Allow\"")));
     }
