@@ -44,7 +44,9 @@ README, the opencode script) parses with the real `Cli`.
 
 The plugin files stay thin: the matching and the decision are in `crates/webtools/src/hook.rs`, so
 a change of rules ships with ssoxy, not with a plugin release. `--host` is `claude-code`,
-`copilot`, `vscode` or `opencode`, and sets only the format of the answer. The call is read from
+`copilot`, `vscode` or `opencode`, and sets only the format of the answer: two formats, so
+four names for them is more than the code needs. They stay, because a plugin file says which host
+it is for and the formats may then part without a plugin release (the cost is one `match` arm). The call is read from
 stdin: `tool_name` and `tool_input` (Claude Code, the Copilot hosts' compatible format, and what
 the opencode script sends) or `toolName` and `toolArgs` (Copilot's own, `toolArgs` a JSON text or
 an object). A hook file's matcher is not trusted to filter, because VS Code's deprecated Local
@@ -59,24 +61,29 @@ harness ignores matchers, so the command filters by tool name itself.
 **Which calls.** The issue asked: every fetch and search, or only what ssoxy knows? Only what it
 knows, by default.
 
-- A fetch is stopped when its URL is `http` or `https` on a public host (a domain with a dot, not a
-  local name or an address) that the user put in `allow`, or that a catalog entry (built in, or the
-  user's own) lists as a `session` host. Those are the sites where ssoxy reads something the host
-  can't: a signed-in page, or a store that turns plain fetches away. For any other host ssoxy
-  loads the same page, slower, with no session, so stopping it would only cost the user time. `*`
-  in `allow` counts for nothing here: it is a permission, not a list of sites.
+- A fetch is stopped when its URL is `http` or `https` on a host that the user named in `allow`, or
+  that a catalog entry (built in, or the user's own) lists as a `session` host. Those are the
+  sites where ssoxy reads something the host can't: a signed-in page, or a store that turns plain
+  fetches away. An intranet name (`wiki`) or an address the user allowed counts like any other: the
+  signed-in intranet is what ssoxy is for, and naming it in `allow` is the user's word. For any
+  other host ssoxy loads the same page, slower, with no session, so stopping it would only cost
+  the user time. `*` in `allow` counts for nothing here: it is a permission, not a list of sites.
 - A search is never stopped, unless `"hook": { "search": true }` is in the config file. A search
   names no site, so ssoxy has no reason to take it, and a user who wants their own browser's
   results asks for it. `"hook": { "fetch": false }` turns the fetch side off. Both keys are in
   `schema/config.schema.json`.
 - A call is left alone when ssoxy couldn't do it: the session is read through the extension (the
-  default method) and no extension is connected (`ssoxy_extension::reachable()`, which asks it
-  nothing). The `cookies` and `capture` methods need no extension.
+  default method) and no extension is connected. With the config's `browser` set, that browser's
+  extension is the one asked; without it, any connected extension will do, including two or more
+  (`ssoxy web` then asks which, and says so: giving up there would silence the hook for a user
+  who has the extension in two browsers). The `cookies` and `capture` methods need no extension.
 
 **Never a loop.** The reason names the tool to use and ends "if ssoxy can't read the page, call
 `WebFetch` again with the same URL: it will go through". The hook remembers a stopped call by a
-hash of the session, kind and URL (never the URL: it may carry a token) in `hook-denied.json` of
-the data folder, for ten minutes; the same call in that time passes. When the record can't be kept,
+hash of the session, kind and URL (never the URL: it may carry a token) in `hook-denied.json`, in the
+`state` folder of the data folder (or in `$COPILOT_PLUGIN_DATA` when Copilot sets it, because a
+sandboxed Copilot session lets a plugin's hook write only there: documentation, not seen), for
+ten minutes; the same call in that time passes. When the record can't be kept,
 the call passes, because a stop that can't be remembered would repeat for ever. This is state, not
 a record, so it is no event of ADR 0042's log.
 
@@ -88,7 +95,9 @@ writes make that hold for what the binary can't do:
 |---|---|---|
 | `ssoxy` not installed | "can't start" is a non-blocking error unless `onFailure: "block"` is set; the command also ends `\|\| exit 0` | a non-zero exit of a `preToolUse` command **denies the call**, so the command ends `\|\| exit 0` (bash) or `; exit 0` (PowerShell) |
 | `ssoxy` before 0.11, with no `hook` command (clap exits `2`) | exit `2` **blocks the call**, so `\|\| exit 0` | the same |
-| The hook times out | non-blocking error | always fails open; `timeoutSec` is 10 |
+| A shell that can't parse `\|\| exit 0` (Windows PowerShell 5.1: Claude Code runs shell-form hooks in PowerShell when Git Bash isn't installed) | a failure; with `onFailure` unset it **blocks the call** there, so the hook sets `"onFailure": "continue"` (Claude Code 2.1.295 and later) and is inert in that shell | its `powershell` field has no `\|\|` |
+| The hook times out | non-blocking, except in that Windows case with `onFailure` unset, which blocks: the same `"onFailure": "continue"` | always fails open; `timeoutSec` is 10 |
+| Arguments the binary can't read (a `--host` from a newer plugin) | clap's error is printed and the exit code is `0`: `hook` is the one command whose usage errors don't exit `2` | the same |
 
 Sources: Claude Code, [Hooks](https://code.claude.com/docs/en/hooks.md) ("PreToolUse decision
 control", "Block the action when a hook fails", "Exit code 2"); Copilot,
@@ -106,7 +115,10 @@ ignores matchers); opencode, [Server plugins](https://opencode.ai/docs/build/plu
 
 `ssoxy hook session-start --host <host> --min-version X.Y.Z` prints a notice, in the host's format
 (plain text for Claude Code, whose stdout becomes context at `SessionStart`; `{"additionalContext"}`
-for Copilot, the only field it reads there), when this ssoxy is older than the plugin's version.
+for Copilot, the only field it reads there), when this ssoxy is older than `--min-version`: a constant of the generator, `0.11.0`, the oldest
+ssoxy with `hook`, raised only when the plugin's files need more. It is not the plugin's own
+version, which is the release's: a plugin updated from Git must not scold users whose package
+manager lags a release. The notice advises, and doesn't forbid ssoxy's tools.
 The generated command ends `|| echo '…'` with the same notice for the case where ssoxy isn't
 there or is too old to have the command. It checks, and installs nothing. opencode has no such
 step: its MCP server fails to start when ssoxy is missing, and opencode shows that.
@@ -145,7 +157,9 @@ to freeze. The host formats are frozen by the tests in `crates/ssoxy/tests/hook.
 
 - `crates/ssoxy/tests/hook.rs` runs the binary: each host's deny, the second try passing, the state
   file holding no URL, a catalog host with nothing allowed, no extension, a broken config, a
-  tool that isn't the hook's, search off and on, fetch off.
+  tool that isn't the hook's, search off and on, fetch off, an intranet name, the extension
+  connected in two browsers (a fake native host for each), arguments the binary can't read, and
+  the state in `$COPILOT_PLUGIN_DATA`.
 - `crates/ssoxy/src/plugin_tree.rs` writes the tree and parses its commands (above).
 - `claude plugin validate` (2.1.341) passes on the generated marketplace and on `plugins/ssoxy`;
   `ajv` (draft 2020-12) accepts `plugin.json` and `mcp.json` against Agent Plugins 1.0's schemas;
@@ -171,8 +185,8 @@ A call whose arguments differ from those passes, which is the fail-open side.
 ## Consequences
 
 - A release also publishes the plugin, once the owner sets `AGENT_PLUGINS` and the deploy key.
-- A new rule for what the hook takes is an ssoxy release, not a plugin release; the plugin's
-  `--min-version` is its release's own, so a plugin that needs a newer hook says so at session start.
+- A new rule for what the hook takes is an ssoxy release, not a plugin release. A plugin whose
+  files need a newer ssoxy raises `MIN_VERSION`, and says so at session start.
 - The config file gains `hook.fetch` and `hook.search`.
 - The generator owns everything in `felipecrs/agent-plugins` but its history: the release job
   replaces the rest. A second plugin there means teaching the generator about it.

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{IsTerminal, Read};
 use std::path::Path;
-use url::{Host as UrlHost, Url};
+use url::Url;
 
 /// `ssoxy hook`'s subcommands, for the agent plugin's hook files.
 #[derive(Subcommand, Debug)]
@@ -179,6 +179,8 @@ struct Env {
     search: bool,
     /// Whether the session is read through the extension, which must then be connected.
     extension: bool,
+    /// The browser the config file names for the extension, as `ssoxy web` asks it.
+    browser: Option<ssoxy_extension::HostBrowser>,
 }
 
 impl Env {
@@ -192,29 +194,24 @@ impl Env {
             fetch: hook.fetch.unwrap_or(true),
             search: hook.search.unwrap_or(false),
             extension: config.method.is_none_or(|m| m.0 == Method::Extension),
+            browser: crate::cli::extension_browser(None, &config)?,
         })
     }
 
     /// Whether ssoxy would read the host's pages better than the host does: a host the user
-    /// allowed, or one the catalog has an entry for (the sites that turn plain fetches away).
-    /// Never a local or private address, and never `*`, which says nothing of a site.
+    /// named in `allow` (an intranet name or an address too: the signed-in intranet is what
+    /// ssoxy is for), or one the catalog has an entry for (the sites that turn plain fetches
+    /// away). Never `*`, which says nothing of a site.
     fn knows(&self, url: &Url) -> bool {
-        let (true, Some(UrlHost::Domain(host))) =
-            (matches!(url.scheme(), "http" | "https"), url.host())
-        else {
+        let (true, Some(host)) = (matches!(url.scheme(), "http" | "https"), url.host_str()) else {
             return false;
         };
-        let local = ["localhost", "local", "internal", "lan", "home.arpa", "test"];
-        let private = !host.contains('.')
-            || local
-                .iter()
-                .any(|l| host == *l || host.ends_with(&format!(".{l}")));
         let catalog = || {
             self.sites
                 .hosts()
                 .any(|p| ssoxy_core::allow::matches(&p, host))
         };
-        !private && (self.allow.names(host) || catalog())
+        self.allow.names(host) || catalog()
     }
 
     /// The reason to give the agent, when the call is one the hook stops. `ready` says whether
@@ -261,9 +258,17 @@ fn command(verb: &str, text: &str) -> String {
 }
 
 /// Whether ssoxy can read pages now: the extension, if the session is read through it, is
-/// connected in a browser. A method that needs no extension is always ready.
+/// connected in the config file's browser, or in any when it names none (several are fine: `ssoxy
+/// web` then asks which, and says so). A method that needs no extension is always ready.
 fn ready(env: &Env) -> bool {
-    !env.extension || ssoxy_extension::reachable().is_ok()
+    if !env.extension {
+        return true;
+    }
+    ssoxy_extension::use_browser(env.browser);
+    match env.browser {
+        Some(_) => ssoxy_extension::reachable().is_ok(),
+        None => !ssoxy_extension::connected().is_empty(),
+    }
 }
 
 /// The hook's answer for the call in `input`, when it is to stop it.
@@ -271,7 +276,7 @@ pub fn pre_tool_use(host: Host, input: &str) -> Option<String> {
     let call = Call::parse(input)?;
     let env = Env::load().ok()?;
     let reason = env.reason(&call, ready)?;
-    let state = Paths::data_dir().ok()?.join(STATE);
+    let state = state_file().ok()?;
     // A call that was stopped lately goes through, so the agent is never sent in a circle.
     match remember(&state, &call.key(), now()) {
         Ok(false) => Some(answer(host, &reason)),
@@ -279,8 +284,18 @@ pub fn pre_tool_use(host: Host, input: &str) -> Option<String> {
     }
 }
 
-/// The file in ssoxy's data folder with the calls the hook stopped, by [`Call::key`], and when.
-const STATE: &str = "hook-denied.json";
+/// The file with the calls the hook stopped, by [`Call::key`], and when: in the `state` folder of
+/// ssoxy's data folder, or in the plugin's data folder when Copilot gives the hook one, which is
+/// the only place a sandboxed Copilot session lets a plugin's hook write
+/// (https://docs.github.com/en/copilot/reference/hooks-configuration, "Sandboxed sessions").
+/// Where it can't be written the call goes through.
+fn state_file() -> Result<std::path::PathBuf> {
+    let dir = match std::env::var_os("COPILOT_PLUGIN_DATA").filter(|d| !d.is_empty()) {
+        Some(dir) => dir.into(),
+        None => Paths::data_dir()?.join("state"),
+    };
+    Ok(dir.join("hook-denied.json"))
+}
 
 /// How long a stopped call may be made again, which then goes through: the agent was told what
 /// to use instead, and chose not to, or ssoxy didn't work.
@@ -350,9 +365,9 @@ pub fn session_start(host: Host, min: Option<&str>, own: &str) -> Option<String>
         return None;
     }
     let notice = format!(
-        "The ssoxy plugin needs ssoxy {min} or newer, and this is {own}. Tell the user to update it \
-         (https://ssoxy.felipecrs.com/getting-started/install/), and until then don't run `ssoxy \
-         web` commands or call the ssoxy MCP tools."
+        "The ssoxy plugin was made for ssoxy {min} or newer, and this is {own}: `ssoxy web` and \
+         the ssoxy MCP tools may be missing or work differently. Suggest that the user updates it \
+         (https://ssoxy.felipecrs.com/getting-started/install/)."
     );
     Some(match host {
         // Plain text on stdout reaches Claude's context at SessionStart.
@@ -375,6 +390,7 @@ mod tests {
             fetch,
             search,
             extension: true,
+            browser: None,
         }
     }
 
@@ -431,11 +447,15 @@ mod tests {
                 .reason(&fetch("https://www.kabum.com.br/x"), |_| true)
                 .is_some()
         );
-        // Neither, `*` aside; a local name; an address; not http.
+        // Neither, `*` aside; not http. An intranet name or an address the user allowed is.
         assert!(stop("https://other.example.com/").is_none());
         assert!(stop("http://wiki/page").is_none());
-        assert!(stop("http://127.0.0.1:8080/").is_none());
         assert!(stop("file:///etc/passwd").is_none());
+        let intranet = env(&["wiki", "10.1.2.3"], true, false);
+        let stop = |u: &str| intranet.reason(&fetch(u), |_| true);
+        assert!(stop("http://wiki/page").is_some());
+        assert!(stop("http://10.1.2.3:8080/x").is_some());
+        assert!(stop("http://10.1.2.4/").is_none());
         // Turned off, or ssoxy can't load pages.
         assert!(
             env(&[], false, false)

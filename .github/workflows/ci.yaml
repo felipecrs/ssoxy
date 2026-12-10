@@ -1033,17 +1033,21 @@ jobs:
             echo "::error title=Agent plugins::The agent-plugins environment needs the secret AGENT_PLUGINS_DEPLOY_KEY (packaging/README.md)."
             exit 1
           fi
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5
+      # Built before the deploy key is checked out, so that the key is not on disk while crates build.
+      - name: Write the plugin tree
+        shell: bash
+        run: cargo xtask plugins --version "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/agent-plugins-tree"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/agent-plugins
+          ref: master # the repository starts with a commit on master (packaging/README.md)
           path: agent-plugins
           ssh-key: ${{ secrets.AGENT_PLUGINS_DEPLOY_KEY }} # a deploy key of that one repository, with write access
       - name: Update the plugins repository
         shell: bash
         run: |
           version=${GITHUB_REF_NAME#v}
-          cargo xtask plugins --version "$version" "$RUNNER_TEMP/agent-plugins-tree"
           # The generator owns the repository: everything but its history is replaced.
           find agent-plugins -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp -a "$RUNNER_TEMP/agent-plugins-tree/." agent-plugins/
@@ -1056,4 +1060,4 @@ jobs:
             exit 0
           fi
           git commit -m "ssoxy $version"
-          git push
+          git push origin HEAD:master

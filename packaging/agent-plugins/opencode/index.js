@@ -14,8 +14,12 @@ const MCP = ["web", "mcp"] // ssoxy args
 // A copy of the plugin's skills/: opencode installs only this folder of the repository.
 const SKILLS = path.join(path.dirname(fileURLToPath(import.meta.url)), "skills")
 
+// The tools the hook may stop: asking ssoxy for any other would start a process for nothing.
+const TOOLS = new Set(["webfetch", "websearch", "web_fetch", "web_search", "fetch_webpage"])
+
 // The reason to give the agent when ssoxy says to stop the call, else nothing.
 function denial(tool, input, sessionID) {
+  if (!TOOLS.has(String(tool).toLowerCase())) return undefined
   try {
     const run = spawnSync("ssoxy", HOOK, {
       input: JSON.stringify({ tool_name: tool, tool_input: input, session_id: sessionID }),

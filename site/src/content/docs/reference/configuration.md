@@ -157,9 +157,8 @@ Everything else ssoxy writes is in one folder, `ssoxy` in the OS's local data fo
 | `extension/` | The extension that `ssoxy setup --unpacked` writes for you to load in the browser |
 | `hosts/` | The browsers' native messaging host manifests, on Windows, where the registry points at them |
 | `shims/`, `binaries.json` | The [shims](/guides/cli-shims/) and the ssoxy each runs |
-| `state/` | Which login pages ssoxy opened lately, the screen lock of the `capture` method, and the tokens `ssoxy mcp --port` gave a host |
+| `state/` | Which login pages ssoxy opened lately, the screen lock of the `capture` method, the tokens `ssoxy mcp --port` gave a host, and the calls the [agent plugin's hook](/guides/agent-plugin/) stopped in the last ten minutes, by a hash, so that a second try goes through |
 | `webtools/` | What `ssoxy web actions` remembers: the actions it ran, and what it showed you as new |
-| `hook-denied.json` | The calls the [agent plugin's hook](/guides/agent-plugin/) stopped in the last ten minutes, by a hash, so that a second try goes through |
 | `config.lock` | Held while a command changes the config file or the shims |
 
 Move it, and the browser still points at the old unpacked extension: run `ssoxy setup --browser

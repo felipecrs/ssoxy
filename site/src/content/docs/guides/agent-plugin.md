@@ -37,18 +37,20 @@ update the plugin with the host's own command after upgrading ssoxy.
 For each page fetch the host is about to make, the hook asks `ssoxy hook pre-tool-use`, which
 stops it only when **all** of these hold:
 
-1. the URL is `http` or `https` on a public host (not `localhost`, a local name or an address);
-2. the host is in your [`allow` list](/reference/configuration/#allowed-sites) (`*` doesn't count),
-   or is one a [catalog](/web/sites/) entry uses;
+1. the URL is `http` or `https`;
+2. the host is in your [`allow` list](/reference/configuration/#allowed-sites) (an intranet name or
+   an address too; `*` doesn't count), or is one a [catalog](/web/sites/) entry uses;
 3. ssoxy can load pages now: with the default `extension` method, the extension is connected in a
-   browser;
+   browser (the `browser` of your config file, when it names one);
 4. the agent didn't just try the same page: the **second** try goes through, so ssoxy being down or
    unable to read a page never traps the agent in a loop.
 
 The agent then reads a message that names the command (`ssoxy web fetch '<url>'`, or the `fetch`
 tool of the MCP server). Every other call goes through untouched, and so does every call the hook
 can't decide: it never blocks an agent because something went wrong, whether ssoxy is missing,
-older than 0.11, slow, or the config file doesn't parse.
+older than 0.11, slow, or the config file doesn't parse. On Windows without Git Bash, Claude Code runs the hook in
+PowerShell; in Windows PowerShell 5.1 its `||` doesn't parse, so the hook does nothing there
+rather than block anything (install Git for Windows, or PowerShell 7, for it to work).
 
 A web **search** is left to the host, because it names no site. To send it to ssoxy as well, set
 `hook.search` in the [config file](/reference/configuration/):
@@ -73,7 +75,7 @@ server shows as failed.
 ## Not the usual contract
 
 The hook speaks each host's own protocol, not [the `--json` contract](/reference/for-agents/): it
-prints the host's JSON deny on stdout and always exits `0`, because Claude Code reads `2` as "block
+prints the host's JSON deny on stdout and exits `0` whatever happens, because Claude Code reads `2` as "block
 the call" and Copilot reads any non-zero code that way. [ADR 0046](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0046-agent-plugins.md)
 has the formats and the sources.
 

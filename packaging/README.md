@@ -40,7 +40,9 @@ key that can write to that one repository. The job runs only while the repositor
 
 Setup, not done yet:
 
-1. The public repository `felipecrs/agent-plugins`, empty or with an earlier tree.
+1. The public repository `felipecrs/agent-plugins`, created with an initial commit on `master` (a
+   README will do: the job checks out `master` and can't push the first commit to an empty
+   repository). The job replaces everything in it but its history.
 2. A deploy key with write access on that repository. Its private half is the secret
    `AGENT_PLUGINS_DEPLOY_KEY` of the environment `agent-plugins` in this repository, which accepts only
    release tags (`ssh-keygen -t ed25519`; rotate it as the tap's).

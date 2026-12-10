@@ -8,6 +8,7 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -15,8 +16,8 @@ jobs:
           node-version: lts/*
       - name: Claude Code's validator
         run: |
-          npx --yes @anthropic-ai/claude-code claude plugin validate .
-          npx --yes @anthropic-ai/claude-code claude plugin validate ./plugins/ssoxy
+          npx --yes -p @anthropic-ai/claude-code claude plugin validate .
+          npx --yes -p @anthropic-ai/claude-code claude plugin validate ./plugins/ssoxy
       - name: Agent Plugins schemas
         run: |
           base=https://agent-plugins.org/schemas/1.0.0

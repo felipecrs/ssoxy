@@ -11,6 +11,11 @@ const PLUGIN_README: &str = include_str!("../../packaging/agent-plugins/plugin-R
 const VALIDATE: &str = include_str!("../../packaging/agent-plugins/validate.yml");
 const OPENCODE: &str = include_str!("../../packaging/agent-plugins/opencode/index.js");
 
+/// The oldest ssoxy the plugin's files work with: the one that has `ssoxy hook`. Not the plugin's
+/// own version, which is the release's, so a plugin updated from Git doesn't tell users of a
+/// package manager that lags a release behind to update. Raise it only when the files need more.
+const MIN_VERSION: &str = "0.11.0";
+
 const INSTALL: &str = "https://ssoxy.felipecrs.com/getting-started/install/";
 const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0";
 const DESCRIPTION: &str = "Web search and pages as Markdown loaded by your own browser, with your signed-in session, through ssoxy: its MCP server, its skills, and a hook that sends the host's own page fetch to it.";
@@ -25,6 +30,12 @@ const COPILOT_MATCHER: &str = "web_fetch|web_search|fetch_webpage";
 /// `out`, sorted. `root` is the ssoxy checkout, for the skills and the licence. `out` must not
 /// exist, be empty, or be the output of an earlier run, which is replaced.
 pub fn build(out: &Path, version: &str, root: &Path) -> io::Result<Vec<PathBuf>> {
+    if out.join(".git").exists() {
+        return Err(io::Error::other(format!(
+            "{} is a git clone: build into a folder of its own and copy it",
+            out.display()
+        )));
+    }
     if out.join(".claude-plugin/marketplace.json").exists() {
         fs::remove_dir_all(out)?;
     }
@@ -81,11 +92,8 @@ pub fn build(out: &Path, version: &str, root: &Path) -> io::Result<Vec<PathBuf>>
     // and `mcp.json` instead.
     json(".claude-plugin/plugin.json", about)?;
     json("plugin.json", agent)?;
-    json("hooks/hooks.json", claude_hooks(version))?;
-    json(
-        "com.github.copilot/hooks/hooks.json",
-        copilot_hooks(version),
-    )?;
+    json("hooks/hooks.json", claude_hooks())?;
+    json("com.github.copilot/hooks/hooks.json", copilot_hooks())?;
     json(
         ".mcp.json",
         json!({ "mcpServers": { "ssoxy": { "command": "ssoxy", "args": ["web", "mcp"] } } }),
@@ -140,15 +148,15 @@ fn marketplace(version: &str) -> Value {
 /// What `ssoxy` says when it is older than the plugin needs, or isn't there: the second part of
 /// the `||` runs when the first fails, which includes a command not found, an `ssoxy` before
 /// 0.11 (no `hook`) and one that failed.
-fn missing(version: &str) -> String {
+fn missing() -> String {
     format!(
-        "ssoxy {version} or newer is not installed: {INSTALL}. Tell the user, and do not run ssoxy commands or call its MCP tools until it is."
+        "ssoxy {MIN_VERSION} or newer is not installed, so the ssoxy plugin may fail or be missing tools. Suggest that the user installs it: {INSTALL}"
     )
 }
 
 /// A hook is `command || exit 0`: Claude Code reads exit code 2 as "block this call", and `ssoxy`
 /// before 0.11 answers an unknown command with 2.
-fn claude_hooks(version: &str) -> Value {
+fn claude_hooks() -> Value {
     json!({
         "description": "Sends the host's own page fetch to ssoxy for the sites you allowed, and checks ssoxy is installed.",
         "hooks": {
@@ -158,13 +166,16 @@ fn claude_hooks(version: &str) -> Value {
                     "type": "command",
                     "command": "ssoxy hook pre-tool-use --host claude-code || exit 0",
                     "timeout": 10,
+                    // Without Git Bash on Windows, a failure or timeout with `onFailure` unset
+                    // blocks the call (Claude Code 2.1.295 and later; hooks documentation).
+                    "onFailure": "continue",
                 }],
             }],
             "SessionStart": [{
                 "matcher": "startup",
                 "hooks": [{
                     "type": "command",
-                    "command": format!("ssoxy hook session-start --host claude-code --min-version {version} || echo '{}'", missing(version)),
+                    "command": format!("ssoxy hook session-start --host claude-code --min-version {MIN_VERSION} || echo '{}'", missing()),
                     "timeout": 10,
                 }],
             }],
@@ -174,8 +185,8 @@ fn claude_hooks(version: &str) -> Value {
 
 /// Copilot runs a `preToolUse` command hook's failure as a denial of the call, so every command
 /// ends in an exit code 0, in each shell.
-fn copilot_hooks(version: &str) -> Value {
-    let notice = json!({ "additionalContext": missing(version) }).to_string();
+fn copilot_hooks() -> Value {
+    let notice = json!({ "additionalContext": missing() }).to_string();
     json!({
         "version": 1,
         "hooks": {
@@ -188,8 +199,8 @@ fn copilot_hooks(version: &str) -> Value {
             }],
             "sessionStart": [{
                 "type": "command",
-                "bash": format!("ssoxy hook session-start --host copilot --min-version {version} || echo '{notice}'"),
-                "powershell": format!("ssoxy hook session-start --host copilot --min-version {version}; if (-not $?) {{ Write-Output '{notice}' }}"),
+                "bash": format!("ssoxy hook session-start --host copilot --min-version {MIN_VERSION} || echo '{notice}'"),
+                "powershell": format!("ssoxy hook session-start --host copilot --min-version {MIN_VERSION}; if (-not $?) {{ Write-Output '{notice}' }}"),
                 "timeoutSec": 10,
             }],
         },

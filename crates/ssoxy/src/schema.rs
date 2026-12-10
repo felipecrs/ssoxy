@@ -95,7 +95,7 @@ pub const CONTRACTS: &[Contract] = &[
     // The host's own protocol (ADR 0046): its JSON on stdin and stdout, and always exit code 0.
     Contract {
         command: "hook pre-tool-use",
-        effects: &[],
+        effects: &[WritesFiles],
         data: None,
     },
     Contract {

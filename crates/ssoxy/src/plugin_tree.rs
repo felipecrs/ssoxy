@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 #[path = "../../../xtask/src/plugins.rs"]
 mod generator;
 
-const VERSION: &str = "0.11.0";
+/// A release of the plugin, newer than the oldest ssoxy its files work with.
+const VERSION: &str = "0.12.3";
+const MIN_VERSION: &str = "0.11.0";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -198,6 +200,16 @@ fn no_pre_tool_use_hook_can_fail() {
             .unwrap()
             .ends_with("|| exit 0")
     );
+    // Claude Code without Git Bash blocks the call when a hook fails, unless told not to.
+    assert_eq!(hook["hooks"][0]["onFailure"], "continue");
+    // The plugin asks for the oldest ssoxy its files work with, not for its own release.
+    let start = claude["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        start.contains(&format!("--min-version {MIN_VERSION} ")),
+        "{start}"
+    );
     let copilot = json(&out, "plugins/ssoxy/com.github.copilot/hooks/hooks.json");
     let hook = &copilot["hooks"]["preToolUse"][0];
     assert!(hook["bash"].as_str().unwrap().ends_with("|| exit 0"));
@@ -240,6 +252,10 @@ fn the_manifests_agree() {
 #[test]
 fn a_folder_with_other_files_is_not_written_over() {
     let dir = tempfile::tempdir().unwrap();
+    // Nor a git clone, which may be empty or hold only what the plugin repository does.
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    assert!(generator::build(dir.path(), VERSION, &root()).is_err());
+    std::fs::remove_dir(dir.path().join(".git")).unwrap();
     std::fs::write(dir.path().join("mine.txt"), "").unwrap();
     assert!(generator::build(dir.path(), VERSION, &root()).is_err());
     // An earlier output is replaced.

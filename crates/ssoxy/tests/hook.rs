@@ -2,8 +2,9 @@
 //! deny on stdout, exit code 0 whatever happens. No browser is touched and no extension is
 //! connected: the decision is the config file's and the catalog's, and the one question put to the
 //! machine is whether the extension is there.
+use ssoxy_extension::{PROTOCOL, encode, read_frame};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 
@@ -22,13 +23,7 @@ impl Home {
     /// Runs the hook for `host`, with `input` on stdin: its exit code (always 0, asserted) and
     /// stdout.
     fn hook(&self, event: &str, host: &str, input: &str) -> String {
-        let endpoint = match cfg!(windows) {
-            true => format!(
-                r"\\.\pipe\ssoxy-test-{}",
-                self.dir.path().file_name().unwrap().to_string_lossy()
-            ),
-            false => self.dir.path().join("host.sock").display().to_string(),
-        };
+        let endpoint = self.endpoint();
         let mut child = Command::new(BIN)
             .args(["hook", event, "--host", host])
             .env("SSOXY_HOME", self.dir.path().join("home"))
@@ -51,8 +46,45 @@ impl Home {
         String::from_utf8(out.stdout).unwrap()
     }
 
+    /// Where this home's extension hosts listen: its own, never a real one.
+    fn endpoint(&self) -> String {
+        match cfg!(windows) {
+            true => format!(
+                r"\\.\pipe\ssoxy-test-{}",
+                self.dir.path().file_name().unwrap().to_string_lossy()
+            ),
+            false => self.dir.path().join("host.sock").display().to_string(),
+        }
+    }
+
+    /// An extension connected in `browser`: the native host the browser would start, which
+    /// listens once the extension says hello. Alive until it is killed.
+    fn extension(&self, browser: &str) -> Child {
+        let mut host = Command::new(BIN)
+            .arg("chrome-extension://test/")
+            .env("SSOXY_ENDPOINT", self.endpoint())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn the native host");
+        let hello = serde_json::json!({
+            "type": "hello", "protocol": PROTOCOL, "version": "0.11.0", "browser": browser,
+        });
+        let stdin = host.stdin.as_mut().unwrap();
+        stdin
+            .write_all(&encode(hello.to_string().as_bytes()))
+            .unwrap();
+        stdin.flush().unwrap();
+        // `ready`: it listens.
+        read_frame(host.stdout.as_mut().unwrap())
+            .unwrap()
+            .expect("ready");
+        host
+    }
+
     fn state(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("home/hook-denied.json")).unwrap_or_default()
+        std::fs::read_to_string(self.dir.path().join("home/state/hook-denied.json"))
+            .unwrap_or_default()
     }
 }
 
@@ -201,4 +233,85 @@ fn a_catalog_host_is_stopped_with_nothing_allowed() {
         )
         .contains("deny")
     );
+}
+
+#[test]
+fn an_extension_in_two_browsers_is_still_an_extension() {
+    // `ssoxy web` asks which browser when there are two, and says so: the hook does not give up.
+    let home = Home::new(r#"{ "allow": ["a.docs.test-site.example"] }"#);
+    let call = fetch("s", "https://a.docs.test-site.example/");
+    assert_eq!(home.hook("pre-tool-use", "claude-code", &call), "");
+    let mut hosts = [home.extension("chrome"), home.extension("brave")];
+    assert!(
+        home.hook("pre-tool-use", "claude-code", &call)
+            .contains("deny")
+    );
+    // The config's browser, when it is not the one that is connected, is not ready.
+    let other = Home::new(r#"{ "allow": ["a.docs.test-site.example"], "browser": "brave" }"#);
+    let mut host = other.extension("chrome");
+    assert_eq!(other.hook("pre-tool-use", "claude-code", &call), "");
+    for h in hosts.iter_mut().chain([&mut host]) {
+        let _ = h.kill();
+    }
+}
+
+#[test]
+fn an_intranet_name_the_user_allowed_is_stopped() {
+    let home = Home::new(r#"{ "allow": ["wiki"], "method": "cookies" }"#);
+    let out = home.hook(
+        "pre-tool-use",
+        "claude-code",
+        &fetch("s", "http://wiki/Home"),
+    );
+    assert!(out.contains("deny"), "{out}");
+}
+
+#[test]
+fn arguments_the_hook_can_not_read_still_pass_the_call() {
+    let home = Home::new("{}");
+    let bad: [&[&str]; 3] = [
+        &["hook", "pre-tool-use", "--host", "bogus"],
+        &["hook", "pre-tool-use"],
+        &["hook", "nope"],
+    ];
+    for args in bad {
+        let out = Command::new(BIN)
+            .args(args)
+            .env("SSOXY_HOME", home.dir.path().join("home"))
+            .env("SSOXY_CONFIG", home.dir.path().join("config.jsonc"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn a_copilot_plugin_keeps_its_state_in_its_own_data_folder() {
+    let home = Home::new(ALLOWED);
+    let data = home.dir.path().join("plugin-data");
+    let call = fetch("s", "https://a.docs.test-site.example/");
+    let run = || {
+        let mut child = Command::new(BIN)
+            .args(["hook", "pre-tool-use", "--host", "copilot"])
+            .env("SSOXY_HOME", home.dir.path().join("home"))
+            .env("SSOXY_CONFIG", home.dir.path().join("config.jsonc"))
+            .env("COPILOT_PLUGIN_DATA", &data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(call.as_bytes())
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert!(run().contains("deny"));
+    assert_eq!(run(), "");
+    assert!(data.join("hook-denied.json").exists());
+    assert_eq!(home.state(), "");
 }

@@ -64,7 +64,8 @@ enum Command {
     Shim(ssoxy_core::shim::Cmd),
     /// What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode
     /// (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit
-    /// codes, not `--json`'s: it always exits 0, and fails open.
+    /// codes, not `--json`'s: it exits 0 whatever happens, even for arguments it can't read, and fails
+    /// open.
     #[command(subcommand)]
     Hook(ssoxy_webtools::hook::Cmd),
     /// Print what each command takes, changes and answers: its flags, what it does to your
@@ -301,7 +302,9 @@ fn main() -> std::process::ExitCode {
 /// such envelope: its `--json` is curl's, a body to send.
 fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::ExitCode {
     let _ = e.print();
-    if !e.use_stderr() {
+    // A hook never fails its host (ADR 0046): arguments it can't read, from a plugin made for
+    // another ssoxy, pass the call.
+    if !e.use_stderr() || args.get(1).is_some_and(|a| a == "hook") {
         return std::process::ExitCode::SUCCESS;
     }
     // After `--` the arguments are a command's own, which may have a `--json` of its own.
