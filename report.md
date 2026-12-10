@@ -97,3 +97,25 @@ From [workspace-cli](https://developers.google.com/workspace/guides/workspace-cl
   an exported snapshot can be superseded. yt-dlp's wiki warns an account used this way "run[s] the risk
   of being banned". No report of a lockout found. ssoxy re-reads the session from the browser, so
   rotation is its strength (see ADR 0044, rotation reader).
+
+## Phase 3: live probes (metadata only, 2026-12-10, Windows 11, Brave, ssoxy `0.0.0-development` from `~/.cargo/bin`)
+
+Rules kept: `SSOXY_NO_OPEN=1`, `--browser brave --ask never --notify never`, GET only, bodies written
+to a scratch file outside the repo and reduced to counts, masked shapes and status codes by a script;
+no subject, sender, label, event or task text was printed. Scratch files are deleted at the end.
+
+| Probe | Result |
+|---|---|
+| `ssoxy request https://mail.google.com/mail/feed/atom` (the cookie-adding proxy path) | Refused: `site_not_allowed`, `mail.google.com` is not in ssoxy's `allow` (only the three Notion hosts are). I did not change it. So every `run`, `mcp` and `request` probe against Google stops here: **not tested** through the proxy |
+| `ssoxy web fetch https://mail.google.com/mail/feed/atom` (extension in Brave, a real browser navigation, so the browser's own cookies and headers) | `ok`, via `extension`/`brave`, 0.6 s. 20 `<entry>` elements, one `<fullcount>`, tags `title summary link modified issued id author name email tagline`. Twenty is the feed's cap, so it is "latest unread, up to 20", no bodies. **The atom feed still works in 2026 with cookies alone**, no `Authorization` header, no OAuth |
+| `ssoxy web fetch https://mail.google.com/mail/u/0/h/` (Gmail's basic HTML view) | Redirected to `/mail/u/0/`, the JavaScript app: the HTML view is gone. 125,766 characters of page text, session signed in (no redirect to accounts.google.com) |
+| `ssoxy web fetch https://calendar.google.com/calendar/u/0/r/agenda` | `ok`, 4,046 characters, signed in. The page is the JavaScript app: readable text, not an API |
+| `ssoxy web fetch https://tasks.google.com/tasks/` | `ok`, 105 characters: only the account chrome (the real UI sits in the Calendar and Gmail side panels) |
+| `ssoxy web fetch https://tasks.googleapis.com/tasks/v1/users/@me/lists` | `site_not_allowed`: `googleapis.com` is not allowed in the extension. Stopped, not changed |
+| `ssoxy web fetch https://calendar.google.com/calendar/ical/primary/public/basic.ics` | `http_status` error, as expected for a calendar that isn't public |
+
+What this does **not** show, and could not with ssoxy's tools: whether Google's internal JSON endpoints
+(Calendar's `clients6.google.com`, Gmail's `/sync/`, Tasks' batchexecute) answer cookie-only, or only
+with the computed `SAPISIDHASH` header. That needs a script running inside a Google page, and ssoxy
+has none (and Claude in Chrome is off limits here). The proxy path (cookies sent without a browser's
+other headers) is also untested: it needs `ssoxy allow add mail.google.com`, the owner's step.
