@@ -174,3 +174,5 @@ A call whose arguments differ from those passes, which is the fail-open side.
 - A new rule for what the hook takes is an ssoxy release, not a plugin release; the plugin's
   `--min-version` is its release's own, so a plugin that needs a newer hook says so at session start.
 - The config file gains `hook.fetch` and `hook.search`.
+- The generator owns everything in `felipecrs/agent-plugins` but its history: the release job
+  replaces the rest. A second plugin there means teaching the generator about it.
