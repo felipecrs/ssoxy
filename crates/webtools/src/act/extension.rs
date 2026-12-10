@@ -55,8 +55,15 @@ pub mod wire {
     #[derive(Serialize)]
     #[serde(tag = "op", rename_all = "snake_case")]
     pub enum Op<'a> {
-        /// Starts a run in a blank, guarded tab: [`Opened`].
-        Open { scope: &'a [String] },
+        /// Starts a run in a blank, guarded tab: [`Opened`]. `run` is the id ssoxy chose for it,
+        /// so that a [`Op::Close`] can end it even when the answer never came (ADR 0043); an
+        /// extension that doesn't take it names the run itself.
+        Open { run: u64, scope: &'a [String] },
+        /// Frees `tab`'s rule for the user to answer a page in it, and keeps it for
+        /// [`ssoxy_extension::read_page`]'s `front` and `check`: [`Held`]. The next `goto`,
+        /// `frame`, `aim` or `click` in it guards it again. An extension that doesn't know the
+        /// op answers `unsupported`.
+        Hold { run: u64, tab: u64 },
         /// Loads `url` in `tab` and reads it: [`Paged`].
         Goto {
             run: u64,
@@ -116,6 +123,12 @@ pub mod wire {
     pub struct Opened {
         pub run: u64,
         pub tab: u64,
+    }
+
+    #[derive(Deserialize)]
+    pub struct Held {
+        #[serde(default)]
+        pub held: bool,
     }
 
     #[derive(Deserialize)]
@@ -198,6 +211,14 @@ impl Drop for ExtTab {
     }
 }
 
+/// An id for a run, which the extension keeps its run under. Random, in the range a JavaScript
+/// number holds exactly: a run only ever ends by the id its own `open` named.
+fn fresh_run() -> u64 {
+    let mut raw = [0; 8];
+    getrandom::fill(&mut raw).expect("the OS random source");
+    (u64::from_le_bytes(raw) & ((1 << 53) - 1)).max(1)
+}
+
 /// Sends `op` and reads its answer as `T`; an error answer is the error, as the extension says
 /// it, but for a run that ended under it, which says why that can happen.
 async fn send<T: DeserializeOwned>(host: &dyn ActHost, op: &wire::Op<'_>) -> Result<T> {
@@ -257,9 +278,11 @@ impl ExtTab {
         let scope = scope.patterns().to_vec();
         let challenge = [guard::CHALLENGE.to_owned()].into_iter().chain(challenge);
         let challenge = challenge.collect::<Vec<_>>().join(", ");
+        let run = fresh_run();
         tokio::spawn(async move {
-            let op = wire::Op::Open { scope: &scope };
+            let op = wire::Op::Open { run, scope: &scope };
             let opened = send::<wire::Opened>(&*host, &op).await;
+            let (failed, closer) = (opened.is_err(), host.clone());
             let _ = tx.send(opened.map(|o| ExtTab {
                 host,
                 run: o.run,
@@ -270,6 +293,12 @@ impl ExtTab {
                 handed: false,
                 closed: false,
             }));
+            // The answer may have been lost after the extension opened the run: end it by the id
+            // ssoxy chose, after the error has gone to the caller. An extension that never opened
+            // one has nothing to end.
+            if failed {
+                end(&*closer, run).await;
+            }
         });
         rx.await.context("the ssoxy extension's answer was lost")?
     }
@@ -284,6 +313,27 @@ impl ExtTab {
         // Before the wait: a close cancelled midway isn't sent again on drop.
         self.closed = true;
         let _ = send::<Value>(&*self.host, &op).await;
+    }
+
+    /// Frees the tab's rule for the user to answer the page in it, and says where it is, for the
+    /// kept-tab ops that bring it to the front and look at it. `None` when the extension can't:
+    /// it is older than the op, or the tab is gone.
+    pub async fn hold(&self) -> Option<(u64, u64, Url)> {
+        let op = wire::Op::Hold {
+            run: self.run,
+            tab: self.tab,
+        };
+        let held: wire::Held = send(&*self.host, &op).await.ok()?;
+        let at = send::<wire::Address>(
+            &*self.host,
+            &wire::Op::Url {
+                run: self.run,
+                tab: self.tab,
+            },
+        )
+        .await
+        .ok()?;
+        (held.held).then_some((self.run, self.tab, address(at.url.as_deref()).ok()?))
     }
 
     async fn read_in(&self, frame: Option<u64>) -> Result<Snapshot> {

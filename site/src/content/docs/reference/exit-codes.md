@@ -13,7 +13,7 @@ reason is the error's `code` (see [When a site says no](/web/errors/) and
 | Code | Meaning |
 |------|---------|
 | `0` | The command did all of its job. With `--json`, `ok` is `true`. |
-| `1` | It answered only in part, or it needs you, or you said no: some stores failed or none answered, a site showed a check or a sign-in page (`needs_user`), you haven't allowed the site yet, in `allow` or in the extension (`site_not_allowed`), you declined the confirmation (`declined`). With `--json`, `ok` is `false`, with `data` for a partial answer and `error` for none. |
+| `1` | It answered only in part, or it needs you, or you said no: some stores failed or none answered, a site showed a check or a sign-in page (`needs_user`), you haven't allowed the site yet, in `allow` or in the extension (`site_not_allowed`), you declined the confirmation (`declined`). A question that your MCP host asks (a check to answer, a site to allow) ends with the same code when you say no, or don't answer in five minutes. With `--json`, `ok` is `false`, with `data` for a partial answer and `error` for none. |
 | `2` | The arguments to ssoxy are wrong (`invalid_input`; usage on stderr). |
 | `70` | ssoxy itself failed, before or while running (details on stderr; with `--json`, the `error`). |
 

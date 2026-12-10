@@ -325,9 +325,13 @@ fn clear(dir: &Path) -> std::io::Result<()> {
 
 /// A tab the extension keeps open in the user's browser, for the page `url`.
 #[derive(Clone)]
-struct Held {
-    tab: i64,
-    url: Url,
+pub(crate) struct Held {
+    pub(crate) tab: i64,
+    pub(crate) url: Url,
+    /// The action's run the tab belongs to, when it is one the extension held for the user to
+    /// answer (`Acts::hold`): [`Acts::unhold`] hands it over, [`Acts::forget_hold`] leaves it to
+    /// the run.
+    pub(crate) run: Option<u64>,
 }
 
 impl Browser {
@@ -570,10 +574,15 @@ impl Browser {
     }
 
     /// Keeps `tab` for the user, as [`Page::held`].
-    fn hold(&self, tab: Held) -> u64 {
+    pub(crate) fn keep_held(&self, tab: Held) -> u64 {
         let id = self.next_held.fetch_add(1, Ordering::Relaxed) + 1;
         lock(&self.held).insert(id, tab);
         id
+    }
+
+    /// Forgets the held tab `id` without closing it, for whoever took it over.
+    pub(crate) fn unkeep(&self, id: u64) -> Option<Held> {
+        lock(&self.held).remove(&id)
     }
 
     fn held(&self, id: u64) -> Result<Held> {
@@ -613,6 +622,7 @@ impl Browser {
         let kept = v["tab"].as_i64().map(|tab| Held {
             tab,
             url: url.clone(),
+            run: None,
         });
         if v["escaped"] == true || outside(&load.scope, &page.url) {
             if let Some(held) = kept {
@@ -625,7 +635,7 @@ impl Browser {
         }
         if let Some(held) = kept {
             match load.marks.needs_user(&page) {
-                true => page.held = Some(self.hold(held)),
+                true => page.held = Some(self.keep_held(held)),
                 false => drop_held(held),
             }
         }
