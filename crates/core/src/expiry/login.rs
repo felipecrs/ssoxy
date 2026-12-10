@@ -304,7 +304,24 @@ pub fn renew(
     opened: &Url,
     dir: Option<&Path>,
     how: &SignIn,
+    reread: impl FnMut() -> Refresh,
+) -> Renew {
+    let started = Instant::now();
+    renew_on(target, opened, dir, how, reread, std::thread::sleep, || {
+        started.elapsed()
+    })
+}
+
+/// [`renew`] with its clock in the caller's hands: `pause` waits and `elapsed` says how long the
+/// wait has taken, so a test counts reads where a runner's sleeps would make them vary.
+fn renew_on(
+    target: &Url,
+    opened: &Url,
+    dir: Option<&Path>,
+    how: &SignIn,
     mut reread: impl FnMut() -> Refresh,
+    mut pause: impl FnMut(Duration),
+    elapsed: impl Fn() -> Duration,
 ) -> Renew {
     with(&RENEWED, |r| r.store(false, Ordering::Relaxed));
     let every = if how.polls_every.is_zero() {
@@ -317,18 +334,18 @@ pub fn renew(
         &renewing_notice(opened, &how.browser),
     );
     let marker = path(target, dir, "renewing");
-    let until = now_unix() + how.renews_within.as_secs() as i64 + 1;
+    // Whole seconds, so a second for the clock's rounding and one for the last read.
+    let until = now_unix() + how.renews_within.as_secs() as i64 + 2;
     let mark = |until: i64| {
         if let Some(m) = &marker {
             let _ = std::fs::write(m, until.to_string());
         }
     };
     mark(until);
-    let started = Instant::now();
     let (mut reads, mut failures) = (0, 0);
     let found = loop {
         // The page needs time to load and redirect before a read can find anything.
-        std::thread::sleep(every);
+        pause(every);
         if was_renewed() {
             break Renew::Back;
         }
@@ -343,7 +360,7 @@ pub fn renew(
             Refresh::Failed(_) => failures += 1,
         }
         reads += 1;
-        if started.elapsed() + every > how.renews_within {
+        if elapsed() + every > how.renews_within {
             break Renew::Waited;
         }
     };
@@ -679,9 +696,10 @@ mod tests {
                  there, and click Continue."
             ]
         );
-        // Bounded: one read per pause up to the time given, plus Continue's.
+        // The attempt read at least once before the dialog, and no more than once per pause in the
+        // time (a sleep is never shorter than asked); the count is exact in the test below.
         let silent = reads.get() - 1;
-        assert!((3..=11).contains(&silent), "{silent} reads in 100 ms");
+        assert!((1..=10).contains(&silent), "{silent} reads in 100 ms");
     }
 
     #[test]
@@ -775,16 +793,39 @@ mod tests {
             ..SignIn::default()
         };
         let target = Url::parse("https://app.test/").unwrap();
-        let reads = Cell::new(0);
-        let waited = Instant::now();
-        let found = renew(&target, &target, None, &how, || {
-            reads.set(reads.get() + 1);
-            Refresh::LoggedOut
-        });
+        // A clock the test turns: each pause is exactly the time asked, each read free.
+        let (now, reads) = (Cell::new(Duration::ZERO), Cell::new(0));
+        let found = renew_on(
+            &target,
+            &target,
+            None,
+            &how,
+            || {
+                reads.set(reads.get() + 1);
+                Refresh::LoggedOut
+            },
+            |pause| now.set(now.get() + pause),
+            || now.get(),
+        );
         assert_eq!(found, Renew::Waited);
-        // At most one read per pause in the time; at least a few, or the wait is gone.
-        assert!((3..=11).contains(&reads.get()), "{} reads", reads.get());
-        assert!(waited.elapsed() < Duration::from_secs(60));
+        // A read at 10 ms, 20 ms ... 100 ms, and none that the time leaves no pause for.
+        assert_eq!((reads.get(), now.get()), (10, Duration::from_millis(100)));
+        // Where a read takes time, it counts: the Chromium case of a keychain read.
+        let (now, reads) = (Cell::new(Duration::ZERO), Cell::new(0));
+        let found = renew_on(
+            &target,
+            &target,
+            None,
+            &how,
+            || {
+                reads.set(reads.get() + 1);
+                now.set(now.get() + Duration::from_millis(40));
+                Refresh::LoggedOut
+            },
+            |pause| now.set(now.get() + pause),
+            || now.get(),
+        );
+        assert_eq!((found, reads.get()), (Renew::Waited, 2));
     }
 
     #[test]
@@ -854,7 +895,7 @@ mod tests {
             &how,
             || opened.set(true),
             || {
-                seen.set(renewing_elsewhere(&target, Some(dir.path())));
+                seen.set(seen.get() || renewing_elsewhere(&target, Some(dir.path())));
                 Refresh::LoggedOut
             },
         );
