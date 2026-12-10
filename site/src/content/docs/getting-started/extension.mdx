@@ -103,7 +103,17 @@ and changes nothing. `ssoxy uninstall --browser <browser> --dry-run` does the sa
 The popup says whether ssoxy is connected, and when it isn't, why and what to run. For the site in
 the current tab it offers one button to allow it, with the parent domains below its public suffix as the other
 choices, and
-it lists the sites you allowed, each with a Remove button. When you add the extension, it opens a
+it lists the sites you allowed, each with a Remove button. At the top it also lists the sites that
+`ssoxy web` asked for and the extension refused, under **Requested by ssoxy**, newest first, each with
+**Allow** and **Once**: **Once** allows the site for the next page ssoxy reads there and takes the
+permission back after it (or after ten minutes), and keeps it out of the list your other browsers
+sync. A request leaves the list when you allow the site, and after a day. The list is kept in memory
+only (it is gone when the browser restarts), holds site names and never an address, and keeps the
+latest twenty. Anything that can run `ssoxy` can add a name to it, so allow only the sites you
+expect; nothing is allowed until you click. `ssoxy web` waits for your click and goes on by itself:
+see [a site the extension isn't allowed on](/web/errors/#a-site-the-extension-isnt-allowed-on). When
+the popup can't connect, it shows the browser's own error text under the command, and says where
+else the browser may be looking for the host. When you add the extension, it opens a
 welcome page that checks the connection and says what to do next. The pages follow your system's
 light or dark setting.
 

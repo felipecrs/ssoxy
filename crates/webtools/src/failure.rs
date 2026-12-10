@@ -153,6 +153,11 @@ impl Failure {
             let found = match cause.downcast_ref::<Failure>() {
                 Some(f) => Some(f.clone()),
                 None => (cause.downcast_ref::<Noted>().map(|n| n.failure.clone()))
+                    .or_else(|| {
+                        cause
+                            .downcast_ref::<crate::browser::Hop>()
+                            .map(|h| h.0.clone())
+                    })
                     .or_else(|| cause.downcast_ref::<Refusal>().map(Failure::from))
                     .or_else(|| {
                         let usage = cause.downcast_ref::<ssoxy_core::output::Usage>()?;

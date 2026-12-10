@@ -1,6 +1,6 @@
 // The popup: whether ssoxy is connected, the current tab's site (allow or remove it), and the
 // sites allowed so far. Everything is local: the popup makes no network request.
-import { NOT_SYNCED, allow, connection, covers, forget, h, label, pattern, scopes, sites, some, statusLine, tooWide, wide } from "./sites.js";
+import { NOT_SYNCED, allow, allowOnce, connection, covers, forget, h, label, pattern, requested, scopes, sites, some, statusLine, tooWide, wide } from "./sites.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -28,11 +28,47 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
 // Asks for `patterns` first thing, as the browser wants the click itself, then draws again. The
 // popup may close for the browser's prompt: background.js records the new sites either way.
 const asking = (patterns) => () => allow(patterns).then(() => render(), () => render());
+const askingOnce = (patterns) => () => allowOnce(patterns).then(() => render(), () => render());
 // A removal the sync list refused is said once, under the connection.
 const dropping = (patterns) => async () => render(!(await forget(patterns)));
 
+// "3 min ago", "just now": when ssoxy last asked.
+const ago = (at) => {
+  const min = Math.floor((Date.now() - at) / 60000);
+  return min < 1 ? "just now" : min < 60 ? `${min} min ago` : `${Math.floor(min / 60)} h ago`;
+};
+
+// The sites ssoxy asked for and the extension refused, newest first: one click allows each, with
+// the click's own gesture, which the browser wants. The list is shown only when it has something.
+function wantedBy(list) {
+  $("requested").classList.toggle("hidden", !list.length);
+  $("requested").replaceChildren(
+    ...(list.length
+      ? [
+          h("h2", {}, "Requested by ssoxy"),
+          h("p", { className: "muted small" }, "Allow only the sites you expect ssoxy to read with your session."),
+          h(
+            "ul",
+            { className: "sites" },
+            list.map((e) => {
+              const what = e.allow === e.host ? e.host : e.allow;
+              return h(
+                "li",
+                {},
+                h("span", { className: "name" }, e.host, h("br"), h("span", { className: "muted small" }, `${e.count === 1 ? "asked once" : `asked ${e.count} times`}, ${ago(e.last)}`)),
+                h("button", { className: "small primary", ariaLabel: `Allow ${what}`, onclick: asking([pattern(e.allow)]) }, "Allow"),
+                h("button", { className: "small", ariaLabel: `Allow ${what} once`, title: "Taken back after the next page ssoxy reads there", onclick: askingOnce([pattern(e.allow)]) }, "Once"),
+              );
+            }),
+          ),
+        ]
+      : []),
+  );
+}
+
 async function render(notSynced = false) {
-  const st = await sites();
+  const [st, list] = await Promise.all([sites(), requested().catch(() => [])]);
+  wantedBy(list);
   $("note").textContent = notSynced ? NOT_SYNCED : "";
   $("note").classList.toggle("hidden", !notSynced);
   const missing = st.missing;

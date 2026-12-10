@@ -666,8 +666,24 @@ fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
         .into()
 }
 
+/// [`hop_not_allowed`]'s failure, marked: there is no site to allow, so nothing waits for the user
+/// to allow one, and loading the page again would only repeat the redirect.
+#[derive(Debug)]
+pub(crate) struct Hop(pub(crate) Failure);
+
+impl std::fmt::Display for Hop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Hop {}
+
 /// A page whose tab went on to a site the browser hides from ssoxy, because the user hasn't
 /// allowed it in the extension: the extension closed the tab unread and could not say which site.
+/// The browser gives an extension a tab's address only for a site it may read (`tabs` or a host
+/// permission: https://developer.chrome.com/docs/extensions/reference/api/tabs#type-Tab), so no
+/// extension of this one's permissions can name it (ADR 0049).
 fn hop_not_allowed(url: &Url) -> Failure {
     let host = url.host_str().unwrap_or_default();
     Failure::new(
@@ -724,7 +740,7 @@ impl Browse for Browser {
             // The extension may hide where a tab went, when the user didn't allow it there: `to`
             // is then the address asked. Else the target is the caller's to load, and the
             // extension asks for its own permission.
-            Via::User if &to == url => Err(hop_not_allowed(url).into()),
+            Via::User if &to == url => Err(Hop(hop_not_allowed(url)).into()),
             Via::User => Err(Escaped { to }.into()),
             // The rest of the way as a page of its own, in a context without the session.
             Via::Own => {

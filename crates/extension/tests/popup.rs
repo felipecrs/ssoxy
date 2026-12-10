@@ -234,6 +234,70 @@ const POPUP: (u32, u32, u32) = (340, 800, 2);
 const PAGE: (u32, u32, u32) = (900, 700, 1);
 const GRAFANA: &str = "https://grafana.example.org/dashboards";
 
+/// The sites ssoxy asked for are listed at the top, newest first, each with Allow and Once; a site
+/// leaves the list once it is allowed, and "once" leaves a mark for background.js to act on.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_lists_what_ssoxy_asked_for() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    // Nothing asked: no card.
+    let s = state(ready("chrome"), GRAFANA, &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.eval("document.querySelector('#requested').classList.contains('hidden')")
+            .await,
+        true
+    );
+
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = json!([
+        { "host": "a.example.org", "allow": "*.example.org", "count": 1, "agoMin": 30 },
+        { "host": "taskwarrior.org", "allow": "taskwarrior.org", "count": 3, "agoMin": 2 },
+    ]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    let heading = tab
+        .eval("document.querySelector('#requested h2').textContent")
+        .await;
+    assert_eq!(heading, "Requested by ssoxy");
+    // Newest first, with how often and when.
+    let names = tab
+        .eval("[...document.querySelectorAll('#requested .name')].map((n) => n.textContent)")
+        .await;
+    assert_eq!(
+        names,
+        json!([
+            "taskwarrior.orgasked 3 times, 2 min ago",
+            "a.example.orgasked once, 30 min ago"
+        ])
+    );
+    assert_eq!(
+        tab.buttons("#requested").await,
+        ["Allow", "Once", "Allow", "Once"]
+    );
+    // Allow: granted for good, and the host leaves the list.
+    tab.click("#requested", "Allow").await;
+    tab.wait("document.querySelectorAll('#requested li').length === 1")
+        .await;
+    assert_eq!(tab.granted().await, ["*://taskwarrior.org/*"]);
+    // Once: the parent domain it names is granted, and its mark is left for the worker.
+    tab.click("#requested", "Once").await;
+    tab.wait("document.querySelector('#requested').classList.contains('hidden')")
+        .await;
+    assert_eq!(
+        tab.granted().await,
+        ["*://taskwarrior.org/*", "*://*.example.org/*"]
+    );
+    assert_eq!(
+        tab.eval("Object.keys(window.__session).filter((k) => k.startsWith('once:'))")
+            .await,
+        json!(["once:*://*.example.org/*"])
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn the_popup_shows_the_connection_and_the_site() {
@@ -368,6 +432,18 @@ async fn the_popup_shows_the_connection_and_the_site() {
             tab.text("#status").await.contains(wants),
             "{}",
             tab.text("#status").await
+        );
+        // The browser's own words are shown, and for a host it can't find, where else to look.
+        let shown = tab.text("#status").await;
+        assert_eq!(
+            shown.contains(&format!("The browser says: “{status}”")),
+            status.contains("not found"),
+            "{shown}"
+        );
+        assert_eq!(
+            shown.contains("Already ran it?"),
+            status.contains("not found"),
+            "{shown}"
         );
     }
 }
