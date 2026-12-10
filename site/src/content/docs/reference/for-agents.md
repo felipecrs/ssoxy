@@ -37,13 +37,18 @@ With it, stdout has the one object and nothing else.
 `0` success, `1` the answer is partial or the user has to act or said no, `2` the arguments are
 wrong, `70` ssoxy itself failed. The same for every command, with or without `--json`, and the same
 as `ok`: [Exit codes](/reference/exit-codes/). The reason is in `error.code`, never in the exit
-code. Partial means a store or site of `web products`, `stays`, `flights` or `promos` failed or was left
-out, or an action of `web actions list` could not be read: `ok` is `false`, `data` holds the answers
-of the others, and each failed one has its own `error`. (The MCP tools set `isError` only for an
-answer that failed as a whole.) A usage error under `--json` is the same object, `invalid_input`, on
-stdout; clap's text stays on stderr. The flag takes no value: `--json=true` is a usage error too,
-with the envelope. The one command with codes of its own is
-[`web catalog check`](/reference/exit-codes/#web-catalog-check), which says which sites work.
+code. Partial means a store or site of `web products`, `stays`, `flights` or `promos` failed or was
+left out, or an action of `web actions list` could not be read: `ok` is `false`, `data` holds the
+answers of the others, and each failed one has its own `error`. (The MCP tools set `isError` only
+for an answer that failed as a whole.) A usage error under `--json` is the same object,
+`invalid_input`, on stdout; clap's text stays on stderr. The flag takes no value: `--json=true` is a
+usage error too, with the envelope.
+
+Two commands are the exception. [`web catalog check`](/reference/exit-codes/#web-catalog-check) says
+which entries work, with codes of its own. [`request`](/guides/request/) is `curl` for a site: its
+stdout is the site's answer, its `--json` is curl's (a JSON body to send), so it prints no envelope,
+not even for a usage error, and its exit code is `22` for an HTTP status of 400 or more and `1` when
+the session expired and the user has to sign in.
 
 ## When the user has to act
 

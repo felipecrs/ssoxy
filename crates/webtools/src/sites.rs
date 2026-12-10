@@ -805,7 +805,7 @@ impl Sites {
         Ok((path, sites))
     }
 
-    /// Each definition's id, name and kind, as `web add` answers.
+    /// Each definition's id, name and kind, as `web catalog add` answers.
     pub fn listed(&self) -> Vec<(String, String, &'static str)> {
         (self.0.iter())
             .map(|s| {

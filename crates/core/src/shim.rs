@@ -920,10 +920,7 @@ fn sync(
             false,
             &serde_json::to_value(&data)?,
             &[],
-            &data.would.join(
-                "
-",
-            ),
+            &data.would.join("\n"),
         );
         return Ok(1);
     }
@@ -951,10 +948,7 @@ fn sync(
         path_warning(paths, name);
     }
     data.would = output::take_would();
-    let text = data.would.join(
-        "
-",
-    );
+    let text = data.would.join("\n");
     output::emit(json, !failed, &serde_json::to_value(&data)?, &[], &text);
     Ok(u8::from(failed))
 }
