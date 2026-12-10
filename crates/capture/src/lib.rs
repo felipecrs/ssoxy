@@ -34,7 +34,7 @@ use url::Url;
 /// The visible capture as a core [`CookieSource`]: each load drives the browser once.
 pub struct CaptureSource {
     opts: CaptureOptions,
-    /// Where the screen lock is: `--state-dir`, or the cache dir.
+    /// Where the screen lock is: the folder named, or `state` in ssoxy's data folder.
     state_dir: Option<PathBuf>,
     /// Whether a capture has run: the first one is ssoxy starting, when it reads at start.
     captured: AtomicBool,

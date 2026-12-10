@@ -19,13 +19,15 @@ pub mod host;
 mod install;
 mod policy;
 pub mod protocol;
+mod setup;
 #[doc(hidden)]
 pub mod store;
 #[cfg(windows)]
 mod win;
 
-pub use install::{HostArgs, HostBrowser, InstallArgs, install, uninstall};
+pub use install::{Changes, HostBrowser, SetupArgs, UninstallArgs};
 pub use protocol::{PROTOCOL, code};
+pub use setup::{setup, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -44,7 +46,7 @@ pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
 pub const CHROME_WEB_STORE_ID: &str = "bmebbacmkblggiimciojidobpipgoedi";
 /// The extension's ID in Edge Add-ons (its CRX ID), which Edge adds it from.
 pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
-/// Whether `install` has the browser add the extension from its store, rather than writing it for
+/// Whether `setup` has the browser add the extension from its store, rather than writing it for
 /// the user to load unpacked.
 // TODO: turn on once both stores list the extension publicly:
 // https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
@@ -189,6 +191,23 @@ pub fn load_for(target: &Url) -> Result<Found> {
         profile: "the ssoxy browser extension".to_owned(),
         cookies: selected,
     })
+}
+
+/// Whether the extension in the browser [`use_browser`] named may read `target`, for `ssoxy
+/// setup`: how many cookies it would send (none is kept), or `None` when the user hasn't allowed
+/// the site. Blocking.
+pub(crate) fn may_read(target: &Url) -> Result<Option<usize>> {
+    let request = serde_json::json!({ "type": "cookies", "url": target.as_str() });
+    let (said, browser) = exchange(&request)?;
+    match said {
+        Said::Answer(reply) => {
+            let reply: Reply = serde_json::from_value(reply)
+                .context("the ssoxy native host sent a malformed answer")?;
+            Ok(Some(reply.cookies.len()))
+        }
+        Said::Error { code: c, .. } if c == code::SITE_NOT_ALLOWED => Ok(None),
+        Said::Error { code: c, text } => Err(refusal(&c, text, "read the cookies", browser)),
+    }
 }
 
 /// How long to wait for the host's answer before giving up, so a wedged host never hangs ssoxy
@@ -671,11 +690,11 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
             .map(|b| b.name())
             .collect();
         return anyhow::anyhow!(
-            "the ssoxy native messaging host is not installed. Run `ssoxy install \
+            "the ssoxy native messaging host is not installed. Run `ssoxy setup \
              --browser <{}>` once, add the extension to the browser as it says (it is at {}), \
              then try again. To read the browser's cookie store instead, set \"method\": \
              \"cookies\" and a \"browser\" in the config file, or pass `--method cookies \
-             --browser <name>` to `ssoxy run`, `mcp`, `serve` or `cookies`; Firefox works only \
+             --browser <name>` to `ssoxy run`, `mcp`, `request` or `cookies`; Firefox works only \
              that way ({e})",
             browsers.join("|"),
             store::Store::ChromeWebStore.page()
@@ -689,7 +708,7 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
             Some(format!(
                 "the ssoxy native messaging host registered for {} starts {}, which no longer \
                  exists (it moved, or an upgrade removed that version). Run `ssoxy \
-                 install --browser {0}{system}` to register this one; the extension reconnects \
+                 setup --browser {0}{system}` to register this one; the extension reconnects \
                  within a minute",
                 r.browser.name(),
                 host.display()
@@ -741,7 +760,7 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
         .chain(stale)
         .map(|g| format!(". Also, {g}"));
     // Windows and macOS add a store copy turned off, with no icon until the user enables it. Only
-    // `install` adds one that way, and only from the browser's own store.
+    // `setup` adds one that way, and only from the browser's own store.
     let off = read
         .iter()
         .filter(|_| !cfg!(target_os = "linux"))
@@ -806,13 +825,21 @@ fn endpoint(browser: Option<HostBrowser>) -> io::Result<std::path::PathBuf> {
     Ok(endpoints(browser)?.swap_remove(0))
 }
 
+/// The test hook `SSOXY_ENDPOINT`. Only a build with the `test-hooks` feature reads it: a shipped
+/// binary can't be pointed at another host through its environment.
+fn endpoint_override() -> Option<std::ffi::OsString> {
+    cfg!(feature = "test-hooks")
+        .then(|| std::env::var_os("SSOXY_ENDPOINT"))
+        .flatten()
+}
+
 /// Where the host of the extension in `browser` may listen, best first: the host takes the first,
 /// and `run` tries each in turn. `None` is the endpoint of an extension in a browser ssoxy doesn't
 /// recognize.
 /// `SSOXY_ENDPOINT` replaces them, so tests can run their own hosts: `<it>-<browser>`, and itself
 /// for `None`.
 fn endpoints(browser: Option<HostBrowser>) -> io::Result<Vec<std::path::PathBuf>> {
-    if let Some(mut p) = std::env::var_os("SSOXY_ENDPOINT") {
+    if let Some(mut p) = endpoint_override() {
         if let Some(b) = browser {
             p.push(format!("-{}", b.name()));
         }
@@ -918,7 +945,7 @@ fn connect(browser: Option<HostBrowser>) -> io::Result<std::os::unix::net::UnixS
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let mut paths = endpoints(browser)?;
-    if std::env::var_os("SSOXY_ENDPOINT").is_none() {
+    if endpoint_override().is_none() {
         paths.extend(sandboxed(format!("/run/user/{uid}").as_ref(), browser));
     }
     let conn = connect_any(paths, uid)?;

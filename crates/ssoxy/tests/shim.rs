@@ -13,7 +13,6 @@ const EXE: &str = std::env::consts::EXE_SUFFIX;
 struct User {
     home: tempfile::TempDir,
     bin: tempfile::TempDir,
-    state: tempfile::TempDir,
 }
 
 impl User {
@@ -21,7 +20,6 @@ impl User {
         Self {
             home: tempfile::tempdir().unwrap(),
             bin: tempfile::tempdir().unwrap(),
-            state: tempfile::tempdir().unwrap(),
         }
     }
 
@@ -53,7 +51,6 @@ impl User {
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ASK", "never")
-            .env("SSOXY_STATE_DIR", self.state.path())
             .env("SSOXY_SEED_COOKIE", "s=1")
             .env("SSOXY_NO_OPEN", "1")
             .env_remove("SSOXY_CONFIG")
@@ -616,6 +613,40 @@ fn shim_add_takes_what_the_file_gives_and_saves_only_what_was_typed() {
         stderr.contains("a site has no key for --no-open"),
         "{stderr}"
     );
+}
+
+/// `shim sync --dry-run` lists the shim it would make and the file it would remove, and changes
+/// neither.
+#[test]
+fn shim_sync_dry_run_lists_the_changes_and_makes_none() {
+    let up = testkit::start();
+    let user = User::new();
+    let added = user.add("tool", &up, &[]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let shim = user.shims().join(format!("tool{EXE}"));
+    std::fs::remove_file(&shim).unwrap();
+    let orphan = user.shims().join(format!("old{EXE}"));
+    std::fs::write(&orphan, "not a shim").unwrap();
+
+    let out = user.ssoxy(&["shim", "sync", "--dry-run"]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout.contains(&format!("would link {}", shim.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("would remove {}", orphan.display())),
+        "{stdout}"
+    );
+    assert!(shim.symlink_metadata().is_err(), "the shim was not made");
+    assert!(orphan.exists(), "the file was not removed");
+
+    // Without it, it does both.
+    let out = user.ssoxy(&["shim", "sync"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(shim.symlink_metadata().is_ok());
+    assert!(!orphan.exists());
 }
 
 /// No file read, for whatever reason, is no reason to remove the shims; a link to nothing is an

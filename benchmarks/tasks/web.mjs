@@ -35,7 +35,7 @@ const SERVERS = { ssoxy: startSsoxyWeb, pw: startPlaywright, dt: startDevtools }
 const QUERIES = ['http cookie', 'http cookies explained', 'browser cookie', 'session cookie', 'web cookie'];
 const wikiSearch = (q) => `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(q)}&fulltext=1&ns0=1`;
 const SEARCH_PATHS = [
-  ['ssoxy-search', 'ssoxy `search_site`', 'ssoxy', (q) => [{ tool: 'search_site', args: { site: 'en.wikipedia.org', query: q } }]],
+  ['ssoxy-search', 'ssoxy `search_website`', 'ssoxy', (q) => [{ tool: 'search_website', args: { website: 'en.wikipedia.org', query: q } }]],
   ['pw-search', 'Playwright MCP: open the results page + `browser_snapshot`', 'pw', (q) => [openIn('pw', wikiSearch(q)), { tool: 'browser_snapshot' }]],
   ['dt-search', 'Chrome DevTools MCP: `new_page` to the results page + `take_snapshot`', 'dt', (q) => [openIn('dt', wikiSearch(q)), { tool: 'take_snapshot', args: (r) => ({ pageId: selectedPage(r[0]) }) }]],
 ];

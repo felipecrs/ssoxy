@@ -67,7 +67,7 @@ pub(crate) fn mismatch(
                 "{extension} is too old for ssoxy {VERSION}: it speaks {speaks}, and ssoxy \
                  needs {PROTOCOL}. Update the extension to the one that comes with this ssoxy: \
                  one from a store updates by itself, or click Update on the browser's extensions \
-                 page; one loaded unpacked is replaced by `ssoxy install {install}`, then reload \
+                 page; one loaded unpacked is replaced by `ssoxy setup {install}`, then reload \
                  it there"
             ))
         }
@@ -85,7 +85,7 @@ mod tests {
         assert!(
             old.starts_with("the ssoxy extension in Chrome is too old for ssoxy ")
                 && old.contains("it speaks an older protocol, and ssoxy needs 2")
-                && old.contains("`ssoxy install --browser chrome`"),
+                && old.contains("`ssoxy setup --browser chrome`"),
             "{old}"
         );
         let said = mismatch(Some(1), Some("0.10.0"), Some(HostBrowser::Edge)).unwrap();

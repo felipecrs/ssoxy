@@ -22,9 +22,15 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"
 
+[features]
+# The hooks tests drive the binary with (`--seed-cookie`, `SSOXY_ENDPOINT`, `probe`). Off in release
+# builds. `cargo test` turns them on through the dev-dependencies below; the end-to-end and CI builds
+# that run the binary itself pass `--features test-hooks`.
+test-hooks = ["ssoxy-core/test-hooks", "ssoxy-extension/test-hooks"]
+
 [dev-dependencies]
-ssoxy-core = { path = "../core", features = ["testkit", "schema"] }
-ssoxy-extension = { path = "../extension" }
+ssoxy-core = { path = "../core", features = ["testkit", "schema", "test-hooks"] }
+ssoxy-extension = { path = "../extension", features = ["test-hooks"] }
 # Loads the extension into a real browser in tests/chrome.rs and tests/policy.rs.
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 tempfile = "3.27.0"

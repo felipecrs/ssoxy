@@ -1,5 +1,5 @@
 //! End-to-end test of adding the extension from its store. `store::add` writes the entry that
-//! `install` writes, a real browser adds the extension it names from the store, and once
+//! `setup` writes, a real browser adds the extension it names from the store, and once
 //! `store::remove` takes the entry away the browser removes the extension when it next starts. A
 //! public extension that is in both stores stands in for ssoxy's. It needs the browsers and the
 //! network, and changes what the user's own browsers add (the entry is in their registry on
@@ -8,13 +8,16 @@
 use serde_json::Value;
 use ssoxy_cdp as cdp;
 use ssoxy_core::config::BrowserKind;
-use ssoxy_extension::{HostBrowser, store};
+use ssoxy_extension::{Changes, HostBrowser, store};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// uBlock Origin Lite, in the Chrome Web Store and in Edge Add-ons.
 const CHROME_WEB_STORE_ID: &str = "ddkjiahejlhfcafbddmgiahcphecmpfh";
 const EDGE_ADD_ONS_ID: &str = "cimighlppcgcoapaliogpjjdehbnofhn";
+
+/// The entry is really written, not just listed.
+const REAL: Changes = Changes { dry_run: false };
 
 /// Chromium's `disable_reason::DISABLE_EXTERNAL_EXTENSION`: added by another program, waiting for
 /// the user to enable it.
@@ -58,9 +61,9 @@ fn check(name: &str, scratch: &Path) -> Result<(), String> {
     } else {
         ssoxy_core::browser::default_user_data_dir(kind).unwrap()
     };
-    let entries = store::add(browser, id).map_err(|e| format!("{name}: {e:#}"))?;
+    let entries = store::add(browser, id, REAL).map_err(|e| format!("{name}: {e:#}"))?;
     let _remove = std::mem::DropGuard::new((), |()| {
-        let _ = store::remove(browser, id);
+        let _ = store::remove(browser, id, REAL);
     });
     eprintln!("{name}: {entries:?}");
     if entries.is_empty() {
@@ -87,7 +90,7 @@ fn check(name: &str, scratch: &Path) -> Result<(), String> {
         return Err(format!("{name} asks to enable it: {asks}"));
     }
 
-    if !store::remove(browser, id).map_err(|e| format!("{name}: {e:#}"))? {
+    if !store::remove(browser, id, REAL).map_err(|e| format!("{name}: {e:#}"))? {
         return Err(format!("{name}: store::remove found no entry"));
     }
     // The browser writes its preferences some seconds after it deletes the folder (Brave on macOS

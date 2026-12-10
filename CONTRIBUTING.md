@@ -48,6 +48,13 @@ reads your real session: `mise run test` sets `SSOXY_NO_OPEN`, `SSOXY_HOME`, `SS
 other variables in `mise.toml` so that nothing opens in your browser and nothing reaches your
 extension or your folders.
 
+The tests drive the binary with hooks a release doesn't have: `--seed-cookie` (a cookie in place of
+a browser's), the hidden `probe` client and `SSOXY_ENDPOINT`. They are behind the `test-hooks`
+cargo feature, which `cargo test` turns on for you. A build you run as a test client (the capture
+e2e, the benchmarks, a manual try) is `cargo build -p ssoxy --features test-hooks`. Everything else
+ssoxy writes is in one data folder that `SSOXY_HOME` moves, so a test points it at a temporary
+folder.
+
 Three files are generated from the code or the site files, and a test fails when one is stale:
 
 | File | Regenerate with |
@@ -61,7 +68,7 @@ Three files are generated from the code or the site files, and a test fails when
 Every built-in site has a `test` in its file (a sample query, and the fields a good answer has) and
 a page saved from the site in `crates/webtools/tests/fixtures`, listed in
 `crates/webtools/tests/site_cases.rs`. A test checks that the saved page meets the case. With
-the site in your own browser, `ssoxy web check <site>` runs the case for real; add
+the site in your own browser, `ssoxy web catalog check <entry>` runs the case for real; add
 `--write-status crates/webtools/sites/status.json` to record how it went, and regenerate the
 catalog page (above). CI never runs `check`: it needs a real browser and stores turn away its
 runners ([ADR 0034](docs/adr/0034-site-checks.md)).

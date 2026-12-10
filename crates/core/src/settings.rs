@@ -1,5 +1,5 @@
-//! The config file, `config.jsonc`: sites under names that `run`, `mcp`, `serve`, `cookies` and shims
-//! take in place of a URL, and defaults for every run. It is the user's file, often a link into a
+//! The config file, `config.jsonc`: sites under names that `run`, `mcp`, `request`, `cookies` and
+//! shims take in place of a URL, and defaults for every run. It is the user's file, often a link into a
 //! dotfiles repository, so ssoxy never writes it on a read, writes only the members a command
 //! changes (comments, order and layout stay), and writes through a link to the file it points to.
 //! See docs/adr/0015-config-file.md.
@@ -123,7 +123,7 @@ pub struct Webtools {
     pub allow: Vec<String>,
 }
 
-/// A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of
+/// A site: what `run`, `mcp`, `request`, `cookies` and a shim need for it. Each key is the flag of
 /// the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and
 /// ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take
 /// (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.
@@ -184,7 +184,7 @@ pub struct Site {
     /// messages that count their bytes, such as a language server's `Content-Length`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_rewrite: bool,
-    /// The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.
+    /// The local port: of the proxy `run` starts (default: a free one), or of the HTTP endpoint `mcp` serves with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     /// Native dialogs for this site; see the top-level `ask`.
@@ -478,19 +478,28 @@ pub struct Paths {
     /// `SSOXY_CONFIG`; else `config.jsonc` in `SSOXY_HOME`; else in `ssoxy` under
     /// `XDG_CONFIG_HOME` or `~/.config`, on every OS, so a dotfiles repository has one path for it.
     pub config: PathBuf,
-    /// What belongs to this machine: the shims, the binaries they run, the lock. `SSOXY_HOME`, or
-    /// `ssoxy` in the OS's local data directory.
+    /// Every file ssoxy writes besides the config file: the shims and the binaries they run, the
+    /// lock, the sign-in state, the unpacked extension, what `ssoxy web actions` remembers and, on
+    /// Windows, the browsers' host manifests. `SSOXY_HOME`, or `ssoxy` in the OS's local data
+    /// directory.
     pub data: PathBuf,
 }
 
 impl Paths {
     pub fn get() -> Result<Self> {
         let config = config_file()?.context("no home directory for this user: set SSOXY_HOME")?;
-        let data = match full_path("SSOXY_HOME")? {
-            Some(home) => home,
-            None => data_dir()?.join("ssoxy"),
-        };
-        Ok(Self { config, data })
+        Ok(Self {
+            config,
+            data: Self::data_dir()?,
+        })
+    }
+
+    /// [`Paths::data`], for what needs no config file.
+    pub fn data_dir() -> Result<PathBuf> {
+        match full_path("SSOXY_HOME")? {
+            Some(home) => Ok(home),
+            None => Ok(data_dir()?.join("ssoxy")),
+        }
     }
 
     /// Hold this while changing the config file or the shims, so that two ssoxy commands at once
@@ -628,6 +637,29 @@ impl Config {
         found.map(|(n, s)| (n.as_str(), s))
     }
 
+    /// Whether the extension has anything to do for this config: some site uses it, or there are
+    /// no sites and the top-level `method` is it (or none, which is the default).
+    pub fn uses_extension(&self) -> bool {
+        if self.sites.is_empty() {
+            return self.method.is_none_or(|m| m.0 == Method::Extension);
+        }
+        self.sites
+            .values()
+            .any(|site| Method::of(self, site) == Method::Extension)
+    }
+
+    /// The sites that read the session through the extension, by name and URL: those whose own
+    /// `method`, else the top-level one, else the default, is `extension`. A site that reads the
+    /// cookie store or captures on screen never asks the extension, so a check of the extension
+    /// has nothing to say about it. One with a URL that isn't valid is left out.
+    pub fn extension_sites(&self) -> Vec<(String, url::Url)> {
+        let sites = self.sites.iter();
+        sites
+            .filter(|(_, site)| Method::of(self, site) == Method::Extension)
+            .filter_map(|(name, site)| Some((name.clone(), url::Url::parse(&site.url).ok()?)))
+            .collect()
+    }
+
     /// The settings a run of `site` gets, the site's over the defaults, as JSON members.
     pub fn settings(&self, site: Option<&Site>) -> Map<String, Value> {
         let mut out = members(self);
@@ -734,8 +766,12 @@ fn members(v: &impl Serialize) -> Map<String, Value> {
 }
 
 /// Whether `name` can name a site, and so a shim: a command's name, which doesn't start with
-/// `ssoxy` (a binary started under its own name is no shim).
+/// `ssoxy` (a binary started under its own name is no shim), and isn't `config`, which `ssoxy mcp`
+/// reads as its own subcommand where it takes a site.
 pub fn check_name(name: &str) -> Result<()> {
+    if name == "config" {
+        bail!("a site can't be named config: `ssoxy mcp config` is a command, not a site");
+    }
     let command_name = !name.is_empty()
         && !name.starts_with(['.', '-'])
         && name
@@ -751,7 +787,7 @@ pub fn check_name(name: &str) -> Result<()> {
 }
 
 /// The subcommands that take a site's name where they take the URL.
-const BY_SITE: [&str; 4] = ["run", "mcp", "serve", "cookies"];
+const BY_SITE: [&str; 4] = ["run", "mcp", "request", "cookies"];
 
 /// Flags that exclude each other: the one typed wins over the other in the file.
 const EITHER: [[&str; 2]; 2] = [["attach", "launch"], ["mcp", "no-rewrite"]];
@@ -820,6 +856,10 @@ pub fn expand(
         return Ok(args);
     };
     let first = user[at].to_string_lossy().into_owned();
+    // `mcp config SITE`: the subcommand reads the site's name itself.
+    if cmd.find_subcommand(&first).is_some() {
+        return Ok(args);
+    }
     let site = if first.contains("://") {
         None
     } else {
@@ -1008,29 +1048,12 @@ pub fn expand(
     Ok(out)
 }
 
-/// For ssoxy's tests, given its parser: every flag of `run` and `mcp` is a key of a
-/// site, so the file can hold it (ADR 0015), and no argument has a short flag, which
-/// [`positional`] and [`expand`] read as a value they don't know.
+/// For ssoxy's tests, given its parser: every flag of `run` and `mcp` is a key of a site, so the
+/// file can hold it (ADR 0015).
 #[cfg(feature = "schema")]
 pub fn check_cli(cli: &clap::Command) {
     let schema = schemars::schema_for!(Site);
     let keys = schema.get("properties").and_then(Value::as_object).unwrap();
-    fn each(cmd: &clap::Command, f: &mut impl FnMut(&clap::Command, &clap::Arg)) {
-        for arg in cmd.get_arguments() {
-            f(cmd, arg);
-        }
-        for sub in cmd.get_subcommands() {
-            each(sub, f);
-        }
-    }
-    each(cli, &mut |cmd, arg| {
-        assert!(
-            arg.get_short().is_none(),
-            "`{} --{}` has a short flag",
-            cmd.get_name(),
-            arg.get_id()
-        );
-    });
     for cmd in cli.get_subcommands() {
         let name = cmd.get_name();
         if !["run", "mcp"].contains(&name) {
@@ -1048,18 +1071,31 @@ pub fn check_cli(cli: &clap::Command) {
     }
 }
 
-/// Where the first positional argument of `cmd` is in `args`, which end before any `--`.
+/// Where the first positional argument of `cmd` is in `args`, which end before any `--`. A flag's
+/// value, in the next argument, is not one: `-H 'A: b'` and `--header 'A: b'` are not the URL.
 fn positional(cmd: &clap::Command, args: &[OsString]) -> Option<usize> {
+    let takes = |is: &dyn Fn(&clap::Arg) -> bool| {
+        cmd.get_arguments()
+            .any(|x| is(x) && x.get_action().takes_values())
+    };
     let mut i = 0;
     while i < args.len() {
         let a = args[i].to_str()?;
         if let Some(long) = a.strip_prefix("--") {
-            let takes_value =
-                |x: &clap::Arg| x.get_long() == Some(long) && x.get_action().takes_values();
-            if !long.contains('=') && cmd.get_arguments().any(takes_value) {
+            if !long.contains('=') && takes(&|x| x.get_long() == Some(long)) {
                 i += 1;
             }
-        } else if !a.starts_with('-') || a == "-" {
+        } else if let Some(shorts) = a.strip_prefix('-').filter(|s| !s.is_empty()) {
+            // `-iX POST`: the value is the rest of the cluster, or the next argument when a flag
+            // that takes one ends it.
+            let mut chars = shorts.chars();
+            while let Some(c) = chars.next() {
+                if takes(&|x| x.get_short() == Some(c)) {
+                    i += usize::from(chars.as_str().is_empty());
+                    break;
+                }
+            }
+        } else {
             return Some(i);
         }
         i += 1;
@@ -1745,6 +1781,13 @@ mod tests {
                 "{e}"
             );
         }
+        // `ssoxy mcp config` is a command where `mcp` takes a site, so no site can have its name.
+        let text = "{\n\"sites\": {\"config\": {\"url\": \"https://a.test\"}}}";
+        let e = format!("{:#}", Config::parse(text).unwrap_err());
+        assert!(
+            e.contains("a site can't be named config") && e.contains("line 2"),
+            "{e}"
+        );
         assert!(
             Config::parse("").unwrap().sites.is_empty(),
             "an empty file is no config"
@@ -2162,6 +2205,91 @@ mod tests {
                 ),
             "{e}"
         );
+    }
+
+    /// `request` takes short flags that have values, before or after the URL, and `mcp config` reads
+    /// its own site's name.
+    #[test]
+    fn a_site_s_name_stands_for_the_url_of_request_and_mcp_but_not_after_mcp_config() {
+        use clap::{Arg, ArgAction, Command};
+        let cli = Command::new("ssoxy")
+            .subcommand(
+                Command::new("request")
+                    .arg(Arg::new("url"))
+                    .arg(Arg::new("header").short('H').long("header"))
+                    .arg(Arg::new("include").short('i').action(ArgAction::SetTrue)),
+            )
+            .subcommand(
+                Command::new("mcp")
+                    .arg(Arg::new("url"))
+                    .subcommand(Command::new("config").arg(Arg::new("site"))),
+            );
+        let config = Config::parse(r#"{"sites": {"tc": {"url": "https://tc.test/mcp"}}}"#).unwrap();
+        let expand = |args: &[&str]| {
+            let got = expand("ssoxy", &cli, strings(args), &config).unwrap();
+            got.iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let site = "https://tc.test/mcp";
+        assert_eq!(
+            expand(&["ssoxy", "request", "-H", "A: b", "-i", "tc"]),
+            ["ssoxy", "request", "-H", "A: b", "-i", site]
+        );
+        assert_eq!(
+            expand(&["ssoxy", "request", "-iH", "A: b", "tc"]),
+            ["ssoxy", "request", "-iH", "A: b", site]
+        );
+        assert_eq!(
+            expand(&["ssoxy", "request", "-HA: b", "tc"]),
+            ["ssoxy", "request", "-HA: b", site]
+        );
+        assert_eq!(
+            expand(&["ssoxy", "request", "--header", "A: b", "tc"]),
+            ["ssoxy", "request", "--header", "A: b", site]
+        );
+        assert_eq!(expand(&["ssoxy", "mcp", "tc"]), ["ssoxy", "mcp", site]);
+        assert_eq!(
+            expand(&["ssoxy", "mcp", "config", "tc"]),
+            ["ssoxy", "mcp", "config", "tc"]
+        );
+    }
+
+    /// `setup` asks the extension only about the sites that use it: the site's `method`, else the
+    /// top's, else the default.
+    #[test]
+    fn only_the_sites_that_use_the_extension_are_its_to_check() {
+        let names = |text: &str| -> Vec<String> {
+            let config = Config::parse(text).unwrap();
+            config
+                .extension_sites()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        let mixed = r#"{"sites": {
+            "default": {"url": "https://a.test"},
+            "ext": {"url": "https://b.test", "method": "extension"},
+            "cookies": {"url": "https://c.test", "method": "cookies", "browser": "firefox"},
+            "capture": {"url": "https://d.test", "method": "capture", "browser": "chrome"}
+        }}"#;
+        assert_eq!(names(mixed), ["default", "ext"]);
+        // The top's method is the default of the sites with none of their own, and a site's own wins.
+        let top = r#"{"method": "cookies", "browser": "chrome", "sites": {
+            "plain": {"url": "https://a.test"},
+            "ext": {"url": "https://b.test", "method": "extension"}
+        }}"#;
+        assert_eq!(names(top), ["ext"]);
+        assert!(names("{}").is_empty());
+        // The extension has work only for a config that uses it, or has no sites to say.
+        let uses = |text: &str| Config::parse(text).unwrap().uses_extension();
+        assert!(uses(mixed) && uses(top) && uses("{}"));
+        assert!(!uses(r#"{"method": "cookies"}"#));
+        let cookies = r#"{"sites": {
+            "a": {"url": "https://a.test", "method": "cookies"},
+            "b": {"url": "https://b.test", "method": "capture", "browser": "chrome"}
+        }}"#;
+        assert!(!uses(cookies));
     }
 
     #[cfg(feature = "schema")]

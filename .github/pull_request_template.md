@@ -6,7 +6,7 @@
 What a user of ssoxy will notice, one bullet each, written for them rather than for a reviewer.
 The release lists them under their kind, with a link to this pull request. Start each with:
 
-- Breaking: what stops working, and what to do about it (rerun `ssoxy install`, change a flag).
+- Breaking: what stops working, and what to do about it (rerun `ssoxy setup`, change a flag).
 - Security: what was exposed, to whom, and whether to act.
 - Added: a new command, flag, tool, site or setting.
 - Changed: something that works differently now.

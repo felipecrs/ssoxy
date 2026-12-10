@@ -117,12 +117,12 @@ Vivaldi), and keeps an endpoint of its own.
 
 So the store's 0.4.0 stops serving cookies with ssoxy 0.11, and refuses outright, not only in some
 cases. Until the stores approve the 0.11 extension, a store user has no extension method: they can
-load the extension unpacked (`ssoxy install`), or read the cookie store with `"method": "cookies"`.
+load the extension unpacked (`ssoxy setup --unpacked`), or read the cookie store with `"method": "cookies"`.
 That is the cost of dropping the compatibility, and its users have a way out: the 0.4.0 popup shows "the ssoxy extension (in a
 browser that doesn't say which it is) is too old for ssoxy 0.11.0 ... Update the extension" (it
 shows whatever `error` the host sends, which is how a refusal reaches it), `ssoxy` says the same
 when it runs, and Chrome and Edge update a store extension by themselves once the stores serve
-the 0.11 one. Until then `ssoxy install` writes the matching extension for loading unpacked.
+the 0.11 one. Until then `ssoxy setup --unpacked` writes the matching extension for loading unpacked.
 
 A silent extension can't say its browser, so its host binds the endpoint of a browser ssoxy doesn't
 know, which a `"browser": null` extension shares. With `--browser chrome` and 0.4.0 in Chrome,

@@ -1,4 +1,4 @@
-//! Adding the extension from its store. `install` writes an external extension entry for the
+//! Adding the extension from its store. `setup` writes an external extension entry for the
 //! browser, which names the extension's ID and the store's update URL: a key under `HKCU` on
 //! Windows, a JSON file in the browser's user data folder on macOS and Linux. Chrome's and Edge's
 //! docs describe the entries and the machine-wide places for them
@@ -13,7 +13,7 @@
 //! When the entry goes away, the browser removes the extension the next time it starts. When the
 //! user removes the extension, the browser ignores the entry from then on, until the user adds the
 //! extension from the store themselves.
-use crate::install::HostBrowser;
+use crate::install::{Changes, HostBrowser};
 use crate::{CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID};
 use anyhow::Result;
 #[cfg(unix)]
@@ -114,18 +114,19 @@ impl HostBrowser {
 
 /// Writes the entry that has `browser` add the extension `id` from its store, and says where.
 /// Empty when the browser takes no entry from this user.
-pub fn add(browser: HostBrowser, id: &str) -> Result<Vec<String>> {
+pub fn add(browser: HostBrowser, id: &str, changes: Changes) -> Result<Vec<String>> {
     #[cfg(windows)]
     {
         use anyhow::Context;
         let key = browser.entry_key(id);
-        crate::win::set_registry(
-            false,
-            &key,
-            Some("update_url"),
-            browser.store().update_url(),
-        )
-        .with_context(|| format!(r"setting HKCU\{key}"))?;
+        changes
+            .set_registry(
+                false,
+                &key,
+                Some("update_url"),
+                browser.store().update_url(),
+            )
+            .with_context(|| format!(r"setting HKCU\{key}"))?;
         Ok(vec![format!(r"HKCU\{key}")])
     }
     #[cfg(unix)]
@@ -133,30 +134,30 @@ pub fn add(browser: HostBrowser, id: &str) -> Result<Vec<String>> {
         let entry = serde_json::json!({ "external_update_url": browser.store().update_url() });
         let files = browser.entry_files(id);
         for f in &files {
-            crate::install::write(f, format!("{entry:#}\n"), false)?;
+            changes.write(f, format!("{entry:#}\n"), false)?;
         }
         Ok(files.iter().map(|f| f.display().to_string()).collect())
     }
 }
 
 /// Removes the entry [`add`] wrote, if there is one: whether there was.
-pub fn remove(browser: HostBrowser, id: &str) -> Result<bool> {
+pub fn remove(browser: HostBrowser, id: &str, changes: Changes) -> Result<bool> {
     #[cfg(windows)]
     {
         use anyhow::Context;
         let key = browser.entry_key(id);
-        crate::win::delete_registry(false, &key).with_context(|| format!(r"removing HKCU\{key}"))
+        changes
+            .delete_registry(false, &key)
+            .with_context(|| format!(r"removing HKCU\{key}"))
     }
     #[cfg(unix)]
     {
         let mut removed = false;
         for f in browser.entry_files(id) {
             removed |= f.exists();
-            crate::install::remove(&f)?;
+            changes.remove(&f)?;
             // The folders `add` made for it; a browser's own are never empty.
-            for dir in f.ancestors().skip(1).take(2) {
-                let _ = std::fs::remove_dir(dir);
-            }
+            changes.tidy(&f, 2);
         }
         Ok(removed)
     }

@@ -1543,10 +1543,11 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().to_str().unwrap();
-        let mut argv = vec!["t", target, "--env", "T={token}", "--state-dir", state];
+        let mut argv = vec!["t", target, "--env", "T={token}"];
         argv.extend_from_slice(flags);
         argv.extend(["--", "x"]);
         let mut cli = Cli::try_parse_from(argv).unwrap();
+        cli.run.state_dir = Some(state.into());
         // Not from the environment: these tests count the pages opened, and none opens for real.
         cli.run.no_open = flags.contains(&"--no-open");
         let proxy = start(&cli.run, upstream, "s3cret".into()).await.unwrap();
@@ -2268,7 +2269,7 @@ mod tests {
         let target = Url::parse(&site.origin()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mcp = crate::bridge::McpArgs {
-            url: target.join("/mcp").unwrap(),
+            url: Some(target.join("/mcp").unwrap()),
             login_url: None,
             notify: crate::notify::Notify::Never,
             ask: crate::ask::Ask::Never,

@@ -37,7 +37,11 @@ pub enum Cmd {
     /// Make the shims the config file asks for, point them at this ssoxy, and remove those it no
     /// longer asks for: on a new machine, after editing the file, or after
     /// moving ssoxy.
-    Sync,
+    Sync {
+        /// List every file that would be written or removed, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Remove a shim, and `"shim": true` from its site.
     Remove {
         /// The shim's name.
@@ -408,7 +412,7 @@ pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     match cmd {
         Cmd::Add(add) => self::add(&paths, own, add, cli),
         Cmd::List => list(&paths, own),
-        Cmd::Sync => sync(&paths, own, cli),
+        Cmd::Sync { dry_run } => sync(&paths, own, cli, dry_run),
         Cmd::Remove { name } => remove(&paths, &name),
     }
 }
@@ -767,19 +771,25 @@ fn path_hint(dir: &Path) -> String {
 }
 
 /// Make the shims the config file asks for, linked to this ssoxy. A shim that runs it already
-/// stays. Files in the shim directory that no site asks for go.
-fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
-    let _lock = paths.lock()?;
+/// stays. Files in the shim directory that no site asks for go. With `dry_run`, it lists what it
+/// would write or remove and changes nothing, the lock file included.
+fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command, dry_run: bool) -> Result<u8> {
+    let _lock = (!dry_run).then(|| paths.lock()).transpose()?;
     let config = Config::load(&paths.config)?;
     config.warn();
     let mut binaries = load_binaries(paths)?;
+    let before = binaries.clone();
     let exe = stable_exe(&std::env::current_exe().context("finding the ssoxy executable")?);
     binaries.insert(own.to_owned(), exe);
-    save_binaries(paths, &binaries)?;
+    match dry_run {
+        false => save_binaries(paths, &binaries)?,
+        true if binaries != before => println!("would write {}", binaries_file(paths).display()),
+        true => {}
+    }
     let mut failed = false;
     for (name, site) in shims(&config) {
-        let made =
-            check(own, cli, &config, name, site).and_then(|()| make(paths, name, &binaries[own]));
+        let made = check(own, cli, &config, name, site)
+            .and_then(|()| make(paths, name, &binaries[own], dry_run));
         if let Err(e) = made {
             eprintln!("ssoxy: {name}: {e:#}");
             failed = true;
@@ -796,6 +806,10 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
         return Ok(1);
     }
     for orphan in orphans {
+        if dry_run {
+            println!("would remove {}", orphan.display());
+            continue;
+        }
         match std::fs::remove_file(&orphan) {
             Ok(()) => eprintln!(
                 "ssoxy: removed {}: no site in {} asks for it",
@@ -814,8 +828,8 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     Ok(u8::from(failed))
 }
 
-/// Make the shim `name` run `source`, unless it does already.
-fn make(paths: &Paths, name: &str, source: &Path) -> Result<()> {
+/// Make the shim `name` run `source`, unless it does already; with `dry_run`, say it would.
+fn make(paths: &Paths, name: &str, source: &Path, dry_run: bool) -> Result<()> {
     let shim = shim_file(paths, name);
     if current(&shim, source) {
         eprintln!(
@@ -830,6 +844,10 @@ fn make(paths: &Paths, name: &str, source: &Path) -> Result<()> {
             "{} is gone: run its `shim sync` where it is now",
             source.display()
         );
+    }
+    if dry_run {
+        println!("would link {} to {}", shim.display(), source.display());
+        return Ok(());
     }
     let how = link(source, &shim)?;
     eprintln!(

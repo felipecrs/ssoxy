@@ -3,7 +3,7 @@
 use crate::{
     ask,
     config::RunArgs,
-    cookie::{Cookie, CookieSource, Found, NoCookies, NotReady},
+    cookie::{CookieSource, NoCookies, NotReady},
     expiry::login,
     notify, proxy, rewrite,
     upstream::{CookieReplayUpstream, Refresh, Upstream},
@@ -13,7 +13,6 @@ use std::io::IsTerminal;
 use std::process::{ExitCode, ExitStatus};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use url::Url;
 
 /// How long the child gets to exit once ssoxy is asked to stop, before ssoxy kills it. It must end
 /// before the host's SIGKILL reaches ssoxy, which would leave the child running on macOS. The MCP
@@ -117,7 +116,11 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     let origin = target.origin().ascii_serialization();
 
     // The hidden --seed-cookie test hook stands in for the real source (no browser read).
+    #[cfg(feature = "test-hooks")]
     let seeded = !args.seed_cookie.is_empty();
+    #[cfg(not(feature = "test-hooks"))]
+    let seeded = false;
+    #[cfg(feature = "test-hooks")]
     let source: Arc<dyn CookieSource> = if seeded {
         Arc::new(SeedSource(args.seed_cookie.clone()))
     } else {
@@ -548,11 +551,13 @@ pub(crate) const PROXY: &str = "{proxy}";
 pub(crate) const CA: &str = "{ca}";
 
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
+#[cfg(feature = "test-hooks")]
 struct SeedSource(Vec<String>);
 
+#[cfg(feature = "test-hooks")]
 impl CookieSource for SeedSource {
-    fn load(&self, target: &Url) -> Result<Found> {
-        Ok(Found {
+    fn load(&self, target: &url::Url) -> Result<crate::cookie::Found> {
+        Ok(crate::cookie::Found {
             profile: "seed cookies".to_string(),
             cookies: parse_seed_cookies(&self.0, target),
         })
@@ -564,13 +569,14 @@ impl CookieSource for SeedSource {
 }
 
 /// Parse `--seed-cookie name=value` into cookies host-scoped to the target (test/seed path).
-fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
+#[cfg(feature = "test-hooks")]
+fn parse_seed_cookies(specs: &[String], target: &url::Url) -> Vec<crate::cookie::Cookie> {
     let host = target.host_str().unwrap_or("localhost").to_string();
     let secure = target.scheme() == "https";
     specs
         .iter()
         .filter_map(|s| s.split_once('='))
-        .map(|(name, value)| Cookie {
+        .map(|(name, value)| crate::cookie::Cookie {
             name: name.to_string(),
             value: value.to_string(),
             domain: host.clone(),
@@ -1139,7 +1145,7 @@ mod tests {
             run: crate::config::RunArgs,
         }
         let state = tempfile::tempdir().unwrap();
-        let cli = Cli::try_parse_from([
+        let mut cli = Cli::try_parse_from([
             "t",
             "https://app.example.org/",
             "--env",
@@ -1147,13 +1153,12 @@ mod tests {
             "--login-url",
             "https://sso.example.org/login",
             "--no-open",
-            "--state-dir",
-            state.path().to_str().unwrap(),
             "--",
             "x",
             "{url}/",
         ])
         .unwrap();
+        cli.run.state_dir = Some(state.path().to_owned());
         let e = super::run_with_cookie_source(cli.run, std::sync::Arc::new(Capture))
             .await
             .unwrap_err();

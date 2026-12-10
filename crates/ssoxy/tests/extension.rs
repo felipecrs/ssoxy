@@ -110,7 +110,7 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir, more: &[&s
             "/echo",
         ])
         .env("SSOXY_ENDPOINT", endpoint)
-        .env("SSOXY_STATE_DIR", state.path())
+        .env("SSOXY_HOME", state.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -376,7 +376,7 @@ fn an_extension_from_before_protocol_2_is_told_to_update_by_the_host_and_by_run(
         said.starts_with("the ssoxy extension in Chrome is too old for ssoxy"),
         "{said}"
     );
-    assert!(said.contains("`ssoxy install --browser chrome`"), "{said}");
+    assert!(said.contains("`ssoxy setup --browser chrome`"), "{said}");
     old.disconnect();
 }
 
@@ -487,7 +487,7 @@ fn a_second_host_of_the_same_browser_says_the_endpoint_is_taken() {
 }
 
 /// What `run` says for each state of the setup, and what `uninstall` leaves. Unix only: on Windows
-/// `install` writes the user's own `HKCU` keys.
+/// `setup` writes the user's own `HKCU` keys.
 #[cfg(unix)]
 #[test]
 fn run_names_the_broken_registration_and_uninstall_cleans_up() {
@@ -500,7 +500,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             .env("XDG_CONFIG_HOME", home.join(".config")) // Linux: the host manifests
             .env("XDG_DATA_HOME", home.join(".local/share")) // Linux: the extension
             .env("SSOXY_ENDPOINT", home.join("host.sock"))
-            .env("SSOXY_STATE_DIR", home)
+            .env("SSOXY_HOME", home)
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ASK", "never") // nor dialogs
             .stdin(Stdio::null())
@@ -523,24 +523,17 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
         ]);
         (out.status.code(), stderr(&out))
     };
+    // `SSOXY_HOME` is `home`, so the extension is `home/extension` on every OS.
+    let extension = home.join("extension");
     #[cfg(target_os = "linux")]
-    let (chrome, chromium, extension) = {
+    let (chrome, chromium) = {
         let config = home.join(".config");
-        let data = home.join(".local/share");
-        (
-            config.join("google-chrome"),
-            config.join("chromium"),
-            data.join("ssoxy/extension"),
-        )
+        (config.join("google-chrome"), config.join("chromium"))
     };
     #[cfg(target_os = "macos")]
-    let (chrome, chromium, extension) = {
+    let (chrome, chromium) = {
         let support = home.join("Library/Application Support");
-        (
-            support.join("Google/Chrome"),
-            support.join("Chromium"),
-            support.join("ssoxy/extension"),
-        )
+        (support.join("Google/Chrome"), support.join("Chromium"))
     };
     // Points the host manifest in `browser` at a program that no longer exists.
     let break_host = |browser: &std::path::Path| {
@@ -562,7 +555,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
         "{said}"
     );
     for browser in ["chrome", "chromium"] {
-        let out = cli(&["install", "--browser", browser, "--unpacked"]);
+        let out = cli(&["setup", "--browser", browser, "--unpacked"]);
         assert!(out.status.success(), "{}", stderr(&out));
     }
     let gone = "registered for chromium starts";

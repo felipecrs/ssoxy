@@ -101,7 +101,7 @@ Then add the extension to your browser (`chrome`, `edge`, `brave` or `chromium`)
 in its popup:
 
 ```sh
-ssoxy install --browser chrome
+ssoxy setup --browser chrome
 ```
 
 Builds for Linux, macOS and Windows, on x86_64 and ARM64. No mise? The

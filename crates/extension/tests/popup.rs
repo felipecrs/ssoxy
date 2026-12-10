@@ -351,7 +351,7 @@ async fn the_popup_shows_the_connection_and_the_site() {
     for (status, wants) in [
         (
             "Specified native messaging host not found.",
-            "ssoxy install --browser edge",
+            "ssoxy setup --browser edge",
         ),
         ("Native host has exited.", "tries again every minute"),
     ] {
@@ -511,7 +511,7 @@ async fn sites_from_another_browser_are_offered_again() {
     tab.wait("document.querySelector('#status code')").await;
     assert_eq!(
         tab.text("#status code").await,
-        "ssoxy install --browser chrome"
+        "ssoxy setup --browser chrome"
     );
     tab.wait("!document.querySelector('#restore').classList.contains('hidden')")
         .await;

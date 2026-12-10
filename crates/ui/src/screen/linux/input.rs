@@ -167,18 +167,12 @@ fn keysym(c: char) -> Result<i32> {
     }
 }
 
-/// Where the restore token lives: `$XDG_STATE_HOME/ssoxy/`, one per binary.
+/// Where the restore token lives: `state/` in ssoxy's data folder (`SSOXY_HOME`), one per binary.
 fn token_path() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    let state = ssoxy_core::settings::Paths::data_dir().ok()?.join("state");
     let bin = std::env::current_exe().ok()?;
     let name = bin.file_stem()?.to_string_lossy().into_owned();
-    Some(
-        state
-            .join("ssoxy")
-            .join(format!("{name}.remote-desktop-token")),
-    )
+    Some(state.join(format!("{name}.remote-desktop-token")))
 }
 
 /// Write the token readable by this user only: it lets this user's programs skip the dialog.

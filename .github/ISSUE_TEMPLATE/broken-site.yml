@@ -5,14 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Run `ssoxy web check <site> --report > report.md` and paste what it holds into the fields below, or file it with `gh issue create --body-file report.md`. The report holds the site, the sample query, counts and field names, and the versions: nothing from your session.
+        Run `ssoxy web catalog check <entry> --report > report.md` and paste what it holds into the fields below, or file it with `gh issue create --body-file report.md`. The report holds the site, the sample query, counts and field names, and the versions: nothing from your session.
 
-        A site that is `sign_in`, `allow` or `blocked` in `ssoxy web check` needs you, not a fix to its file: [the check page](https://ssoxy.felipecrs.com/web-tools/check/) says what to do. A pull request that fixes the site's file under `crates/webtools/sites/` is even better.
+        A site that is `sign_in`, `allow` or `blocked` in `ssoxy web catalog check` needs you, not a fix to its file: [the check page](https://ssoxy.felipecrs.com/web-tools/check/) says what to do. A pull request that fixes the site's file under `crates/webtools/sites/` is even better.
   - type: input
     id: site
     attributes:
       label: Site
-      description: The site's id and name, as `ssoxy web check` shows them.
+      description: The site's id and name, as `ssoxy web catalog check` shows them.
       placeholder: "`kabum` (KaBuM!, www.kabum.com.br)"
     validations:
       required: true
@@ -27,14 +27,14 @@ body:
     id: came-back
     attributes:
       label: What came back
-      description: What `ssoxy web check <site> --report` says, or what you saw if you ran the site another way.
+      description: What `ssoxy web catalog check <entry> --report` says, or what you saw if you ran the site another way.
     validations:
       required: true
   - type: input
     id: ssoxy
     attributes:
       label: ssoxy
-      description: The version, method and OS from the report (`ssoxy web check <site> --report`).
+      description: The version, method and OS from the report (`ssoxy web catalog check <entry> --report`).
     validations:
       required: true
   - type: input

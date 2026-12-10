@@ -94,7 +94,7 @@ export function connection({ status, code, host, protocol, needs, browser, name 
       state: "bad",
       title: "Not connected",
       detail: ["ssoxy isn't set up for this browser. Run this:"],
-      command: `ssoxy install --browser ${name ?? "<browser>"}`,
+      command: `ssoxy setup --browser ${name ?? "<browser>"}`,
       after,
     };
   }

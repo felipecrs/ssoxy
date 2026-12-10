@@ -45,7 +45,8 @@ it can't back a shim.
 - `shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
   removes one (the site stays).
 - `shim sync` makes the shims the config file asks for and removes the others: run it on a new
-  machine whose config file came with your dotfiles, or after moving ssoxy.
+  machine whose config file came with your dotfiles, or after moving ssoxy. `shim sync --dry-run`
+  lists what it would link and remove, and changes nothing.
 - `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your
   own token.
 - A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows when it reads your session

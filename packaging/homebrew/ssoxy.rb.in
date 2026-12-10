@@ -35,7 +35,7 @@ class Ssoxy < Formula
   def caveats
     <<~EOS
       To let ssoxy read your browser session, add the extension to your browser once:
-        ssoxy install --browser chrome
+        ssoxy setup --browser chrome
     EOS
   end
 

@@ -323,7 +323,7 @@ impl<B: Browse + 'static> Web<B> {
     ) -> Result<Stayed> {
         self.in_call(async {
             given(place)?;
-            at_least_one("per_site", per_site)?;
+            at_least_one("per_source", per_site)?;
             let (chosen, skipped) = self.chosen(Kind::Stay, Some(sites)).await?;
             if chosen.is_empty() {
                 let code = match skipped.is_empty() {

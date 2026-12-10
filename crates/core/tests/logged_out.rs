@@ -18,7 +18,6 @@ struct Cli {
 }
 
 fn args(target: &str, state: &std::path::Path, command: &[&str]) -> RunArgs {
-    let state = state.to_str().unwrap();
     let env = "SITE={url}".to_owned();
     let mut argv = vec![
         "ssoxy",
@@ -32,12 +31,12 @@ fn args(target: &str, state: &std::path::Path, command: &[&str]) -> RunArgs {
         "never",
         "--ask",
         "never",
-        "--state-dir",
-        state,
         "--",
     ];
     argv.extend_from_slice(command);
-    Cli::parse_from(argv).run
+    let mut run = Cli::parse_from(argv).run;
+    run.state_dir = Some(state.into());
+    run
 }
 
 /// A site that answers 200 to anyone, as some do to anonymous API calls, and records each request.

@@ -1,0 +1,541 @@
+//! `ssoxy setup` and `uninstall`. `setup` checks the whole chain from the browser to the sites the
+//! user lets ssoxy read, and says in plain words what is missing; with `--browser` it first
+//! registers the native messaging host and adds the extension. The check
+//! reads what the extension's host says about itself and asks the extension nothing about a site's
+//! cookies but whether it may read them: it prints no cookie, name or value.
+use crate::install::{
+    Changes, HostArgs, HostBrowser, Registration, SetupArgs, UninstallArgs, extension_written,
+    register, registered, unregister,
+};
+use crate::store::Store;
+use anyhow::Result;
+use clap::ValueEnum;
+use ssoxy_core::browser::default_user_data_dir;
+use std::fmt::Write as _;
+use url::Url;
+
+/// `ssoxy setup`: with `--browser`, registers the host (or lists what it would write), then checks
+/// the setup against `sites`, the config file's that use the extension, by name and URL. `wanted`
+/// is whether the config file uses the extension at all (or has nothing yet): when it doesn't, a
+/// missing host or extension is no problem. Exits 0 when everything works, and 1 when something
+/// is missing.
+pub fn setup(args: SetupArgs, sites: &[(String, Url)], wanted: bool) -> Result<u8> {
+    if let Some(browser) = args.browser {
+        let changes = Changes {
+            dry_run: args.dry_run,
+        };
+        let host = HostArgs {
+            browser,
+            system: args.system,
+        };
+        register(host, args.unpacked, changes)?;
+        if args.dry_run {
+            println!("\nNothing was changed: --dry-run lists what setup would write.");
+            return Ok(0);
+        }
+        println!("\nChecking the setup:\n");
+    }
+    let registering = args.browser.is_some();
+    let (text, missing) = report(&gather(sites, wanted), registering);
+    print!("{text}");
+    // Registering is what was asked for, and it worked: what is left is for the user to do. A bare
+    // `setup` is the check, which fails while something is missing.
+    Ok(u8::from(!registering && !missing.is_empty()))
+}
+
+/// `ssoxy uninstall`: removes the registration, or lists what it would remove.
+pub fn uninstall(args: UninstallArgs) -> Result<u8> {
+    let changes = Changes {
+        dry_run: args.dry_run,
+    };
+    let host = HostArgs {
+        browser: args.browser,
+        system: args.system,
+    };
+    unregister(host, changes)?;
+    if args.dry_run {
+        println!("\nNothing was changed: --dry-run lists what uninstall would remove.");
+    }
+    Ok(0)
+}
+
+/// How a browser has the extension, as far as ssoxy can see from outside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Copy {
+    /// Added from a store.
+    Store(Store),
+    /// Written by `setup --unpacked` for the user to load.
+    Unpacked,
+    /// Neither.
+    None,
+}
+
+/// What ssoxy found out about one browser.
+#[derive(Clone, Debug)]
+pub(crate) struct BrowserFacts {
+    pub browser: HostBrowser,
+    /// Whether the browser is installed here: it has a user data folder.
+    pub present: bool,
+    /// Its host manifests: the user's and the machine's.
+    pub registrations: Vec<Registration>,
+    /// The version of its extension that is connected now, if one is: `Some(None)` for one too old
+    /// to say.
+    pub connected: Option<Option<String>>,
+    /// Whether that extension speaks ssoxy's protocol: one that doesn't is too old (or too new).
+    pub speaks: bool,
+    pub copy: Copy,
+}
+
+/// Whether the extension may read one of the user's sites, in the browsers it is connected in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Allowed {
+    /// Allowed in this browser, which sent this many cookies for it.
+    Yes(HostBrowser, usize),
+    /// Not allowed in any browser it is connected in.
+    No(Vec<HostBrowser>),
+    /// Asking failed for another reason.
+    Unknown(String),
+}
+
+pub(crate) struct Facts {
+    /// Whether the user's sites use the extension: a host or extension that isn't there is
+    /// missing only then.
+    pub wanted: bool,
+    pub browsers: Vec<BrowserFacts>,
+    /// The sites of the config file, by name, with whether the extension may read each.
+    pub sites: Vec<(String, Allowed)>,
+    /// Whether the config file has sites at all, which the extension could not answer for.
+    pub unchecked: Vec<String>,
+}
+
+/// Asks what there is to ask: the registrations on disk, each host, and the extension about each
+/// site. Blocking.
+fn gather(sites: &[(String, Url)], wanted: bool) -> Facts {
+    let up = crate::connected();
+    let registrations = registered();
+    let browsers = HostBrowser::value_variants()
+        .iter()
+        .map(|&browser| BrowserFacts {
+            browser,
+            present: default_user_data_dir(browser.kind()).is_some_and(|d| d.is_dir()),
+            registrations: registrations
+                .iter()
+                .filter(|r| r.browser == browser)
+                .cloned()
+                .collect(),
+            connected: up
+                .iter()
+                .find(|c| c.browser == Some(browser))
+                .map(|c| c.version.clone()),
+            speaks: up
+                .iter()
+                .find(|c| c.browser == Some(browser))
+                .is_some_and(|c| c.protocol == Some(crate::PROTOCOL)),
+            copy: match browser.store_copy() {
+                Some(store) => Copy::Store(store),
+                None if extension_written() => Copy::Unpacked,
+                None => Copy::None,
+            },
+        })
+        .collect::<Vec<_>>();
+    let connected: Vec<HostBrowser> = browsers
+        .iter()
+        .filter(|b| b.connected.is_some())
+        .map(|b| b.browser)
+        .collect();
+    let mut checked = Vec::new();
+    let mut unchecked = Vec::new();
+    if connected.is_empty() {
+        unchecked = sites.iter().map(|(name, _)| name.clone()).collect();
+    } else {
+        for (name, url) in sites {
+            checked.push((name.clone(), allowed(url, &connected)));
+        }
+    }
+    crate::use_browser(None);
+    Facts {
+        wanted,
+        browsers,
+        sites: checked,
+        unchecked,
+    }
+}
+
+/// Whether the extension in any of `connected` may read `url`.
+fn allowed(url: &Url, connected: &[HostBrowser]) -> Allowed {
+    let mut refused = Vec::new();
+    for &browser in connected {
+        crate::use_browser(Some(browser));
+        match crate::may_read(url) {
+            Ok(Some(cookies)) => return Allowed::Yes(browser, cookies),
+            Ok(None) => refused.push(browser),
+            Err(e) => return Allowed::Unknown(format!("{e:#}")),
+        }
+    }
+    Allowed::No(refused)
+}
+
+/// The report, and what is missing, each as a sentence the user can act on. Missing nothing means
+/// the extension is connected in a browser, and may read every site of the config file.
+pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) {
+    let mut out = String::new();
+    let mut missing = Vec::new();
+    for b in &facts.browsers {
+        let registered = !b.registrations.is_empty();
+        if !(registered || b.present || b.connected.is_some()) {
+            continue;
+        }
+        let (name, id) = (b.browser.kind().name(), b.browser.name());
+        let _ = writeln!(out, "{name}");
+        match b
+            .registrations
+            .iter()
+            .find(|r| !r.system)
+            .or(b.registrations.first())
+        {
+            Some(r) => {
+                let whose = if r.system { " for every user" } else { "" };
+                match &r.host {
+                    Some(host) if host.exists() => {
+                        let _ = writeln!(
+                            out,
+                            "  native messaging host: registered{whose}, starts {}",
+                            host.display()
+                        );
+                    }
+                    Some(host) => {
+                        let _ = writeln!(
+                            out,
+                            "  native messaging host: registered{whose}, but {} is gone",
+                            host.display()
+                        );
+                        missing.push(format!(
+                            "{name}: the registered host {} no longer exists: run `ssoxy setup \
+                             --browser {id}` again",
+                            host.display()
+                        ));
+                    }
+                    None => {
+                        let _ = writeln!(
+                            out,
+                            "  native messaging host: registered{whose}, but its manifest can't be read"
+                        );
+                        missing.push(format!(
+                            "{name}: the host's manifest is unreadable: run `ssoxy setup --browser {id}` again"
+                        ));
+                    }
+                }
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  native messaging host: not registered: `ssoxy setup --browser {id}` does it"
+                );
+            }
+        }
+        match (&b.connected, &b.copy) {
+            (Some(Some(version)), _) if !b.speaks => {
+                let _ = writeln!(
+                    out,
+                    "  extension: connected, version {version}, which doesn't speak ssoxy's \
+                     protocol {}: update it, or restart the browser if ssoxy was just updated",
+                    crate::PROTOCOL
+                );
+                missing.push(format!(
+                    "{name}: update the ssoxy extension, or restart the browser if ssoxy was \
+                     just updated"
+                ));
+            }
+            (Some(Some(version)), _) => {
+                let _ = writeln!(out, "  extension: connected, version {version}");
+            }
+            (Some(None), _) => {
+                let _ = writeln!(
+                    out,
+                    "  extension: connected, but too old to say its version: update it"
+                );
+                missing.push(format!("{name}: update the ssoxy extension"));
+            }
+            (None, copy) => {
+                let how = match copy {
+                    Copy::Store(store) => format!(
+                        "added from {}, but not connected: start {name}, and check that the \
+                         extension is on at {}",
+                        store.name(),
+                        b.browser.extensions_page()
+                    ),
+                    Copy::Unpacked => format!(
+                        "written for you to load unpacked, but not connected: load it at {}, \
+                         or start {name}",
+                        b.browser.extensions_page()
+                    ),
+                    Copy::None => "not added".to_owned(),
+                };
+                let _ = writeln!(out, "  extension: {how}");
+                // Only a browser set up for ssoxy is missing something; one that isn't is just there.
+                if registered {
+                    missing.push(format!("{name}: the extension is {how}"));
+                }
+            }
+        }
+        out.push('\n');
+    }
+    let any = facts.browsers.iter().any(|b| b.connected.is_some());
+    if facts.browsers.iter().all(|b| b.registrations.is_empty()) && !any {
+        if facts.wanted {
+            let _ = writeln!(
+                out,
+                "No browser has the ssoxy native messaging host: `ssoxy setup --browser chrome` \
+                 registers it and adds the extension (or edge, brave, chromium). To read a \
+                 browser's cookie store instead, pass `--method cookies --browser <name>`; \
+                 Firefox works only that way.\n"
+            );
+        }
+        missing
+            .push("register the host: `ssoxy setup --browser <chrome|edge|brave|chromium>`".into());
+    } else if !any && missing.is_empty() {
+        missing.push("start a browser that has the ssoxy extension".into());
+    }
+    // Everything above is about the extension: with no site that uses it, none of it is missing.
+    if !facts.wanted {
+        if !missing.is_empty() {
+            let _ = writeln!(
+                out,
+                "None of your sites uses the extension method, so ssoxy doesn't need the host or \
+                 the extension here.\n"
+            );
+        }
+        missing.clear();
+    }
+    if !facts.sites.is_empty() || !facts.unchecked.is_empty() {
+        let _ = writeln!(out, "Sites in your config file");
+        for name in &facts.unchecked {
+            let _ = writeln!(out, "  {name}: can't tell until the extension is connected");
+        }
+        for (name, allowed) in &facts.sites {
+            match allowed {
+                Allowed::Yes(b, n) => {
+                    let _ = writeln!(
+                        out,
+                        "  {name}: allowed in {} ({n} cookie{})",
+                        b.kind().name(),
+                        if *n == 1 { "" } else { "s" }
+                    );
+                }
+                Allowed::No(browsers) => {
+                    let in_ = browsers
+                        .iter()
+                        .map(|b| b.kind().name())
+                        .collect::<Vec<_>>()
+                        .join(" or ");
+                    let _ = writeln!(out, "  {name}: not allowed in {in_}");
+                    missing.push(format!(
+                        "{name}: open the site in {in_}, click the ssoxy icon in the toolbar \
+                         (under the puzzle piece) and allow it"
+                    ));
+                }
+                Allowed::Unknown(e) => {
+                    let _ = writeln!(out, "  {name}: couldn't tell: {e}");
+                    missing.push(format!("{name}: couldn't tell whether it is allowed: {e}"));
+                }
+            }
+        }
+        out.push('\n');
+    }
+    if missing.is_empty() {
+        let _ = writeln!(out, "Everything works.");
+    } else {
+        let _ = writeln!(
+            out,
+            "{}",
+            if registering {
+                "Still to do:"
+            } else {
+                "Missing:"
+            }
+        );
+        for (i, m) in missing.iter().enumerate() {
+            let _ = writeln!(out, "  {}. {m}", i + 1);
+        }
+    }
+    (out, missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report_of(f: &Facts) -> (String, Vec<String>) {
+        report(f, false)
+    }
+    use crate::{CHROME_WEB_STORE_ID, EXTENSION_ID};
+
+    fn registration(browser: HostBrowser, host: Option<&str>) -> Registration {
+        Registration {
+            browser,
+            system: false,
+            host: host.map(Into::into),
+            origins: vec![format!("chrome-extension://{EXTENSION_ID}/")],
+        }
+    }
+
+    fn browser(b: HostBrowser) -> BrowserFacts {
+        BrowserFacts {
+            browser: b,
+            present: true,
+            registrations: Vec::new(),
+            connected: None,
+            speaks: true,
+            copy: Copy::None,
+        }
+    }
+
+    fn facts(browsers: Vec<BrowserFacts>, sites: Vec<(String, Allowed)>) -> Facts {
+        Facts {
+            wanted: true,
+            browsers,
+            sites,
+            unchecked: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_fresh_machine_is_told_to_register_a_browser() {
+        let (text, missing) = report_of(&facts(vec![browser(HostBrowser::Chrome)], vec![]));
+        assert!(
+            text.contains("not registered: `ssoxy setup --browser chrome` does it"),
+            "{text}"
+        );
+        assert!(
+            text.contains("No browser has the ssoxy native messaging host"),
+            "{text}"
+        );
+        assert_eq!(missing.len(), 1);
+        assert!(text.contains("Missing:\n  1. register the host"), "{text}");
+    }
+
+    #[test]
+    fn everything_connected_and_allowed_works() {
+        let exe = std::env::current_exe().unwrap();
+        let mut chrome = browser(HostBrowser::Chrome);
+        chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
+        chrome.connected = Some(Some("0.7.0".into()));
+        let sites = vec![("grafana".to_owned(), Allowed::Yes(HostBrowser::Chrome, 3))];
+        let (text, missing) = report_of(&facts(vec![chrome, browser(HostBrowser::Edge)], sites));
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(
+            text.contains("extension: connected, version 0.7.0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("grafana: allowed in Chrome (3 cookies)"),
+            "{text}"
+        );
+        assert!(text.ends_with("Everything works.\n"), "{text}");
+        // A browser that isn't set up is listed, and is not what is missing.
+        assert!(
+            text.contains("Edge\n  native messaging host: not registered"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_extension_that_does_not_speak_the_protocol_is_missing_an_update() {
+        let exe = std::env::current_exe().unwrap();
+        let mut chrome = browser(HostBrowser::Chrome);
+        chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
+        chrome.connected = Some(Some("0.4.0".into()));
+        chrome.speaks = false;
+        let (text, missing) = report_of(&facts(vec![chrome], vec![]));
+        assert!(
+            text.contains("connected, version 0.4.0, which doesn't speak ssoxy's protocol"),
+            "{text}"
+        );
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(
+            missing[0].contains("update the ssoxy extension"),
+            "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn a_registered_browser_that_is_not_connected_says_what_to_do() {
+        let exe = std::env::current_exe().unwrap();
+        let mut chrome = browser(HostBrowser::Chrome);
+        chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
+        chrome.copy = Copy::Store(Store::ChromeWebStore);
+        let (text, missing) = report_of(&facts(vec![chrome.clone()], vec![]));
+        assert!(
+            text.contains("added from the Chrome Web Store, but not connected: start Chrome"),
+            "{text}"
+        );
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        chrome.copy = Copy::Unpacked;
+        let (text, _) = report_of(&facts(vec![chrome.clone()], vec![]));
+        assert!(text.contains("written for you to load unpacked"), "{text}");
+        let gone = registration(HostBrowser::Chrome, Some("/no/such/ssoxy"));
+        chrome.registrations = vec![gone];
+        let (text, missing) = report_of(&facts(vec![chrome], vec![]));
+        assert!(text.contains("but /no/such/ssoxy is gone"), "{text}");
+        assert!(
+            missing[0].contains("run `ssoxy setup --browser chrome` again"),
+            "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn a_site_the_extension_may_not_read_says_how_to_allow_it() {
+        let exe = std::env::current_exe().unwrap();
+        let mut brave = browser(HostBrowser::Brave);
+        brave.registrations = vec![registration(HostBrowser::Brave, exe.to_str())];
+        brave.connected = Some(Some("0.7.0".into()));
+        let sites = vec![
+            (
+                "atlassian".to_owned(),
+                Allowed::No(vec![HostBrowser::Brave]),
+            ),
+            ("odd".to_owned(), Allowed::Unknown("boom".into())),
+        ];
+        let (text, missing) = report_of(&facts(vec![brave], sites));
+        assert!(text.contains("atlassian: not allowed in Brave"), "{text}");
+        assert!(
+            missing[0].contains("open the site in Brave, click the ssoxy icon"),
+            "{missing:?}"
+        );
+        assert!(missing[1].starts_with("odd: couldn't tell"), "{missing:?}");
+    }
+
+    /// A config whose sites read the cookie store or capture on screen never asks the extension:
+    /// no host and no extension is a fine setup, and `setup` can say everything works.
+    #[test]
+    fn no_site_uses_the_extension_so_a_missing_host_is_no_problem() {
+        let mut f = facts(vec![browser(HostBrowser::Chrome)], vec![]);
+        f.wanted = false;
+        let (text, missing) = report_of(&f);
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(
+            text.contains("None of your sites uses the extension method"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("No browser has the ssoxy native messaging host"),
+            "{text}"
+        );
+        assert!(text.ends_with("Everything works.\n"), "{text}");
+        // The same machine is missing a host for a config that does use the extension.
+        let (_, missing) = report_of(&facts(vec![browser(HostBrowser::Chrome)], vec![]));
+        assert_eq!(missing.len(), 1);
+    }
+
+    #[test]
+    fn sites_wait_for_a_connected_extension() {
+        let mut f = facts(vec![browser(HostBrowser::Chrome)], vec![]);
+        f.unchecked = vec!["grafana".into()];
+        let (text, _) = report_of(&f);
+        assert!(
+            text.contains("grafana: can't tell until the extension is connected"),
+            "{text}"
+        );
+        assert!(CHROME_WEB_STORE_ID.len() == 32);
+    }
+}
