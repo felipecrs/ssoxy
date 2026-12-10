@@ -115,6 +115,24 @@ pub struct Data {
     /// Per [`WINDOWS`] entry.
     pub used: [Vec<Used>; 3],
     pub clients: [Vec<Client>; 3],
+    /// Uses in each of the last [`RATE_MINUTES`] minutes, the oldest first.
+    pub rate: Vec<u32>,
+}
+
+/// How many minutes the chart of uses per minute covers.
+pub const RATE_MINUTES: usize = 60;
+
+/// The bars of a chart: `▁` for none, then eight heights, the tallest for the busiest minute.
+pub fn bars(counts: &[u32]) -> String {
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let top = counts.iter().copied().max().unwrap_or(0);
+    counts
+        .iter()
+        .map(|&n| match (n, top) {
+            (0, _) | (_, 0) => LEVELS[0],
+            (n, top) => LEVELS[(1 + (n as usize * 7).saturating_sub(1) / top as usize).min(7)],
+        })
+        .collect()
 }
 
 /// The kinds of line that say a site or a client used ssoxy.
@@ -127,6 +145,18 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], sites: &sites::Data, ex
         default_browser: sites.default_browser.clone(),
         ..Data::default()
     };
+    // Uses per minute: the lines that say something was used, by the minute they ended in.
+    data.rate = vec![0; RATE_MINUTES];
+    for e in events {
+        let Some(at) = e.at else { continue };
+        let ago = (now.as_second() - at.as_second()).max(0) as usize / 60;
+        if ago >= RATE_MINUTES {
+            break; // newest first: the rest is older
+        }
+        if USES.contains(&e.kind.as_str()) && !matches!(e.outcome.as_str(), "running" | "acting") {
+            data.rate[RATE_MINUTES - 1 - ago] += 1;
+        }
+    }
     // A command is running while its `running` line has no ending and its process is there.
     let ended: HashSet<(&str, &str, Option<Timestamp>)> = events
         .iter()
@@ -404,15 +434,25 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         [bottom, Rect::default()]
     };
     let sel = app.services.sel.min(list.len() - 1);
-    let height = usize::from(left.height.saturating_sub(3));
+    let chart = usize::from(bottom.height >= 9);
+    let height = usize::from(left.height.saturating_sub(3)).saturating_sub(chart);
     let start = window(sel, list.len(), height);
-    let mut rows = vec![Line::styled(
+    let mut rows = Vec::new();
+    if bottom.height >= 9 {
+        let peak = d.rate.iter().copied().max().unwrap_or(0);
+        rows.push(Line::from(vec![
+            Span::styled("  uses per minute, last hour  ", t.faint()),
+            Span::styled(bars(&d.rate), t.accent()),
+            Span::styled(format!("  most in a minute: {peak}"), t.faint()),
+        ]));
+    }
+    rows.push(Line::styled(
         format!(
             "  {:<30} {:>5} {:>8}  {:<8} {}",
             "SITE", "USES", "PROBLEMS", "LAST", "HOW IT ENDED"
         ),
         t.faint(),
-    )];
+    ));
     for (i, u) in list.iter().enumerate().skip(start).take(height) {
         let text = format!(
             "  {:<30} {:>5} {:>8}  {:<8} {} {}",
@@ -467,6 +507,32 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
 mod tests {
     use super::*;
     use crate::state::tests_support::*;
+
+    #[test]
+    fn the_bars_scale_to_the_busiest_minute() {
+        assert_eq!(bars(&[]), "");
+        assert_eq!(bars(&[0, 0, 0]), "▁▁▁");
+        assert_eq!(bars(&[0, 1, 4, 8]), "▁▂▅█");
+        // One use in a quiet hour is a bar, not nothing.
+        assert_eq!(bars(&[0, 0, 1]), "▁▁█");
+        assert_eq!(bars(&[1, 1000]), "▂█");
+    }
+
+    #[test]
+    fn uses_are_counted_per_minute_and_a_running_line_is_not_a_use() {
+        let (_d, a) = app();
+        let rate = &a.snap.services.rate;
+        assert_eq!(rate.len(), RATE_MINUTES);
+        // The fixture's log, at 12:00: the action of 11:59:00 and the web fetch of 11:58:30 are
+        // in the minute that began 1 minute ago, the tool call of 11:58 in the one before, and the
+        // runs of 11:55, 11:50 and 11:40 further back. The two `running` lines are no use.
+        assert_eq!(rate.iter().sum::<u32>(), 6, "{rate:?}");
+        assert_eq!(rate[RATE_MINUTES - 2], 2);
+        assert_eq!(rate[RATE_MINUTES - 3], 1);
+        assert_eq!(rate[RATE_MINUTES - 6], 1);
+        assert_eq!(rate[RATE_MINUTES - 11], 1);
+        assert_eq!(rate[RATE_MINUTES - 21], 1);
+    }
 
     #[test]
     fn only_a_command_that_has_not_ended_and_is_alive_is_running() {

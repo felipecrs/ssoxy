@@ -242,6 +242,7 @@ mod tests {
             "How each session is read",
             "brave",
             "Used in the last hour",
+            "uses per minute, last hour",
             "www.example.com",
         ] {
             assert!(services.contains(want), "{want}\n{services}");
