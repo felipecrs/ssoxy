@@ -69,19 +69,18 @@ pub fn setup(args: SetupArgs, sites: &[(String, Url)], wanted: bool) -> Result<u
             browser,
             system: args.system,
         };
-        let installed = register(host, args.unpacked, changes)?;
-        tell(&installed.messages);
+        let mut notes = Vec::new();
+        let registered = register(host, args.unpacked, changes, &mut notes);
+        // What it said before it failed is still for the person.
+        tell(&notes);
+        let mut installed = registered?;
+        installed.messages = notes;
         data.registered = Some(installed);
         if args.dry_run {
             data.would = output::take_would();
             let text = format!(
-                "{}
-
-Nothing was changed: --dry-run lists what setup would write.",
-                data.would.join(
-                    "
-"
-                )
+                "{}\n\nNothing was changed: --dry-run lists what setup would write.",
+                data.would.join("\n")
             );
             let warnings = packaged_app();
             output::emit(
@@ -100,12 +99,7 @@ Nothing was changed: --dry-run lists what setup would write.",
     // `setup` is the check, which fails while something is missing.
     let code = u8::from(!registering && !missing.is_empty());
     let shown = match registering {
-        true => format!(
-            "Checking the setup:
-
-{}",
-            text.trim_end()
-        ),
+        true => format!("Checking the setup:\n\n{}", text.trim_end()),
         false => text.trim_end().to_owned(),
     };
     data.report = text;
@@ -129,18 +123,16 @@ pub fn uninstall(args: UninstallArgs) -> Result<u8> {
         browser: args.browser,
         system: args.system,
     };
-    let mut data = unregister(host, changes)?;
-    tell(&data.messages);
+    let mut notes = Vec::new();
+    let removed = unregister(host, changes, &mut notes);
+    tell(&notes);
+    let mut data = removed?;
+    data.messages = notes;
     data.would = output::take_would();
     let text = match args.dry_run {
         true => format!(
-            "{}
-
-Nothing was changed: --dry-run lists what uninstall would remove.",
-            data.would.join(
-                "
-"
-            )
+            "{}\n\nNothing was changed: --dry-run lists what uninstall would remove.",
+            data.would.join("\n")
         ),
         false => String::new(),
     };
@@ -498,6 +490,16 @@ mod tests {
             let out = ssoxy_core::output::render(json, ok, &data, &[], "");
             ssoxy_core::testkit::golden(name, &out);
         };
+        let report = "Chrome\n  native messaging host: registered\n";
+        // A bare `setup` that finds something missing is `ok: false` with its data, exit code 1.
+        let bare = Setup {
+            registered: None,
+            would: Vec::new(),
+            missing: vec!["Allow the site in the extension's popup.".into()],
+            report: report.into(),
+        };
+        golden("setup", false, serde_json::to_value(bare).unwrap());
+        // `setup --browser` registers, and exits 0 whatever is left for the user.
         let installed = Installed {
             browser: "chrome".into(),
             system: false,
@@ -506,17 +508,17 @@ mod tests {
             extension_dir: Some("/home/user/.local/share/ssoxy/extension".into()),
             messages: vec!["Load the extension: chrome://extensions, Load unpacked.".into()],
         };
-        let checked = Setup {
+        let registering = Setup {
             registered: Some(installed),
             would: Vec::new(),
             missing: vec!["Allow the site in the extension's popup.".into()],
-            report: "Chrome
-  native messaging host: registered
-"
-            .into(),
+            report: report.into(),
         };
-        // A bare `setup` that finds something missing is `ok: false` with its data, exit code 1.
-        golden("setup", false, serde_json::to_value(checked).unwrap());
+        golden(
+            "setup_browser",
+            true,
+            serde_json::to_value(registering).unwrap(),
+        );
         let removed = crate::install::Uninstalled {
             browser: "chrome".into(),
             system: false,
@@ -525,6 +527,7 @@ mod tests {
         };
         golden("uninstall", true, serde_json::to_value(removed).unwrap());
     }
+
     use crate::{CHROME_WEB_STORE_ID, EXTENSION_ID};
 
     fn registration(browser: HostBrowser, host: Option<&str>) -> Registration {
