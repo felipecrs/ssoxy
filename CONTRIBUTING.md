@@ -77,7 +77,8 @@ exception for `ssoxy-extension`.
 `ssoxy` with no command opens a terminal dashboard ([ADR 0051](docs/adr/0051-terminal-dashboard.md),
 user page [The dashboard](site/src/content/docs/guides/dashboard.md)). It is the crate
 `crates/tui`: `data.rs` builds a `Snapshot` from files, `state.rs` turns keys into changes,
-`view.rs` and `theme.rs` draw, `edit.rs` writes, and `tabs/` has a module for each tab.
+`view.rs` and `theme.rs` draw, `edit.rs` writes, `fields.rs` reads the config's fields from its JSON
+Schema, `keys.rs` holds the keys the help and the docs list, and `tabs/` has a module for each tab.
 
 - **Never start it** while you work on it: it takes the terminal. `cargo test -p ssoxy-tui` draws
   every tab into a ratatui `TestBackend` and reads the screen text, presses keys on an `App` built
@@ -85,7 +86,9 @@ user page [The dashboard](site/src/content/docs/guides/dashboard.md)). It is the
   binary with piped stdio.
 - To see frames, as text: `SSOXY_TUI_PREVIEW=frames.txt SSOXY_TUI_SIZE=100x24 cargo test -p ssoxy-tui preview`.
 - To add a tab, add `tabs/<name>.rs` (its `Data` + `load`, `State` + `key`, `draw` and `KEYS`) and
-  its arms in `tabs/mod.rs`; that file lists the four places. `view::tests` draws every tab in
+  its arms in `tabs/mod.rs`; that file lists the four places. Describe its keys in `keys.rs` and run
+  `SSOXY_WRITE_DASHBOARD_DOC=1 cargo test -p ssoxy-tui keys` after adding a `<!-- keys: Name -->` block to
+  the docs page: a test fails when the page and the help differ. `view::tests` draws every tab in
   `Tab::ALL` at every size, so the new tab is covered by being listed.
 - A tab shows only what went through `fmt::clean` (and, for a log line, `data::scrub`). Add a secret
   to the fixture of `view::tests::a_secret_in_the_log_or_the_config_never_reaches_the_screen` when

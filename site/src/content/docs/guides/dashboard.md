@@ -1,13 +1,13 @@
 ---
 title: The dashboard
-description: ssoxy with no command opens a terminal dashboard of what is in use, the sites and the allow list, the log and the health checks.
+description: ssoxy with no command opens a terminal dashboard of what is in use, the sites, settings and allow list, the extension, the catalog and actions, the log and the health checks.
 sidebar:
   order: 5.7
 ---
 
 Run `ssoxy` with no command in a terminal and it opens a dashboard: what ssoxy is doing for you
-now, which sites may use your session, what it did, and whether it is set up. It is for you at a
-keyboard. In a pipe or a script `ssoxy` with no command prints its help, as it always did, and
+now, which sites may use your session, what it did, whether it is set up, and every setting of the
+config file. It is for you at a keyboard. In a pipe or a script `ssoxy` with no command prints its help, as it always did, and
 `ssoxy tui` without a terminal on stdin and stdout is a usage error (exit code 2). An
 [agent](/reference/for-agents/) that runs commands through pipes never gets the dashboard.
 
@@ -18,9 +18,9 @@ ssoxy tui      # the same, by name
 
 It reads the files ssoxy already writes (the [config file](/reference/configuration/) and the
 [local log](/reference/log/)) and asks the extension's host who is connected. It starts no browser,
-opens no page and needs no running ssoxy. It changes only the allow list and a site's `method` and
-`browser`, the way [`ssoxy allow`](/reference/cli/) and the config file do, and writes a `tui` line
-to the log for each change. A cookie is never in these files, so it is never on the screen; a
+opens no page and needs no running ssoxy. It changes the allow list and the keys of the config file,
+the way [`ssoxy allow`](/reference/cli/) and editing the file do, and the extension's registration
+through `ssoxy setup` and `ssoxy uninstall`, and writes a `tui` line to the log for each change. A cookie is never in these files, so it is never on the screen; a
 site's `env` values and the arguments of its `command` are not shown either, since a token may be
 in them.
 
