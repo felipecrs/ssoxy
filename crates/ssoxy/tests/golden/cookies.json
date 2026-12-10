@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "data": {
+    "target": "https://app.example/",
+    "from": "Chrome, profile Default",
+    "names": [
+      "sid",
+      "csrf"
+    ]
+  },
+  "warnings": []
+}

@@ -8,9 +8,12 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Failure {
     pub code: Code,
-    /// The site that failed, by host, when one did.
+    /// With `needs_user`: what the user has to do.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub site: Option<String>,
+    pub reason: Option<Reason>,
+    /// The host that failed, when one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// What happened.
     pub message: String,
     /// The HTTP status, with `http_status`.
@@ -31,15 +34,44 @@ pub struct Failure {
     pub via: Option<Box<crate::tools::Loaded>>,
 }
 
+/// A failure with what its call noted before it failed. The answer says the notes as its
+/// `warnings`, next to the `error`, not in it.
+#[derive(Debug)]
+struct Noted {
+    failure: Failure,
+    warnings: Vec<String>,
+}
+
+impl std::fmt::Display for Noted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.failure.fmt(f)
+    }
+}
+
+impl std::error::Error for Noted {}
+
 /// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web-tools/errors/>.
-pub use ssoxy_core::code::Code;
+pub use ssoxy_core::code::{Code, Reason};
 
 impl Failure {
+    /// `error` as a failure that carries the `warnings` its call noted before it failed.
+    pub fn with_warnings(error: &anyhow::Error, warnings: Vec<String>) -> anyhow::Error {
+        let failure = Failure::of(error);
+        Noted { failure, warnings }.into()
+    }
+
+    /// What the call noted before `error`: the `warnings` of its answer.
+    pub fn warnings_of(error: &anyhow::Error) -> Vec<String> {
+        let noted = error.chain().find_map(|c| c.downcast_ref::<Noted>());
+        noted.map(|n| n.warnings.clone()).unwrap_or_default()
+    }
+
     /// A failure of `code` with only its `message`.
     pub fn new(code: Code, message: impl Into<String>) -> Failure {
         Failure {
             code,
-            site: None,
+            reason: None,
+            host: None,
             message: message.into(),
             status: None,
             retry_after_s: None,
@@ -49,9 +81,17 @@ impl Failure {
         }
     }
 
-    pub fn site(mut self, site: impl Into<String>) -> Failure {
-        self.site = Some(site.into());
+    pub fn host(mut self, host: impl Into<String>) -> Failure {
+        self.host = Some(host.into());
         self
+    }
+
+    /// A failure that needs the user, for `reason`.
+    pub fn needs_user(reason: Reason, message: impl Into<String>) -> Failure {
+        Failure {
+            reason: Some(reason),
+            ..Failure::new(Code::NeedsUser, message)
+        }
     }
 
     pub fn agent(mut self, text: impl Into<String>) -> Failure {
@@ -112,7 +152,12 @@ impl Failure {
         for cause in error.chain() {
             let found = match cause.downcast_ref::<Failure>() {
                 Some(f) => Some(f.clone()),
-                None => cause.downcast_ref::<Refusal>().map(Failure::from),
+                None => (cause.downcast_ref::<Noted>().map(|n| n.failure.clone()))
+                    .or_else(|| cause.downcast_ref::<Refusal>().map(Failure::from))
+                    .or_else(|| {
+                        let usage = cause.downcast_ref::<ssoxy_core::output::Usage>()?;
+                        Some(Failure::new(Code::InvalidInput, usage.0.clone()))
+                    }),
             };
             if let Some(mut f) = found {
                 if !context.is_empty() {
@@ -124,6 +169,25 @@ impl Failure {
             context.push(cause.to_string());
         }
         Failure::new(Code::Other, format!("{error:#}"))
+    }
+
+    /// `error` as a command ends with it: the `error` object as [`crate::tools::netted`] cuts
+    /// it, what a person reads on stderr, and the exit code of its [`Code`].
+    pub fn report(error: &anyhow::Error) -> ssoxy_core::output::Report {
+        let f = Failure::of(error);
+        let text = match f.code {
+            // An error with no code of its own says what it says, as it was written.
+            Code::Other => format!("{error:#}"),
+            _ => f.to_string(),
+        };
+        ssoxy_core::output::Report {
+            error: crate::tools::netted(&f).unwrap_or_default(),
+            warnings: (Failure::warnings_of(error).iter())
+                .map(|w| crate::printable(&crate::tools::netted_lines(w)))
+                .collect(),
+            text: crate::printable(&crate::tools::netted_lines(&text)),
+            code: f.code.exit_code(),
+        }
     }
 }
 
@@ -181,26 +245,29 @@ impl From<&Refusal> for Failure {
         // Signing in or answering a consent page is the user's to do, in their own browser
         // first: ssoxy uses it for sites that need it. How to do it in ssoxy's own profile
         // depends on who runs ssoxy: `tools` says.
-        let ask = format!("{SEE_USER}, or use another source.");
+        let ask = format!("{SEE_USER}, then call again, or use another source.");
         let site = r.site();
         let mut f = match r {
             Refusal::Challenge { url, by, .. } => Failure {
                 retry_after_s: Some(CAPTCHA_WAIT_S),
-                ..Failure::new(
-                    Code::Captcha,
+                ..Failure::needs_user(
+                    Reason::Captcha,
                     format!(
                         "{site} showed a captcha or bot check ({}, by its {by}). ssoxy does not \
-                         solve them.",
+                         solve them, and looks for no other way around one.",
                         short(url)
                     ),
                 )
                 .agent(format!(
-                    "Don't retry {site} for {} minutes: use another source.",
-                    CAPTCHA_WAIT_S / 60
+                    "{SEE_USER}, then call again. If they don't answer it, leave {site} alone \
+                     for {CAPTCHA_WAIT_S} seconds (`retry_after_s`)."
+                ))
+                .user(format!(
+                    "answer {site}'s captcha or bot check in its tab of your own browser."
                 ))
             },
-            Refusal::Consent { url, .. } => Failure::new(
-                Code::Consent,
+            Refusal::Consent { url, .. } => Failure::needs_user(
+                Reason::Consent,
                 format!(
                     "{site} asks for cookie consent first ({}), which ssoxy does not answer for \
                      the user.",
@@ -233,8 +300,8 @@ impl From<&Refusal> for Failure {
                 )
                 .agent("Use another source.")
             },
-            Refusal::SignIn { url, .. } => Failure::new(
-                Code::SignIn,
+            Refusal::SignIn { url, .. } => Failure::needs_user(
+                Reason::SignIn,
                 format!(
                     "{site} sent the browser to a sign-in page ({}).",
                     short(url)
@@ -242,8 +309,8 @@ impl From<&Refusal> for Failure {
             )
             .agent(ask)
             .user(format!("sign in to {site} in your own browser.")),
-            Refusal::Subscription { url, .. } => Failure::new(
-                Code::Subscription,
+            Refusal::Subscription { url, .. } => Failure::needs_user(
+                Reason::Subscription,
                 format!(
                     "{site} shows this page ({}) only to its paying subscribers, and the account \
                      signed in there isn't one.",
@@ -290,7 +357,7 @@ impl From<&Refusal> for Failure {
             )
             .agent("Use another source."),
         };
-        f.site = Some(site.to_owned());
+        f.host = Some(site.to_owned());
         f
     }
 }
@@ -312,7 +379,7 @@ mod tests {
         assert!(!text.contains("`user`"), "{text}");
         assert_eq!(text.matches("Ask the user").count(), 1, "{text}");
         assert!(
-            text.ends_with("in your own browser. Or use another source."),
+            text.ends_with("in your own browser. Then call again, or use another source."),
             "{text}"
         );
     }
@@ -325,7 +392,7 @@ mod tests {
         let e = Err::<(), _>(r).context("reading shop.test's results page 2");
         let f = Failure::of(&e.unwrap_err());
         assert_eq!(f.code, Code::RateLimited);
-        assert_eq!(f.site.as_deref(), Some("shop.test"));
+        assert_eq!(f.host.as_deref(), Some("shop.test"));
         assert_eq!(f.retry_after_s, Some(60));
         assert!(
             f.message

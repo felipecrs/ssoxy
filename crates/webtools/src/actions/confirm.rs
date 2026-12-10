@@ -33,7 +33,7 @@ pub struct Plan {
     /// The file the user added the action from; none for a built-in one.
     pub source: Option<String>,
     /// The notes made while it was planned (reading the list), for the run's answer.
-    pub notice: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 /// Plans waiting for an answer.
@@ -206,7 +206,7 @@ mod tests {
             hosts: vec!["www.gog.com".into()],
             user_browser: true,
             source: None,
-            notice: None,
+            warnings: Vec::new(),
         }
     }
 

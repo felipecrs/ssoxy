@@ -10,7 +10,9 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
+use serde::Serialize;
 use ssoxy_core::browser::default_user_data_dir;
+use ssoxy_core::output::{self, Json};
 use ssoxy_core::policy::Policies;
 use ssoxy_core::settings::Paths;
 use ssoxy_core::{browser::scheme, config::BrowserKind};
@@ -62,6 +64,8 @@ pub struct SetupArgs {
     /// List every file written and registry value set, and change nothing.
     #[arg(long, requires = "browser")]
     pub dry_run: bool,
+    #[command(flatten)]
+    pub json: Json,
 }
 
 /// `ssoxy uninstall`.
@@ -77,6 +81,55 @@ pub struct UninstallArgs {
     /// List every file and registry key that would be removed, and change nothing.
     #[arg(long)]
     pub dry_run: bool,
+    #[command(flatten)]
+    pub json: Json,
+}
+
+/// What registering the host answers (`data` of `setup --browser`): the host it registered and what
+/// is left for the user.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Installed {
+    /// The browser the native messaging host was registered for, by its id.
+    pub browser: String,
+    /// Registered for every user of the machine.
+    pub system: bool,
+    /// The native messaging host's manifest file.
+    pub manifest: String,
+    /// The program the browser starts as the host.
+    pub program: String,
+    /// Where the extension was written, for the user to load unpacked; none when the browser adds
+    /// it from its store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension_dir: Option<String>,
+    /// What the user has to do or know next, in the order to say it. The same text a person
+    /// reads on stderr.
+    pub messages: Vec<String>,
+}
+
+/// What `uninstall` answers (`data`).
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Uninstalled {
+    /// The browser whose native messaging host was removed, by its id.
+    pub browser: String,
+    /// Removed for every user of the machine.
+    pub system: bool,
+    /// What the user has to do or know next, as for `setup`.
+    pub messages: Vec<String>,
+    /// With `--dry-run`, each file or registry value `uninstall` would remove, and none was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub would: Vec<String>,
+}
+
+/// Adds a line to the messages `setup` or `uninstall` answers with.
+macro_rules! say {
+    ($notes:expr, $($arg:tt)*) => {
+        $notes.push(format!($($arg)*))
+    };
+}
+
+/// The messages as a person reads them, on stderr, with `--json` too: `data` holds them as well.
+pub(crate) fn tell(notes: &[String]) {
+    ssoxy_core::eprintln!("{}", notes.join("\n"));
 }
 
 /// What `register` and `unregister` act on.
@@ -97,7 +150,7 @@ impl Changes {
     /// Writes `path` (see [`write`]), or says it would.
     pub(crate) fn write(self, path: &Path, contents: impl AsRef<[u8]>, shared: bool) -> Result<()> {
         if self.dry_run {
-            println!("would write {}", path.display());
+            output::would(format!("would write {}", path.display()));
             return Ok(());
         }
         write(path, contents, shared)
@@ -107,7 +160,7 @@ impl Changes {
     pub(crate) fn remove(self, path: &Path) -> Result<()> {
         if self.dry_run {
             if path.exists() {
-                println!("would remove {}", path.display());
+                output::would(format!("would remove {}", path.display()));
             }
             return Ok(());
         }
@@ -137,10 +190,10 @@ impl Changes {
         if self.dry_run {
             let hive = if machine { "HKLM" } else { "HKCU" };
             let value = value.as_ref().to_string_lossy();
-            println!(
+            output::would(format!(
                 r"would set {hive}\{subkey} {} to {value}",
                 name.unwrap_or("(default)")
-            );
+            ));
             return Ok(());
         }
         crate::win::set_registry(machine, subkey, name, value)
@@ -154,7 +207,7 @@ impl Changes {
                 || crate::win::registry_has(machine, subkey, "update_url");
             if there {
                 let hive = if machine { "HKLM" } else { "HKCU" };
-                println!(r"would delete {hive}\{subkey}");
+                output::would(format!(r"would delete {hive}\{subkey}"));
             }
             return Ok(there);
         }
@@ -496,7 +549,9 @@ fn allowed_origins() -> Vec<String> {
 
 /// Registers the host for `args.browser` and adds the extension to it, as `setup --browser` says,
 /// or lists what it would write with `changes.dry_run`.
-pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Result<()> {
+pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Result<Installed> {
+    let mut notes: Vec<String> = Vec::new();
+    let mut extension_dir = None;
     let (browser, page) = (args.browser.name(), args.browser.extensions_page());
     // The copy the browser will have, for the checks at the end: a store's unless `--unpacked`,
     // and with `--system` the one each user then adds. Edge may have the Chrome Web Store's
@@ -517,6 +572,14 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
         "allowed_origins": allowed_origins(),
     });
     let manifest = format!("{manifest:#}\n");
+    let done = |messages: Vec<String>, extension_dir: Option<String>| Installed {
+        browser: args.browser.name().to_owned(),
+        system: args.system,
+        manifest: path.display().to_string(),
+        program: host.display().to_string(),
+        extension_dir,
+        messages,
+    };
     changes
         .write(&path, &manifest, args.system)
         .map_err(|e| needs_admin(e, args.system))?;
@@ -541,11 +604,12 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
     let mut entry = false;
     if args.system {
         if changes.dry_run {
-            return Ok(());
+            return Ok(done(notes, extension_dir));
         }
         // Each user's `setup` then writes one, so BlockExternalExtensions would stop them.
         entry = from_store.is_some() && args.browser.takes_entries();
-        println!(
+        say!(
+            notes,
             "Registered the ssoxy native messaging host for {browser}, for every user of this \
              machine: it starts {}{moves}.",
             host.display()
@@ -556,14 +620,16 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
             } else {
                 "/usr/local/bin"
             };
-            println!(
+            say!(
+                notes,
                 "Someone other than an administrator can change that program or a folder it is \
                  in, and every user's browser would run what they put there. On a machine others \
                  use, put ssoxy in a folder only administrators can change, such as \
                  {safe}, and run this command from there."
             );
         }
-        println!(
+        say!(
+            notes,
             "Each user still adds the extension: `ssoxy setup --browser {browser}` \
              does it or says how, unless IT installs it by policy."
         );
@@ -575,23 +641,26 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
             Vec::new()
         };
         if changes.dry_run {
-            return Ok(());
+            return Ok(done(notes, extension_dir));
         }
         entry = !entries.is_empty();
-        println!(
+        say!(
+            notes,
             "Registered the ssoxy native messaging host for {browser}: it starts {}{moves}.",
             host.display()
         );
         let (name, store, page) = (args.browser.kind().name(), listing.name(), listing.page());
         if !own {
-            println!(
+            say!(
+                notes,
                 "\n{name} already has the ssoxy extension from {store}, so ssoxy doesn't add a \
                  second copy from {}. In a {name} profile that doesn't have it yet, add it from \
                  {page}",
                 args.browser.store().name()
             );
         } else if entries.is_empty() {
-            println!(
+            say!(
+                notes,
                 "\nAdd the ssoxy extension to {name} from {store}: {page}\n{name} on Linux takes \
                  extensions from other programs only from folders root owns."
             );
@@ -608,13 +677,15 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
                 ", and asks you to enable it: open its menu and click \"New extension added \
                  (ssoxy)\""
             };
-            println!(
+            say!(
+                notes,
                 "Asked {name} to add the ssoxy extension from {store} ({}).\n\n{when}{ask}. If it \
                  doesn't, for example because you removed the extension before, add it from {page}",
                 entries.join(", ")
             );
             if cfg!(windows) && args.browser != HostBrowser::Edge {
-                println!(
+                say!(
+                    notes,
                     "Chrome, Brave and Chromium all read that key, so each of them that is \
                      installed offers the extension."
                 );
@@ -626,33 +697,38 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
                 .snap()
                 .filter(|s| Path::new("/snap/bin").join(s).exists())
             {
-                println!(
+                say!(
+                    notes,
                     "If you use the {snap} snap, it doesn't read that entry: add the extension \
                      there from {page}"
                 );
             }
         }
-        println!(
+        say!(
+            notes,
             "\nThen open the site you use with ssoxy, click the ssoxy icon in the toolbar (under \
              the puzzle piece) and allow the site."
         );
         if extension_written() {
-            println!(
+            say!(
+                notes,
                 "\nIf you loaded the ssoxy extension unpacked before (ID {EXTENSION_ID}), remove \
                  that copy on {}.",
                 args.browser.extensions_page()
             );
         }
     } else {
-        let ext = extension_dir()?;
+        let ext = self::extension_dir()?;
+        extension_dir = Some(ext.display().to_string());
         for (name, contents) in EXTENSION_FILES {
             changes.write(&ext.join(name), contents, false)?;
         }
         if changes.dry_run {
-            return Ok(());
+            return Ok(done(notes, extension_dir));
         }
         let ext = ext.display();
-        println!(
+        say!(
+            notes,
             "Registered the ssoxy native messaging host for {browser}: it starts {}{moves}.\n\
              Wrote the ssoxy extension to {ext}.\n\
              \n\
@@ -669,7 +745,8 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
         );
         #[cfg(target_os = "linux")]
         if let Some(p) = &flatpak {
-            println!(
+            say!(
+                notes,
                 "Also registered it for {browser}'s Flatpak, in {}.",
                 p.display()
             );
@@ -680,7 +757,8 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
         && Path::new("/snap/bin/chromium").exists()
     {
         // Checked with Chromium 158 from the Snap Store: see the docs section.
-        println!(
+        say!(
+            notes,
             "\nChromium here is a snap: it runs only a host registered for every user, from a \
              folder in your home that isn't hidden, and loads the extension only from such a \
              folder. {}#snap-and-flatpak-browsers says how.",
@@ -693,20 +771,22 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
         .and_then(|r| r.rejects(id))
         .filter(|_| !args.system);
     if let Some(stale) = stale {
-        println!("\nBut {stale}.");
+        say!(notes, "\nBut {stale}.");
     }
     let policies = Policies::read(args.browser.kind());
     let problems = args.browser.policy_problems(&policies, from_store, entry);
     if problems != policy::Problems::default() {
-        println!(
+        say!(
+            notes,
             "\nYour organization's policies for {} {}stop this from working:",
             args.browser.kind().name(),
             if problems.sure.is_empty() { "may " } else { "" }
         );
         for p in problems.sure.iter().chain(&problems.maybe) {
-            println!("- {p}");
+            say!(notes, "- {p}");
         }
-        println!(
+        say!(
+            notes,
             "Ask IT for the change, or use another ssoxy method: {}. {}://policy lists every \
              policy in force.",
             policy::DOC,
@@ -714,16 +794,17 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
         );
     }
     if let Some(unread) = args.browser.unread_policies(&policies) {
-        println!("\n{unread}.");
+        say!(notes, "\n{unread}.");
     }
     if ssoxy_core::policy::cloud_enrolled(args.browser.kind(), &policies) {
-        println!(
+        say!(
+            notes,
             "\nChrome is enrolled in Chrome Enterprise Core, so policies from Google's Admin \
              console apply too, and ssoxy can't read those. If the extension doesn't load or \
              connect, chrome://policy lists every policy in force."
         );
     }
-    Ok(())
+    Ok(done(notes, extension_dir))
 }
 
 /// Says that `--system` needs administrator rights when writing failed for lack of them.
@@ -761,7 +842,8 @@ pub(crate) fn remove(path: &Path) -> Result<()> {
 
 /// Removes the registration of the host for `args.browser`, and what `setup` added besides, as
 /// `uninstall` says, or lists what it would remove with `changes.dry_run`.
-pub(crate) fn unregister(args: HostArgs, changes: Changes) -> Result<()> {
+pub(crate) fn unregister(args: HostArgs, changes: Changes) -> Result<Uninstalled> {
+    let mut notes: Vec<String> = Vec::new();
     let path = args.browser.manifest_path(args.system)?;
     changes
         .remove(&path)
@@ -812,10 +894,10 @@ pub(crate) fn unregister(args: HostArgs, changes: Changes) -> Result<()> {
             None => store::remove(args.browser, id, changes)?,
         };
         if !changes.dry_run {
-            say_unregistered(&args, entry, shared);
+            say_unregistered(&mut notes, &args, entry, shared);
         }
     } else if !changes.dry_run {
-        say_unregistered(&args, false, None);
+        say_unregistered(&mut notes, &args, false, None);
     }
     let ext = extension_dir()?;
     // The extension's files are the user's: `--system` runs as an administrator. A machine-wide
@@ -827,22 +909,34 @@ pub(crate) fn unregister(args: HostArgs, changes: Changes) -> Result<()> {
         }
         if !changes.dry_run {
             let _ = std::fs::remove_dir(&ext);
-            println!(
+            say!(
+                notes,
                 "Removed the ssoxy extension's files from {}. Remove the extension on {} too.",
                 ext.display(),
                 args.browser.extensions_page()
             );
         }
     }
-    Ok(())
+    Ok(Uninstalled {
+        browser: args.browser.name().to_owned(),
+        system: args.system,
+        messages: notes,
+        would: Vec::new(),
+    })
 }
 
 /// Tells what `uninstall` removed and what it leaves to the user: `entry` says whether it removed
 /// the entry that has the browser add the extension, and `shared` which other browser still uses
 /// that entry.
-fn say_unregistered(args: &HostArgs, entry: bool, shared: Option<&HostBrowser>) {
+fn say_unregistered(
+    notes: &mut Vec<String>,
+    args: &HostArgs,
+    entry: bool,
+    shared: Option<&HostBrowser>,
+) {
     let whose = if args.system { " for every user" } else { "" };
-    println!(
+    say!(
+        notes,
         "Removed the ssoxy native messaging host for {}{whose}.",
         args.browser.name()
     );
@@ -852,7 +946,8 @@ fn say_unregistered(args: &HostArgs, entry: bool, shared: Option<&HostBrowser>) 
         _ => None,
     };
     if let Some(other) = other.filter(|_| args.system && !cfg!(windows)) {
-        println!(
+        say!(
+            notes,
             "{0} reads that same file, so {0} no longer finds the host either. If {0} still needs \
              it, run `sudo ssoxy setup --system --browser {1}`.",
             other.kind().name(),
@@ -865,7 +960,8 @@ fn say_unregistered(args: &HostArgs, entry: bool, shared: Option<&HostBrowser>) 
     let name = args.browser.kind().name();
     // Whether that told the user what happens to the copy from the browser's own store.
     let told = if let Some(other) = shared {
-        println!(
+        say!(
+            notes,
             "{name} keeps the ssoxy extension from {0}: it reads the same entry as {1}, which \
              still uses it. Remove the extension on {2}, or run `ssoxy uninstall \
              --browser {3}` too.",
@@ -876,7 +972,8 @@ fn say_unregistered(args: &HostArgs, entry: bool, shared: Option<&HostBrowser>) 
         );
         true
     } else if entry {
-        println!(
+        say!(
+            notes,
             "Removed the entry that adds the ssoxy extension to {name}: {name} removes the \
              extension the next time it starts."
         );
@@ -887,7 +984,8 @@ fn say_unregistered(args: &HostArgs, entry: bool, shared: Option<&HostBrowser>) 
     // The user added any other, such as the Chrome Web Store's in Edge.
     let kept = args.browser.store_copies().into_iter();
     for copy in kept.filter(|&c| !told || c != args.browser.store()) {
-        println!(
+        say!(
+            notes,
             "{name} has the ssoxy extension from {}: remove it on {}.",
             copy.name(),
             args.browser.extensions_page()

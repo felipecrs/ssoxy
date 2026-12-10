@@ -19,8 +19,7 @@ it looks like (at least `min` results that each have the `fields` it names, such
 URL and a price). `check` loads each site's results page for that query, once, the way the tools
 do: in your own browser through the extension, or in ssoxy's own when your config says so. It checks one site at a time, with ssoxy's usual pause between two pages of
 one host, and it waits for no one: a page that needs you (a captcha, a sign-in) is reported, not
-shown on your screen. With `--show-challenges` it brings that page to the front instead, and
-waits up to five minutes for you to answer it.
+shown on your screen, and it never looks for another way around it.
 
 It prints a line per site as it goes, then a summary and what is left for you to do:
 
@@ -47,36 +46,43 @@ Only `works` and `broken` say something about the definition. The rest say a per
 and nothing was learned about the site.
 
 The exit code says the same: **0** every site works, **1** a site is broken, **3** none is broken
-but some need you, **70** ssoxy itself failed (it reached no browser, or a name is not a site with a
-test case), **130** you pressed Ctrl-C. A mistyped flag exits 2, as every ssoxy command does.
+but some need you, **70** ssoxy itself failed (it reached no browser), **2** a name is not a site
+with a test case, or a flag is mistyped, as for every ssoxy command, **130** you pressed Ctrl-C.
+`3` and `4` are `web catalog check`'s own; [Exit codes](/reference/exit-codes/#web-catalog-check) has them with the
+rest.
 
 ## For scripts
 
-`--json` prints one object; its keys and the statuses above are stable:
+`--json` prints the [envelope](/reference/for-agents/) every command shares, with `ok` true only when
+every site works (exit code 0). Its `data`, and the statuses above, are stable:
 
 ```json
 {
-  "ssoxy": "0.10.0",
-  "method": "extension",
-  "browser": "Chrome",
-  "os": "windows",
-  "checked": "2026-12-09",  // the day of the run, in UTC
-  "sites": [
-    {
-      "site": "kabum", "name": "KaBuM!", "kind": "shop", "host": "www.kabum.com.br",
-      "query": "ssd nvme 1tb", "status": "broken", "code": "no_results",
-      "why": "the page loaded and listed no results; at least 3 expected",
-      "results": 0, "complete": 0, "min": 3, "fields": ["title", "url", "price"],
-      "took_ms": 3100
-    }
-  ],
-  "counts": { "works": 0, "broken": 1 }
+  "ok": false,
+  "data": {
+    "ssoxy": "0.10.0",
+    "method": "extension",
+    "browser": "chrome",
+    "os": "windows",
+    "checked": "2026-12-09",
+    "sites": [
+      {
+        "site": "kabum", "name": "KaBuM!", "kind": "shop", "host": "www.kabum.com.br",
+        "query": "ssd nvme 1tb", "status": "broken", "code": "no_results",
+        "why": "the page loaded and listed no results; at least 3 expected",
+        "results": 0, "complete": 0, "min": 3, "fields": ["title", "url", "price"],
+        "took_ms": 3100
+      }
+    ],
+    "counts": { "works": 0, "broken": 1 }
+  },
+  "warnings": []
 }
 ```
 
-`code` names the cause: `no_results`, `no_match` (the store found nothing and listed other
-products), `missing_fields` or `missing_page_fields`, or the [error code](/web-tools/errors/) a
-tool would give. `missing` counts, for each field, the results that lack it. The output never
+`checked` is the day of the run, in UTC. `code` names the cause: `no_results`, `no_match` (the
+store found nothing and listed other products), `missing_fields` or `missing_page_fields`, or the
+[error code](/web-tools/errors/) a tool would give: with `needs_user`, a `reason` says which. `missing` counts, for each field, the results that lack it. The output never
 holds what a page or a failure said, such as the address of a sign-in page, which can carry a
 token: `why` is a fixed sentence for the cause. It is safe to paste into an issue or a CI log.
 

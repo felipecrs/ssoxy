@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "data": {
+    "path": "/home/user/.config/ssoxy/sites/shop.jsonc",
+    "sites": [
+      {
+        "id": "shop",
+        "name": "Shop",
+        "kind": "a store"
+      }
+    ]
+  },
+  "warnings": []
+}

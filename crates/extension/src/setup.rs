@@ -4,22 +4,46 @@
 //! reads what the extension's host says about itself and asks the extension nothing about a site's
 //! cookies but whether it may read them: it prints no cookie, name or value.
 use crate::install::{
-    Changes, HostArgs, HostBrowser, Registration, SetupArgs, UninstallArgs, extension_written,
-    register, registered, unregister,
+    Changes, HostArgs, HostBrowser, Installed, Registration, SetupArgs, UninstallArgs,
+    extension_written, register, registered, tell, unregister,
 };
 use crate::store::Store;
 use anyhow::Result;
 use clap::ValueEnum;
+use serde::Serialize;
 use ssoxy_core::browser::default_user_data_dir;
+use ssoxy_core::output;
 use std::fmt::Write as _;
 use url::Url;
+
+/// What `setup` answers (`data`).
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Setup {
+    /// What registering the host did, with `--browser`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registered: Option<Installed>,
+    /// With `--dry-run`, each file or registry value `setup` would write, and none was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub would: Vec<String>,
+    /// What the check found missing, in the order to fix it, each as a sentence. Empty when the
+    /// extension is connected and may read every site of the config file.
+    pub missing: Vec<String>,
+    /// The check, as a person reads it on stdout.
+    pub report: String,
+}
 
 /// `ssoxy setup`: with `--browser`, registers the host (or lists what it would write), then checks
 /// the setup against `sites`, the config file's that use the extension, by name and URL. `wanted`
 /// is whether the config file uses the extension at all (or has nothing yet): when it doesn't, a
 /// missing host or extension is no problem. Exits 0 when everything works, and 1 when something
-/// is missing.
+/// is missing; the messages about registering go to stderr, the check to stdout.
 pub fn setup(args: SetupArgs, sites: &[(String, Url)], wanted: bool) -> Result<u8> {
+    let mut data = Setup {
+        registered: None,
+        would: Vec::new(),
+        missing: Vec::new(),
+        report: String::new(),
+    };
     if let Some(browser) = args.browser {
         let changes = Changes {
             dry_run: args.dry_run,
@@ -28,19 +52,48 @@ pub fn setup(args: SetupArgs, sites: &[(String, Url)], wanted: bool) -> Result<u
             browser,
             system: args.system,
         };
-        register(host, args.unpacked, changes)?;
+        let installed = register(host, args.unpacked, changes)?;
+        tell(&installed.messages);
+        data.registered = Some(installed);
         if args.dry_run {
-            println!("\nNothing was changed: --dry-run lists what setup would write.");
+            data.would = output::take_would();
+            let text = format!(
+                "{}
+
+Nothing was changed: --dry-run lists what setup would write.",
+                data.would.join(
+                    "
+"
+                )
+            );
+            output::emit(args.json, true, &serde_json::to_value(&data)?, &[], &text);
             return Ok(0);
         }
-        println!("\nChecking the setup:\n");
     }
     let registering = args.browser.is_some();
     let (text, missing) = report(&gather(sites, wanted), registering);
-    print!("{text}");
     // Registering is what was asked for, and it worked: what is left is for the user to do. A bare
     // `setup` is the check, which fails while something is missing.
-    Ok(u8::from(!registering && !missing.is_empty()))
+    let code = u8::from(!registering && !missing.is_empty());
+    let shown = match registering {
+        true => format!(
+            "Checking the setup:
+
+{}",
+            text.trim_end()
+        ),
+        false => text.trim_end().to_owned(),
+    };
+    data.report = text;
+    data.missing = missing;
+    output::emit(
+        args.json,
+        code == 0,
+        &serde_json::to_value(&data)?,
+        &[],
+        &shown,
+    );
+    Ok(code)
 }
 
 /// `ssoxy uninstall`: removes the registration, or lists what it would remove.
@@ -52,10 +105,22 @@ pub fn uninstall(args: UninstallArgs) -> Result<u8> {
         browser: args.browser,
         system: args.system,
     };
-    unregister(host, changes)?;
-    if args.dry_run {
-        println!("\nNothing was changed: --dry-run lists what uninstall would remove.");
-    }
+    let mut data = unregister(host, changes)?;
+    tell(&data.messages);
+    data.would = output::take_would();
+    let text = match args.dry_run {
+        true => format!(
+            "{}
+
+Nothing was changed: --dry-run lists what uninstall would remove.",
+            data.would.join(
+                "
+"
+            )
+        ),
+        false => String::new(),
+    };
+    output::emit(args.json, true, &serde_json::to_value(&data)?, &[], &text);
     Ok(0)
 }
 
@@ -367,6 +432,42 @@ mod tests {
 
     fn report_of(f: &Facts) -> (String, Vec<String>) {
         report(f, false)
+    }
+
+    /// What `setup` and `uninstall` print with `--json`, as the golden files say (ADR 0038).
+    #[test]
+    fn the_json_of_setup_and_uninstall_is_the_contract() {
+        let json = ssoxy_core::output::Json { json: true };
+        let golden = |name: &str, ok: bool, data: serde_json::Value| {
+            let out = ssoxy_core::output::render(json, ok, &data, &[], "");
+            ssoxy_core::testkit::golden(name, &out);
+        };
+        let installed = Installed {
+            browser: "chrome".into(),
+            system: false,
+            manifest: "/home/user/.config/google-chrome/NativeMessagingHosts/dev.ssoxy.json".into(),
+            program: "/home/user/.local/bin/ssoxy".into(),
+            extension_dir: Some("/home/user/.local/share/ssoxy/extension".into()),
+            messages: vec!["Load the extension: chrome://extensions, Load unpacked.".into()],
+        };
+        let checked = Setup {
+            registered: Some(installed),
+            would: Vec::new(),
+            missing: vec!["Allow the site in the extension's popup.".into()],
+            report: "Chrome
+  native messaging host: registered
+"
+            .into(),
+        };
+        // A bare `setup` that finds something missing is `ok: false` with its data, exit code 1.
+        golden("setup", false, serde_json::to_value(checked).unwrap());
+        let removed = crate::install::Uninstalled {
+            browser: "chrome".into(),
+            system: false,
+            messages: vec!["Remove the extension in chrome://extensions.".into()],
+            would: Vec::new(),
+        };
+        golden("uninstall", true, serde_json::to_value(removed).unwrap());
     }
     use crate::{CHROME_WEB_STORE_ID, EXTENSION_ID};
 

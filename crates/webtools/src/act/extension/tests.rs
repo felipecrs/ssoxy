@@ -164,7 +164,7 @@ async fn a_load_stopped_at_an_unseen_address_is_off_the_sites() {
         _ => shop(op),
     });
     let out = run(host.clone(), &claim()).await;
-    let Outcome::NeedsYou { why, .. } = &out else {
+    let Outcome::NeedsUser { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(why.contains("to an address ssoxy can't see"), "{why}");
@@ -196,7 +196,7 @@ async fn the_veto_sees_the_aimed_text_before_any_click() {
         _ => shop(op),
     });
     let out = run(host.clone(), &claim()).await;
-    assert!(matches!(out, Outcome::NeedsYou { .. }), "{out:?}");
+    assert!(matches!(out, Outcome::NeedsUser { .. }), "{out:?}");
     assert!(
         !host.ops().contains(&"click".to_owned()),
         "{:?}",
@@ -598,7 +598,7 @@ async fn runs_through_the_real_extension() {
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
 
     let out = run(json!([go("/away"), { "click": "#b" }])).await;
-    let Outcome::NeedsYou { why, .. } = &out else {
+    let Outcome::NeedsUser { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(
@@ -613,7 +613,7 @@ async fn runs_through_the_real_extension() {
     assert!(why.contains("tried to open"), "{why}");
 
     let out = run(json!([go("/covered"), { "click": "#b" }, added])).await;
-    let Outcome::NeedsYou { why, .. } = &out else {
+    let Outcome::NeedsUser { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(why.contains("#veil"), "{why}");

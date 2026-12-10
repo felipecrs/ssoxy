@@ -293,11 +293,11 @@ fn browser_picks_one_of_several_extensions_and_none_is_picked_alone() {
         "{}",
         stderr(&out)
     );
-    // One the extension doesn't run in is a mistake.
+    // One the extension doesn't run in is a mistake in the arguments: exit code 2.
     let out = spawn_run(&up.origin(), &ep, &dir, &["--browser", "firefox"])
         .wait_with_output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(70));
+    assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("the ssoxy extension doesn't run in Firefox"),
         "{}",

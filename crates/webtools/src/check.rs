@@ -1,7 +1,7 @@
 //! `ssoxy web catalog check`: what each site's test case found on the real web, how a run reads as text,
 //! JSON and an issue, the file of results the docs publish, and the docs' catalog page
 //! (docs/adr/0034-site-checks.md).
-use crate::failure::{Code, Failure};
+use crate::failure::{Code, Failure, Reason};
 use crate::sites::{BUILT_IN, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,9 @@ use std::path::Path;
 /// How one site's case went, from what the page said and what ssoxy could tell of it. `works`
 /// and `broken` say something about the site's definition; the rest say why nothing could be
 /// learned, and who can change that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     /// The page loaded and the answer is as good as the case asks.
@@ -57,7 +59,7 @@ impl Status {
 }
 
 /// One site's case, run.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Checked {
     pub site: String,
     pub name: String,
@@ -68,9 +70,13 @@ pub struct Checked {
     pub status: Status,
     /// What `broken` or the failure was: `no_results`, `no_match`, `missing_fields`,
     /// `missing_page_fields`, or the code any ssoxy tool gives that failure (`unfinished`,
-    /// `captcha`, `http_status`, ...).
+    /// `needs_user`, `http_status`, ...).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// With `needs_user`, what the user has to do: `captcha`, `sign_in`, `consent` or
+    /// `subscription`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
     /// A fixed sentence for the cause. Nothing the page or the failure said goes into the output,
     /// which people paste into issues and CI logs: a failure's own message quotes the page's
     /// address, and a sign-in page's can carry a token.
@@ -109,6 +115,7 @@ impl Checked {
             query: case.query.clone(),
             status: Status::Broken,
             code: None,
+            reason: None,
             why: String::new(),
             http_status: None,
             results: None,
@@ -124,12 +131,22 @@ impl Checked {
     /// `failure`, which stopped the page from being read, as a status and a sentence.
     pub fn failed(mut self, failure: &Failure) -> Checked {
         let (status, why) = match failure.code {
-            Code::SignIn => (
-                Status::SignIn,
-                "the site sent the browser to a sign-in page",
-            ),
-            Code::Consent => (Status::SignIn, "the site asked for cookie consent first"),
-            Code::Captcha => (Status::Blocked, "the site showed a captcha or bot check"),
+            Code::NeedsUser => match failure.reason {
+                Some(Reason::Captcha) => {
+                    (Status::Blocked, "the site showed a captcha or bot check")
+                }
+                Some(Reason::Consent) => {
+                    (Status::SignIn, "the site asked for cookie consent first")
+                }
+                Some(Reason::Subscription) => (
+                    Status::SignIn,
+                    "the site shows this page only to its paying subscribers",
+                ),
+                Some(Reason::SignIn) | None => (
+                    Status::SignIn,
+                    "the site sent the browser to a sign-in page",
+                ),
+            },
             Code::RateLimited => (Status::Blocked, "the site asked ssoxy to slow down"),
             // A refusal is the site turning ssoxy away; any other status (a moved search path is a
             // 404 or 410) is the site's page not being where the definition expects it.
@@ -190,6 +207,7 @@ impl Checked {
         self.why = why.to_owned();
         self.http_status = failure.status;
         self.code = Some(failure.code.as_str().to_owned());
+        self.reason = failure.reason;
         self
     }
 
@@ -211,7 +229,7 @@ impl Checked {
 }
 
 /// Where and with what a run went: what a report says of the machine.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Env {
     pub ssoxy: &'static str,
     /// `extension`, `cookies` or `capture`.
@@ -234,7 +252,7 @@ impl Env {
 }
 
 /// Every site checked in one run.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Run {
     #[serde(flatten)]
     pub env: Env,
@@ -591,6 +609,7 @@ mod tests {
             query: "air fryer".into(),
             status,
             code: None,
+            reason: None,
             why: "the page loaded and listed no results; at least 3 expected".into(),
             http_status: None,
             results: Some(0),
@@ -604,7 +623,29 @@ mod tests {
     }
 
     fn run(sites: Vec<Checked>) -> Run {
-        Run::new(Env::here("extension", Some("Brave".into())), sites)
+        Run::new(Env::here("extension", Some("brave".into())), sites)
+    }
+
+    /// What `web check --json` prints, as the golden file says (ADR 0038): `ok` is the exit code
+    /// 0, and `data` is the run.
+    #[test]
+    fn the_json_of_a_run_is_the_contract() {
+        let mut broken = checked("kabum", Status::Broken);
+        broken.code = Some("no_results".into());
+        let mut needs = checked("shopee", Status::SignIn);
+        needs.code = Some("needs_user".into());
+        needs.reason = Some(Reason::SignIn);
+        needs.why = "the site sent the browser to a sign-in page".into();
+        let mut run = run(vec![checked("bing", Status::Works), broken, needs]);
+        run.env.ssoxy = "0.0.0";
+        run.env.os = "linux";
+        run.checked = "2026-12-09".into();
+        let json = ssoxy_core::output::Json { json: true };
+        let data = serde_json::to_value(&run).unwrap();
+        let ok = run.exit_code() == 0;
+        let out = ssoxy_core::output::render(json, ok, &data, &[], "");
+        ssoxy_core::testkit::golden("web_catalog_check", &out);
+        assert!(!ok);
     }
 
     #[test]
@@ -640,17 +681,17 @@ mod tests {
         assert!(report.contains("0 results, 0 with every field"), "{report}");
         assert!(report.contains(&format!("{} (extension method", env!("CARGO_PKG_VERSION"))));
         assert!(
-            report.contains("Brave, through the ssoxy extension. Add its version"),
+            report.contains("brave, through the ssoxy extension. Add its version"),
             "{report}"
         );
         // Under the other methods ssoxy's own browser loads the pages.
         let own = Run::new(
-            Env::here("cookies", Some("Chrome".into())),
+            Env::here("cookies", Some("chrome".into())),
             vec![checked("kabum", Status::Broken)],
         );
         let report = own.report("kabum").unwrap();
         assert!(
-            report.contains("Chrome, started by ssoxy on a profile of its own. Add its version"),
+            report.contains("chrome, started by ssoxy on a profile of its own. Add its version"),
             "{report}"
         );
         assert!(report.contains("(cookies method"), "{report}");
@@ -747,7 +788,7 @@ mod tests {
                 .user(format!("sign in at {quoted}"))
         };
         for code in [
-            Code::SignIn,
+            Code::NeedsUser,
             Code::Unfinished,
             Code::Other,
             Code::HttpStatus,
@@ -776,17 +817,25 @@ mod tests {
             };
             checked("kabum", Status::Broken).failed(&failure)
         };
+        let needs = |reason| Failure::needs_user(reason, "x");
+        for (reason, expected) in [
+            (Reason::Captcha, Status::Blocked),
+            (Reason::SignIn, Status::SignIn),
+            (Reason::Consent, Status::SignIn),
+            (Reason::Subscription, Status::SignIn),
+        ] {
+            let got = checked("kabum", Status::Broken).failed(&needs(reason));
+            assert_eq!((got.status, got.reason), (expected, Some(reason)));
+        }
         for (code, http, expected) in [
             (Code::HttpStatus, Some(403), Status::Blocked),
             (Code::HttpStatus, Some(429), Status::Blocked),
             (Code::RateLimited, None, Status::Blocked),
-            (Code::Captcha, None, Status::Blocked),
             (Code::HttpStatus, Some(401), Status::SignIn),
             (Code::HttpStatus, Some(404), Status::Broken),
             (Code::HttpStatus, Some(410), Status::Broken),
             (Code::HttpStatus, Some(503), Status::Unreachable),
             (Code::Other, None, Status::Unreachable),
-            (Code::Consent, None, Status::SignIn),
             (Code::SiteNotAllowed, None, Status::Allow),
             (Code::ExtensionNotConnected, None, Status::Unreachable),
             (Code::ExtensionRequired, None, Status::Unreachable),
@@ -798,7 +847,6 @@ mod tests {
         let via = crate::tools::Loaded {
             method: "extension".into(),
             browser: Some("ViaBrowser".into()),
-            own: false,
         };
         let failure = Failure {
             via: Some(Box::new(via)),

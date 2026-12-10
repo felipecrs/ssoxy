@@ -1,19 +1,23 @@
 //! `ssoxy`: run a command, or serve a remote MCP server, with the session you are signed in to in
 //! your browser; and `ssoxy web`, web tools for agents. `--method` picks how the session is read;
 //! each method is a library crate with its cookie source, and core does the rest.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use ssoxy_capture::{CaptureOptions, CaptureSource, capture::check_capture_url};
 use ssoxy_cookies::{RookieSource, SourceArgs};
+use ssoxy_core::bail_usage;
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{Browser, BrowserKind, RunArgs};
 use ssoxy_core::cookie::CookieSource;
+use ssoxy_core::output::{self, Json, usage};
 use ssoxy_core::run::runtime;
 use ssoxy_core::settings::Method;
 use ssoxy_extension::{ExtensionSource, HostBrowser, SetupArgs, UninstallArgs, setup, uninstall};
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
+
+mod schema;
 
 #[derive(Parser, Debug)]
 #[command(name = "ssoxy", version, about)]
@@ -52,6 +56,41 @@ enum Command {
     /// under it. See `shim add --help`.
     #[command(subcommand)]
     Shim(ssoxy_core::shim::Cmd),
+    /// Print what each command takes, changes and answers: its flags, what it does to your
+    /// machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated
+    /// from the commands themselves, so it is never out of date. Name a command to see one.
+    Schema(SchemaCmd),
+}
+
+#[derive(Args, Debug)]
+struct SchemaCmd {
+    /// A command's words, such as `web search`, or a group's, such as `web`. Without them, every
+    /// command.
+    #[arg(value_name = "COMMAND")]
+    words: Vec<String>,
+    #[command(flatten)]
+    json: Json,
+}
+
+impl Cli {
+    /// Whether the command prints `--json`'s envelope, so that a failure does too.
+    fn json(&self) -> Json {
+        match &self.command {
+            Command::Cookies(c) => c.json,
+            Command::Web(w) => w.json(),
+            Command::Setup(a) => a.setup.json,
+            Command::Uninstall(a) => a.uninstall.json,
+            Command::Mcp(McpCmd {
+                sub: Some(McpSub::Config(a)),
+                ..
+            }) => a.json,
+            Command::Shim(
+                ssoxy_core::shim::Cmd::List { json } | ssoxy_core::shim::Cmd::Sync { json, .. },
+            ) => *json,
+            Command::Schema(s) => s.json,
+            _ => Json::default(),
+        }
+    }
 }
 
 /// How ssoxy reads your session, for every subcommand that reads it.
@@ -191,6 +230,8 @@ struct CookiesCmd {
     site: Url,
     #[command(flatten)]
     source: Source,
+    #[command(flatten)]
+    json: Json,
 }
 
 #[derive(Args, Debug)]
@@ -230,7 +271,52 @@ fn main() -> std::process::ExitCode {
     let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
     // After the shim's name is resolved: `tool probe ...` is `ssoxy run tool -- ... probe ...`.
     ssoxy_core::probe_if_asked(&args);
-    ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(e) => return usage_error(&e, &args),
+    };
+    let json = cli.json();
+    ssoxy_core::run::exit_as(
+        dispatch(cli),
+        json,
+        ssoxy_webtools::failure::Failure::report,
+    )
+}
+
+/// What a command line clap rejects ends as: help and version print as clap does, and any other
+/// is a usage error, `invalid_input` with exit code 2, which under `--json` is also the envelope on
+/// stdout (ADR 0038), as every other error is. Clap's own text stays on stderr. `request` has no
+/// such envelope: its `--json` is curl's, a body to send.
+fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::ExitCode {
+    let _ = e.print();
+    if !e.use_stderr() {
+        return std::process::ExitCode::SUCCESS;
+    }
+    // After `--` the arguments are a command's own, which may have a `--json` of its own.
+    let own = args.iter().take_while(|a| *a != "--");
+    // `--json=true` too: clap rejects the value, but the caller asked for the envelope.
+    let json = |a: &std::ffi::OsString| {
+        a.to_str()
+            .is_some_and(|a| a == "--json" || a.starts_with("--json="))
+    };
+    let request = args.get(1).is_some_and(|a| a == "request");
+    if !request && own.clone().any(json) {
+        let text = e.render().to_string();
+        let message = text.trim_start_matches("error: ");
+        // Its first paragraph: what is wrong. The usage that follows is for stderr.
+        let message = message
+            .split(
+                "
+
+",
+            )
+            .next()
+            .unwrap_or(message)
+            .trim();
+        let error = serde_json::json!({ "code": "invalid_input", "message": message });
+        output::emit_error(Json { json: true }, &error, &[]);
+    }
+    std::process::ExitCode::from(ssoxy_core::code::EXIT_USAGE)
 }
 
 /// Returns the process exit code.
@@ -279,11 +365,11 @@ fn dispatch(cli: Cli) -> Result<u8> {
             match source.method() {
                 Method::Cookies => {
                     let src = source_args(&source, &cmd.site)?;
-                    ssoxy_cookies::load_for(&cmd.site, &src)?.print_names();
+                    ssoxy_cookies::load_for(&cmd.site, &src)?.print_names(&cmd.site, cmd.json);
                 }
                 Method::Extension => {
                     ssoxy_extension::use_browser(extension_browser(source.browser)?);
-                    ssoxy_extension::load_for(&cmd.site)?.print_names();
+                    ssoxy_extension::load_for(&cmd.site)?.print_names(&cmd.site, cmd.json);
                 }
                 Method::Capture => unreachable!("`cookies` has no `capture` to take"),
             }
@@ -301,6 +387,19 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
+        Command::Schema(cmd) => {
+            let mut cli = Cli::command();
+            cli.build();
+            let Some(schema) = schema::build(&cli, &cmd.words) else {
+                bail_usage!(
+                    "no command `{}`: `ssoxy schema` lists them all",
+                    cmd.words.join(" ")
+                );
+            };
+            let data = serde_json::to_value(&schema)?;
+            output::emit(cmd.json, true, &data, &[], &schema::text(&schema));
+            Ok(0)
+        }
     }
 }
 
@@ -319,9 +418,20 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
     } else {
         "ssoxy".to_owned()
     };
-    let (json, note) = ssoxy_core::mcp_config::entry(args, &config, &exe)?;
-    println!("{json}");
+    let (text, note) = ssoxy_core::mcp_config::entry(args, &config, &exe)?;
+    // The note is for a person, on stderr with `--json` too; `data` holds it as well.
     eprintln!("{note}");
+    let printed = ssoxy_core::mcp_config::Printed {
+        config: serde_json::from_str(&text)?,
+        note,
+    };
+    output::emit(
+        args.json,
+        true,
+        &serde_json::to_value(&printed)?,
+        &[],
+        &text,
+    );
     Ok(0)
 }
 
@@ -354,19 +464,19 @@ fn method_source(
     ssoxy_core::notify::init(notify);
     let browser = match m.source.browser {
         Some(Browser::Chromium(kind)) => kind,
-        Some(Browser::Firefox) => bail!(
+        Some(Browser::Firefox) => bail_usage!(
             "the capture method drives a Chromium-based browser's DevTools: pass --browser with \
              one of {}",
             kinds()
         ),
-        None => bail!(
+        None => bail_usage!(
             "the capture method copies the session from one browser: pass --browser with one of \
              {}, or set \"browser\" in the config file",
             kinds()
         ),
     };
     if !m.capture.attach && !m.capture.launch {
-        bail!(
+        bail_usage!(
             "the capture method needs --attach, to use your running browser, or --launch, to start \
              it"
         );
@@ -416,7 +526,7 @@ fn source(s: &Source, target: &Url, sub: &str) -> Result<Arc<dyn CookieSource>> 
             ssoxy_extension::use_browser(extension_browser(s.browser)?);
             Arc::new(ExtensionSource)
         }
-        Method::Capture => bail!(no_capture(sub)),
+        Method::Capture => bail_usage!("{}", no_capture(sub)),
     })
 }
 
@@ -455,7 +565,7 @@ fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
                 }
                 _ => "",
             };
-            bail!(
+            bail_usage!(
                 "--{flag} is for --method {}, not {}{hint}",
                 takes.join(" or "),
                 m.id()
@@ -467,10 +577,12 @@ fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
 
 /// The `cookies` method's settings: it reads one browser, which `--browser` names.
 fn source_args(s: &Source, target: &Url) -> Result<SourceArgs> {
-    let browser = s.browser.context(
-        "the cookies method reads one browser's cookie store: pass --browser, or set \"browser\" in \
-         the config file",
-    )?;
+    let browser = s.browser.ok_or_else(|| {
+        usage(
+            "the cookies method reads one browser's cookie store: pass --browser, or set \
+             \"browser\" in the config file",
+        )
+    })?;
     Ok(SourceArgs {
         target: target.clone(),
         browser,
@@ -485,19 +597,19 @@ fn extension_browser(browser: Option<Browser>) -> Result<Option<HostBrowser>> {
         Browser::Chromium(kind) => HostBrowser::of(kind).map(Some),
         Browser::Firefox => None,
     }
-    .with_context(|| {
+    .ok_or_else(|| {
         use clap::ValueEnum;
         let names: Vec<_> = HostBrowser::value_variants()
             .iter()
             .filter_map(|b| Some(b.to_possible_value()?.get_name().to_owned()))
             .collect();
-        format!(
+        usage(format!(
             "the ssoxy extension doesn't run in {0}: pass --browser with one of {1}, or \
              `--method cookies --browser {2}` to read {0}'s cookie store",
             b.name(),
             names.join(", "),
             b.id()
-        )
+        ))
     })
 }
 

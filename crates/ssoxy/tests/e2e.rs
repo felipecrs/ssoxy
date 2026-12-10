@@ -157,7 +157,7 @@ fn fails_early_without_url_in_the_command() {
     // The site's own URL would bypass the proxy, so it does not count.
     args.extend_from_slice(&["--", BIN, "probe", "--url", &target, "--path", "/echo"]);
     let (out, _s) = run(&args);
-    assert_eq!(out.status.code(), Some(70), "stderr: {}", stderr(&out));
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
     assert!(
         stderr(&out).contains("put {url} where"),
         "stderr: {}",

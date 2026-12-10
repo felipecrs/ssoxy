@@ -12,7 +12,7 @@ use crate::actions::recipe::{Action, List};
 use crate::actions::run::{Outcome, Tab};
 use crate::actions::{Acted, CancellationToken, Job};
 use crate::browser::{Gone, Load, Peek, Scope, Via};
-use crate::failure::{Code, Failure};
+use crate::failure::{Code, Failure, Reason};
 use crate::page::Page;
 use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, ensure};
@@ -78,8 +78,16 @@ pub struct ParamView {
 pub struct Actions {
     pub actions: Vec<ActionView>,
     /// Something the agent should hear once, such as a fallback profile in use.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+impl Actions {
+    /// An action whose list couldn't be read, such as for a sign-in the user has to make: the
+    /// others' are still answers.
+    pub fn partial(&self) -> bool {
+        self.actions.iter().any(|a| a.error.is_some())
+    }
 }
 
 /// What a confirmed run did.
@@ -89,14 +97,14 @@ pub struct Ran {
     pub action: String,
     pub results: Vec<Acted>,
     /// Something the agent should hear once, such as a fallback profile in use.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl Ran {
     /// Whether an item needs the user.
     pub fn needs_user(&self) -> bool {
-        self.results.iter().any(needs_you)
+        self.results.iter().any(needs_user)
     }
 
     /// Whether no item it ran on was done: each failed or needs the user. The CLI then exits
@@ -126,7 +134,7 @@ impl<B: Acts> Web<B> {
             .collect();
         Ok(Actions {
             actions,
-            notice: None,
+            warnings: Vec::new(),
         })
     }
 
@@ -175,7 +183,7 @@ impl<B: Acts> Web<B> {
         }
         Ok(Actions {
             actions,
-            notice: self.notice(),
+            warnings: self.warnings(),
         })
     }
 
@@ -242,7 +250,7 @@ impl<B: Acts> Web<B> {
             source: s.source.as_ref().map(|p| p.display().to_string()),
             // The call's own notes, which also go to whatever answer the run ends with, a
             // decline included.
-            notice: self.notice(),
+            warnings: self.warnings(),
         })
     }
 
@@ -302,7 +310,7 @@ impl<B: Acts> Web<B> {
         // sign-in, copied from their browser for the action's origins, that item and the rest
         // run once more, as a page load does after a sign-in wall.
         if via == Via::Own
-            && let Some(i) = results.iter().position(needs_you)
+            && let Some(i) = results.iter().position(needs_user)
             && signed_out(&mut tab, recipe).await
             && self.seed_origins(recipe).await
         {
@@ -310,7 +318,7 @@ impl<B: Acts> Web<B> {
             results.splice(i.., rest);
         }
         let (mut leave, mut hold) = (false, None);
-        if let Some(i) = results.iter().position(needs_you) {
+        if let Some(i) = results.iter().position(needs_user) {
             match self.wait_in_tab(&mut tab, s, recipe, stop).await {
                 Ok(held) => {
                     let again = &plan.items[i..];
@@ -320,7 +328,7 @@ impl<B: Acts> Web<B> {
                 }
                 Err(Unanswered { why, left }) => {
                     leave = left;
-                    if let Some(Outcome::NeedsYou { why: said, .. }) =
+                    if let Some(Outcome::NeedsUser { why: said, .. }) =
                         results.get_mut(i).map(|r| &mut r.outcome)
                     {
                         match why {
@@ -354,10 +362,7 @@ impl<B: Acts> Web<B> {
             site: s.id.clone(),
             action: plan.action.clone(),
             results,
-            notice: [plan.notice.clone(), self.notice()]
-                .into_iter()
-                .flatten()
-                .reduce(|a, b| format!("{a} {b}")),
+            warnings: [plan.warnings.clone(), self.warnings()].concat(),
         })
     }
 
@@ -388,7 +393,7 @@ impl<B: Acts> Web<B> {
             _ => return Err(Unanswered::untold()),
         };
         // No one to ask: the item stops, and the tab closes with the action.
-        if super::ASK.try_with(|_| ()).is_err() && !self.show_challenges {
+        if super::ASK.try_with(|_| ()).is_err() && !self.attended {
             return Err(Unanswered::untold());
         }
         let held = self
@@ -606,8 +611,8 @@ impl<B: Acts> Web<B> {
                         let what = format!("{name} sent the list page to a sign-in page ({short})");
                         let user = format!("sign in to {name} in your browser");
                         let host = page.url.host_str().unwrap_or_default();
-                        let f = Failure::new(Code::SignIn, what)
-                            .site(host)
+                        let f = Failure::needs_user(Reason::SignIn, what)
+                            .host(host)
                             .agent("Ask the user (see `user`), then call `list_actions` again.")
                             .user(user);
                         return Err(f.into());
@@ -683,8 +688,8 @@ fn unique(ids: &[String]) -> Vec<String> {
     ids.iter().filter(|id| seen.insert(*id)).cloned().collect()
 }
 
-fn needs_you(r: &Acted) -> bool {
-    matches!(r.outcome, Outcome::NeedsYou { .. })
+fn needs_user(r: &Acted) -> bool {
+    matches!(r.outcome, Outcome::NeedsUser { .. })
 }
 
 fn view(site: &Site, id: &str, a: &Action) -> ActionView {
@@ -800,7 +805,7 @@ pub(crate) mod tests {
         };
         let failed = || acted(Outcome::Failed { why: "no".into() });
         let needs = || {
-            acted(Outcome::NeedsYou {
+            acted(Outcome::NeedsUser {
                 why: "sign in".into(),
                 page: "x".into(),
                 cause: None,
@@ -810,7 +815,7 @@ pub(crate) mod tests {
             site: "s".into(),
             action: "a".into(),
             results,
-            notice: None,
+            warnings: Vec::new(),
         };
         assert_eq!(ran(vec![done(), failed()]).exit_code(), 0);
         assert_eq!(ran(vec![failed(), failed()]).exit_code(), 1);
@@ -1024,8 +1029,8 @@ pub(crate) mod tests {
             );
             let got = w.list_actions("shop", None, &none).await.unwrap();
             let error = got.actions[0].error.as_ref().unwrap();
-            assert_eq!(error.code, Code::SignIn);
-            assert_eq!(error.site.as_deref(), Some("www.shop.test"));
+            assert_eq!(error.code, Code::NeedsUser);
+            assert_eq!(error.host.as_deref(), Some("www.shop.test"));
             assert_eq!(
                 error.message,
                 "Shop sent the list page to a sign-in page (https://www.shop.test/login)"
@@ -1153,6 +1158,7 @@ pub(crate) mod tests {
             .list_actions("meliuz", None, &store("cupom-desconto-amazon"))
             .await
             .unwrap();
+        crate::tools::tests::golden("web_actions_list", true, &got, &[]);
         let a = &got.actions[0];
         assert_eq!(a.signed_in, Some(false));
         assert_eq!(a.items.as_ref().unwrap()[0].state, "no_cashback");
@@ -1180,6 +1186,32 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(plan.name, "Méliuz");
+        // What `actions check` and `actions run` print.
+        let open = (magalu.list_actions("meliuz", None, &store("cupom-magazine-luiza"))).await;
+        crate::tools::tests::golden("web_actions_notify", true, &open.unwrap(), &[]);
+        let acted = |outcome| Acted {
+            id: "0".into(),
+            title: "Magazine Luiza".into(),
+            url: Some("https://www.meliuz.com.br/desconto/magazine-luiza".into()),
+            outcome,
+            handed: false,
+        };
+        let ran = Ran {
+            site: "meliuz".into(),
+            action: "activate_cashback".into(),
+            results: vec![
+                acted(Outcome::Done {
+                    detail: "Cashback on.".into(),
+                }),
+                acted(Outcome::NeedsUser {
+                    why: "The page shows a captcha.".into(),
+                    page: "https://www.meliuz.com.br/captcha".into(),
+                    cause: None,
+                }),
+            ],
+            warnings: Vec::new(),
+        };
+        crate::tools::tests::golden("web_actions_run", ran.exit_code() == 0, &ran, &[]);
         assert_eq!(plan.items.len(), 1);
         assert_eq!(plan.params["store"], "cupom-magazine-luiza");
         let e = magalu
@@ -1197,6 +1229,8 @@ pub(crate) mod tests {
         let error = got.actions[0].error.as_ref().unwrap();
         assert!(error.message.contains("store"));
         assert_eq!(error.code, Code::InvalidInput);
+        // An action whose list couldn't be read is a partial answer: the command exits 1.
+        assert!(got.partial());
         let none = BTreeMap::new();
         let e = magalu
             .list_actions("nowhere", None, &none)
@@ -1307,7 +1341,7 @@ pub(crate) mod tests {
             "{user}"
         );
         assert!(
-            f.via.is_some_and(|v| !v.own),
+            f.via.is_some_and(|v| v.method == "extension"),
             "the failure says it was the user's browser"
         );
         assert_eq!(*w.browser.asked.lock().unwrap(), [Via::User]);
@@ -1554,7 +1588,7 @@ pub(crate) mod tests {
             }}}]}"##,
         )
         .unwrap();
-        let w = Web::new(Arc::new(SignsIn::default()), sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(SignsIn::default()), sites, &[]).attended(true);
         let plan = w
             .plan_action("shop", "save", &BTreeMap::new(), &[])
             .await
@@ -1602,7 +1636,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        assert!(matches!(ran.results[0].outcome, Outcome::NeedsYou { .. }));
+        assert!(matches!(ran.results[0].outcome, Outcome::NeedsUser { .. }));
         assert_eq!(*w.browser.held.lock().unwrap(), ["close"]);
 
         // Signed in, the user went on to another page: ssoxy leaves the tab to them.
@@ -1611,7 +1645,7 @@ pub(crate) mod tests {
             ..SignsIn::default()
         };
         let sites = std::mem::take(&mut w.sites);
-        let w = Web::new(Arc::new(wanders), sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(wanders), sites, &[]).attended(true);
         let ran = w
             .act(
                 &plan,
@@ -1623,7 +1657,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         match &ran.results[0].outcome {
-            Outcome::NeedsYou { why, .. } => assert!(why.contains("left it to you"), "{why}"),
+            Outcome::NeedsUser { why, .. } => assert!(why.contains("left it to you"), "{why}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(*w.browser.held.lock().unwrap(), ["front 7", "unhold 7"]);
@@ -1633,7 +1667,7 @@ pub(crate) mod tests {
             closes: true,
             ..SignsIn::default()
         };
-        let w = Web::new(Arc::new(closes), w.sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(closes), w.sites, &[]).attended(true);
         let started = tokio::time::Instant::now();
         let ran = w
             .act(
@@ -1646,7 +1680,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         match &ran.results[0].outcome {
-            Outcome::NeedsYou { why, .. } => assert!(why.contains("closed it"), "{why}"),
+            Outcome::NeedsUser { why, .. } => assert!(why.contains("closed it"), "{why}"),
             other => panic!("{other:?}"),
         }
         assert!(
@@ -1679,7 +1713,7 @@ pub(crate) mod tests {
             ..SignsIn::default()
         };
         b.signed_in.store(true, std::sync::atomic::Ordering::SeqCst);
-        let w = Web::new(Arc::new(b), sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(b), sites, &[]).attended(true);
         let plan = w
             .plan_action("shop", "go", &BTreeMap::new(), &[])
             .await
@@ -1716,7 +1750,7 @@ pub(crate) mod tests {
             ..SignsIn::default()
         };
         let reads = b.reads.clone();
-        let w = Web::new(Arc::new(b), sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(b), sites, &[]).attended(true);
         let look = w.browser.peek(7, Peek::Snapshot).await.unwrap();
         assert!(w.marks.needs_user(&look) && w.marks.by_captcha_html(&look));
         let plan = w
@@ -1753,13 +1787,13 @@ pub(crate) mod tests {
             ..SignsIn::default()
         };
         let reads = b.reads.clone();
-        let w = Web::new(Arc::new(b), w.sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(b), w.sites, &[]).attended(true);
         let ran = w
             .act(&plan, &acting, Confirmed::Form, None, &stop)
             .await
             .unwrap();
         match &ran.results[0].outcome {
-            Outcome::NeedsYou { why, .. } => assert!(why.contains("minutes"), "{why}"),
+            Outcome::NeedsUser { why, .. } => assert!(why.contains("minutes"), "{why}"),
             other => panic!("{other:?}"),
         }
         let n = reads.load(std::sync::atomic::Ordering::SeqCst);
@@ -1787,7 +1821,7 @@ pub(crate) mod tests {
     /// Runs the shop's `save` in `b`: its outcome and the whole-page reads.
     async fn save(b: SignsIn, sites: Sites) -> (Outcome, usize) {
         let reads = b.reads.clone();
-        let w = Web::new(Arc::new(b), sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(b), sites, &[]).attended(true);
         let plan = w
             .plan_action("shop", "save", &BTreeMap::new(), &[])
             .await
@@ -1850,7 +1884,7 @@ pub(crate) mod tests {
         };
         let (outcome, _) = save(b, shop(false)).await;
         match outcome {
-            Outcome::NeedsYou { why, page, .. } => {
+            Outcome::NeedsUser { why, page, .. } => {
                 assert!(
                     why.chars().count() <= crate::actions::run::SAID,
                     "{}",
@@ -1863,13 +1897,13 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         }
 
-        // A recipe's `needs_you` at its longest, and the same wander: together they pass the
+        // A recipe's `needs_user` at its longest, and the same wander: together they pass the
         // cap, and the first gives way, so where the tab went shows whole.
         let why = format!("{}.", "W".repeat(299));
         let sites = Sites::parse(&format!(
             r##"{{"sites": [{{"id": "shop", "name": "Shop", "actions": {{"save": {{
             "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
-            "needs_you": [{{"css": "#login", "why": "{why}"}}],
+            "needs_user": [{{"css": "#login", "why": "{why}"}}],
             "steps": [{{"goto": "https://shop.test/"}}, {{"click": "#go"}},
                 {{"expect": {{"shown": "#ok"}}}}]
             }}}}}}]}}"##
@@ -1880,7 +1914,7 @@ pub(crate) mod tests {
             ..SignsIn::default()
         };
         match save(b, sites).await.0 {
-            Outcome::NeedsYou { why: said, .. } => {
+            Outcome::NeedsUser { why: said, .. } => {
                 assert!(said.starts_with(&why[..200]), "{said}");
                 assert!(said.contains(&moved), "{said}");
                 assert!(said.ends_with("did nothing more."), "{said}");
@@ -1921,7 +1955,7 @@ pub(crate) mod tests {
         };
         let (outcome, reads) = save(b, shop(true)).await;
         match outcome {
-            Outcome::NeedsYou { why, .. } => assert!(why.contains("minutes"), "{why}"),
+            Outcome::NeedsUser { why, .. } => assert!(why.contains("minutes"), "{why}"),
             other => panic!("{other:?}"),
         }
         // The reads up to the stop, and none in the wait.
@@ -1944,7 +1978,7 @@ pub(crate) mod tests {
             ..SignsIn::default()
         };
         let reads = b.reads.clone();
-        let w = Web::new(Arc::new(b), sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(b), sites, &[]).attended(true);
         let plan = w
             .plan_action("shop", "save", &BTreeMap::new(), &[])
             .await
@@ -1957,7 +1991,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         match &ran.results[0].outcome {
-            Outcome::NeedsYou { page, .. } => assert!(page.contains("accounts.test"), "{page}"),
+            Outcome::NeedsUser { page, .. } => assert!(page.contains("accounts.test"), "{page}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(
@@ -1983,7 +2017,7 @@ pub(crate) mod tests {
             }}}]}"##,
         )
         .unwrap();
-        let w = Web::new(Arc::new(SignsIn::default()), sites, &[]).showing_challenges(true);
+        let w = Web::new(Arc::new(SignsIn::default()), sites, &[]).attended(true);
         let plan = w
             .plan_action("shop", "save", &BTreeMap::new(), &[])
             .await
@@ -2001,7 +2035,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         match &ran.results[0].outcome {
-            Outcome::NeedsYou { why, .. } => assert!(why.contains("before paying"), "{why}"),
+            Outcome::NeedsUser { why, .. } => assert!(why.contains("before paying"), "{why}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(
@@ -2026,7 +2060,7 @@ pub(crate) mod tests {
                 Sites::parse(file).unwrap(),
                 &[],
             )
-            .showing_challenges(true)
+            .attended(true)
         };
         let store = || SignsIn {
             hands_to: Some("https://store.test/"),

@@ -59,7 +59,9 @@ pub const BUILT_IN: &[(&str, &str)] = &[
 pub const MAX_FILE: usize = 256 * 1024;
 
 /// Which tool a site serves.
-#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, serde::Serialize, schemars::JsonSchema, PartialEq, Eq,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A web search engine, for `search`.
@@ -803,6 +805,19 @@ impl Sites {
         Ok((path, sites))
     }
 
+    /// Each definition's id, name and kind, as `web add` answers.
+    pub fn listed(&self) -> Vec<(String, String, &'static str)> {
+        (self.0.iter())
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.name.clone(),
+                    s.kind.map_or("actions", Kind::noun),
+                )
+            })
+            .collect()
+    }
+
     /// One line per definition: its id, name, kind and the host it loads.
     pub fn summary(&self) -> String {
         let built_in = Sites::built_in().unwrap_or_default();
@@ -828,6 +843,18 @@ impl Sites {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Each entry for `catalog list --json`, in the order of [`Sites::listing`].
+    pub fn entries(&self) -> Vec<crate::cli::ListedEntry> {
+        (self.0.iter())
+            .map(|s| crate::cli::ListedEntry {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                kind: s.kind.map_or("actions", Kind::noun).to_owned(),
+                file: s.source.as_ref().map(|f| f.display().to_string()),
+            })
+            .collect()
     }
 
     /// One line per entry for `catalog list`: its id, what it is for, its name, and where it comes
@@ -2220,8 +2247,8 @@ mod tests {
                 "param `q`'s `title`",
             ),
             (
-                serde_json::json!({"needs_you": [{"css": "p", "why": "Sign\u{2028}in"}]}),
-                "`needs_you` `why`",
+                serde_json::json!({"needs_user": [{"css": "p", "why": "Sign\u{2028}in"}]}),
+                "`needs_user` `why`",
             ),
             (
                 serde_json::json!({"steps": [{"goto": "https://shop.test/"},

@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "data": {
+    "store": "Mercado Livre",
+    "url": "https://www.comparemania.com.br/cashback-mercado-livre",
+    "offers": [
+      {
+        "program": "Dotz",
+        "kind": "cashback",
+        "rate": "2% de Cashback",
+        "value": 2.0
+      },
+      {
+        "program": "Cuponomia",
+        "kind": "cashback",
+        "rate": "1,5% de cashback",
+        "value": 1.5
+      },
+      {
+        "program": "Livelo",
+        "kind": "points",
+        "rate": "0,50 pt(s)",
+        "value": 0.5
+      }
+    ],
+    "via": {
+      "method": "cookies",
+      "browser": "chrome"
+    }
+  },
+  "warnings": []
+}
