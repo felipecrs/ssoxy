@@ -127,7 +127,7 @@ fn the_popup_offers_the_host_and_the_domains_below_its_public_suffix() {
         assert_eq!(strings(&said["scopes"][host]), *offered, "{host}");
         // Nothing offered is a public suffix.
         for scope in strings(&said["scopes"][host]).iter().skip(1) {
-            let domain = scope.strip_prefix("*.").unwrap();
+            let domain = scope.strip_prefix("*.").unwrap_or(scope);
             assert_ne!(
                 psl::suffix_str(domain),
                 Some(domain),
