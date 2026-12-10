@@ -1,7 +1,7 @@
 //! What a command writes to the local log when it ends (ADR 0044): one line, named after its first
 //! word, with its words, the host it used your session for, how it ended and how long it took. A
 //! command that only reads ssoxy's own state (`schema`, `log`, `allow list`, `shim list`,
-//! `mcp config`, `web catalog list`) writes none. Nothing it was given besides a host: no query,
+//! `mcp config`, `web catalog list`) or only answers the agent's host (`hook`) writes none. Nothing it was given besides a host: no query,
 //! no URL path, no argument of a child command, no cookie.
 use crate::{Cli, Command, McpCmd, McpSub};
 use anyhow::Result;
@@ -58,7 +58,8 @@ pub fn begin(cli: &Cli) -> Option<Note> {
             .to_owned(),
             None,
         ),
-        Command::Schema(_) | Command::Log(_) => return None,
+        // The host's own hook: it runs before every page fetch and must stay quick and silent.
+        Command::Schema(_) | Command::Log(_) | Command::Hook(_) => return None,
     };
     Some(Note {
         at: Timestamp::now(),

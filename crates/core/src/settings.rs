@@ -89,6 +89,9 @@ pub struct Config {
     /// a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
+    /// What `ssoxy hook` does for the agent plugin (ADR 0046).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<Hook>,
     /// The language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR` or
     /// `en-US,en`. Default: the browser's own, from the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +127,22 @@ pub struct Config {
     /// The keys skipped reading it, each with where it is, for [`Config::warn`].
     #[serde(skip)]
     warnings: Vec<String>,
+}
+
+/// What the agent plugin's hook steers to ssoxy: the host's own page fetch and web search.
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct Hook {
+    /// Whether the hook stops the host's own page fetch for a host in `allow` or in the catalog,
+    /// and tells the agent to use `ssoxy web fetch`. Default: `true`. `false` leaves every fetch to
+    /// the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<bool>,
+    /// Whether the hook also stops the host's own web search and tells the agent to use `ssoxy web
+    /// search`. Default: `false`: a search names no site, so ssoxy has no reason to take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<bool>,
 }
 
 /// A site: what `run`, `mcp`, `request`, `cookies` and a shim need for it. Each key is the flag of

@@ -140,6 +140,11 @@ impl Allow {
         self.patterns.iter().any(|p| matches(p, host))
     }
 
+    /// Whether a pattern other than `*` allows `host`: the user named the site, or its domain.
+    pub fn names(&self, host: &str) -> bool {
+        self.patterns.iter().any(|p| p != "*" && matches(p, host))
+    }
+
     /// `Ok` when the user allowed `url`'s host, else [`NotAllowed`].
     pub fn check(&self, url: &Url) -> Result<()> {
         let host = url.host_str().unwrap_or_default();

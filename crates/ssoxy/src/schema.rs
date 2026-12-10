@@ -92,6 +92,17 @@ pub const CONTRACTS: &[Contract] = &[
         effects: &[ReadsSession, AsksUser],
         data: None,
     },
+    // The host's own protocol (ADR 0046): its JSON on stdin and stdout, and always exit code 0.
+    Contract {
+        command: "hook pre-tool-use",
+        effects: &[WritesFiles],
+        data: None,
+    },
+    Contract {
+        command: "hook session-start",
+        effects: &[],
+        data: None,
+    },
     Contract {
         command: "web mcp",
         effects: &[LoadsPages, ChangesAccounts, Serves, AsksUser],

@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
 
+#[cfg(test)]
+mod plugin_tree;
 mod record;
 mod schema;
 #[cfg(test)]
@@ -63,6 +65,12 @@ enum Command {
     /// under it. See `shim add --help`.
     #[command(subcommand)]
     Shim(ssoxy_core::shim::Cmd),
+    /// What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode
+    /// (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit
+    /// codes, not `--json`'s: it exits 0 whatever happens, even for arguments it can't read, and fails
+    /// open.
+    #[command(subcommand)]
+    Hook(ssoxy_webtools::hook::Cmd),
     /// Print what each command takes, changes and answers: its flags, what it does to your
     /// machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated
     /// from the commands themselves, so it is never out of date. Name a command to see one.
@@ -303,7 +311,9 @@ fn main() -> std::process::ExitCode {
 /// such envelope: its `--json` is curl's, a body to send.
 fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::ExitCode {
     let _ = e.print();
-    if !e.use_stderr() {
+    // A hook never fails its host (ADR 0046): arguments it can't read, from a plugin made for
+    // another ssoxy, pass the call.
+    if !e.use_stderr() || args.get(1).is_some_and(|a| a == "hook") {
         return std::process::ExitCode::SUCCESS;
     }
     // After `--` the arguments are a command's own, which may have a `--json` of its own.
@@ -395,6 +405,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }
         Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
         Command::Allow(cmd) => ssoxy_core::allow::command(cmd),
+        Command::Hook(cmd) => ssoxy_webtools::hook::run(cmd),
         Command::Setup(SetupCmd { setup: args }) => {
             let (sites, wanted) = configured_sites();
             setup(args, &sites, wanted)

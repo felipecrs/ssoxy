@@ -64,6 +64,13 @@ text on stderr.
 `ssoxy setup` exits `0` when it found nothing missing, or after it registered a browser, and `1`
 when something is missing: with `--json`, `ok` is then `false`, and `data.missing` says what.
 
+## `hook`
+
+`ssoxy hook` is run by an agent host, not by a person, and speaks the host's own protocol: it
+prints the host's JSON on stdout (no `--json` envelope) and exits `0` whatever happens, even for arguments it can't read, because Claude Code
+reads `2` and Copilot any non-zero code as "block this tool call". See
+[Install ssoxy as an agent plugin](/guides/agent-plugin/).
+
 ## Stopping
 
 To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kills the command if it

@@ -56,7 +56,7 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `action` | [an action](/web/actions/) | see below |
 
 `ssoxy log`, `schema`, `allow list`, `shim list`, `mcp config` and `web catalog list` only read
-ssoxy's own state and write nothing.
+ssoxy's own state and write nothing, and neither does `hook`, which only answers the agent's host.
 
 | Field | What it holds |
 |-------|---------------|

@@ -928,7 +928,7 @@ fn acting() -> Result<Acting> {
 }
 
 /// The user's own catalog: the `catalog` folder next to ssoxy's config file.
-fn catalog(paths: &Paths) -> std::path::PathBuf {
+pub(crate) fn catalog(paths: &Paths) -> std::path::PathBuf {
     paths.config.with_file_name("catalog")
 }
 
@@ -1225,7 +1225,7 @@ fn exit_of(got: &impl Answer) -> u8 {
 
 /// The browser whose extension loads the pages: `--browser`, else the config file's `browser` when
 /// the extension runs in it, else none, for the one that is connected. Never the first installed.
-fn extension_browser(
+pub(crate) fn extension_browser(
     flag: Option<BrowserKind>,
     config: &Config,
 ) -> Result<Option<ssoxy_extension::HostBrowser>> {

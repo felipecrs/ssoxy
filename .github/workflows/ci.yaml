@@ -1003,3 +1003,61 @@ jobs:
           fi
           git commit -m "ssoxy $version"
           git push
+
+  # Update felipecrs/agent-plugins with each release: the plugin tree that `cargo xtask plugins`
+  # writes for the release's version (docs/adr/0046-agent-plugins.md), pushed over the repository's
+  # contents. Runs once the repository variable AGENT_PLUGINS is `true`, and then fails if the
+  # environment lacks the secret AGENT_PLUGINS_DEPLOY_KEY, a deploy key with write access to that
+  # one repository. Only this job reads that environment, which admits only release tags. It cannot
+  # change the release (packaging/README.md).
+  agent-plugins:
+    if: >-
+      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && vars.AGENT_PLUGINS == 'true'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: agent-plugins
+    concurrency: agent-plugins # one push at a time: a second one would not fast-forward
+    permissions:
+      contents: read # read the plugin sources; cannot change the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.AGENT_PLUGINS_DEPLOY_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error title=Agent plugins::The agent-plugins environment needs the secret AGENT_PLUGINS_DEPLOY_KEY (packaging/README.md)."
+            exit 1
+          fi
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5
+      # Built before the deploy key is checked out, so that the key is not on disk while crates build.
+      - name: Write the plugin tree
+        shell: bash
+        run: cargo xtask plugins --version "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/agent-plugins-tree"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/agent-plugins
+          ref: master # the repository starts with a commit on master (packaging/README.md)
+          path: agent-plugins
+          ssh-key: ${{ secrets.AGENT_PLUGINS_DEPLOY_KEY }} # a deploy key of that one repository, with write access
+      - name: Update the plugins repository
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # The generator owns the repository: everything but its history is replaced.
+          find agent-plugins -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$RUNNER_TEMP/agent-plugins-tree/." agent-plugins/
+          cd agent-plugins
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "agent-plugins already has ssoxy $version."
+            exit 0
+          fi
+          git commit -m "ssoxy $version"
+          git push origin HEAD:master
