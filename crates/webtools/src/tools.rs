@@ -584,7 +584,8 @@ pub struct Shopped {
     pub products: Vec<Product>,
     /// What each store answered.
     pub stores: Vec<StoreAnswer>,
-    /// Default stores left out, and why.
+    /// Default stores left out, and why; with `cashback`, also the cashback site when a lookup
+    /// there failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
     /// How the pages were loaded.
@@ -3475,7 +3476,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn loads(w: &Web<Fake>) -> Vec<(String, Via)> {
+    pub(crate) fn loads(w: &Web<Fake>) -> Vec<(String, Via)> {
         lock(&w.browser.loads).clone()
     }
 
@@ -3539,11 +3540,27 @@ pub(crate) mod tests {
             ),
             (url, fixture("comparemania.html", url)),
         ])
-        .with_points_value([("Livelo".to_owned(), 0.035)].into());
+        .with_points_value([("Livelo".to_owned(), 35.0)].into());
         let one = ["mercadolivre".to_owned()];
         let mut got = w.shop("ssd", &one, Sort::Price, 2).await.unwrap();
         w.shop_cashback(&mut got, Sort::Price).await;
         golden_answer("web_products_cashback", &got);
+
+        // The cashback site fails: the products are there, unpriced, and the answer is partial,
+        // with the cashback site's failure in `skipped`.
+        let mut down = fixture("comparemania-500.html", url);
+        down.status = 500;
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            ("www.comparemania.com.br", down),
+        ]);
+        let mut got = w.shop("ssd", &one, Sort::Price, 2).await.unwrap();
+        w.shop_cashback(&mut got, Sort::Price).await;
+        assert!(got.partial() && !got.failed());
+        golden_answer("web_products_cashback_partial", &got);
 
         // A failure: `error` instead of `data`, with the user to ask and why.
         let w = web_with(

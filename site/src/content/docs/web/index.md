@@ -32,16 +32,21 @@ back at its seller, as `cashback` reads it, and what it costs after that:
 - `effective_price`: the price less that `amount`. With `sort: price`, products and flights sort
   by it.
 
-The seller is a product's store, a flight's `provider` or else its airline, and each offer a stay's
-place page lists (`offers`) by its provider; a stay's own price keeps no seller, so it gets none.
-Each seller costs a page load or a few on the cashback site, one seller at a time, and a call looks
-up at most six; the answer's `warnings` names the sellers left out. A seller the site has no page
-for gets nothing. A lookup that meets a check, a sign-in or an error stops the rest, and the
-answer says so in `warnings` instead of failing.
+The seller is a product's store (or its `seller`, for a store whose catalog entry says
+[`sold_by: seller`](/web/sites/), as Google Shopping's does), a flight's `provider` or else its
+airline, and each offer a stay's place page lists (`offers`) by its provider; a stay's own price
+names no seller, so it gets none. Each seller costs a page load or a few on the cashback site, one
+seller at a time, and a call looks up at most six, those with the most results first; `warnings`
+names the sellers left out, and those the site has no page for, which get nothing.
 
-A points offer counts only for a program whose point has a value in the config's
-[`points-value`](/reference/configuration/): `{"Livelo": 0.035}` makes "3 pt(s)" per real pay back
-10.5%. Cashback sites quote the most a program pays ("até 8%"), and shipping is not in the price,
+A lookup that meets a check, a sign-in or an error stops the rest. The results are still there,
+those not looked up without a `cashback`, and the answer is partial (`ok: false`, exit code 1):
+the cashback site is in `skipped` with its failure, such as `needs_user` and its `reason`, as any
+site left out is.
+
+A points offer counts only for a program whose points have a value in the config's
+[`points-value`](/reference/configuration/), in reais per 1,000 points: `{"Livelo": 35}` makes
+"3 pt(s)" per real pay back 10.5%. `warnings` names the programs that had none. Cashback sites quote the most a program pays ("até 8%"), and shipping is not in the price,
 so `effective_price` is the lowest it may come to, not a quote.
 
 Every answer says how its pages loaded, in `via` (`method` and `browser`), and a failure has a stable `code`: [the list](/web/errors/#error-codes).

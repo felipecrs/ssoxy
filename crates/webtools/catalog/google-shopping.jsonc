@@ -6,6 +6,8 @@
       "id": "google_shopping",
       "name": "Google Shopping",
       "kind": "shop",
+      // It lists other stores' offers: cashback is the seller's.
+      "sold_by": "seller",
       "test": { "query": "air fryer", "min": 3, "fields": ["title", "url", "price"] },
       // Only its results pages get the session: any other path could forward it elsewhere.
       "session_paths": ["/search"],

@@ -16,7 +16,8 @@ pub struct Flown {
     pub flights: Vec<Flight>,
     /// What each flight search site answered.
     pub sites: Vec<FlightSite>,
-    /// Default flight search sites left out, and why.
+    /// Default flight search sites left out, and why; with `cashback`, also the cashback site
+    /// when a lookup there failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
     /// How the pages were loaded.

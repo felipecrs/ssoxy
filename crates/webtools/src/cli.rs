@@ -506,13 +506,11 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             cashback,
             out,
         } => {
-            let mut got = web
-                .shop(&query, &sources, sort, per_source.max(1))
-                .await?
-                .at(detail);
+            let mut got = web.shop(&query, &sources, sort, per_source.max(1)).await?;
             if cashback {
                 web.shop_cashback(&mut got, sort).await;
             }
+            let got = got.at(detail);
             answer(&out, &got)
         }
         Command::Stays {
@@ -1252,6 +1250,26 @@ mod tests {
         };
         let skipped = shopped(vec![store(None)], vec![left_out]);
         assert_eq!(exit_of(&skipped), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_cashback_lookup_exits_1() {
+        use crate::tools::Sort;
+        use crate::tools::tests::{fixture, web};
+        let mut down = fixture("comparemania-500.html", "about:blank");
+        down.status = 500;
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            ("www.comparemania.com.br", down),
+        ]);
+        let one = ["mercadolivre".to_owned()];
+        let mut got = w.shop("ssd", &one, Sort::Price, 2).await.unwrap();
+        assert_eq!(exit_of(&got), 0);
+        w.shop_cashback(&mut got, Sort::Price).await;
+        assert_eq!(exit_of(&got), 1);
     }
 
     #[test]

@@ -216,7 +216,7 @@ pub struct Stay {
 pub const OFFERS_MAX: usize = 5;
 
 /// What one provider charges for a place on the trip.
-#[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct StayOffer {
     /// Who sells it: a booking site, or the hotel itself.
     pub provider: String,

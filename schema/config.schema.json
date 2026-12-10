@@ -273,7 +273,7 @@
         "format": "double",
         "type": "number"
       },
-      "description": "What a point or mile of each program is worth in reais, by the program's name as the cashback site writes it: `{\"Livelo\": 0.035, \"Smiles\": 0.018}`. `ssoxy web` counts a points offer at this value when it prices results with `cashback`; a program not listed here counts for nothing.",
+      "description": "What 1,000 points or miles of each program are worth in reais, as Brazil quotes them, by the program's name as the cashback site writes it: `{\"Livelo\": 35, \"Smiles\": 18}`. `ssoxy web` counts a points offer at this value when it prices results with `cashback`; a program not listed here counts for nothing.",
       "type": "object"
     },
     "quiet": {

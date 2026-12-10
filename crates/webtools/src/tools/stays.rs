@@ -26,7 +26,8 @@ pub struct Stayed {
     pub stays: Vec<Stay>,
     /// What each lodging site answered.
     pub sites: Vec<SiteAnswer>,
-    /// Default lodging sites left out, and why.
+    /// Default lodging sites left out, and why; with `cashback`, also the cashback site when a
+    /// lookup there failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
     /// How the pages were loaded.

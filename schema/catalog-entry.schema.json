@@ -1066,6 +1066,14 @@
           "description": "Whether its results need the user signed in to it, in their browser. `ssoxy web catalog check` and the docs' catalog say so.",
           "type": "boolean"
         },
+        "sold_by": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SoldBy"
+            }
+          ],
+          "description": "For a `shop`: which field of a product names who sells it, where `cashback` looks up its rewards. `store` (the default) is the shop itself; `seller` is for a shop that lists other stores' offers, such as a price comparison site."
+        },
         "stores": {
           "additionalProperties": {
             "type": "string"
@@ -1119,6 +1127,14 @@
         "name"
       ],
       "type": "object"
+    },
+    "SoldBy": {
+      "description": "Which field of a product names who sells it.",
+      "enum": [
+        "store",
+        "seller"
+      ],
+      "type": "string"
     },
     "Step": {
       "oneOf": [

@@ -631,12 +631,11 @@ impl<B: Acts + 'static> Server<B> {
             let mut shopped = self
                 .web
                 .shop(&a.query, &a.sources, a.sort, a.per_source)
-                .await?
-                .at(a.detail);
+                .await?;
             if a.cashback {
                 self.web.shop_cashback(&mut shopped, a.sort).await;
             }
-            Ok(shopped)
+            Ok(shopped.at(a.detail))
         };
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
