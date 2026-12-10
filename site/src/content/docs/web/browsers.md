@@ -6,11 +6,7 @@ sidebar:
 ---
 
 The `method` in [ssoxy's config file](/reference/configuration/) picks one of two, and ssoxy never
-switches to the other. `ssoxy web` takes its own: `web.method` and `web.browser`, else the top-level
-`method` and `browser`, with `--method` and `--browser` over both. That keeps `ssoxy run` and
-`ssoxy mcp` on another method and browser without a line on each site, as in
-`{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`
- ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
+switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
 
 - `extension` (the default): **your running browser**, through the
   [ssoxy browser extension](/getting-started/extension/), in background tabs that close once read. Sites work
@@ -35,6 +31,11 @@ switches to the other. `ssoxy web` takes its own: `web.method` and `web.browser`
   Magazine Luiza, Casas Bahia, Shopee, Booking.com) never load in it: searches leave them out and list each under
   `skipped`, and an agent that names one gets a `extension_required` error that says how to
   switch to `extension`.
+
+`ssoxy web` takes its own method and browser: `web.method` and `web.browser` in the config file, else
+the top-level `method` and `browser`, with `--method` and `--browser` over both. That keeps `ssoxy run`
+and `ssoxy mcp` on another method and browser without a line on each site, as in
+`{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and

@@ -251,7 +251,7 @@ impl Env {
         Some(match ready(self)?.as_slice() {
             [] | [_] => reason,
             several => format!(
-                "{reason} If it asks which browser, pick one of {} with `--browser <name>`, or set                  `browser` in the ssoxy config file.",
+                "{reason} If it asks which browser, pick one of {} with `--browser <name>`, or set `web.browser` (or `browser`) in the ssoxy config file.",
                 several.join(", ")
             ),
         })
