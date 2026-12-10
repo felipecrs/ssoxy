@@ -35,6 +35,66 @@ pub struct Setup {
     pub report: String,
 }
 
+/// A native messaging host manifest `setup` wrote for a browser, as a screen shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostManifest {
+    /// Registered for every user of the machine, not only this one.
+    pub system: bool,
+    pub path: std::path::PathBuf,
+    /// The program the browser starts as the host, if the manifest can be read.
+    pub program: Option<std::path::PathBuf>,
+    /// Whether that program is there.
+    pub program_exists: bool,
+    /// The other browsers that read this same manifest file.
+    pub shared_with: Vec<HostBrowser>,
+    /// Why this browser's manifest is in Chrome's folder, when it is.
+    pub note: Option<&'static str>,
+}
+
+/// What `setup` can see of one browser, without asking any process: for the dashboard, which shows
+/// it beside what [`connected`](crate::connected) says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserStatus {
+    pub browser: HostBrowser,
+    /// The browser is installed here: it has a user data folder.
+    pub present: bool,
+    pub manifests: Vec<HostManifest>,
+    /// How it has the extension, as far as can be seen from outside: `the Chrome Web Store`,
+    /// `unpacked (written by setup)` or none.
+    pub copy: Option<String>,
+}
+
+/// [`BrowserStatus`] of each browser the extension runs in.
+pub fn browsers() -> Vec<BrowserStatus> {
+    let registrations = registered();
+    HostBrowser::value_variants()
+        .iter()
+        .map(|&browser| BrowserStatus {
+            browser,
+            present: default_user_data_dir(browser.kind()).is_some_and(|d| d.is_dir()),
+            manifests: registrations
+                .iter()
+                .filter(|r| r.browser == browser)
+                .filter_map(|r| {
+                    Some(HostManifest {
+                        system: r.system,
+                        path: browser.manifest_path(r.system).ok()?,
+                        program_exists: r.host.as_ref().is_some_and(|p| p.exists()),
+                        program: r.host.clone(),
+                        shared_with: browser.sharing(r.system),
+                        note: browser.reads_chromes(crate::install::Os::current(), r.system),
+                    })
+                })
+                .collect(),
+            copy: match browser.store_copy() {
+                Some(store) => Some(store.name().to_owned()),
+                None if extension_written() => Some("unpacked (written by setup)".to_owned()),
+                None => None,
+            },
+        })
+        .collect()
+}
+
 /// What to tell when this process runs inside a packaged (Microsoft Store) app: what `setup` writes
 /// and its check reads are not the browser's.
 fn packaged_app() -> Vec<String> {

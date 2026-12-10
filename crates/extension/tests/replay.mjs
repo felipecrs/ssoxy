@@ -39,7 +39,8 @@ const api = (name, initiatorType = "fetch") => ({ name: `${SITE}${name}`, initia
 
 // The page's own request is called again with its credentials, whole URL and query included.
 let r = await run(SITE, [api("/api/v4/search/search_items?keyword=mouse&limit=60")], "/api/v4/search/search_items");
-assert.deepEqual(r.got, { text: '{"items":[1]}' });
+// It says which URL it called, for `probe` to leave its own call out of the page's requests.
+assert.deepEqual(r.got, { text: '{"items":[1]}', url: `${SITE}/api/v4/search/search_items?keyword=mouse&limit=60` });
 assert.equal(r.calls.length, 1);
 assert.equal(r.calls[0][0], `${SITE}/api/v4/search/search_items?keyword=mouse&limit=60`);
 assert.equal(r.calls[0][1].credentials, "include");

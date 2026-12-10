@@ -118,6 +118,13 @@ pub struct Load {
     /// request the page made to a path ending with it, on the page's own origin, and the body is
     /// [`Page::request`] (ADR 0048). The extension only; ssoxy's own browser does not.
     pub page_request: Option<String>,
+    /// Ask the extension for what the page does and holds, as structure only: its requests, the
+    /// shape of its JSON data and the names of its cookies, which come back as [`Page::probe`]
+    /// (ADR 0052). The extension only.
+    pub probe: bool,
+    /// With [`Load::probe`]: a URL path, whose request the page made is called again in the page
+    /// and comes back as the shape of its answer, as [`Load::page_request`] is called (ADR 0052).
+    pub probe_request: Option<String>,
     /// In the user's browser, leave the tab open when the page needs them (as `marks` tell): the
     /// page comes back with [`Page::held`] set, for [`Browse::front`] and [`Browse::peek`].
     pub hold: bool,
@@ -949,6 +956,8 @@ fn read_args(load: &Load, extra: Value) -> Value {
         "scroll": load.scroll,
         "linked": load.linked,
         "request": load.page_request,
+        "probe": load.probe,
+        "probe_request": load.probe_request,
         "stop": load.marks.stops(),
         // Where the tab may be when it is read; the extension reads nothing elsewhere.
         "scope": load.scope.patterns(),
@@ -966,7 +975,7 @@ async fn extension(url: &Url, read: Value) -> Result<Value> {
     tokio::task::spawn_blocking(move || ssoxy_extension::read_page(&target, &read)).await?
 }
 
-/// The [`Page`] a tab read, as `{url, title, html, status, type, linked, data, data_error}`.
+/// The [`Page`] a tab read, as `{url, title, html, status, type, linked, data, data_error, probe}`.
 fn page_from(v: &Value, asked: &Url) -> Page {
     Page {
         linked: v["linked"].as_str().map(str::to_owned),
@@ -975,6 +984,7 @@ fn page_from(v: &Value, asked: &Url) -> Page {
             (None, Some(why)) => Some(Err(why.to_owned())),
             (None, None) => None,
         },
+        probe: v["probe"].is_object().then(|| v["probe"].clone()),
         url: v["url"]
             .as_str()
             .and_then(|u| Url::parse(u).ok())
@@ -1632,6 +1642,31 @@ pub(crate) mod tests {
         };
         assert_eq!(read_args(&load, json!({}))["request"], "/api/v4/search");
         assert!(read_args(&Load::default(), json!({}))["request"].is_null());
+    }
+
+    #[test]
+    fn the_extension_is_asked_to_probe_and_its_answer_is_the_pages_probe() {
+        let load = Load {
+            probe: true,
+            probe_request: Some("/api/v4/search".into()),
+            ..Load::default()
+        };
+        let args = read_args(&load, json!({}));
+        assert_eq!(args["probe"], true);
+        assert_eq!(args["probe_request"], "/api/v4/search");
+        // Not asked unless the load says so.
+        let args = read_args(&Load::default(), json!({}));
+        assert_eq!(args["probe"], false);
+        assert!(args["probe_request"].is_null());
+        // What it answered is kept as it came: an object. Anything else is no answer.
+        let asked = Url::parse("https://shop.test/search").unwrap();
+        let probe = |v: Value| page_from(&v, &asked).probe;
+        assert_eq!(
+            probe(json!({"html": "", "probe": {"resources": []}})),
+            Some(json!({"resources": []}))
+        );
+        assert_eq!(probe(json!({"html": ""})), None);
+        assert_eq!(probe(json!({"html": "", "probe": "text"})), None);
     }
 
     #[test]

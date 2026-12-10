@@ -67,6 +67,13 @@ with the click in `user`. It never looks for another way around a check by itsel
 neither should the agent before the person has answered: ask them, name the site, then call
 again.
 
+## Finding where a site's data comes from
+
+`ssoxy web probe <url>` (the MCP tool `probe`) answers how a page can be read, by its structure: the
+requests it makes, the shape of its JSON, the names of its cookies, and what `--select` selectors
+match. It never gives a value and runs no script of yours: [Find where a page's data comes
+from](/web/probe/). Use it, not a debugger, before writing a catalog entry.
+
 ## What a command takes and changes
 
 ```sh

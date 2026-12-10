@@ -301,7 +301,7 @@ fn main() -> std::process::ExitCode {
     ssoxy_core::probe_if_asked(&args);
     // No command, at a terminal: the dashboard. In a pipe or a script, the help as ever.
     if args.len() == 1 && ssoxy_tui::interactive() {
-        match ssoxy_tui::run() {
+        match ssoxy_tui::run(Cli::command) {
             // A terminal that can't be put in raw mode (Git Bash's): the help, as in a pipe.
             Ok(ssoxy_tui::Opened::NoTerminal(why)) => ssoxy_core::eprintln!("ssoxy: {why}"),
             result => {
@@ -440,7 +440,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             setup(args, &sites, wanted, web)
         }
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
-        Command::Tui => match ssoxy_tui::run()? {
+        Command::Tui => match ssoxy_tui::run(Cli::command)? {
             ssoxy_tui::Opened::Closed => Ok(0),
             ssoxy_tui::Opened::NoTerminal(why) => bail_usage!("{why}"),
         },

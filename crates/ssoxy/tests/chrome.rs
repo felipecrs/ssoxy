@@ -77,7 +77,8 @@ fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 /// A lab on 127.0.0.1 (the site the extension may read) and localhost (one it may not).
-/// `/redir?to=` redirects; `/landing` beacons back every 100 ms while it is open; `/wait?<key>`
+/// `/probe` is a page with a value of each kind a probe must never give back, and `/data.json` the
+/// JSON it requests; `/redir?to=` redirects; `/landing` beacons back every 100 ms while it is open; `/wait?<key>`
 /// answers once the test puts `key` in `open`; `/login` sends itself to localhost once
 /// `/wait?away` answers; `/trap` does the same on `/wait?trap`, and links to `/wait?snapshot`;
 /// anything else is a plain page.
@@ -122,6 +123,11 @@ fn lab() -> Lab {
                         let _ = (&conn).write_all(head.as_bytes());
                         return;
                     }
+                    "/probe" => "<main><ul><li class='row' data-key='SECRET-ATTRIBUTE'>SECRET-TEXT</li></ul></main>\
+                        <script id='__NEXT_DATA__' type='application/json'>{\"items\":[{\"name\":\"SECRET-JSON\"}]}</script>\
+                        <script>window.__STATE__ = {user: {email: 'SECRET-GLOBAL'}}; document.cookie = 'sid=SECRET-COOKIE; path=/'; \
+                        fetch('/data.json?token=SECRET-QUERY')</script>".to_owned(),
+                    "/data.json" => "{\"list\":[{\"title\":\"SECRET-ANSWER\",\"price\":7836000}]}".to_owned(),
                     "/landing" => "<main>landing</main><script>setInterval(() => fetch('/beacon'), 100)</script>".to_owned(),
                     "/wait" => {
                         let key = path.split_once('?').map_or("", |(_, k)| k);
@@ -360,6 +366,59 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let Lab { port, seen, open } = lab();
     let from = |path: &str| url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
     let scope = json!(["127.0.0.1"]);
+
+    // A probe (ADR 0052) tells the page's structure and no value of it: its fetch with the query's
+    // names, its JSON by shape, the global's, the cookie's name, and the shape of what the request
+    // answered. The page holds a secret of each kind; none comes back.
+    let read =
+        json!({ "ready": "main", "scope": scope, "probe": true, "probe_request": "/data.json" });
+    let page = ssoxy_extension::read_page(&from("/probe?q=SECRET-ADDRESS"), &read)
+        .unwrap_or_else(|e| panic!("{e:#}\nbrowser: {}", browser.stderr_tail()));
+    let probe = &page["probe"];
+    assert!(probe.is_object(), "no probe in {page}");
+    let said = probe.to_string();
+    assert!(!said.contains("SECRET"), "{said}");
+    let requests = probe["resources"].as_array().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["url"] == "/data.json?token=…" && r["kind"] == "fetch"),
+        "{said}"
+    );
+    let named = |name: &str| {
+        probe["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == name)
+            .cloned()
+    };
+    let next = named("__NEXT_DATA__").unwrap_or_else(|| panic!("{said}"));
+    assert_eq!(next["source"], "script");
+    assert_eq!(next["shape"][2], "/items/0 object(1)", "{next}");
+    let state = named("__STATE__").unwrap_or_else(|| panic!("{said}"));
+    assert_eq!(state["source"], "global");
+    assert_eq!(state["shape"][2], "/user/email string(13)", "{state}");
+    let answer = named("/data.json").unwrap_or_else(|| panic!("{said}"));
+    assert_eq!(answer["source"], "request");
+    assert_eq!(answer["shape"][4], "/list/0/price number", "{answer}");
+    // The page's own `sid`, and `session`, which this test set earlier on 127.0.0.1 with
+    // `Storage.setCookies` (not HttpOnly; a cookie has no port, so the lab's page sees it, as it
+    // sees the extension's). Their names, never their values.
+    let mut cookies: Vec<&str> = probe["cookies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    cookies.sort_unstable();
+    assert_eq!(cookies, ["session", "sid"], "{said}");
+    assert!(!said.contains("from-chrome"), "a cookie's value: {said}");
+    // Not asked, not answered: an ordinary read has no `probe`.
+    let page =
+        ssoxy_extension::read_page(&from("/probe"), &json!({ "ready": "main", "scope": scope }))
+            .unwrap();
+    assert!(page.get("probe").is_none(), "{page}");
     let started = Instant::now();
     let to = format!("http://localhost:{port}/landing");
     let page = ssoxy_extension::read_page(

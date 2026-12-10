@@ -3,7 +3,7 @@
 //! (ADR 0051). A [`Snapshot`] is built by [`Loader::load`] on a worker thread once a second and
 //! replaces the one on screen; nothing in it holds a cookie.
 use crate::fmt::{clean, clip};
-use crate::tabs::{health, services, sites};
+use crate::tabs::{catalog, extension, health, services, settings, sites};
 use serde_json::Value;
 use ssoxy_core::log::{self, Timestamp};
 use std::path::PathBuf;
@@ -28,13 +28,21 @@ pub struct Env {
     pub started: fn(u32) -> Option<Timestamp>,
     /// The ssoxy extensions connected now, as their hosts say.
     pub extension: fn() -> Vec<services::Ext>,
+    /// What `setup` can see of each browser: its host manifests and extension copy.
+    pub browsers: fn() -> Vec<ssoxy_extension::BrowserStatus>,
     /// The time.
     pub now: fn() -> Timestamp,
+    /// An environment variable that is set, an empty one included, as `settings::expand` counts it
+    /// (the Settings tab shows what overrides the file).
+    pub var: fn(&str) -> Option<String>,
+    /// ssoxy's command line parser: what a change to the config is checked against, with the same
+    /// code the commands run (`settings::check`).
+    pub cli: fn() -> clap::Command,
 }
 
 impl Env {
     /// This machine's: `SSOXY_CONFIG` and `SSOXY_HOME` move the files, as for every command.
-    pub fn real() -> anyhow::Result<Env> {
+    pub fn real(cli: fn() -> clap::Command) -> anyhow::Result<Env> {
         let paths = ssoxy_core::settings::Paths::get()?;
         Ok(Env {
             config: paths.config,
@@ -43,7 +51,10 @@ impl Env {
             alive: ssoxy_core::browser::running_as_us,
             started: ssoxy_core::browser::process_started,
             extension: services::connected,
+            browsers: ssoxy_extension::browsers,
             now: Timestamp::now,
+            var: |k| ssoxy_core::settings::env_value(k),
+            cli,
         })
     }
 
@@ -226,6 +237,9 @@ pub struct Snapshot {
     pub unreadable: usize,
     pub services: services::Data,
     pub sites: sites::Data,
+    pub settings: settings::Data,
+    pub extension: extension::Data,
+    pub catalog: catalog::Data,
     /// What the quick checks of the Health tab found: those that read a file, not a child.
     pub checks: Vec<health::Check>,
 }
@@ -241,6 +255,8 @@ pub struct Loader {
     ext_age: usize,
     /// Never asks the extension.
     quiet: bool,
+    /// The catalog, read again when a file of the user's folder changes.
+    catalog: Option<(catalog::Stamp, Arc<catalog::Entries>)>,
 }
 
 fn stamp(path: &std::path::Path) -> Option<(u64, SystemTime)> {
@@ -287,13 +303,25 @@ impl Loader {
             self.ext = (env.extension)();
         }
         self.ext_age = (self.ext_age + 1) % 5;
+        let files = catalog::stamp(&catalog::dir(env));
+        if self.catalog.as_ref().is_none_or(|(was, _)| *was != files) {
+            self.catalog = Some((files, Arc::new(catalog::read(env))));
+        }
+        let entries = self
+            .catalog
+            .as_ref()
+            .map(|(_, e)| e.clone())
+            .unwrap_or_default();
         let config = ssoxy_core::settings::Config::load(&env.config);
-        let sites = sites::load(env, now, &self.events, config);
+        let sites = sites::load(env, now, &self.events, &config);
         Snapshot {
             at: Some(now),
             unreadable: self.unreadable,
             services: services::load(env, now, &self.events, &sites, &self.ext),
             checks: health::quick(env, &sites, &self.events, self.unreadable),
+            settings: settings::load(env, &config),
+            extension: extension::load(env),
+            catalog: catalog::load(entries, &sites.allow, &self.events),
             sites,
             events: self.events.clone(),
         }
@@ -318,10 +346,88 @@ pub mod tests {
             // The moment the fixture's running commands began.
             started: |_| "2026-12-10T11:30:00Z".parse().ok(),
             extension: Vec::new,
+            browsers: sample_browsers,
             // The time of the fixture's log.
             now: || "2026-12-10T12:00:00Z".parse().unwrap(),
+            var: |_| None,
+            cli: tests_cli,
         };
         (dir, env)
+    }
+
+    /// ssoxy's parser as far as the config reaches: `run` and `mcp` with the flags a site holds.
+    pub fn tests_cli() -> clap::Command {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            command: Sub,
+        }
+        #[derive(clap::Subcommand)]
+        enum Sub {
+            Run {
+                #[command(flatten)]
+                run: ssoxy_core::config::RunArgs,
+                #[arg(long, value_enum)]
+                method: Option<ssoxy_core::settings::Method>,
+                #[arg(long, value_enum)]
+                browser: Option<ssoxy_core::config::Browser>,
+                #[arg(long)]
+                profile: Option<String>,
+                #[arg(long)]
+                attach: bool,
+            },
+            Mcp(ssoxy_core::bridge::McpArgs),
+        }
+        <Cli as clap::CommandFactory>::command()
+    }
+
+    /// Four browsers: Chrome with the user's host (which Brave also reads), Edge not installed,
+    /// Brave installed with none, Chromium installed with none.
+    fn sample_browsers() -> Vec<ssoxy_extension::BrowserStatus> {
+        use ssoxy_extension::{BrowserStatus, HostBrowser, HostManifest};
+        let status = |browser, present, manifests| BrowserStatus {
+            browser,
+            present,
+            manifests,
+            copy: None,
+        };
+        vec![
+            status(
+                HostBrowser::Chrome,
+                true,
+                vec![HostManifest {
+                    system: false,
+                    path: "/home/me/.config/google-chrome/NativeMessagingHosts/ssoxy.json".into(),
+                    program: Some("/home/me/ssoxy".into()),
+                    program_exists: true,
+                    shared_with: vec![HostBrowser::Brave],
+                    note: None,
+                }],
+            ),
+            status(HostBrowser::Edge, false, Vec::new()),
+            status(HostBrowser::Brave, true, Vec::new()),
+            status(HostBrowser::Chromium, true, Vec::new()),
+        ]
+    }
+
+    /// A browser whose manifest, program and copy are said with a terminal's control characters
+    /// in them: what the extension tab draws of them must be escaped.
+    pub fn hostile_browsers() -> Vec<ssoxy_extension::BrowserStatus> {
+        use ssoxy_extension::{BrowserStatus, HostBrowser, HostManifest};
+        const BAD: &str = "\u{1b}[2J\u{202e}\u{7}";
+        vec![BrowserStatus {
+            browser: HostBrowser::Chrome,
+            present: true,
+            manifests: vec![HostManifest {
+                system: false,
+                path: format!("/home/{BAD}/ssoxy.json").into(),
+                program: Some(format!("/opt/{BAD}/ssoxy").into()),
+                program_exists: true,
+                shared_with: vec![HostBrowser::Brave],
+                note: None,
+            }],
+            copy: Some(format!("unpacked {BAD}")),
+        }]
     }
 
     /// A log with a command that ended, one that is running, a blocked host and a line with a
@@ -341,7 +447,7 @@ pub mod tests {
         "\n",
         r#"{"event":"run","at":"2026-12-10T11:40:00Z","command":"run","host":"old.example.com","outcome":"exited","exit":3,"duration_ms":60000}"#,
         "\n",
-        r#"{"event":"action","at":"2026-12-10T11:59:00Z","site":"gog","action":"claim","item":"A game","host":"claude-code","url":"https://www.gog.com/x?code=SECRET","outcome":"done"}"#,
+        r#"{"event":"action","at":"2026-12-10T11:59:00Z","site":"gog","action":"claim_free_games","item":"A game","host":"claude-code","url":"https://www.gog.com/x?code=SECRET","outcome":"done"}"#,
         "\n",
     );
 
@@ -362,7 +468,7 @@ pub mod tests {
         assert!(fetch.text.contains("\"cookie\": \"…\""), "{}", fetch.text);
         assert!(fetch.text.contains("?…"), "{}", fetch.text);
         let action = Event::of(&lines[7], false);
-        assert_eq!(action.what, "gog claim");
+        assert_eq!(action.what, "gog claim_free_games");
         assert_eq!(action.client, "claude-code");
         assert_eq!(action.host, "www.gog.com");
         assert!(action.text.is_empty());

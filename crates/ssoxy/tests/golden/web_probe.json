@@ -1,0 +1,80 @@
+{
+  "ok": true,
+  "data": {
+    "url": "https://store.test/search?…",
+    "host": "store.test",
+    "status": 200,
+    "content_type": "text/html",
+    "requests": [
+      {
+        "url": "/api/v4/search/search_items?by=…&keyword=…",
+        "kind": "fetch",
+        "status": 200,
+        "bytes": 5120,
+        "ms": 40,
+        "api": true
+      },
+      {
+        "url": "https://cdn.test/pixel.gif?id=…",
+        "kind": "xhr",
+        "ms": 3
+      }
+    ],
+    "requests_total": 31,
+    "files": {
+      "img": 4,
+      "script": 9
+    },
+    "data": [
+      {
+        "source": "script",
+        "name": "__NEXT_DATA__",
+        "bytes": 120,
+        "shape": [
+          "/ object(1)",
+          "/items array(58)",
+          "/items/0 object(2)",
+          "/items/0/name string(34)",
+          "/items/0/price number"
+        ]
+      },
+      {
+        "source": "script",
+        "name": "application/ld+json #2",
+        "bytes": 4,
+        "shape": [],
+        "error": "not JSON"
+      },
+      {
+        "source": "request",
+        "name": "/api/v4/search",
+        "bytes": 5120,
+        "shape": [
+          "/ object(1)",
+          "/items array(58)",
+          "/items/0/name string(34)"
+        ]
+      }
+    ],
+    "selectors": [
+      {
+        "select": ".card",
+        "matches": 2,
+        "tag": "li",
+        "attributes": [
+          "class",
+          "data-sku"
+        ]
+      }
+    ],
+    "cookies": [
+      "session",
+      "theme"
+    ],
+    "via": {
+      "method": "extension",
+      "browser": "chrome"
+    }
+  },
+  "warnings": []
+}

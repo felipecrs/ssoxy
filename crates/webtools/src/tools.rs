@@ -20,6 +20,7 @@ use url::Url;
 pub mod actions;
 mod check;
 mod flights;
+mod probe;
 mod promos;
 mod rewards;
 
@@ -33,6 +34,7 @@ pub(crate) fn late() -> Option<String> {
 
 mod stays;
 pub use flights::{Flown, journey};
+pub use probe::{Probed, SELECTS};
 pub use promos::Promos;
 pub use stays::{SiteAnswer, Stayed, trip};
 
@@ -206,6 +208,17 @@ enum Wait {
     Said,
     /// Stop with the failure, adding this to it (nothing, when nobody was asked).
     Stop(String),
+}
+
+/// How long a load waited for the user to allow its host in the extension, on the error of a
+/// page that then redirected: `visit_on` leaves that out of its chain's time.
+#[derive(Debug)]
+struct Waited(Duration);
+
+impl std::fmt::Display for Waited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "after waiting {} s for the user", self.0.as_secs())
+    }
 }
 
 /// One call's wait for the user to allow a host in the extension (ADR 0049).
@@ -1069,6 +1082,10 @@ impl<B: Browse> Web<B> {
         let mut once = ForgetOnDrop(None);
         let mut at = given.clone();
         let mut trail = vec![given.clone()];
+        // Each hop is a page of its own with its own wait for a bot check: this keeps six of
+        // them from taking six times as long. Checked when a hop escapes, so a chain may end
+        // up to a page's wait past it.
+        let mut deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
@@ -1077,13 +1094,28 @@ impl<B: Browse> Web<B> {
             // The user's browser went on to another site: its target loads as a page of its own,
             // which needs the user's permission of its own (ADR 0030).
             let went = (got.as_ref().err())
-                .and_then(|e| e.downcast_ref::<Escaped>())
-                .map(|e| e.to.clone());
-            if let Some(to) = went {
+                .and_then(|e| Some((e.downcast_ref::<Escaped>()?.to.clone(), e)))
+                .map(|(to, e)| {
+                    (
+                        to,
+                        e.downcast_ref::<Waited>().map_or(Duration::ZERO, |w| w.0),
+                    )
+                });
+            if let Some((to, waited)) = went {
                 // `given` and the hops so far: past `MAX_HOPS` of them, it is a loop when the
                 // browser is sent to a page it has already been to.
                 if trail.len() > MAX_HOPS {
-                    break Err(too_many_sites(given, &to, trail.contains(&to)).into());
+                    let why = if trail.contains(&to) {
+                        Hops::Loop
+                    } else {
+                        Hops::Many
+                    };
+                    break Err(hops_stopped(given, &to, why).into());
+                }
+                // The time the user took to allow a site is theirs, not the chain's.
+                deadline += waited;
+                if tokio::time::Instant::now() >= deadline {
+                    break Err(hops_stopped(given, &to, Hops::Slow).into());
                 }
                 trail.push(to.clone());
                 at = to;
@@ -1236,7 +1268,15 @@ impl<B: Browse> Web<B> {
                     page
                 }
                 // The user's browser went on to another site: for `visit` to load.
-                Err(e) if e.is::<Escaped>() => return Err(e),
+                // For `visit_on` to load, which also needs how long the user took to allow this.
+                Err(e) if e.is::<Escaped>() => {
+                    let started = waiting.as_ref().map(|w| w.deadline - ANSWER_WITHIN);
+                    let waited = started.map(|at| at.elapsed());
+                    return Err(match waited {
+                        Some(w) => e.context(Waited(w)),
+                        None => e,
+                    });
+                }
                 Err(e) => {
                     let mut f = Failure::of(&e);
                     // The extension isn't allowed on the site yet: tell the user, and wait for them
@@ -2640,28 +2680,49 @@ fn server_error(page: &Page, url: &Url) -> Option<Failure> {
 /// and not in the commands, whose stderr is the user's terminal.
 pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The user's browser went through more than [`MAX_HOPS`] other sites from `given`, and `last` is
-/// the site it was stopped from reaching. `looped`: it had already been to `last`.
-fn too_many_sites(given: &Url, last: &Url, looped: bool) -> Failure {
+/// Why the user's browser's trip from `given` through other sites stopped before `last`.
+#[derive(Clone, Copy)]
+enum Hops {
+    /// More than [`MAX_HOPS`] sites.
+    Many,
+    /// It had already been to `last`.
+    Loop,
+    /// It had gone on for [`ANSWER_WITHIN`], the most one page may wait.
+    Slow,
+}
+
+fn hops_stopped(given: &Url, last: &Url, why: Hops) -> Failure {
     let site = given.host_str().unwrap_or_default();
     let (given, last) = (
         crate::page::short(given.as_str()),
         crate::page::short(last.as_str()),
     );
-    let (why, agent) = match looped {
-        true => (
+    let minutes = ANSWER_WITHIN.as_secs() / 60;
+    let ends = "Read the address it ends on, if you know it, or use another source.";
+    let (code, why, agent) = match why {
+        Hops::Loop => (
+            Code::Unsupported,
             format!("{given} redirects in a loop: the browser keeps coming back to {last}"),
             "Use another source: the redirects never end.",
         ),
-        false => (
+        Hops::Many => (
+            Code::Unsupported,
             format!(
                 "{given} sent the browser through more than {MAX_HOPS} other sites, and ssoxy \
                  stopped before {last}"
             ),
-            "Read the address it ends on, if you know it, or use another source.",
+            ends,
+        ),
+        Hops::Slow => (
+            Code::Unfinished,
+            format!(
+                "{given} sent the browser through other sites for {minutes} minutes, and ssoxy \
+                 stopped before {last}"
+            ),
+            ends,
         ),
     };
-    Failure::new(Code::Unsupported, why).host(site).agent(agent)
+    Failure::new(code, why).host(site).agent(agent)
 }
 
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
@@ -3520,8 +3581,12 @@ pub(crate) mod tests {
         /// The extension refuses every load in the user's browser until this is set: the user
         /// hasn't allowed the site in it.
         until_allowed: Option<Arc<std::sync::atomic::AtomicBool>>,
+        /// As `until_allowed`, for one host.
+        gates: HashMap<&'static str, Arc<std::sync::atomic::AtomicBool>>,
         /// The extension refuses a redirect to a site the browser doesn't name.
         hop: bool,
+        /// Every load takes this long, as one that waits for the user to answer a check does.
+        slow: Option<Duration>,
     }
 
     impl Browse for Fake {
@@ -3532,6 +3597,9 @@ pub(crate) mod tests {
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             // Another call runs meanwhile, as it would while a real page loads.
             tokio::task::yield_now().await;
+            if let Some(slow) = self.slow {
+                tokio::time::sleep(slow).await;
+            }
             if self.stall {
                 let _loading = self.gate.lock().await;
                 std::future::pending::<()>().await;
@@ -3550,7 +3618,8 @@ pub(crate) mod tests {
             if self.broken && theirs {
                 bail!("the user's browser crashed");
             }
-            if let Some(allowed) = &self.until_allowed
+            let gate = self.gates.get(host).or(self.until_allowed.as_ref());
+            if let Some(allowed) = gate
                 && theirs
                 && !allowed.load(Ordering::Relaxed)
             {
@@ -3767,6 +3836,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// The user's browser, through the extension.
+    pub(crate) fn web_user(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
+        let fake = Fake {
+            pages: pages.into_iter().collect(),
+            ..Fake::default()
+        };
+        web_with(Via::User, fake)
+    }
+
     /// ssoxy's own browser.
     pub(crate) fn web(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
         let fake = Fake {
@@ -3820,6 +3898,46 @@ pub(crate) mod tests {
         let w = web(vec![("store.test", page)]);
         let got = w.fetch("https://store.test/p/kettle", Extract::Auto, 0, 1000);
         golden_answer("web_fetch", &got.await.unwrap());
+
+        // A probe: the structure the user's browser reported, a selector and its own warning.
+        let page = Page {
+            probe: Some(serde_json::json!({
+                "resources": [
+                    {"url": "/api/v4/search/search_items?by=…&keyword=…", "kind": "fetch", "ms": 40,
+                     "status": 200, "bytes": 5120, "api": true},
+                    {"url": "https://cdn.test/pixel.gif?id=…", "kind": "xhr", "ms": 3},
+                ],
+                "resources_total": 31,
+                "other": {"img": 4, "script": 9},
+                "data": [
+                    {"source": "script", "name": "__NEXT_DATA__", "bytes": 120,
+                     "shape": ["/ object(1)", "/items array(58)", "/items/0 object(2)",
+                               "/items/0/name string(34)", "/items/0/price number"]},
+                    {"source": "script", "name": "application/ld+json #2", "bytes": 4, "error": "not JSON"},
+                    {"source": "request", "name": "/api/v4/search", "bytes": 5120,
+                     "shape": ["/ object(1)", "/items array(58)", "/items/0/name string(34)"]},
+                ],
+                "cookies": ["session", "theme"],
+            })),
+            ..Page::from_html(
+                "https://store.test/search?q=kettle",
+                r#"<ul><li class="card" data-sku="1">Kettle</li><li class="card">Pot</li></ul>"#,
+            )
+        };
+        let w = web_with(
+            Via::User,
+            Fake {
+                pages: [("store.test", page)].into(),
+                ..Fake::default()
+            },
+        );
+        let selects = [".card".to_owned()];
+        let got = w.probe(
+            "https://store.test/search?q=kettle",
+            &selects,
+            Some("/api/v4/search"),
+        );
+        golden_answer("web_probe", &got.await.unwrap());
 
         // One store answers and one fails, with a page that shows none of its results (`unfinished`):
         // the answer is partial, `ok` false and `data` there.
@@ -5393,6 +5511,10 @@ pub(crate) mod tests {
     /// Pages that each redirect to the next of `sites`, as the user's browser sees them, and the
     /// last page `last`: the extension stops a tab at each site's edge.
     fn chain(sites: &[&'static str], last: Page) -> Web<Fake> {
+        chain_with(sites, last, None)
+    }
+
+    fn chain_with(sites: &[&'static str], last: Page, slow: Option<Duration>) -> Web<Fake> {
         let mut pages: HashMap<&'static str, Page> = HashMap::new();
         for pair in sites.windows(2) {
             let next = Page::from_html(&format!("https://{}/next", pair[1]), "");
@@ -5402,6 +5524,7 @@ pub(crate) mod tests {
         let fake = Fake {
             pages,
             stops: true,
+            slow,
             ..Fake::default()
         };
         web_with(Via::User, fake)
@@ -5496,6 +5619,60 @@ pub(crate) mod tests {
             .map(|(_, s)| s[0].clone())
             .collect();
         assert_eq!(scopes, ["a.example", "*.b.example"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_of_slow_hops_stops_after_the_time_one_page_gets() {
+        // Each page takes 200 seconds, as one waiting for a bot check does: the chain is past
+        // the five minutes when the second escapes, so the third is the one that is refused.
+        let sites = [
+            "a.example",
+            "b.example",
+            "c.example",
+            "d.example",
+            "e.example",
+        ];
+        let end = Page::from_html("about:blank", "<main><p>End</p></main>");
+        let w = chain_with(&sites, end, Some(Duration::from_secs(200)));
+        let start = tokio::time::Instant::now();
+        let e = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::Unfinished, "{f}");
+        assert!(f.message.contains("for 5 minutes"), "{}", f.message);
+        assert!(f.message.contains("c.example"), "{}", f.message);
+        assert_eq!(start.elapsed(), Duration::from_secs(400));
+        assert_eq!(f.host.as_deref(), Some("a.example"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_the_user_takes_to_allow_a_hop_is_not_the_chains() {
+        // b and c each wait three minutes to be allowed: past the chain's five minutes when c
+        // escapes, though no page was slow.
+        let gate = || Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (b, c) = (gate(), gate());
+        let next = |host: &str| Page::from_html(&format!("https://{host}/next"), "");
+        let fake = Fake {
+            pages: [
+                ("a.example", next("b.example")),
+                ("b.example", next("c.example")),
+                ("c.example", next("d.example")),
+                (
+                    "d.example",
+                    Page::from_html("about:blank", "<main><p>End</p></main>"),
+                ),
+            ]
+            .into(),
+            gates: [("b.example", b.clone()), ("c.example", c.clone())].into(),
+            stops: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        allow_after(&b, Duration::from_secs(180));
+        allow_after(&c, Duration::from_secs(360));
+        let start = tokio::time::Instant::now();
+        let got = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        assert!(got.unwrap().content.contains("End"));
+        assert!(start.elapsed() > ANSWER_WITHIN);
     }
 
     #[tokio::test]
