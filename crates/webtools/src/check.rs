@@ -630,7 +630,7 @@ mod tests {
         Run::new(Env::here("extension", Some("brave".into())), sites)
     }
 
-    /// What `web check --json` prints, as the golden file says (ADR 0038): `ok` is the exit code
+    /// What `web catalog check --json` prints, as the golden file says (ADR 0038): `ok` is the exit code
     /// 0, and `data` is the run.
     #[test]
     fn the_json_of_a_run_is_the_contract() {

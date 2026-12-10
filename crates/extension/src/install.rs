@@ -129,6 +129,9 @@ macro_rules! say {
 
 /// The messages as a person reads them, on stderr, with `--json` too: `data` holds them as well.
 pub(crate) fn tell(notes: &[String]) {
+    if notes.is_empty() {
+        return;
+    }
     ssoxy_core::eprintln!("{}", notes.join("\n"));
 }
 
@@ -549,8 +552,16 @@ fn allowed_origins() -> Vec<String> {
 
 /// Registers the host for `args.browser` and adds the extension to it, as `setup --browser` says,
 /// or lists what it would write with `changes.dry_run`.
-pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Result<Installed> {
-    let mut notes: Vec<String> = Vec::new();
+///
+/// What it says goes to `notes`, which the caller tells even when this fails: a warning said before
+/// a write that fails is still for the user. The `messages` of what it returns are the caller's to
+/// fill from them.
+pub(crate) fn register(
+    args: HostArgs,
+    unpacked: bool,
+    changes: Changes,
+    notes: &mut Vec<String>,
+) -> Result<Installed> {
     let mut extension_dir = None;
     let (browser, page) = (args.browser.name(), args.browser.extensions_page());
     // The copy the browser will have, for the checks at the end: a store's unless `--unpacked`,
@@ -572,13 +583,13 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
         "allowed_origins": allowed_origins(),
     });
     let manifest = format!("{manifest:#}\n");
-    let done = |messages: Vec<String>, extension_dir: Option<String>| Installed {
+    let done = |extension_dir: Option<String>| Installed {
         browser: args.browser.name().to_owned(),
         system: args.system,
         manifest: path.display().to_string(),
         program: host.display().to_string(),
         extension_dir,
-        messages,
+        messages: Vec::new(),
     };
     changes
         .write(&path, &manifest, args.system)
@@ -604,7 +615,7 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
     let mut entry = false;
     if args.system {
         if changes.dry_run {
-            return Ok(done(notes, extension_dir));
+            return Ok(done(extension_dir));
         }
         // Each user's `setup` then writes one, so BlockExternalExtensions would stop them.
         entry = from_store.is_some() && args.browser.takes_entries();
@@ -641,7 +652,7 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
             Vec::new()
         };
         if changes.dry_run {
-            return Ok(done(notes, extension_dir));
+            return Ok(done(extension_dir));
         }
         entry = !entries.is_empty();
         say!(
@@ -724,7 +735,7 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
             changes.write(&ext.join(name), contents, false)?;
         }
         if changes.dry_run {
-            return Ok(done(notes, extension_dir));
+            return Ok(done(extension_dir));
         }
         let ext = ext.display();
         say!(
@@ -804,7 +815,7 @@ pub(crate) fn register(args: HostArgs, unpacked: bool, changes: Changes) -> Resu
              connect, chrome://policy lists every policy in force."
         );
     }
-    Ok(done(notes, extension_dir))
+    Ok(done(extension_dir))
 }
 
 /// Says that `--system` needs administrator rights when writing failed for lack of them.
@@ -842,8 +853,13 @@ pub(crate) fn remove(path: &Path) -> Result<()> {
 
 /// Removes the registration of the host for `args.browser`, and what `setup` added besides, as
 /// `uninstall` says, or lists what it would remove with `changes.dry_run`.
-pub(crate) fn unregister(args: HostArgs, changes: Changes) -> Result<Uninstalled> {
-    let mut notes: Vec<String> = Vec::new();
+///
+/// What it says goes to `notes`, as for [`register`].
+pub(crate) fn unregister(
+    args: HostArgs,
+    changes: Changes,
+    notes: &mut Vec<String>,
+) -> Result<Uninstalled> {
     let path = args.browser.manifest_path(args.system)?;
     changes
         .remove(&path)
@@ -894,10 +910,10 @@ pub(crate) fn unregister(args: HostArgs, changes: Changes) -> Result<Uninstalled
             None => store::remove(args.browser, id, changes)?,
         };
         if !changes.dry_run {
-            say_unregistered(&mut notes, &args, entry, shared);
+            say_unregistered(notes, &args, entry, shared);
         }
     } else if !changes.dry_run {
-        say_unregistered(&mut notes, &args, false, None);
+        say_unregistered(notes, &args, false, None);
     }
     let ext = extension_dir()?;
     // The extension's files are the user's: `--system` runs as an administrator. A machine-wide
@@ -920,7 +936,7 @@ pub(crate) fn unregister(args: HostArgs, changes: Changes) -> Result<Uninstalled
     Ok(Uninstalled {
         browser: args.browser.name().to_owned(),
         system: args.system,
-        messages: notes,
+        messages: Vec::new(),
         would: Vec::new(),
     })
 }
