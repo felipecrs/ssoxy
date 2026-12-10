@@ -75,7 +75,11 @@ When they differ, the older one updates:
   because it reaches a live host that knows it. (An `error` that exits instead would leave `ssoxy`
   with "could not reach the extension".)
 - The extension, whose host answers `ready` with another protocol, or with no `type` (a host older
-  than this ADR), serves nothing and answers each request with `protocol_mismatch`. The popup says
+  than this ADR), serves nothing and answers each request with `protocol_mismatch`. A host that is
+  older than the extension keeps running until its port closes, so the extension lets it go at its
+  next connect, when the popup opens or the minute alarm fires: that starts the binary on disk,
+  which an update of ssoxy has replaced, and no browser restart is needed. A host that is newer
+  stays connected, to tell `ssoxy` to update the extension. The popup says
   "Update ssoxy" when the host is older than it supports, or announced nothing, and "Update the
   extension" when it is newer: that is the side that has to change, and the extension can't change
   itself. Both give the version that comes with the other side.
@@ -108,18 +112,28 @@ silence as protocol 0, and refuses as above, on the endpoint of a browser it can
 extension that does name no browser, `"browser": null`, is one ssoxy doesn't know (an Opera or a
 Vivaldi), and keeps an endpoint of its own.
 
-So the store's 0.4.0 stops serving cookies with ssoxy 0.11. That is the cost of dropping the
-compatibility, and its users have a way out: the 0.4.0 popup shows "the ssoxy extension (in a
+So the store's 0.4.0 stops serving cookies with ssoxy 0.11, and refuses outright, not only in some
+cases. Until the stores approve the 0.11 extension, a store user has no extension method: they can
+load the extension unpacked (`ssoxy install`), or read the cookie store with `"method": "cookies"`.
+That is the cost of dropping the compatibility, and its users have a way out: the 0.4.0 popup shows "the ssoxy extension (in a
 browser that doesn't say which it is) is too old for ssoxy 0.11.0 ... Update the extension" (it
 shows whatever `error` the host sends, which is how a refusal reaches it), `ssoxy` says the same
 when it runs, and Chrome and Edge update a store extension by themselves once the stores serve
 the 0.11 one. Until then `ssoxy install` writes the matching extension for loading unpacked.
 
+A silent extension can't say its browser, so its host binds the endpoint of a browser ssoxy doesn't
+know, which a `"browser": null` extension shares. With `--browser chrome` and 0.4.0 in Chrome,
+`ssoxy` can't tell the endpoint is Chrome's. It asks that host for the protocol its extension
+announced, and when it is not this one says it is too old and may be Chrome's, to update it. Two
+browsers that both run 0.4.0 can't both serve: the second gets `endpoint_taken`, in its popup.
+Nothing in a silent extension tells them apart, and the update fixes both.
+
 One thing is kept for exactly one release: `said()` in `crates/extension/src/lib.rs` still reads an
 answer with no `type`, and an `error` in it with no `code` as `site_not_allowed` when its text
 starts with the old sentence. That is what an extension and a host older than this ADR say to an
-`ssoxy` that was updated while the browser kept running, and it is a TODO with the number of the
-issue that removes it when the stores serve the 0.11 extension.
+`ssoxy` that was updated while the browser kept running (a host started before the update, with an
+extension that speaks it, not the 0.4.0 of the stores, which is refused above), and it is a TODO
+with the number of the issue that removes it when the stores serve the 0.11 extension.
 
 ## Consequences
 

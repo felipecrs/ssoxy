@@ -59,19 +59,8 @@ fn already_served(browser: Option<HostBrowser>) -> String {
 }
 
 /// [`already_served`] as the error [`Listener::bind`] gives, which `code::ENDPOINT_TAKEN` names.
-#[derive(Debug)]
-struct Taken(String);
-
-impl std::fmt::Display for Taken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Taken {}
-
 fn taken(browser: Option<HostBrowser>) -> anyhow::Error {
-    Taken(already_served(browser)).into()
+    io::Error::new(io::ErrorKind::AddrInUse, already_served(browser)).into()
 }
 
 /// Entry point when the browser starts `ssoxy chrome-extension://<id>/`. Stdout carries
@@ -145,7 +134,10 @@ async fn serve() -> Result<()> {
         Ok(l) => l,
         Err(e) => {
             // Tell the extension before exiting, so its popup can show why.
-            let why = match e.is::<Taken>() {
+            let in_use = (e.chain())
+                .filter_map(|e| e.downcast_ref::<io::Error>())
+                .any(|e| e.kind() == io::ErrorKind::AddrInUse);
+            let why = match in_use {
                 true => code::ENDPOINT_TAKEN,
                 false => code::ENDPOINT_FAILED,
             };
@@ -309,22 +301,22 @@ async fn ask(
             Some(act) => (json!({ "type": kind, "id": id, "act": act }), PAGE_TIMEOUT),
             None => return missing("act"),
         },
-        "cookies" | "read" => {
-            let Some(url) = request["url"].as_str() else {
-                return missing("url");
-            };
-            let mut message = json!({ "type": kind, "id": id, "url": url });
-            if kind == "cookies" {
-                (message, ANSWER_TIMEOUT)
-            } else {
-                // `ssoxy web` asks for the page itself, which takes as long as a page takes to load.
-                match request.get("read").filter(|r| r.is_object()) {
-                    Some(read) => message["read"] = read.clone(),
-                    None => return missing("read"),
-                }
-                (message, PAGE_TIMEOUT)
-            }
-        }
+        "cookies" => match request["url"].as_str() {
+            Some(url) => (
+                json!({ "type": kind, "id": id, "url": url }),
+                ANSWER_TIMEOUT,
+            ),
+            None => return missing("url"),
+        },
+        // `ssoxy web` asks for the page itself, which takes as long as a page takes to load.
+        "read" => match (request["url"].as_str(), request.get("read")) {
+            (Some(url), Some(read)) if read.is_object() => (
+                json!({ "type": kind, "id": id, "url": url, "read": read }),
+                PAGE_TIMEOUT,
+            ),
+            (None, _) => return missing("url"),
+            _ => return missing("read"),
+        },
         other => {
             let said = format!("the ssoxy host doesn't know requests of type {other}");
             return error(code::BAD_REQUEST, said);

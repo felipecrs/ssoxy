@@ -783,12 +783,14 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   // A read that waits for the load event idles for the page's lag, outside any browser call, every
   // time. One that met a stalled machine is slow once: on a shared macOS runner a single
   // `tabs.create` took 2 s and a whole read 5 s (#213), so the wall time of a read says nothing
-  // about the wait. The read's own time does: its wall time less what the tab, scripting and rule
-  // calls it made took. Each page gets a second try, and each try is logged with what it spent its
-  // time on: those calls that took 300 ms or more or threw, how often each ran, and the tabs' load
-  // states.
+  // about the wait. The read's own time does: its wall time less what the tab, tab group and rule
+  // calls it made took (the time the browser held it up, merged where calls overlapped). Not the
+  // scripting calls: a wait for the load event moved into the script it injects would hide there.
+  // And a check that needs no clock: the page's tab never reached "complete" before the read
+  // returned. Each page gets a second try, and each try is logged with what it spent its time on:
+  // those calls that took 300 ms or more or threw, how often each ran, and the tabs' load states.
   const watching = () => {
-    const seen = { slow: [], calls: {}, states: [], inCalls: 0 };
+    const seen = { slow: [], calls: {}, states: [], heavy: [], spans: [] };
     const t0 = Date.now();
     const undo = [];
     for (const [label, api, names] of [
@@ -809,17 +811,33 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
             seen.slow.push(`${at} threw "${e.message}" at ${t - t0} ms`);
             throw e;
           } finally {
-            seen.inCalls += Date.now() - t;
+            if (label !== "scripting") seen.spans.push([t, Date.now()]);
             if (Date.now() - t >= 300) seen.slow.push(`${at} took ${Date.now() - t} ms, at ${t - t0} ms`);
           }
         };
         undo.push(() => (api[name] = f));
       }
     }
-    const state = (id, change) => change.status && seen.states.push(`${id} ${change.status} ${Date.now() - t0} ms`);
+    const state = (id, change, tab) => {
+      // The tab starts as a blank page, which loads on its own: only what follows the first sign
+      // of the page's address counts.
+      const at = change.url ?? tab.pendingUrl ?? tab.url;
+      if (at?.includes("/heavy") && !seen.heavy.some(([h]) => h === id)) seen.heavy.push([id, seen.states.length]);
+      if (change.status) seen.states.push(`${id} ${change.status} ${Date.now() - t0} ms`);
+    };
     chrome.tabs.onUpdated.addListener(state);
     undo.push(() => chrome.tabs.onUpdated.removeListener(state));
     return { seen, stop: () => undo.forEach((f) => f()) };
+  };
+  // The time `spans` cover, each moment once.
+  const covered = (spans) => {
+    let sum = 0;
+    let end = 0;
+    for (const [a, b] of spans.sort((x, y) => x[0] - y[0])) {
+      if (b > end) sum += b - Math.max(a, end);
+      end = Math.max(end, b);
+    }
+    return sum;
   };
   out.slow = {};
   out.tries = [];
@@ -830,9 +848,13 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
       const page = ok(await readPage(`BASE/heavy?${ms}`, { scope: ["127.0.0.1"], ready: "main" }));
       const took = Date.now() - t;
       stop();
-      const own = Math.max(took - seen.inCalls, 0);
-      out.tries.push({ ms, took, own, ...seen });
-      out.slow[ms] = [page, took, own];
+      const own = Math.max(took - covered(seen.spans), 0);
+      const loads = seen.heavy.flatMap(([id, from]) =>
+        seen.states.slice(from).filter((s) => s.startsWith(`${id} `)).map((s) => s.split(" ")[1]),
+      );
+      const { spans, ...logged } = seen;
+      out.tries.push({ ms, took, own, loads, ...logged });
+      out.slow[ms] = [page, took, own, loads];
       if (own < limit) break;
     }
   }
@@ -898,10 +920,20 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
         eprintln!("READ GUARD try: {try_}");
     }
     // The content is there at once: the read doesn't wait for the load event, which would add the
-    // page's 3 s or 25 s to its own time however slow the browser's calls were.
+    // page's 3 s or 25 s to its own time however slow the browser's calls were, and its tab never
+    // reached "complete" before the read returned (it was seen loading, so it was watched).
     for (ms, limit) in [("3000", 2500), ("30000", 10000)] {
         assert_eq!(out["slow"][ms][0], json!([true, false]), "{out:#}");
         assert!(out["slow"][ms][2].as_u64().unwrap() < limit, "{out:#}");
+        let loads = out["slow"][ms][3].as_array().unwrap();
+        assert!(
+            loads.contains(&json!("loading")),
+            "the page's tab was not watched: {out:#}"
+        );
+        assert!(
+            !loads.contains(&json!("complete")),
+            "the read waited for the load: {out:#}"
+        );
     }
     assert_eq!(out["inScope"], json!([true, false]), "{out:#}");
     // 15 hosts each, the second's repeated host once.
@@ -1099,20 +1131,24 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
   const sent = [];
   const saved = port;
   const out = {};
+  // A port that logs what the worker posts, and counts the times the worker closes it.
+  let disconnects = 0;
+  const fake = (log) => ({
+    onMessage: { addListener() {} },
+    onDisconnect: { addListener() {} },
+    postMessage: (m) => log.push(m),
+    disconnect: () => disconnects++,
+  });
   // What it says first: type, protocol, version and browser.
   const hellos = [];
   const connectNative = chrome.runtime.connectNative;
-  chrome.runtime.connectNative = () => ({
-    onMessage: { addListener() {} },
-    onDisconnect: { addListener() {} },
-    postMessage: (m) => hellos.push(m),
-  });
+  chrome.runtime.connectNative = () => fake(hellos);
   port = null;
   connect();
   chrome.runtime.connectNative = connectNative;
   out.hello = hellos[0];
   out.connecting = status;
-  port = { postMessage: (m) => sent.push(m) };
+  port = fake(sent);
   // A host at its protocol: the extension serves, and answers typed, with the request's id.
   await onMessage({ type: "ready", protocol: 2, version: "0.11.0", browser: "chrome" });
   out.ready = { status, code: statusCode, host, servedAs };
@@ -1125,13 +1161,30 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
   out.answers = sent.splice(0);
   // A host that speaks another protocol can't be served: it says so, and so does each request.
   await onMessage({ type: "ready", protocol: 3, version: "0.12.0" });
-  out.newer = { status, code: statusCode, host };
   await onMessage({ type: "cookies", id: 7, url: "BASE/" });
-  // One older than protocol 2 sends no type at all.
+  // A newer host stays connected, so `ssoxy` can ask for the extension to be updated: connect()
+  // doesn't let it go.
+  chrome.runtime.connectNative = () => {
+    throw new Error("a newer host was let go");
+  };
+  connect();
+  chrome.runtime.connectNative = connectNative;
+  out.newer = { status, code: statusCode, host, kept: port !== null, disconnects };
+  // One older than protocol 2 sends no type at all. It stays and answers what it is asked, with
+  // what to update.
   await onMessage({ ready: true, browser: "chrome" });
-  out.older = { code: statusCode, host };
   await onMessage({ id: 8, url: "BASE/" });
+  out.older = { code: statusCode, host, kept: port !== null, disconnects };
   out.refused = sent.splice(0);
+  // The next connect() (the popup, or the alarm) lets it go and starts the host on disk, which an
+  // update of ssoxy has replaced. A newer host would have stayed.
+  const again = [];
+  chrome.runtime.connectNative = () => fake(again);
+  connect();
+  chrome.runtime.connectNative = connectNative;
+  out.again = { status, hello: again[0]?.type, kept: port !== null, disconnects };
+  await onMessage({ type: "ready", protocol: 2, version: "0.11.0", browser: "chrome" });
+  out.fixed = { status, code: statusCode, host };
   // The host that can't serve this browser says why, by code and in words.
   await onMessage({ type: "error", protocol: 2, version: "0.11.0", code: "endpoint_taken", error: "another Chrome profile is serving" });
   out.taken = { status, code: statusCode, host };
@@ -1183,14 +1236,27 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
     assert_eq!(
         out["newer"],
         json!({
-            "status": "ssoxy and this extension speak different protocols",
+            "status": "ssoxy is newer than this extension supports: update the extension",
             "code": "protocol_mismatch",
             "host": { "protocol": 3, "version": "0.12.0" },
+            "kept": true, "disconnects": 0,
         })
     );
     assert_eq!(
         out["older"],
-        json!({ "code": "protocol_mismatch", "host": { "protocol": null, "version": null } })
+        json!({
+            "code": "protocol_mismatch", "host": { "protocol": null, "version": null },
+            "kept": true, "disconnects": 0,
+        })
+    );
+    assert_eq!(
+        out["again"],
+        json!({ "status": "connecting", "hello": "hello", "kept": true, "disconnects": 1 }),
+        "{out:#}"
+    );
+    assert_eq!(
+        out["fixed"],
+        json!({ "status": "ready", "code": null, "host": { "protocol": 2, "version": "0.11.0" } })
     );
     for (i, id) in [(0, 7), (1, 8)] {
         let r = &out["refused"][i];

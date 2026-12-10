@@ -30,18 +30,14 @@ impl Fake {
     }
 }
 
-/// What the native host gives for the extension's `answer`: an error answer (`{code, error}`)
-/// is an error, as `ssoxy_extension::act` gives it.
-fn answered(answer: Value) -> Result<Value> {
-    match answer["error"].as_str() {
-        Some(message) => Err(ssoxy_extension::ExtensionFailed {
-            code: answer["code"].as_str().unwrap_or("failed").to_owned(),
-            message: message.to_owned(),
-            what: "act".to_owned(),
-        }
-        .into()),
-        None => Ok(answer),
+/// What the native host gives for the extension's `answer`: an error answer (`{code, error}`) is an
+/// error, as `ssoxy_extension::act` gives it. The worker types it as it sends it (`reply()` in
+/// background.js).
+fn answered(mut answer: Value) -> Result<Value> {
+    if answer.get("error").is_some() {
+        answer["type"] = json!("error");
     }
+    ssoxy_extension::answered(answer, "act")
 }
 
 impl ActHost for Fake {
@@ -281,7 +277,9 @@ async fn a_frame_gone_from_the_page_leaves_the_top_page_to_read() {
 #[tokio::test]
 async fn the_extensions_error_is_the_error() {
     let host = Fake::new(|op| match op["op"].as_str().unwrap() {
-        "goto" => json!({ "code": "tab_gone", "error": "the action's tab is gone" }),
+        "goto" => {
+            json!({ "code": "tab_gone", "error": "the action's tab is gone" })
+        }
         _ => shop(op),
     });
     let scope = Scope::new(["shop.test".to_owned()]);

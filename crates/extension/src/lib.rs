@@ -364,9 +364,20 @@ fn said(reply: serde_json::Value) -> Said {
 /// Sends `request` to the host and gives the extension's answer, or the error it refused with, by
 /// its `code`: [`NotAllowed`] for a site the user hasn't allowed, [`ExtensionFailed`] otherwise.
 fn ask_extension(request: &serde_json::Value, what: &str) -> Result<serde_json::Value> {
-    match exchange(request)? {
-        (Said::Answer(reply), _) => Ok(reply),
-        (Said::Error { code, text }, browser) => Err(refusal(&code, text, what, browser)),
+    let (said, browser) = exchange(request)?;
+    settled(said, what, browser)
+}
+
+/// `reply`, what the host answered to a request to `what`, as [`act`] and [`read_page`] give it:
+/// the payload, or the error its `code` makes. For a fake host in a test.
+pub fn answered(reply: serde_json::Value, what: &str) -> Result<serde_json::Value> {
+    settled(said(reply), what, None)
+}
+
+fn settled(said: Said, what: &str, browser: Option<HostBrowser>) -> Result<serde_json::Value> {
+    match said {
+        Said::Answer(reply) => Ok(reply),
+        Said::Error { code, text } => Err(refusal(&code, text, what, browser)),
     }
 }
 
@@ -544,9 +555,15 @@ fn open() -> Result<(Conn, Option<HostBrowser>)> {
                 let others: Vec<_> = serving()
                     .filter(|o| *o != chosen && connect(*o).is_ok())
                     .collect();
+                // The one that doesn't say which browser it is may be this one's extension, too old
+                // to say (the store's 0.4.0): the host that answers for it knows its protocol.
+                let too_old = others.contains(&None)
+                    && connected()
+                        .iter()
+                        .any(|c| c.browser.is_none() && c.protocol != Some(PROTOCOL));
                 match others.is_empty() {
                     true => not_connected(e, chosen),
-                    false => NotReady(elsewhere(b, &others)).into(),
+                    false => NotReady(elsewhere(b, &others, too_old)).into(),
                 }
             }),
         };
@@ -617,15 +634,23 @@ fn several(up: &[Option<HostBrowser>]) -> String {
 }
 
 /// Why the extension in `chosen` can't be asked, when it is connected in `others`.
-fn elsewhere(chosen: HostBrowser, others: &[Option<HostBrowser>]) -> String {
+fn elsewhere(chosen: HostBrowser, others: &[Option<HostBrowser>], too_old: bool) -> String {
     let name = chosen.kind().name();
+    let old = match too_old {
+        true => format!(
+            ". That extension is too old for ssoxy {}, which is why it doesn't say its browser: \
+             if it is {name}'s, update it (one from a store updates by itself)",
+            protocol::VERSION
+        ),
+        false => String::new(),
+    };
     let instead = match ids(others) {
         ids if ids.is_empty() => String::new(),
         ids => format!(", or pass --browser {ids} to use another"),
     };
     format!(
-        "the ssoxy extension is not connected in {name}, only in {}. Start {name} if it has the \
-         extension{instead}",
+        "the ssoxy extension is not connected in {name}, only in {}{old}. Start {name} if it has \
+         the extension{instead}",
         list(others)
     )
 }
@@ -1261,14 +1286,22 @@ mod tests {
             "{old}"
         );
         assert_eq!(
-            elsewhere(Edge, &[Some(Chrome)]),
+            elsewhere(Edge, &[Some(Chrome)], false),
             "the ssoxy extension is not connected in Edge, only in Chrome. Start Edge if it has \
              the extension, or pass --browser chrome to use another"
         );
-        let only_old = elsewhere(Edge, &[None]);
+        let only_old = elsewhere(Edge, &[None], false);
         assert!(
             only_old.ends_with("Start Edge if it has the extension"),
             "{only_old}"
+        );
+        let too_old = elsewhere(Edge, &[None], true);
+        assert!(
+            too_old.contains("is too old for ssoxy ")
+                && too_old.contains(
+                    "which is why it doesn't say its browser: if it is Edge's, update it"
+                ),
+            "{too_old}"
         );
     }
 

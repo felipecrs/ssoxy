@@ -57,12 +57,14 @@ pub(crate) fn mismatch(
             "{extension} speaks protocol {p}, which ssoxy {VERSION} (protocol {PROTOCOL}) doesn't \
              know. Update ssoxy"
         )),
-        p => {
+        _ => {
+            // One that announced none is older than any protocol ssoxy numbers.
+            let speaks = theirs.map_or("an older protocol".to_owned(), |p| format!("protocol {p}"));
             let install = browser.map_or("--browser <browser>".to_owned(), |b| {
                 format!("--browser {}", b.name())
             });
             Some(format!(
-                "{extension} is too old for ssoxy {VERSION}: it speaks protocol {p}, and ssoxy \
+                "{extension} is too old for ssoxy {VERSION}: it speaks {speaks}, and ssoxy \
                  needs {PROTOCOL}. Update the extension to the one that comes with this ssoxy: \
                  one from a store updates by itself, or click Update on the browser's extensions \
                  page; one loaded unpacked is replaced by `ssoxy install {install}`, then reload \
@@ -82,7 +84,7 @@ mod tests {
         let old = mismatch(None, None, Some(HostBrowser::Chrome)).unwrap();
         assert!(
             old.starts_with("the ssoxy extension in Chrome is too old for ssoxy ")
-                && old.contains("it speaks protocol 0, and ssoxy needs 2")
+                && old.contains("it speaks an older protocol, and ssoxy needs 2")
                 && old.contains("`ssoxy install --browser chrome`"),
             "{old}"
         );

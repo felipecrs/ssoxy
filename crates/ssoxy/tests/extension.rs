@@ -398,6 +398,23 @@ fn an_extension_that_says_nothing_is_the_stores_040_and_is_told_to_update() {
         ),
         "{said}"
     );
+    // With --browser chrome, ssoxy can't tell it is Chrome's, but says what it is: too old to say
+    // its browser, which an update fixes.
+    let out = spawn_run(
+        &up.origin(),
+        &endpoint(&dir),
+        &dir,
+        &["--browser", "chrome"],
+    )
+    .wait_with_output()
+    .unwrap();
+    let err = stderr(&out);
+    assert!(
+        err.contains("not connected in Chrome, only in a browser whose ssoxy extension")
+            && err.contains("That extension is too old for ssoxy")
+            && err.contains("if it is Chrome's, update it"),
+        "{err}"
+    );
     silent.disconnect();
 }
 

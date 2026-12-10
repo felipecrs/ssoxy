@@ -69,10 +69,11 @@ when several are, it stops and asks you to pick one with `--browser` or `"browse
 When the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
 within a minute of the fix.
 
-ssoxy and the extension update on their own, and the two must speak the same protocol. When they
-don't, the popup says "Update ssoxy" or "Update the extension", and `ssoxy` says the same for a
-browser it can reach, naming it. A copy from a store updates by itself (the stores take a few days
-to approve a new version); one loaded unpacked is replaced by running `ssoxy install --browser <browser>`
+The two must speak the same protocol. When they don't, the popup says "Update ssoxy" or "Update
+the extension", and `ssoxy` says the same for a browser it can reach, naming it. Update ssoxy as
+you installed it ([update or remove](/getting-started/install/#update-or-remove)); the extension
+reconnects within a minute and needs no browser restart. A copy from a store updates by itself (the
+stores take a few days to approve a new version); one loaded unpacked is replaced by running `ssoxy install --browser <browser>`
 again and reloading it on the browser's extensions page
 ([ADR 0036](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0036-extension-protocol-v2.md)).
 

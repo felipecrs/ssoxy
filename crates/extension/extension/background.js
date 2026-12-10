@@ -50,7 +50,15 @@ let host = null;
 let servedAs = null;
 
 function connect() {
-  if (port) return;
+  if (port) {
+    // A host older than this extension keeps running until its port closes, so an update of ssoxy
+    // wouldn't reach it: let it go, and start the binary on disk. It answered every request so
+    // far with what to update. One newer than this extension stays, so `ssoxy` can ask for the
+    // extension to be updated.
+    if (statusCode !== "protocol_mismatch" || host?.protocol > PROTOCOL) return;
+    port.disconnect();
+    port = null;
+  }
   status = "connecting";
   statusCode = null;
   host = null;
@@ -103,7 +111,14 @@ async function onMessage(msg) {
 function notServing(why, protocol, version, text) {
   statusCode = why;
   host = { protocol: Number.isInteger(protocol) ? protocol : null, version: typeof version === "string" ? version : null };
-  status = text ?? (why === "protocol_mismatch" ? "ssoxy and this extension speak different protocols" : "the ssoxy host can't serve this browser");
+  const newer = host.protocol > PROTOCOL;
+  status =
+    text ??
+    (why !== "protocol_mismatch"
+      ? "the ssoxy host can't serve this browser"
+      : newer
+        ? "ssoxy is newer than this extension supports: update the extension"
+        : `ssoxy is older than this extension supports: update ssoxy to ${NEEDS_SSOXY} or later`);
   servedAs = null;
 }
 
