@@ -3724,6 +3724,7 @@ dependencies = [
  "clap",
  "dirs",
  "libc",
+ "psl",
  "schemars",
  "serde",
  "serde_json",

@@ -56,7 +56,9 @@ serde_ignored = "0.1.14"
 # don't carry it.
 schemars = { version = "1.2.3", optional = true }
 # Public suffixes, so that `allow` refuses `*.com.br`, which names everyone's sites (src/allow.rs).
-psl = "2.1.272"
+# Exact: the extension bundles this version's list (crates/extension/extension/suffixes.js), and an update
+# changes it, so Renovate bumps it alone, monthly (renovate.json). See CONTRIBUTING.md.
+psl = "=2.1.273"
 # Reads Grafana's gzipped 401, which says whether its session token wants rotating.
 flate2 = "1.1.11"
 # SHA-256 for PKCE's S256 in `serve` (src/serve.rs); already in every binary through rustls.

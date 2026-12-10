@@ -374,6 +374,91 @@ async fn the_popup_shows_the_connection_and_the_site() {
 
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_public_suffix_is_never_offered_nor_counted() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+
+    // The registrable domain and the host, and nothing above them: not `*.com.br`.
+    let shop = "https://shop.example.com.br/cart";
+    let s = state(ready("brave"), shop, &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow shop.example.com.br",
+            "Allow *.example.com.br instead"
+        ]
+    );
+
+    // A trailing dot is the same host: the offers carry none, and the browser grants the same.
+    let s = state(
+        ready("brave"),
+        "https://shop.example.com.br./cart",
+        &[],
+        &[],
+    );
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow shop.example.com.br",
+            "Allow *.example.com.br instead"
+        ]
+    );
+
+    // A parent with suffixes beneath it (`s3.amazonaws.com`) is offered as that host alone.
+    let s = state(ready("chrome"), "https://a.b.amazonaws.com/", &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow a.b.amazonaws.com",
+            "Allow *.b.amazonaws.com instead",
+            "Allow amazonaws.com instead"
+        ]
+    );
+
+    // A page under a private suffix is its own site: the host only.
+    let s = state(ready("chrome"), "https://alice.github.io/", &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(tab.buttons("#site").await, ["Allow alice.github.io"]);
+
+    // A permission an older popup granted: the site is not allowed by it, the list says why and
+    // still removes it, and no other browser is told to allow it again.
+    let wide = "*://*.com.br/*";
+    let s = state(ready("chrome"), shop, &[wide], &[wide]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#sites li')").await;
+    assert_eq!(
+        tab.buttons("#site").await,
+        [
+            "Allow shop.example.com.br",
+            "Allow *.example.com.br instead"
+        ]
+    );
+    assert!(tab.text("#sites").await.contains("public suffix"));
+    let s = state(ready("chrome"), shop, &[], &[wide]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert!(
+        tab.eval("document.querySelector('#restore').classList.contains('hidden')")
+            .await
+            .as_bool()
+            .unwrap()
+    );
+    tab.click("#site", "Allow *.example.com.br instead").await;
+    tab.wait("document.querySelector('#site').innerText.includes('Allowed')")
+        .await;
+    assert_eq!(tab.granted().await, ["*://*.example.com.br/*"]);
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn the_popup_says_which_side_to_update_when_ssoxy_and_the_extension_differ() {
     let Some(chrome) = Chrome::launch() else {
         return;

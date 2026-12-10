@@ -1,6 +1,6 @@
 // The popup: whether ssoxy is connected, the current tab's site (allow or remove it), and the
 // sites allowed so far. Everything is local: the popup makes no network request.
-import { NOT_SYNCED, allow, connection, covers, forget, h, label, pattern, scopes, sites, some, statusLine } from "./sites.js";
+import { NOT_SYNCED, allow, connection, covers, forget, h, label, pattern, scopes, sites, some, statusLine, tooWide, wide } from "./sites.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -19,7 +19,8 @@ let host = null;
 chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
   try {
     const url = new URL(tab?.url);
-    if (url.protocol === "https:" || url.protocol === "http:") host = url.hostname;
+    // A trailing dot (`example.com.`) is the same host, and the browser grants the pattern without it.
+    if (url.protocol === "https:" || url.protocol === "http:") host = url.hostname.replace(/\.$/, "");
   } catch {}
   render();
 });
@@ -52,7 +53,7 @@ async function render(notSynced = false) {
           "ul",
           { className: "sites" },
           st.granted.map((p) =>
-            h("li", {}, h("span", { className: "name" }, label(p)), h("button", { className: "small", ariaLabel: `Remove ${label(p)}`, onclick: dropping([p]) }, "Remove")),
+            h("li", {}, h("span", { className: "name" }, label(p), " ", tooWide(p)), h("button", { className: "small", ariaLabel: `Remove ${label(p)}`, onclick: dropping([p]) }, "Remove")),
           ),
         )
       : h("p", { className: "muted" }, "None yet."),
@@ -61,7 +62,7 @@ async function render(notSynced = false) {
 
 // The current site: one clear button to allow it, the parent domains as other choices.
 function thisSite({ granted }) {
-  const through = granted.filter((p) => covers(p, host));
+  const through = granted.filter((p) => covers(p, host) && !wide(p));
   const parents = scopes(host).slice(1);
   const state = through.length ? h("span", { className: "muted" }, "✓ Allowed") : h("span", { className: "muted" }, "Not allowed");
   const body = through.length

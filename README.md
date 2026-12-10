@@ -149,4 +149,5 @@ ssoxy is free. If it saves you time, you can [sponsor it](https://github.com/spo
 
 ## License
 
-MIT
+MIT. The extension bundles Mozilla's [Public Suffix List](https://publicsuffix.org/list/), which is under the
+[MPL-2.0](https://mozilla.org/MPL/2.0/), in `crates/extension/extension/suffixes.js`.

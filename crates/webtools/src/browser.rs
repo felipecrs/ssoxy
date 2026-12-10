@@ -1961,7 +1961,7 @@ pub(crate) mod tests {
             "wiki",
             "[::1]",
             "xn--caf-dma.com.br",
-            "co.uk",
+            "example.co.uk",
         ] {
             check_pattern(ok).unwrap();
         }
@@ -2027,7 +2027,8 @@ pub(crate) mod tests {
         let e = allow(&["intranet.example.org", "*.com.br"]).unwrap_err();
         assert_eq!(
             format!("{e:#}"),
-            "allow: \"*.com.br\" is a public suffix: name the site's own domain"
+            "allow: \"*.com.br\" is a public suffix, or has some under it: it covers sites of many \
+             owners, not one. Name the site's own domain, as in `*.example.com.br`"
         );
     }
 
