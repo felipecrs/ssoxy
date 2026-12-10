@@ -80,8 +80,10 @@ Missing:
 For each browser it says whether the native messaging host is registered and whether the extension
 is added and connected, and for each site in your config file that uses the extension whether it
 may read it (it counts the cookies it can send and prints none). A site with `"method": "cookies"`
-or `"capture"`, its own or the top-level one, never asks the extension, so `setup` leaves it out. It ends with what is missing, in order, and exits
-`0` when nothing is and `1` when something is. With `--browser` it registers first, as above, then
+or `"capture"`, its own or the top-level one, never asks the extension, so `setup` leaves it out. When
+no site of your config file uses the extension, a missing host or extension is no problem, and
+`setup` says so instead of listing it. It ends with what is missing, in order, and exits `0` when
+nothing is and `1` when something is. With `--browser` it registers first, as above, then
 checks, and exits `0` after registering.
 
 `--dry-run` lists every file `setup --browser` would write and every registry value it would set,

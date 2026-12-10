@@ -83,22 +83,27 @@ fn method_no_screen(arg: clap::Arg) -> clap::Arg {
     use clap::builder::{PossibleValuesParser, TypedValueParser};
     let parser = PossibleValuesParser::new(["cookies", "extension"])
         .map(|name| Method::from_str(&name, false).expect("the name of a method"));
-    arg.value_parser(parser)
-        .help(
-            "How ssoxy reads your session: `cookies` reads the browser's cookie store, \
-             `extension` asks the ssoxy extension in your running browser (see `ssoxy setup \
-             --help`). Default: `extension`.",
-        )
-        .long_help(None::<&str>)
+    helped(
+        arg.value_parser(parser),
+        "How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` \
+         asks the ssoxy extension in your running browser (see `ssoxy setup --help`). Default: \
+         `extension`",
+    )
 }
 
 /// `--browser` for the same commands, which don't drive one.
 fn browser_no_screen(arg: clap::Arg) -> clap::Arg {
-    arg.help(
+    helped(
+        arg,
         "The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The \
-         `extension` method needs it only when the extension is connected in more than one browser.",
+         `extension` method needs it only when the extension is connected in more than one browser",
     )
-    .long_help(None::<&str>)
+}
+
+/// `arg` with `text` as its help, as clap's derive gives a doc comment of one paragraph: `-h` has
+/// it without the final period, `--help` with it, so every flag in `--help` reads alike.
+fn helped(arg: clap::Arg, text: &'static str) -> clap::Arg {
+    arg.help(text).long_help(format!("{text}."))
 }
 
 /// How the `capture` method drives the browser to copy the session.
@@ -290,7 +295,10 @@ fn dispatch(cli: Cli) -> Result<u8> {
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
-        Command::Setup(SetupCmd { setup: args }) => setup(args, &configured_sites()),
+        Command::Setup(SetupCmd { setup: args }) => {
+            let (sites, wanted) = configured_sites();
+            setup(args, &sites, wanted)
+        }
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
     }
@@ -317,15 +325,15 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
     Ok(0)
 }
 
-/// The sites of the config file that use the extension, by name and URL, for `setup` to check.
-/// None when it can't be read: the check is of ssoxy, not of the file.
-fn configured_sites() -> Vec<(String, Url)> {
-    let Ok(paths) = ssoxy_core::settings::Paths::get() else {
-        return Vec::new();
-    };
-    match ssoxy_core::settings::Config::load(&paths.config) {
-        Ok(config) => config.extension_sites(),
-        Err(_) => Vec::new(),
+/// What `setup` checks of the config file: the sites that use the extension, by name and URL, and
+/// whether the config uses the extension at all. A file that can't be read is the check of ssoxy
+/// alone, with the extension wanted.
+fn configured_sites() -> (Vec<(String, Url)>, bool) {
+    let config = ssoxy_core::settings::Paths::get()
+        .and_then(|paths| ssoxy_core::settings::Config::load(&paths.config));
+    match config {
+        Ok(config) => (config.extension_sites(), config.uses_extension()),
+        Err(_) => (Vec::new(), true),
     }
 }
 

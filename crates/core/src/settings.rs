@@ -637,6 +637,17 @@ impl Config {
         found.map(|(n, s)| (n.as_str(), s))
     }
 
+    /// Whether the extension has anything to do for this config: some site uses it, or there are
+    /// no sites and the top-level `method` is it (or none, which is the default).
+    pub fn uses_extension(&self) -> bool {
+        if self.sites.is_empty() {
+            return self.method.is_none_or(|m| m.0 == Method::Extension);
+        }
+        self.sites
+            .values()
+            .any(|site| Method::of(self, site) == Method::Extension)
+    }
+
     /// The sites that read the session through the extension, by name and URL: those whose own
     /// `method`, else the top-level one, else the default, is `extension`. A site that reads the
     /// cookie store or captures on screen never asks the extension, so a check of the extension
@@ -2270,6 +2281,15 @@ mod tests {
         }}"#;
         assert_eq!(names(top), ["ext"]);
         assert!(names("{}").is_empty());
+        // The extension has work only for a config that uses it, or has no sites to say.
+        let uses = |text: &str| Config::parse(text).unwrap().uses_extension();
+        assert!(uses(mixed) && uses(top) && uses("{}"));
+        assert!(!uses(r#"{"method": "cookies"}"#));
+        let cookies = r#"{"sites": {
+            "a": {"url": "https://a.test", "method": "cookies"},
+            "b": {"url": "https://b.test", "method": "capture", "browser": "chrome"}
+        }}"#;
+        assert!(!uses(cookies));
     }
 
     #[cfg(feature = "schema")]

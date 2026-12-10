@@ -259,10 +259,9 @@ async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<
                 None => break,
             }
         }
-        if expired(&held) {
-            crate::eprintln!(
-                "ssoxy: the session expired: sign in to the site in your browser, then run the                  command again"
-            );
+        if let Some(message) = expired(&held) {
+            // ssoxy's own words: where to sign in, and how long to wait when a login is too recent.
+            crate::eprintln!("{}", String::from_utf8_lossy(&escaped(message.as_bytes())));
             return Ok(NEEDS_YOU);
         }
     }
@@ -288,18 +287,18 @@ async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<
     Ok(0)
 }
 
-/// Whether `body` is ssoxy's own answer for an expired session, not the site's: JSON with the error
-/// `session_expired`, or the text that a client taking no JSON gets, either saying `ssoxy: the
-/// session for ...`. A site that imitates it only changes the exit code.
-fn expired(body: &[u8]) -> bool {
+/// What ssoxy's own answer for an expired session says, when `body` is that answer and not the
+/// site's: JSON with the error `session_expired`, or the text that a client taking no JSON gets,
+/// either saying `ssoxy: the session for ...`. A site that imitates it only changes the exit code
+/// and what stderr says, which is escaped.
+fn expired(body: &[u8]) -> Option<String> {
     const OURS: &str = "ssoxy: the session for ";
-    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) {
-        return json["error"] == "session_expired"
-            && json["message"]
-                .as_str()
-                .is_some_and(|m| m.starts_with(OURS));
-    }
-    std::str::from_utf8(body).is_ok_and(|text| text.starts_with(OURS))
+    let message = match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(json) if json["error"] == "session_expired" => json["message"].as_str()?.to_owned(),
+        Ok(_) => return None,
+        Err(_) => std::str::from_utf8(body).ok()?.trim().to_owned(),
+    };
+    message.starts_with(OURS).then_some(message)
 }
 
 /// The request body `text` stands for: itself, a file's content for `@file`, or standard input's
@@ -503,17 +502,18 @@ mod tests {
     #[test]
     fn only_ssoxy_s_own_answer_for_an_expired_session_is_one() {
         let own = br#"{"error":"session_expired","message":"ssoxy: the session for https://a.test expired; sign in"}"#;
-        assert!(expired(own));
-        assert!(expired(
-            b"ssoxy: the session for https://a.test expired; sign in\n"
-        ));
+        let said = Some("ssoxy: the session for https://a.test expired; sign in".to_owned());
+        assert_eq!(expired(own), said);
+        assert_eq!(
+            expired(b"ssoxy: the session for https://a.test expired; sign in\n"),
+            said
+        );
         // A site's own 401 is the site's, even one that names the same error.
-        assert!(!expired(
-            br#"{"error":"session_expired","message":"please log in again"}"#
-        ));
-        assert!(!expired(br#"{"error":"unauthorized"}"#));
-        assert!(!expired(b"Unauthorized"));
-        assert!(!expired(b""));
+        let site = br#"{"error":"session_expired","message":"please log in again"}"#;
+        assert_eq!(expired(site), None);
+        assert_eq!(expired(br#"{"error":"unauthorized"}"#), None);
+        assert_eq!(expired(b"Unauthorized"), None);
+        assert_eq!(expired(b""), None);
     }
 
     /// A server that answers one request with `answer` and sends back what it received.

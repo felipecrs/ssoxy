@@ -193,8 +193,11 @@ fn an_expired_session_exits_1_for_the_user_not_22_for_the_site() {
     // site's refusal (22), and stdout holds nothing that looks like the site's answer.
     assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
     assert_eq!(stdout, "", "{stderr}");
-    assert!(
-        stderr.contains("expired") && stderr.contains("sign in"),
-        "{stderr}"
+    // ssoxy's own sentence reaches stderr whole, with where to sign in: with `--notify never` and
+    // no browser opened, it is the only place the user learns it.
+    let origin = up.origin();
+    let said = format!(
+        "ssoxy: the session for {origin} expired; log in at {origin}/ in your browser, then retry"
     );
+    assert!(stderr.contains(&said), "{stderr}");
 }

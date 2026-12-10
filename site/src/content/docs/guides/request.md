@@ -47,9 +47,10 @@ It is a `run` underneath, with the same rules:
   through ssoxy's proxy, which adds them.
 - A redirect is the site's answer, as for curl without `-L`: ssoxy doesn't follow it, so the session
   never goes to another site by a redirect.
-- When the session has expired, ssoxy says so on stderr, prints nothing on stdout and exits `1`, and
-  guides you to the login page as [it does for `run`](/reference/dialogs-and-notifications/). Sign
-  in, then run it again.
+- When the session has expired, ssoxy says so on stderr, with where to sign in and how long to wait
+  if a login is too recent to read, prints nothing on stdout and exits `1`, and guides you to the
+  login page as [it does for `run`](/reference/dialogs-and-notifications/). Sign in, then run it
+  again.
 - On a terminal, control characters in the answer show as `\u{…}`, so a site can't write on your
   screen. A pipe or a file gets every byte as it came.
 

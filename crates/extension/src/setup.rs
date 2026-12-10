@@ -15,9 +15,11 @@ use std::fmt::Write as _;
 use url::Url;
 
 /// `ssoxy setup`: with `--browser`, registers the host (or lists what it would write), then checks
-/// the setup against `sites`, the config file's, by name and URL. Exits 0 when everything works,
-/// and 1 when something is missing.
-pub fn setup(args: SetupArgs, sites: &[(String, Url)]) -> Result<u8> {
+/// the setup against `sites`, the config file's that use the extension, by name and URL. `wanted`
+/// is whether the config file uses the extension at all (or has nothing yet): when it doesn't, a
+/// missing host or extension is no problem. Exits 0 when everything works, and 1 when something
+/// is missing.
+pub fn setup(args: SetupArgs, sites: &[(String, Url)], wanted: bool) -> Result<u8> {
     if let Some(browser) = args.browser {
         let changes = Changes {
             dry_run: args.dry_run,
@@ -34,7 +36,7 @@ pub fn setup(args: SetupArgs, sites: &[(String, Url)]) -> Result<u8> {
         println!("\nChecking the setup:\n");
     }
     let registering = args.browser.is_some();
-    let (text, missing) = report(&gather(sites), registering);
+    let (text, missing) = report(&gather(sites, wanted), registering);
     print!("{text}");
     // Registering is what was asked for, and it worked: what is left is for the user to do. A bare
     // `setup` is the check, which fails while something is missing.
@@ -94,6 +96,9 @@ pub(crate) enum Allowed {
 }
 
 pub(crate) struct Facts {
+    /// Whether the user's sites use the extension: a host or extension that isn't there is
+    /// missing only then.
+    pub wanted: bool,
     pub browsers: Vec<BrowserFacts>,
     /// The sites of the config file, by name, with whether the extension may read each.
     pub sites: Vec<(String, Allowed)>,
@@ -103,7 +108,7 @@ pub(crate) struct Facts {
 
 /// Asks what there is to ask: the registrations on disk, each host, and the extension about each
 /// site. Blocking.
-fn gather(sites: &[(String, Url)]) -> Facts {
+fn gather(sites: &[(String, Url)], wanted: bool) -> Facts {
     let up = crate::connected();
     let registrations = registered();
     let browsers = HostBrowser::value_variants()
@@ -143,6 +148,7 @@ fn gather(sites: &[(String, Url)]) -> Facts {
     }
     crate::use_browser(None);
     Facts {
+        wanted,
         browsers,
         sites: checked,
         unchecked,
@@ -261,17 +267,30 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) 
     }
     let any = facts.browsers.iter().any(|b| b.connected.is_some());
     if facts.browsers.iter().all(|b| b.registrations.is_empty()) && !any {
-        let _ = writeln!(
-            out,
-            "No browser has the ssoxy native messaging host: `ssoxy setup --browser chrome` \
-             registers it and adds the extension (or edge, brave, chromium). To read a browser's \
-             cookie store instead, pass `--method cookies --browser <name>`; Firefox works only \
-             that way.\n"
-        );
+        if facts.wanted {
+            let _ = writeln!(
+                out,
+                "No browser has the ssoxy native messaging host: `ssoxy setup --browser chrome` \
+                 registers it and adds the extension (or edge, brave, chromium). To read a \
+                 browser's cookie store instead, pass `--method cookies --browser <name>`; \
+                 Firefox works only that way.\n"
+            );
+        }
         missing
             .push("register the host: `ssoxy setup --browser <chrome|edge|brave|chromium>`".into());
     } else if !any && missing.is_empty() {
         missing.push("start a browser that has the ssoxy extension".into());
+    }
+    // Everything above is about the extension: with no site that uses it, none of it is missing.
+    if !facts.wanted {
+        if !missing.is_empty() {
+            let _ = writeln!(
+                out,
+                "None of your sites uses the extension method, so ssoxy doesn't need the host or \
+                 the extension here.\n"
+            );
+        }
+        missing.clear();
     }
     if !facts.sites.is_empty() || !facts.unchecked.is_empty() {
         let _ = writeln!(out, "Sites in your config file");
@@ -357,6 +376,7 @@ mod tests {
 
     fn facts(browsers: Vec<BrowserFacts>, sites: Vec<(String, Allowed)>) -> Facts {
         Facts {
+            wanted: true,
             browsers,
             sites,
             unchecked: Vec::new(),
@@ -448,6 +468,28 @@ mod tests {
             "{missing:?}"
         );
         assert!(missing[1].starts_with("odd: couldn't tell"), "{missing:?}");
+    }
+
+    /// A config whose sites read the cookie store or capture on screen never asks the extension:
+    /// no host and no extension is a fine setup, and `setup` can say everything works.
+    #[test]
+    fn no_site_uses_the_extension_so_a_missing_host_is_no_problem() {
+        let mut f = facts(vec![browser(HostBrowser::Chrome)], vec![]);
+        f.wanted = false;
+        let (text, missing) = report_of(&f);
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(
+            text.contains("None of your sites uses the extension method"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("No browser has the ssoxy native messaging host"),
+            "{text}"
+        );
+        assert!(text.ends_with("Everything works.\n"), "{text}");
+        // The same machine is missing a host for a config that does use the extension.
+        let (_, missing) = report_of(&facts(vec![browser(HostBrowser::Chrome)], vec![]));
+        assert_eq!(missing.len(), 1);
     }
 
     #[test]

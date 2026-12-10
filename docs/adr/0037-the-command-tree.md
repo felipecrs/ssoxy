@@ -80,8 +80,10 @@ capture` is a usage error naming the two). `mcp` is one command with two reading
 native messaging host is registered and the extension added and connected, and for each site of the
 config file that uses the extension (its `method`, else the top-level one, else the default),
 whether the extension may read it: a site that reads the cookie store or captures on screen never
-asks the extension, so the check has nothing to say about it. It says in plain words what is
-missing, in order,
+asks the extension, so the check has nothing to say about it. When no site uses the extension (or
+the file has none and its top-level `method` isn't it), the missing host and extension are not
+reported either: a Firefox user could otherwise never read "Everything works". It says in plain
+words what is missing, in order,
 and exits `0` or `1`. With `--browser` it first registers, as `install` did, then checks, and exits
 `0`: what is left is the user's to do (allow a site, start the browser), not a failure of the
 command. `uninstall` stays, with help text of its own (it said "Browser to register the host with",
