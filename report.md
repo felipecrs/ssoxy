@@ -119,3 +119,43 @@ What this does **not** show, and could not with ssoxy's tools: whether Google's 
 with the computed `SAPISIDHASH` header. That needs a script running inside a Google page, and ssoxy
 has none (and Claude in Chrome is off limits here). The proxy path (cookies sent without a browser's
 other headers) is also untested: it needs `ssoxy allow add mail.google.com`, the owner's step.
+
+## Phase 4: risks and comparison
+
+**Terms and account risk.** Google's ToS bars automated access that ignores a site's machine-readable
+instructions and lists "scraping content that doesn't belong to you" as a ground for suspension. The
+APIs Terms say to use an API only "by the means described in the documentation". Neither names cookies.
+Using your own session against your own mailbox is a gray area, not a clear ban, and it is not a
+supported route: Google can change an internal endpoint or tighten the session check without notice.
+No source found reports an account locked for reusing a session (yt-dlp's wiki warns of the risk for
+YouTube). ssoxy keeps the browser's own cookies in the browser's session and sends them from the same
+machine, which is the lowest-risk way to reuse one. Nothing here was tested for lockouts.
+
+**Session lifetime.** Google rotates `__Secure-1PSIDTS` about every ten minutes in a live browser, and an
+exported snapshot can be superseded. ssoxy's extension method reads the live browser state, so rotation
+doesn't bite it the way it bites a cookies.txt file (that is the cookies method's weakness). DBSC (Chrome
+146 on Windows, GA 2026-05, TPM-bound, about ten-minute cookies) would make any cookie copied out of the
+browser useless within minutes, whereas a request made by the browser itself (`ssoxy web fetch`, or a
+page-context request) still works. Brave's support is not documented anywhere I found. If it arrives,
+only the extension route survives. When a session dies, ssoxy's `judge` treats a `401` or a redirect to
+another host (accounts.google.com) as expired, re-reads the session once and asks the user to sign in,
+which fits Google.
+
+**Comparison with supported routes.**
+
+| Route | Needs | Limits | ssoxy's part |
+|---|---|---|---|
+| Claude desktop connectors (Gmail, Calendar, Tasks, already on the owner's account) | Nothing more | Only hosts that support the connector (Claude desktop, claude.ai). Copilot CLI and opencode lack them | None. This is the best answer inside Claude |
+| Google remote MCP servers, personal mode | A personal-mode Cloud project and an OAuth client, once | OAuth tokens in the host; works in any host that does Streamable HTTP plus OAuth. Documented hosts: Antigravity, Claude. Whether a gmail.com account lifts the 7-day Testing-app limit: unstated | None: it is OAuth between the host and Google, and not an `https://` site ssoxy proxies |
+| `gwscli` (official) / `gws` / `gog` / `workspace-mcp` | An OAuth client in your own Cloud project (or an access token) | 7-day refresh tokens for Testing apps outside personal mode; restricted Gmail scopes | None, unless fed a short-lived token that ssoxy cannot mint |
+| IMAP with an app password (`himalaya`) | An app password (needs 2-step verification) | Mail only; no Calendar or Tasks | None: IMAP is not HTTP |
+| Calendar's secret iCal URL | One click (owner) | Read-only; no auth at all, so `curl` or any iCal tool does it | None |
+| Gmail atom feed over cookies | Extension permission for `mail.google.com` | Unread only, newest 20, metadata and snippet, no bodies, no Calendar or Tasks | `ssoxy web fetch` (tested). The proxy route is untested |
+| Internal APIs (Calendar, Gmail, Tasks) with `SAPISIDHASH` | A computed header per request | Unsupported, undocumented, breaks silently, may violate the ToS; nothing found that does it for Gmail or Tasks with a maintained tool | Would need a new auth scheme in the proxy |
+
+Where ssoxy adds value: avoiding a Cloud project and OAuth client for a **read of unread Gmail** and
+for a **Calendar through its secret URL** (which doesn't need ssoxy). Where it does not: everything
+that needs write access, search, bodies, Tasks or Contacts, and every host that already has the Claude
+connectors. A tool that speaks the official REST API cannot be pointed at cookies: the public hosts
+`gmail.googleapis.com`, `www.googleapis.com/calendar/v3` and `tasks.googleapis.com` answer `401`
+without an OAuth bearer, as Google's docs say.
