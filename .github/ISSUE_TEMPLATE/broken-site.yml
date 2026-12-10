@@ -7,7 +7,7 @@ body:
       value: |
         Run `ssoxy web check <site> --report > report.md` and paste what it holds into the fields below, or file it with `gh issue create --body-file report.md`. The report holds the site, the sample query, counts and field names, and the versions: nothing from your session.
 
-        A site that is `sign_in`, `allow` or `blocked` in `ssoxy web check` needs you, not a fix to its file: [the check page](https://ssoxy.felipecrs.com/web-tools/check/) says what to do. A pull request that fixes the site's file under `crates/webtools/sites/` is even better.
+        A site that is `sign_in`, `allow` or `blocked` in `ssoxy web check` needs you, not a fix to its file: [the check page](https://ssoxy.felipecrs.com/web/check/) says what to do. A pull request that fixes the site's file under `crates/webtools/catalog/` is even better.
   - type: input
     id: site
     attributes:

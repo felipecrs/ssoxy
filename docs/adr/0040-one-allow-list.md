@@ -33,22 +33,40 @@ that is not in it fails with `site_not_allowed`, whose hint says what is missing
   both must hold.
 - `ssoxy allow add|remove|list <host>...` edits the list through the same JSONC editor as `shim
   add`, keeping comments. "Always allow" in `ssoxy web` writes the same list.
-- A catalog entry's `session` hosts and `session_paths` stay what they were: the hosts that an
-  entry's pages load with the user's session in `ssoxy web`. They are the entry's claim and
-  `allow` is the user's: `web` loads a page with the user's session when either names its host, so
-  the shops of the catalog work without a line in `allow`, and the user can add a host the catalog
-  doesn't know. `run`, `serve` and `cookies` read only `allow`, because they have no catalog
-  entry to vouch for a host: a site in the config's `sites` needs its host in `allow` too.
+- A catalog entry's `session` hosts and `session_paths` say which hosts the entry uses and on
+  which paths a page may carry a session; they never say whose session ssoxy may read. In
+  ssoxy's own browser (`cookies` and `capture`), `ssoxy web` copies the user's cookies for a host
+  only when `allow` names it, whatever an entry claims: a built-in entry, a file in `catalog/`,
+  or one an agent added with `ssoxy web catalog add` all get the same answer. A catalog host not
+  in `allow` loads in a private browser context without cookies, and a page that needs the session
+  (a sign-in or consent page) fails with `site_not_allowed`, its hint naming `ssoxy allow add`;
+  the user's answer to the question `ssoxy web` asks (**Allow once**, **Always allow**, which
+  writes `allow`) is the only other way in. `run`, `serve` and `cookies` read only `allow`, because
+  they have no catalog entry: a site in the config's `sites` needs its host in `allow` too.
 - Seeded cookies (`--seed-cookie`) read no session, so they need no entry.
+- An action's own origins load with the session while the action runs, as before: the user
+  confirmed that action, with its sites listed, in their MCP host (ADR 0019).
+- `allow` is read when a command starts. A running `run` or `serve` keeps the session it was
+  started with until it restarts, and `ssoxy web mcp` reads it at start and adds what the user
+  answers **Always allow** to.
 
-### Known gap
+### Accepted: `ssoxy web` with the extension does not read `allow`
 
 `ssoxy web` with the extension loads every page in the user's browser behind the extension's
-permission (ADR 0030): there the user already said yes to the host, in the browser, per site. A
-gate on `allow` as well made `web` ask twice for the same site and broke the flow ADR 0033 built,
-so it is not there. The docs say so. It is the one place where `allow` is not the whole answer;
-the follow-up is to let the extension's sync (`site:<origin>` keys, which are the extension's)
-write into `allow` when the user clicks "Allow", and it needs an extension change.
+per-site permission (ADR 0030). That permission is a gate only the user can open: the browser
+grants it from a click in the extension's popup, and no agent, tool or command can set it. So
+agent-proofness holds there without `allow`, and requiring `allow` as well would make the user
+answer for the same site twice (and break the flow of ADR 0033). We accept that this one path
+has the extension's permission as its only check, and the docs say so. If it changes, the way is
+to let the extension's sync (`site:<origin>` keys, which are the extension's) write into `allow`
+when the user clicks "Allow", which needs an extension change.
+
+### What an agent can do to `allow`
+
+An agent with a shell can run `ssoxy allow add <host>`, as it can edit any file of the user's
+that its account can write; no command ssoxy runs can stop that. What it does not get is a way
+through the MCP tools: they never write `allow`, and only the user's answer to the question
+`ssoxy web` asks in their MCP host does. SECURITY.md says so.
 
 ## Evidence
 

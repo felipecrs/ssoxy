@@ -55,7 +55,7 @@ Every built-in site has a `test` in its file (a sample query, and the fields a g
 a page saved from the site in `crates/webtools/tests/fixtures`, listed in
 `crates/webtools/tests/site_cases.rs`. A test checks that the saved page meets the case. With
 the site in your own browser, `ssoxy web check <site>` runs the case for real; add
-`--write-status crates/webtools/sites/status.json` to record how it went, and regenerate the
+`--write-status crates/webtools/catalog/status.json` to record how it went, and regenerate the
 catalog page (above). CI never runs `check`: it needs a real browser and stores turn away its
 runners ([ADR 0034](docs/adr/0034-site-checks.md)).
 

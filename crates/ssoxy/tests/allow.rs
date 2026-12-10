@@ -187,13 +187,37 @@ fn allow_add_remove_and_list_keep_the_file_as_the_user_wrote_it() {
         ["a.example", "b.example", "*.c.example"],
         "a URL gives its host: {listed}"
     );
-    let o = home.ssoxy(&["allow", "remove", "b.example"]);
+    // Removing takes the forms `add` does, and a capital letter; the others are removed even when
+    // one wasn't there, and the exit code says so.
+    let o = home.ssoxy(&["allow", "remove", "https://B.example/"]);
     assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("Removed b.example"), "{}", out(&o));
+    let o = home.ssoxy(&["allow", "remove", "A.example", "nope.example"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(out(&o).contains("Removed a.example"), "{}", out(&o));
+    assert!(
+        err(&o).contains("nope.example was not in `allow`"),
+        "{}",
+        err(&o)
+    );
     let listed = out(&home.ssoxy(&["allow", "list"]));
     assert_eq!(
         listed.split_whitespace().collect::<Vec<_>>(),
-        ["a.example", "*.c.example"]
+        ["*.c.example"]
     );
+    // `*` is the user's to write: no command adds it, and the list says loudly when it is there.
+    let o = home.ssoxy(&["allow", "add", "*"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("write"), "{}", err(&o));
+    std::fs::write(home.config(), r#"{ "allow": ["*"] }"#).unwrap();
+    let o = home.ssoxy(&["allow", "list"]);
+    assert!(
+        err(&o).contains("every site may use your session"),
+        "{}",
+        err(&o)
+    );
+    let o = home.ssoxy(&["allow", "remove", "*"]);
+    assert!(o.status.success(), "{}", err(&o));
     // What matches nothing, or too much, is refused with the form that works.
     for (bad, says) in [
         ("*.com", "public suffix"),

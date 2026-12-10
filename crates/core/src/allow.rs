@@ -182,12 +182,14 @@ impl std::error::Error for NotAllowed {}
 pub enum Cmd {
     /// Allow hosts to use your session, in `allow` in the config file, which keeps its comments
     /// and layout. A host is `www.example.com`, or `*.example.com` for a domain and its
-    /// subdomains; a URL gives its host, and a site's name in the config file gives its URL's.
+    /// subdomains; a URL gives its host, and a site's name in the config file gives its URL's. `*` (every host) is never added by a
+    /// command: write it in the file yourself.
     Add {
         #[arg(required = true, value_name = "HOST")]
         hosts: Vec<String>,
     },
-    /// Take hosts out of `allow`. A host that isn't there is skipped.
+    /// Take hosts out of `allow`, written as `add` takes them (capitals are fine). A host that
+    /// isn't there is an error: it exits 1, after taking out the others.
     Remove {
         #[arg(required = true, value_name = "HOST")]
         hosts: Vec<String>,
@@ -213,6 +215,12 @@ pub fn command(cmd: Cmd) -> Result<u8> {
             for host in &config.allow {
                 println!("{host}");
             }
+            if config.allow.iter().any(|p| p == "*") {
+                crate::eprintln!(
+                    "`*` is in `allow`: every site may use your session, for every command and \
+                     every page an agent opens."
+                );
+            }
         }
         Cmd::Add { hosts } => {
             let config = Config::load(&paths.config)?;
@@ -231,35 +239,54 @@ pub fn command(cmd: Cmd) -> Result<u8> {
         }
         Cmd::Remove { hosts } => {
             let _lock = paths.lock()?;
-            let before = Config::load(&paths.config)?.allow;
+            let before = Config::load(&paths.config)?;
+            let hosts: Vec<String> = hosts.iter().map(|h| named(h, &before)).collect();
             let saved = save(&[], &hosts)?;
+            let mut missing = false;
             for host in &hosts {
-                match before.contains(host) && !saved.allow.contains(host) {
+                match before.allow.contains(host) && !saved.allow.contains(host) {
                     true => println!("Removed {host}"),
-                    false => crate::eprintln!("{host} was not in `allow`"),
+                    false => {
+                        missing = true;
+                        crate::eprintln!("{host} was not in `allow`");
+                    }
                 }
             }
+            return Ok(u8::from(missing));
         }
     }
     Ok(0)
 }
 
-/// The host pattern `arg` stands for: a URL's host, a site's name in `config` (its URL's host),
-/// or the pattern itself.
-fn written(arg: &str, config: &Config) -> Result<String> {
+/// The host a URL, or a site's name in `config`, stands for: its URL's.
+fn resolved(arg: &str, config: &Config) -> Option<String> {
     let url = match arg.contains("://") {
-        true => Some(Url::parse(arg).with_context(|| format!("{arg:?} is not a URL"))?),
-        false => config
-            .site(arg)
-            .and_then(|(_, site)| Url::parse(&site.url).ok()),
+        true => Url::parse(arg).ok(),
+        false => (config.site(arg)).and_then(|(_, site)| Url::parse(&site.url).ok()),
     };
-    let host = match &url {
-        Some(url) => url
-            .host_str()
-            .map(str::to_owned)
-            .with_context(|| format!("{arg:?} has no host"))?,
-        None => arg.to_owned(),
-    };
+    url.as_ref().and_then(Url::host_str).map(str::to_owned)
+}
+
+/// The pattern `arg` names in `allow`, as `add` wrote it: a URL's host, a site's name's, or the
+/// pattern itself, in lowercase.
+fn named(arg: &str, config: &Config) -> String {
+    resolved(arg, config).unwrap_or_else(|| arg.to_ascii_lowercase())
+}
+
+/// The pattern to add for `arg`: it must pass [`check_pattern`], and is never `*`, which the user
+/// writes into the file themselves.
+fn written(arg: &str, config: &Config) -> Result<String> {
+    if arg.contains("://") {
+        Url::parse(arg).with_context(|| format!("{arg:?} is not a URL"))?;
+    }
+    let host = resolved(arg, config).unwrap_or_else(|| arg.to_owned());
+    if host == "*" {
+        bail!(
+            "`*` allows every host, so no command adds it: if you mean it, write \
+             `\"allow\": [\"*\"]` in {} yourself",
+            Paths::get()?.config.display()
+        );
+    }
     check_pattern(&host).with_context(|| format!("{arg:?}"))?;
     Ok(host)
 }

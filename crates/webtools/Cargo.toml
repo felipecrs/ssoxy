@@ -59,7 +59,7 @@ getrandom = "0.4.3"
 regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa-backtrack", "hybrid"] }
 # The Public Suffix List, compiled in: `session` never names one (`*.com.br`).
 psl = "2.1.272"
-# Accents off for `{query:ascii-slug}`.
+# Accents off for `{query:ascii_slug}`.
 unicode-normalization = "0.1.26"
 # The throwaway profile of ssoxy's own browser.
 tempfile = "3.27.0"

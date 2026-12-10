@@ -222,7 +222,7 @@ fn has(site: &Site, name: &str, value: Option<&String>) -> bool {
     };
     match name {
         "url" => Url::parse(v).is_ok_and(|u| matches!(u.scheme(), "http" | "https")),
-        "price" | "list_price" | "original_price" | "total" => {
+        "price" | "card_price" | "was_price" | "total" => {
             dom::money(v, site.style()).is_some_and(|(n, _)| n > 0.0)
         }
         _ => true,
@@ -252,6 +252,19 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    /// Every price field, as results name them, holds an amount above 0.
+    #[test]
+    fn a_price_field_needs_an_amount_above_zero() {
+        let all = sites(r#"{ "query": "x", "fields": ["title"] }"#);
+        let site = all.iter().next().unwrap();
+        for name in ["price", "card_price", "was_price", "total"] {
+            let has = |v: &str| has(site, name, Some(&v.to_owned()));
+            assert!(has("R$ 9,99"), "{name}");
+            assert!(!has("R$ 0,00"), "{name}");
+            assert!(!has("free"), "{name}");
+        }
     }
 
     #[test]

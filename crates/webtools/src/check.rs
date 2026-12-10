@@ -471,6 +471,10 @@ impl Results {
     }
 }
 
+/// The file of the built-in sites' last results, from the repository's root: what the docs'
+/// catalog page is made from and `ssoxy web check --write-status` writes.
+pub const STATUS_FILE: &str = "crates/webtools/catalog/status.json";
+
 /// The docs' catalog page: every built-in site, from its file, with its last results.
 pub fn catalog(results: &Results) -> Result<String> {
     let mut files: Vec<(&str, Sites)> = Vec::new();
@@ -943,12 +947,31 @@ mod tests {
         assert_eq!(serde_json::from_str::<Results>(&json).unwrap(), results);
     }
 
+    /// The docs tell a contributor to run `check --write-status` on the file the catalog page
+    /// reads, and that folder is the one the sites are in.
+    #[test]
+    fn the_docs_name_the_results_file_the_catalog_page_reads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(STATUS_FILE).parent().unwrap().is_dir());
+        for doc in [
+            "site/src/content/docs/web/check.md",
+            "CONTRIBUTING.md",
+            "docs/adr/0034-site-checks.md",
+        ] {
+            let text = std::fs::read_to_string(root.join(doc)).unwrap();
+            assert!(text.contains(STATUS_FILE), "{doc} names {STATUS_FILE}");
+            assert!(!text.contains("webtools/sites/"), "{doc} names the old folder");
+        }
+        let check = std::fs::read_to_string(root.join("site/src/content/docs/web/check.md")).unwrap();
+        assert!(check.contains(&format!("--write-status {STATUS_FILE}")));
+    }
+
     /// The docs' catalog is every built-in site, with the results file's last results.
     /// `SSOXY_WRITE_CATALOG=1` writes the page.
     #[test]
     fn the_catalog_page_is_up_to_date() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let results = Results::read(&root.join("sites/status.json")).unwrap();
+        let results = Results::read(&root.join("../..").join(STATUS_FILE)).unwrap();
         let known: Vec<String> = Sites::built_in()
             .unwrap()
             .iter()
@@ -957,7 +980,7 @@ mod tests {
         for id in results.0.keys() {
             assert!(
                 known.contains(id),
-                "sites/status.json has `{id}`, which is no built-in site"
+                "{STATUS_FILE} has `{id}`, which is no built-in site"
             );
         }
         let page = catalog(&results).unwrap();

@@ -186,7 +186,7 @@ CompareMania's "Somente assinantes podem visualizar". On a page that holds none 
 asked for, the tool answers `subscription` instead of an empty result; a page with results is
 read as usual, whatever else it says.
 
-Each of `captcha`, `signin`, `consent` and `subscription` takes `hosts` (the host starts with one), `paths` (the
+Each of `captcha`, `sign_in`, `consent` and `subscription` takes `hosts` (the host starts with one), `paths` (the
 path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
 page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
 `html` mark inside a form, or in the script or stylesheet that loads it, doesn't count on a page
