@@ -28,6 +28,10 @@ pub struct Page {
     /// the site's own request as text, or why the browser couldn't. `None` when it was not asked,
     /// or the browser did not answer it (an older extension).
     pub request: Option<Result<String, String>>,
+    /// What the page reported of itself when [`Load::probe`](crate::browser::Load) asked, exactly
+    /// as the extension sent it: untrusted, for [`crate::probe`] to read and bound. `None` when it
+    /// was not asked, or the browser did not answer it (an older extension).
+    pub probe: Option<serde_json::Value>,
     /// The tab, left open in the user's browser because the page needs them: see
     /// [`Browse::front`](crate::browser::Browse::front).
     pub held: Option<u64>,
@@ -47,6 +51,7 @@ impl Page {
             html: html.into(),
             linked: None,
             request: None,
+            probe: None,
             held: None,
             state: String::new(),
         }

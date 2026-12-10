@@ -13,7 +13,7 @@ use ssoxy_webtools::check::Run;
 use ssoxy_webtools::cli::{Added, Listed};
 use ssoxy_webtools::tools::actions::{Actions, Ran};
 use ssoxy_webtools::tools::{
-    Cashback, Fetched, Flown, Promos, Searched, Shopped, SiteSearched, Stayed,
+    Cashback, Fetched, Flown, Probed, Promos, Searched, Shopped, SiteSearched, Stayed,
 };
 
 /// What a command does besides print: for the agent to weigh before it runs it.
@@ -117,6 +117,11 @@ pub const CONTRACTS: &[Contract] = &[
         command: "web fetch",
         effects: &[LoadsPages, AsksUser],
         data: data!(Fetched),
+    },
+    Contract {
+        command: "web probe",
+        effects: &[LoadsPages, AsksUser],
+        data: data!(Probed),
     },
     Contract {
         command: "web products",

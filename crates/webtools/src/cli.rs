@@ -58,6 +58,24 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Tell how a page can be read, by its structure: the requests it makes, the shape of the
+    /// JSON it carries, the names of its cookies and what CSS selectors match, never a value.
+    /// For finding where a site's data comes from before writing its catalog entry. Needs the
+    /// extension: the page loads in your browser.
+    Probe {
+        url: String,
+        /// A CSS selector to try on the page's HTML: how many elements match, and the tag and
+        /// attribute names of the first. Repeatable, at most 10.
+        #[arg(long = "select")]
+        selects: Vec<String>,
+        /// A URL path, such as `/api/v4/search`: the shape of what the page's own request to a
+        /// path ending with it answers, as JSON, never a value. ssoxy calls that request again
+        /// in the page, once, with your session, like a `page_request` of a catalog entry.
+        #[arg(long)]
+        request: Option<String>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Search stores for a product.
     Products {
         query: String,
@@ -333,6 +351,7 @@ impl Command {
             Command::Mcp(_) => "web mcp",
             Command::Search { .. } => "web search",
             Command::Fetch { .. } => "web fetch",
+            Command::Probe { .. } => "web probe",
             Command::Products { .. } => "web products",
             Command::Stays { .. } => "web stays",
             Command::Flights { .. } => "web flights",
@@ -356,7 +375,7 @@ impl Command {
     /// search, which loads the engine's.
     pub fn host(&self) -> Option<String> {
         let address = match self {
-            Command::Fetch { url, .. } => url,
+            Command::Fetch { url, .. } | Command::Probe { url, .. } => url,
             // A domain or URL, or the id of a catalog entry, which names no host.
             Command::Website { website, .. } if website.contains(['.', ':']) => website,
             _ => return None,
@@ -375,6 +394,7 @@ impl Command {
             },
             Command::Search { out, .. }
             | Command::Fetch { out, .. }
+            | Command::Probe { out, .. }
             | Command::Products { out, .. }
             | Command::Stays { out, .. }
             | Command::Flights { out, .. }
@@ -396,16 +416,28 @@ pub fn run(command: Command) -> Result<u8> {
     dispatch(command)
 }
 
+/// The stack of the thread a command runs on, which the OS only reserves and pages in as used.
+const STACK: usize = 16 << 20;
+
 fn dispatch(command: Command) -> Result<u8> {
-    let rt = ssoxy_core::run::runtime()?;
-    // On the heap: `block_on` keeps its future on the main thread's stack, and every command's
-    // future is in this one. At 1 MB on Windows, a debug build overflowed it as the results grew
-    // by a field.
-    let done = rt.block_on(Box::pin(async_dispatch(command)));
-    // The MCP server's read of stdin holds a thread until the host writes or closes it: waiting
-    // for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
-    rt.shutdown_background();
-    done
+    // On a thread of its own: `block_on` polls the whole command on its caller's stack, and in a
+    // debug build each command's future adds a frame the size of its state to it. The main thread
+    // has 1 MB on Windows, and `web mcp` overflowed it twice, as one more command, then one more
+    // tool, was added.
+    let ran = std::thread::Builder::new()
+        .name("ssoxy".into())
+        .stack_size(STACK)
+        .spawn(move || {
+            let rt = ssoxy_core::run::runtime()?;
+            let done = rt.block_on(Box::pin(async_dispatch(command)));
+            // The MCP server's read of stdin holds a thread until the host writes or closes it:
+            // waiting for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
+            rt.shutdown_background();
+            done
+        })
+        .context("starting the command's thread")?;
+    ran.join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Adds `host` to `allow` in the config file, which keeps its comments and layout.
@@ -452,6 +484,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         Command::Mcp(b) => b,
         Command::Search { out, .. }
         | Command::Fetch { out, .. }
+        | Command::Probe { out, .. }
         | Command::Products { out, .. }
         | Command::Stays { out, .. }
         | Command::Flights { out, .. }
@@ -561,6 +594,15 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 ExtractArg::Page => Extract::Page,
             };
             let got = web.fetch(&url, extract, start_index, max_length).await?;
+            answer(&out, &got)
+        }
+        Command::Probe {
+            url,
+            selects,
+            request,
+            out,
+        } => {
+            let got = web.probe(&url, &selects, request.as_deref()).await?;
             answer(&out, &got)
         }
         Command::Products {

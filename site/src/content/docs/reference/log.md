@@ -61,7 +61,7 @@ ssoxy's own state and write nothing, and neither does `hook`, which only answers
 | Field | What it holds |
 |-------|---------------|
 | `command` | The command's words: `web search`, `allow add`. |
-| `host` | The site's host the command used your session for (`run`, `mcp`, `request`, `cookies`), the page's (`web fetch`, `tool` with a `url`), always a host and never an address. |
+| `host` | The site's host the command used your session for (`run`, `mcp`, `request`, `cookies`), the page's (`web fetch`, `web probe`, `tool` with a `url`), always a host and never an address. |
 | `hosts` | The hosts `allow` added or removed, as `allow` has them: `www.example.com`, `*.example.com`. |
 | `client` | Your MCP host's name, when it gave one. |
 | `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |

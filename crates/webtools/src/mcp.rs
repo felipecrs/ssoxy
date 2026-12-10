@@ -9,8 +9,8 @@ use crate::sites::Kind;
 use crate::skills::Catalog;
 use crate::tools::actions::Acting;
 use crate::tools::{
-    ASK, Allow, Ask, Cashback, Fetched, Flown, PROGRESS, Progress, Promos, Searched, Shopped,
-    SiteSearched, Sort, Stayed, Web,
+    ASK, Allow, Ask, Cashback, Fetched, Flown, PROGRESS, Probed, Progress, Promos, Searched,
+    Shopped, SiteSearched, Sort, Stayed, Web,
 };
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
@@ -82,6 +82,20 @@ pub struct FetchArgs {
     #[serde(default = "max_length")]
     #[schemars(range(min = 1))]
     pub max_length: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ProbeArgs {
+    /// The http or https URL of the page.
+    pub url: String,
+    /// CSS selectors to try on the page's HTML, at most 10: how many elements each matches, and
+    /// the tag and attribute names of the first.
+    #[serde(default)]
+    pub selects: Vec<String>,
+    /// A URL path from `requests`, such as `/api/v4/search`: also the shape of what the page's own
+    /// request to a path ending with it answers.
+    #[serde(default)]
+    pub request: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -615,6 +629,32 @@ impl<B: Acts + 'static> Server<B> {
     }
 
     #[tool(
+        description = "How a page can be read, as structure only: the requests it makes, the shape of its JSON, its cookies' names, what CSS selectors match. Never a value. Needs the user's browser.",
+        annotations(
+            title = "Probe a page",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = schema_for_output::<Probed>(),
+        // A magnifier over a page.
+        icons = glyph(r#"<path d="M5 2h8l4 4v6"/><path d="M5 2v18h6"/><circle cx="16" cy="17" r="3.5"/><path d="m21 22-2.5-2.5"/>"#)
+    )]
+    async fn probe(
+        &self,
+        cx: RequestContext<RoleServer>,
+        Parameters(a): Parameters<ProbeArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        run(
+            cx,
+            self.web.probe(&a.url, &a.selects, a.request.as_deref()),
+            |_| false,
+        )
+        .await
+    }
+
+    #[tool(
         description = "Search stores for a product and compare offers side by side.",
         annotations(
             title = "Product search",
@@ -810,7 +850,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     `search_flights`. Search inside one website \
     with `search_website`: the stores and engines of the other tools are searched there instead. \
     Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
-    with `search_promos`. To act for the user on a site (claim a free game, turn on cashback), \
+    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`. To act for the user on a site (claim a free game, turn on cashback), \
     call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
     the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
     consent page in the user's browser, ssoxy brings its tab to the front, says which site and \
@@ -1407,6 +1447,7 @@ mod tests {
             [
                 "fetch",
                 "list_actions",
+                "probe",
                 "run_action",
                 "search",
                 "search_cashback",

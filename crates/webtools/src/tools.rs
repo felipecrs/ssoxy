@@ -20,6 +20,7 @@ use url::Url;
 pub mod actions;
 mod check;
 mod flights;
+mod probe;
 mod promos;
 mod rewards;
 
@@ -33,6 +34,7 @@ pub(crate) fn late() -> Option<String> {
 
 mod stays;
 pub use flights::{Flown, journey};
+pub use probe::{Probed, SELECTS};
 pub use promos::Promos;
 pub use stays::{SiteAnswer, Stayed, trip};
 
@@ -3767,6 +3769,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// The user's browser, through the extension.
+    pub(crate) fn web_user(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
+        let fake = Fake {
+            pages: pages.into_iter().collect(),
+            ..Fake::default()
+        };
+        web_with(Via::User, fake)
+    }
+
     /// ssoxy's own browser.
     pub(crate) fn web(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
         let fake = Fake {
@@ -3820,6 +3831,46 @@ pub(crate) mod tests {
         let w = web(vec![("store.test", page)]);
         let got = w.fetch("https://store.test/p/kettle", Extract::Auto, 0, 1000);
         golden_answer("web_fetch", &got.await.unwrap());
+
+        // A probe: the structure the user's browser reported, a selector and its own warning.
+        let page = Page {
+            probe: Some(serde_json::json!({
+                "resources": [
+                    {"url": "/api/v4/search/search_items?by=…&keyword=…", "kind": "fetch", "ms": 40,
+                     "status": 200, "bytes": 5120, "api": true},
+                    {"url": "https://cdn.test/pixel.gif?id=…", "kind": "xhr", "ms": 3},
+                ],
+                "resources_total": 31,
+                "other": {"img": 4, "script": 9},
+                "data": [
+                    {"source": "script", "name": "__NEXT_DATA__", "bytes": 120,
+                     "shape": ["/ object(1)", "/items array(58)", "/items/0 object(2)",
+                               "/items/0/name string(34)", "/items/0/price number"]},
+                    {"source": "script", "name": "application/ld+json #2", "bytes": 4, "error": "not JSON"},
+                    {"source": "request", "name": "/api/v4/search", "bytes": 5120,
+                     "shape": ["/ object(1)", "/items array(58)", "/items/0/name string(34)"]},
+                ],
+                "cookies": ["session", "theme"],
+            })),
+            ..Page::from_html(
+                "https://store.test/search?q=kettle",
+                r#"<ul><li class="card" data-sku="1">Kettle</li><li class="card">Pot</li></ul>"#,
+            )
+        };
+        let w = web_with(
+            Via::User,
+            Fake {
+                pages: [("store.test", page)].into(),
+                ..Fake::default()
+            },
+        );
+        let selects = [".card".to_owned()];
+        let got = w.probe(
+            "https://store.test/search?q=kettle",
+            &selects,
+            Some("/api/v4/search"),
+        );
+        golden_answer("web_probe", &got.await.unwrap());
 
         // One store answers and one fails, with a page that shows none of its results (`unfinished`):
         // the answer is partial, `ok` false and `data` there.

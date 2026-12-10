@@ -366,6 +366,7 @@ Commands:
   mcp       Serve the tools on stdio, for any MCP host
   search    Search the web
   fetch     Print a page as Markdown
+  probe     Tell how a page can be read, by its structure: the requests it makes, the shape of the JSON it carries, the names of its cookies and what CSS selectors match, never a value. For finding where a site's data comes from before writing its catalog entry. Needs the extension: the page loads in your browser
   products  Search stores for a product
   stays     Search hotels and other places to stay for a trip's dates
   flights   Search flights between two airports on a date, one way or with a return
@@ -517,6 +518,66 @@ Options:
           The most characters to print
           
           [default: 5000]
+
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
+      --browser <BROWSER>
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --notify <NOTIFY>
+          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web probe`
+
+```text
+Tell how a page can be read, by its structure: the requests it makes, the shape of the JSON it carries, the names of its cookies and what CSS selectors match, never a value. For finding where a site's data comes from before writing its catalog entry. Needs the extension: the page loads in your browser
+
+Usage: ssoxy web probe [OPTIONS] <URL>
+
+Arguments:
+  <URL>
+          
+
+Options:
+      --select <SELECTS>
+          A CSS selector to try on the page's HTML: how many elements match, and the tag and attribute names of the first. Repeatable, at most 10
+
+      --request <REQUEST>
+          A URL path, such as `/api/v4/search`: the shape of what the page's own request to a path ending with it answers, as JSON, never a value. ssoxy calls that request again in the page, once, with your session, like a `page_request` of a catalog entry
 
       --method <METHOD>
           How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
