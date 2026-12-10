@@ -37,6 +37,13 @@ depends = ["fmt", "lint", "test"]
 description = "Build release binary"
 run = "cargo build --release --frozen"
 
+[tasks."install:local"]
+description = "Install the ssoxy of this checkout with cargo install, over the one installed. Run it again after a git pull to update."
+# --target-dir keeps the build in this checkout's target folder, so an update rebuilds only what
+# changed (cargo install builds in a temporary folder otherwise). --force replaces the installed
+# binary even when the version number is the same.
+run = "cargo install --locked --force --path crates/ssoxy --target-dir target"
+
 [tasks."build:linux"]
 description = "Build the release binaries for an older glibc, with zig as the linker. Pass the target with its glibc version, e.g. --target x86_64-unknown-linux-gnu.2.28"
 tools = { zig = "0.17.1", "aqua:rust-cross/cargo-zigbuild" = "0.24.1" }

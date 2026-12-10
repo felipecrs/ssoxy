@@ -31,6 +31,7 @@ The toolchain and tasks are in `mise.toml`. Install [mise](https://mise.jdx.dev)
 ```sh
 mise run check   # fmt, clippy and tests
 mise run build   # release binary
+mise run install:local   # cargo install of this checkout, over the installed ssoxy; run it again after a git pull
 ```
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
