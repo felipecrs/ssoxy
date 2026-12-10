@@ -35,6 +35,7 @@ export default defineConfig({
           items: [
             { label: 'MCP servers', items: [{ autogenerate: { directory: 'recipes/mcp-servers' } }] },
             { label: 'CLIs', items: [{ autogenerate: { directory: 'recipes/cli' } }] },
+            { label: 'REST APIs', items: [{ autogenerate: { directory: 'recipes/apis' } }] },
           ],
         },
         { label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },

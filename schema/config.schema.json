@@ -124,6 +124,13 @@
           },
           "type": "object"
         },
+        "login-cookie": {
+          "description": "Names of cookies that are your login. ssoxy says so when none of the cookies it sends to the site looks like one; a name here counts as one, so it stops. Each is `--login-cookie`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "login-url": {
           "description": "The page to open when you need to log in (default: the URL, or for `mcp` its origin).",
           "type": "string"

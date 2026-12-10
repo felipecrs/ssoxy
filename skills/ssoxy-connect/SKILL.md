@@ -42,6 +42,8 @@ change the site.
   [prometheus](references/mcp-servers/prometheus.md),
   [sonarqube](references/mcp-servers/sonarqube.md),
   [teamcity](references/mcp-servers/teamcity.md), [vault](references/mcp-servers/vault.md).
+- REST APIs: [youtrack](references/apis/youtrack.md): a browser session gave a guest in the one
+  report so far, and the page says what to use.
 
 For a tool with no recipe, read what environment variables or flags it takes for its
 base URL and its token, and map them as below. The

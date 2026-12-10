@@ -128,7 +128,9 @@ accepts JSON or sends no `Accept`:
 {"error": "session_expired", "message": "ssoxy: the session for … expired; log in at …"}
 ```
 
-Other clients get plain text. API clients read error bodies as JSON, so the message reaches the
+Other clients get plain text. When the cookies ssoxy sends held none that looks like a login, the
+message says so too ([why](/reference/browsers/#when-no-cookie-looks-like-a-login)). API clients
+read error bodies as JSON, so the message reaches the
 model instead of a parse error. Vault's clients send `X-Vault-Request: true` and print only an
 `errors` list, so they get the message in `errors` too.
 

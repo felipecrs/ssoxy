@@ -5,7 +5,7 @@ Usage: ssoxy <COMMAND>
 Commands:
   run        Run a command with a loopback proxy that attaches your browser session for SITE
   mcp        Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session for its site attached to every request. With --port, serve it over HTTP instead
-  cookies    Print the names (never values) of the cookies ssoxy would send to SITE
+  cookies    Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none looks like a login
   request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in
   web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
   allow      The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `request`, `cookies` and `web` read your session only for a host that is in it, with every method

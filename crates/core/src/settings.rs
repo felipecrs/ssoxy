@@ -199,6 +199,10 @@ pub struct Site {
     /// profile name or full path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Names of cookies that are your login. ssoxy says so when none of the cookies it sends to the
+    /// site looks like one; a name here counts as one, so it stops. Each is `--login-cookie`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub login_cookie: Vec<String>,
     /// Variables for the command, as `--env KEY=VALUE` sets them, with its placeholders: `{token}`
     /// the per-run secret, `{url}` the local proxy's origin, `{proxy}` ssoxy as the command's
     /// proxy, for a command that reaches the site at `http://ssoxy.invalid` or, as its HTTPS

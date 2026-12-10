@@ -18,7 +18,7 @@ Usage: ssoxy <COMMAND>
 Commands:
   run        Run a command with a loopback proxy that attaches your browser session for SITE
   mcp        Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session for its site attached to every request. With --port, serve it over HTTP instead
-  cookies    Print the names (never values) of the cookies ssoxy would send to SITE
+  cookies    Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none looks like a login
   request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in
   web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
   allow      The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `request`, `cookies` and `web` read your session only for a host that is in it, with every method
@@ -120,6 +120,9 @@ Options:
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
+      --login-cookie <NAME>
+          The name of a cookie that is your login, such as the one the site's own page sets when you sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches it yours. Repeatable
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -201,6 +204,9 @@ Options:
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
+      --login-cookie <NAME>
+          The name of a cookie that is your login, such as the one the site's own page sets when you sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches it yours. Repeatable
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -258,7 +264,7 @@ Options:
 ## `ssoxy cookies`
 
 ```text
-Print the names (never values) of the cookies ssoxy would send to SITE
+Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none looks like a login
 
 Usage: ssoxy cookies [OPTIONS] <SITE>
 
@@ -279,6 +285,9 @@ Options:
 
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+
+      --login-cookie <NAME>
+          The name of a cookie that is your login, such as the one the site's own page sets when you sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches it yours. Repeatable
 
       --json
           Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
@@ -351,6 +360,9 @@ Options:
 
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+
+      --login-cookie <NAME>
+          The name of a cookie that is your login, such as the one the site's own page sets when you sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches it yours. Repeatable
 
   -h, --help
           Print help (see a summary with '-h')

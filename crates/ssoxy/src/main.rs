@@ -38,7 +38,8 @@ enum Command {
     /// Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session
     /// for its site attached to every request. With --port, serve it over HTTP instead.
     Mcp(McpCmd),
-    /// Print the names (never values) of the cookies ssoxy would send to SITE.
+    /// Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none
+    /// looks like a login.
     Cookies(CookiesCmd),
     /// Make one HTTP request to a site with your browser session, as curl would, and print the
     /// answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and
@@ -141,6 +142,21 @@ struct Source {
     /// removed one counts): then it reads that profile.
     #[arg(long)]
     profile: Option<String>,
+    /// The name of a cookie that is your login, such as the one the site's own page sets when you
+    /// sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches
+    /// it yours. Repeatable.
+    #[arg(long, value_name = "NAME", value_parser = cookie_name)]
+    login_cookie: Vec<String>,
+}
+
+/// A cookie's name for `--login-cookie`: what the browser stores, and no wildcard or space.
+fn cookie_name(name: &str) -> Result<String, String> {
+    match name.is_empty() || name.contains(|c: char| c.is_whitespace() || "*=;,".contains(c)) {
+        true => {
+            Err("a cookie's name, such as `session`, with no space, `*`, `=`, `;` or `,`".into())
+        }
+        false => Ok(name.to_owned()),
+    }
 }
 
 /// `--method` for the commands that make no use of the screen (`capture` takes the keyboard and
@@ -411,11 +427,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
             match source.method() {
                 Method::Cookies => {
                     let src = source_args(&source, &cmd.site)?;
-                    ssoxy_cookies::load_for(&cmd.site, &src)?.print_names(&cmd.site, cmd.json);
+                    ssoxy_cookies::load_for(&cmd.site, &src)?
+                        .print_names(&cmd.site, cmd.json, true);
                 }
                 Method::Extension => {
                     ssoxy_extension::use_browser(extension_browser(source.browser)?);
-                    ssoxy_extension::load_for(&cmd.site)?.print_names(&cmd.site, cmd.json);
+                    ssoxy_extension::load_for(&cmd.site)?.print_names(&cmd.site, cmd.json, true);
                 }
                 Method::Capture => unreachable!("`cookies` has no `capture` to take"),
             }
@@ -633,6 +650,8 @@ impl Source {
 /// Refuses a flag the method doesn't take, rather than ignore it: of `s`, and of `more`, each
 /// flag's name and whether it was given.
 fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
+    // Every command that reads a session gets here first: the cookies it reads are judged by it.
+    ssoxy_core::cookie::teach_login_names(&s.login_cookie);
     let given = [
         ("browser", s.browser.is_some()),
         ("profile", s.profile.is_some()),
