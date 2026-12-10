@@ -84,14 +84,14 @@ async fn a_host_that_declares_skills_lists_gets_and_reads_the_skill() {
     let unknown = host
         .ask("skills/get", json!({ "uri": "skill://nope/SKILL.md" }))
         .await;
-    assert!(unknown["error"].is_object(), "{unknown}");
+    assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     let unknown = host
         .ask(
             "resources/read",
             json!({ "uri": "skill://ssoxy-connect/nope.md" }),
         )
         .await;
-    assert!(unknown["error"].is_object(), "{unknown}");
+    assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
 }
 
 /// A host that predates the extension never sends `skills/*`, but still reads a URI the

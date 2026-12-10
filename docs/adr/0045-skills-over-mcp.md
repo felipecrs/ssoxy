@@ -18,7 +18,8 @@ Final) lets a server hand it over, loaded when it is needed.
 ### One skill, `ssoxy-connect`, served by `ssoxy web mcp` only
 
 `skills/ssoxy-connect/SKILL.md` walks an agent through the steps: `ssoxy setup`, pick the form,
-map the placeholders, `ssoxy allow add` (after the user's yes), `ssoxy mcp config`, and check.
+map the placeholders, `ssoxy allow add` (after the user's yes), `ssoxy mcp config` (or, for MCPProxy,
+which has no format there, its `mcp_config.json`), and check.
 `ssoxy run --mcp` and `ssoxy mcp` bridge the wrapped server's messages untouched: a skill about
 ssoxy has no place in another server's list. One sentence in the server's `instructions` gives
 the URI (`skill://ssoxy-connect/SKILL.md`), which SEP-2640 allows ("Pointer from Server
@@ -29,17 +30,29 @@ Instructions") and which reaches hosts that never call `skills/list`.
 - `SKILL.md` is the only file written by hand. It sits in `skills/` at the root of the repository,
   one folder per skill, so a plugin for coding agents can take the folder as it is.
 - The recipes and the install guide under `references/` are the docs pages
-  (`site/src/content/docs/recipes/**`, `guides/install-tools.md`), with the front matter turned into
-  a heading and site-absolute links made full URLs. The binary builds them from the pages with
+  (`site/src/content/docs/recipes/**`, `guides/install-tools.md`, `guides/mcpproxy.md`), with the
+  front matter turned into a heading, HTML comments dropped and site-absolute links made full URLs. The binary builds them from the pages with
   `include_str!`, so it holds no second copy. The files in `skills/` exist for the plugin, and
   `the_skills_folder_is_what_the_server_serves` fails when they differ from what is served
   (`SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills` writes them). A recipe added to the
   docs fails `every_recipe_is_in_the_skill` until it is listed.
-- `the_commands_the_skills_teach_parse` (crate `ssoxy`) runs every `ssoxy` command line in the
-  skill's files (shell blocks, `"command": "ssoxy"` host entries, and inline code) through clap.
-  With `--hostt` in place of `--host` it failed with clap's "a similar argument exists: '--host'".
-  Inline code in prose may name a command without its arguments; a shell block or a host entry
-  may not.
+- `SKILL.md`'s front matter has only `name` and `description`, each a plain or double-quoted string.
+  No YAML parser is in the dependency tree, so `value()` refuses any other form (single quotes,
+  escapes, folded blocks) and the tests fail on it, instead of serving a wrong value.
+- `the_commands_the_skills_teach_parse_and_can_run` (crate `ssoxy`) reads every `ssoxy` command line
+  in the skill's files: shell blocks (also under a list item, minus a `$`, `>` or `PS>` prompt, cut
+  at `&&`, `||`, `;` and `|`), `"command": "ssoxy"` host entries, and inline code. Each goes
+  through clap. A `shim add` takes its tail as free arguments, so the tail is parsed again as
+  `ssoxy run URL OPTIONS -- NAME`, as `shim add` does. Each `run` also passes `run`'s own check
+  (`{url}` in the environment or arguments, `{token}` in an `--env`), which found three lines of
+  the first version of the skill that exit 2. A JSON block that names ssoxy must parse, and a shell
+  segment that names ssoxy but doesn't start with it fails unless `NOT_COMMANDS` lists it with the
+  reason. Inline code in prose may name a command without its arguments. Each of these was shown to
+  fail by changing the copy: `--env` to `--envv` in a `shim add`, `--max-length` to `--max-lenght`
+  in an indented fence, a comma removed from a JSON block, `{url}` removed, `x=$(ssoxy ...)`, and
+  `cd x && ssoxy ... --hostt`.
+- An unknown resource answers -32602, as the 2026-07-28 spec and SEP-2640 say (-32002 is the older
+  code), and the test asserts it.
 
 ### Open questions of #188
 
@@ -62,7 +75,7 @@ description, so the skill would add a second copy of the steps and no new abilit
 need more of the host (below), and a prompt works in the hosts a skill doesn't.
 
 **A second skill for the web tools: not worth it.** What it would say is already in three places
-the agent reads without loading anything: the 1,743-character `instructions` (each tool and
+the agent reads without loading anything: the 1,609-character `instructions` (1,505 before the sentence about the skill) (each tool and
 what it is for, how to read an `error`, what `needs_user` means), every tool's description (which
 repeats which tool to use instead, and a test checks it), and each tool's output schema, which
 describes the `error` object. A skill would copy them and drift from them. Where `instructions`
@@ -71,15 +84,22 @@ misusing the tools in a way the descriptions don't prevent.
 
 ## Consequences
 
-- The skill is 5.9 KB, and the 13 references add 64 KB: the largest file is 14 KB and the whole
-  skill 70 KB, under Claude Code's limits for scanned MCP skills (100 KB a text file, 400 KB a
-  skill). The binary grows by about that much; A release build was not measured.
+- `SKILL.md` is 7.2 KB and its 14 references 86.8 KB, 94.0 KB in all: the largest file is 17.2 KB
+  (the MCPProxy guide), under Claude Code's limits for scanned MCP skills (100 KB a text file, 400 KB
+  a skill). The binary grows by about that much; a release build was not measured.
 - MCPProxy in its default `scan` mode holds a changed skill for the user's approval, and a recipe
   edit changes `references/`. So a release that edits a recipe asks the user once more, there.
   Keeping the references out of the manifest would stop that, and leave the agent without the
-  tested configs: not chosen.
-- Hosts: Claude Code 2.1.331 and later (public beta) and MCPProxy load the skill; Claude Desktop
-  and the other hosts ignore the extension and see the URI in the instructions. The site's
-  [MCP server page](https://ssoxy.felipecrs.com/web/) lists them, with what was not verified.
+  tested configs: not chosen. Claude Code's docs say the same for its manual and `acceptEdits`
+  modes: "Allow this version" lasts until the server changes the skill's files. In auto mode, the
+  default, they say a skill loads without a prompt, which was not confirmed in a session; a
+  third-party report says each new version asks.
+- Hosts: Claude Code 2.1.331 and later (public beta) and MCPProxy load the skill. Claude Desktop
+  and the other hosts ignore the extension, but a host that doesn't know it still sees what
+  changed on the wire: a `resources` capability and the extension's key in the server's
+  capabilities, one entry (`SKILL.md`) in `resources/list`, `skill://` URIs that `resources/read`
+  answers, and one more sentence in the instructions. Nothing else changes: the tools, the prompt
+  and their order are as before. The site's [MCP server page](https://ssoxy.felipecrs.com/web/)
+  lists the hosts, with what was not verified.
 - A new skill is a folder in `skills/` and an entry in `skills.rs`; the contract of every command
   stays as it is (ADR 0038).

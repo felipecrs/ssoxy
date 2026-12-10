@@ -26,19 +26,29 @@ the user's call: ask first.
 
 | The tool is | Use | Who starts it |
 |-------------|-----|---------------|
-| A local stdio MCP server that calls the site | `ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- server` | The MCP host |
+| A local stdio MCP server that calls the site | `ssoxy run https://app.example.org --mcp --env 'APP_URL={url}' --env 'APP_TOKEN={token}' -- server` | The MCP host |
 | A remote MCP server, reached by URL, behind the login | `ssoxy mcp https://app.example.org/mcp` | The MCP host |
-| A CLI the user types (`teamcity`, `vault`) | `ssoxy shim add app https://app.example.org --env 'APP_TOKEN={token}'`, then the CLI by its own name | The user |
-| A script or a one-off command | `ssoxy run https://app.example.org --env 'APP_TOKEN={token}' -- command` | You |
+| A CLI the user types (`teamcity`, `vault`) | `ssoxy shim add app https://app.example.org --env 'APP_URL={url}' --env 'APP_TOKEN={token}'`, then the CLI by its own name | The user |
+| A script or a one-off command | `ssoxy run https://app.example.org --env 'APP_URL={url}' --env 'APP_TOKEN={token}' -- command` | You |
 
-Check [references](references/) first: a recipe for the same tool holds the flags that were tested
-(`references/mcp-servers/` for MCP servers, `references/cli/` for CLIs). Copy its config and change
-the site. For a tool with no recipe, read what environment variables or flags it takes for its
+Check the recipes first: one for the same tool holds the flags that were tested. Copy its config and
+change the site.
+
+- CLIs: [grafanactl](references/cli/grafanactl.md), [teamcity](references/cli/teamcity.md),
+  [vault](references/cli/vault.md).
+- MCP servers: [alertmanager](references/mcp-servers/alertmanager.md),
+  [argocd](references/mcp-servers/argocd.md), [grafana](references/mcp-servers/grafana.md),
+  [jenkins](references/mcp-servers/jenkins.md), [notion](references/mcp-servers/notion.md),
+  [prometheus](references/mcp-servers/prometheus.md),
+  [sonarqube](references/mcp-servers/sonarqube.md),
+  [teamcity](references/mcp-servers/teamcity.md), [vault](references/mcp-servers/vault.md).
+
+For a tool with no recipe, read what environment variables or flags it takes for its
 base URL and its token, and map them as below. The
 [tested tools catalog](https://ssoxy.felipecrs.com/tools/) lists more, and the ones known not to work.
 
 The tool's own name goes after `--`, installed by the user, found on the `PATH` the host gives
-ssoxy: `references/install-tools.md`. Never write `mise x`, `npx` or `uvx` in the command.
+ssoxy: [install-tools](references/install-tools.md). Never write `mise x`, `npx` or `uvx` in the command.
 
 ## 3. Map the placeholders
 
@@ -48,8 +58,8 @@ ssoxy replaces these in `--env` values (and `{url}` and `{ca}` in the command's 
 |-------------|---------|------------------------|
 | `{url}` | `http://127.0.0.1:<port>`, no trailing slash | The tool's base URL: `--env 'APP_URL={url}'`. A site at `https://example.org/grafana` is `'{url}/grafana'`. |
 | `{token}` | A random per-run secret | The token the tool sends in `Authorization` (`Bearer`, another scheme, or the Basic password): `--env 'APP_TOKEN={token}'`. Never in arguments: ssoxy refuses it there. |
-| `{proxy}` | `http://ssoxy:<token>@127.0.0.1:<port>` | `HTTP_PROXY` or `HTTPS_PROXY`, for a tool that can't set a header. Clear `NO_PROXY` and `no_proxy`. |
-| `{ca}` | The path of the run's CA certificate | `SSL_CERT_FILE` or `NODE_EXTRA_CA_CERTS`, for a tool that goes through `HTTPS_PROXY`. |
+| `{proxy}` | `http://ssoxy:<token>@127.0.0.1:<port>` | For a tool that can't set a header: `HTTP_PROXY={proxy}`, with `http://ssoxy.invalid` as the site's URL (not `{url}`), or `HTTPS_PROXY={proxy}` with the site's own `https://` URL and `{ca}` trusted. Clear `NO_PROXY` and `no_proxy` (`--env NO_PROXY=`). |
+| `{ca}` | The path of the run's CA certificate | `SSL_CERT_FILE` or `NODE_EXTRA_CA_CERTS`: required for a tool that goes through `HTTPS_PROXY={proxy}`. |
 
 - The tool must send `{token}` on every request. When it sends its own `Authorization` (an API
   token for the app behind the proxy), put ssoxy's token in `Proxy-Authorization` instead, or use
@@ -84,6 +94,10 @@ name, and `--absolute` for a host that starts programs without the user's `PATH`
 app). For a local MCP server, copy the recipe's JSON entry. For a CLI, run the recipe's
 `ssoxy shim add` line, then add the shim directory it prints to the `PATH`, ahead of the real tool.
 
+`ssoxy mcp config` has no format for MCPProxy. If the user runs MCPProxy, add the server to its
+`mcp_config.json` instead, as [mcpproxy](references/mcpproxy.md) shows: `"protocol": "stdio"`,
+`"command": "ssoxy"`, the same `args`, and `"isolation": {"mode": "none"}`.
+
 ## 6. Check that it works
 
 - CLI: run one read-only command of the tool, such as `teamcity run list`.
@@ -99,8 +113,11 @@ When a command fails, branch on the `code` of its error:
 | `needs_user` | The site wants a sign-in, a captcha or a consent: ask the user to do it in their browser, then run again. Never look for another way around it. |
 | `extension_not_connected` | Step 1: the extension is not connected in the browser. |
 
-If the user is not at the machine, add `--ask never --notify never`, so nothing opens on their
-desktop, and stop at `needs_user`.
+A check can open a window. With no session for the site, `ssoxy run` and `ssoxy mcp` open the site's
+login page in the user's browser, and may show a dialog or a notification. Run them when the user
+is at the machine. `--ask never --notify never`, which `run` and `mcp` accept (`setup`, `allow` and
+`mcp config` take neither), turns off ssoxy's dialogs and notifications, but not
+that login page. Stop at `needs_user` and tell the user.
 
 Tell the user what you changed (the `allow` list, a host config file, the shims) and which tool you
 ran to check it.

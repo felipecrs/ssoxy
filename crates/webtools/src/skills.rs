@@ -42,6 +42,7 @@ macro_rules! page {
 /// A test fails when a recipe page is missing here.
 const PAGES: &[(&str, &str, &str)] = &[
     page!("guides/install-tools.md" => "references/install-tools.md"),
+    page!("guides/mcpproxy.md" => "references/mcpproxy.md"),
     page!("recipes/cli/grafanactl.md" => "references/cli/grafanactl.md"),
     page!("recipes/cli/teamcity.md" => "references/cli/teamcity.md"),
     page!("recipes/cli/vault.md" => "references/cli/vault.md"),
@@ -62,9 +63,18 @@ fn from_page(page: &str, text: &str, copy: &str) -> String {
     static LINK: OnceLock<Regex> = OnceLock::new();
     let link = LINK.get_or_init(|| Regex::new(r"\]\((/[^)\s]*)\)").unwrap());
     let (front, body) = split_front_matter(text).expect("a docs page has front matter");
-    let title = value(front, "title").expect("a docs page has a title");
+    let title = value(front, "title").unwrap_or_else(|e| panic!("{page}: {e}"));
     let depth = copy.matches('/').count();
-    let body = link.replace_all(body.trim_start(), |c: &regex::Captures| {
+    static COMMENT: OnceLock<Regex> = OnceLock::new();
+    let comment = COMMENT.get_or_init(|| {
+        Regex::new(
+            r"(?s)<!--.*?-->
+*",
+        )
+        .unwrap()
+    });
+    let body = comment.replace_all(body.trim_start(), "");
+    let body = link.replace_all(&body, |c: &regex::Captures| {
         let target = &c[1];
         match target.strip_prefix("/guides/install-tools/") {
             Some(rest) => format!("]({}install-tools.md{rest})", "../".repeat(depth - 1)),
@@ -84,12 +94,33 @@ fn split_front_matter(text: &str) -> Option<(&str, &str)> {
     Some((&rest[..end], &rest[end + 5..]))
 }
 
-/// The value of `key: value` in a front matter, without the quotes around it.
-fn value<'a>(front: &'a str, key: &str) -> Option<&'a str> {
+/// The value of `key: value` in a front matter. No YAML parser is in the tree, so only the forms
+/// whose meaning is plain are read: a double-quoted string without a backslash or a quote inside,
+/// or a plain one that YAML takes as the same text (no `: `, ` #`, or first character that starts
+/// something else). Anything else is an error, so a front matter that this reads wrongly fails the
+/// tests and not a host.
+fn value<'a>(front: &'a str, key: &str) -> Result<&'a str, String> {
     let line = front
         .lines()
-        .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?;
-    Some(line.trim().trim_matches('"'))
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
+        .ok_or(format!("no `{key}` in the front matter"))?
+        .trim();
+    let bad = |why: &str| {
+        Err(format!(
+            "`{key}: {line}` {why}: use a plain or double-quoted string"
+        ))
+    };
+    match line.strip_prefix('"') {
+        Some(rest) => match rest.strip_suffix('"') {
+            Some(text) if !text.contains(['"', '\\']) => Ok(text),
+            _ => bad("has a quote or a backslash inside, or no closing quote"),
+        },
+        None if line.is_empty() || line.starts_with(|c| "'|>[]{}&*!%@`#,?-".contains(c)) => {
+            bad("starts a YAML form this doesn't read")
+        }
+        None if line.contains(": ") || line.contains(" #") => bad("has `: ` or ` #` in it"),
+        None => Ok(line),
+    }
 }
 
 /// Every file of the skill, by its path below the skill's folder.
@@ -113,9 +144,17 @@ impl Catalog {
         let front = split_front_matter(&files["SKILL.md"])
             .expect("SKILL.md has front matter")
             .0;
+        // A field other than these two would have to reach `skills/get` too.
+        for line in front.lines() {
+            let key = line.split(':').next().unwrap();
+            assert!(
+                ["name", "description"].contains(&key),
+                "SKILL.md: `{line}` isn't read"
+            );
+        }
         let frontmatter = SkillFrontmatter::new(
-            value(front, "name").expect("SKILL.md has a name"),
-            value(front, "description").expect("SKILL.md has a description"),
+            value(front, "name").unwrap_or_else(|e| panic!("SKILL.md: {e}")),
+            value(front, "description").unwrap_or_else(|e| panic!("SKILL.md: {e}")),
         );
         let uri = |path: &str| format!("skill://{CONNECT}/{path}");
         let resources = (files.iter())
@@ -269,6 +308,51 @@ mod tests {
             "the description is {size} bytes"
         );
         assert!(!catalog.skill.frontmatter.description.contains('"'));
+    }
+
+    /// What SKILL.md links to is served, and every reference is linked from it.
+    #[test]
+    fn skill_md_links_every_reference_and_only_files_that_exist() {
+        let files = files();
+        let skill = &files["SKILL.md"];
+        let link = Regex::new(r"\]\((references/[^)#]*)").unwrap();
+        for found in link.captures_iter(skill) {
+            assert!(
+                files.contains_key(&found[1]),
+                "SKILL.md links {}, which isn't a file",
+                &found[1]
+            );
+        }
+        for path in files.keys().filter(|p| *p != "SKILL.md") {
+            assert!(
+                skill.contains(&format!("]({path})")),
+                "SKILL.md doesn't link {path}"
+            );
+        }
+    }
+
+    /// A front matter this can't read the way YAML does is an error, not a wrong value.
+    #[test]
+    fn front_matter_is_read_or_refused() {
+        let quoted = "name: a\ndescription: \"A: b, {c}\"";
+        assert_eq!(value(quoted, "description"), Ok("A: b, {c}"));
+        assert_eq!(
+            value("title: Install the tools ssoxy runs", "title"),
+            Ok("Install the tools ssoxy runs")
+        );
+        let bad = [
+            r"d: 'x'",
+            r#"d: "a\"b""#,
+            "d: a: b",
+            "d: a #b",
+            "d: >\n  x",
+            "d: [a]",
+            "d:",
+            "d: \"a",
+        ];
+        for bad in bad {
+            assert!(value(bad, "d").is_err(), "{bad}");
+        }
     }
 
     #[test]

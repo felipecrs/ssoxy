@@ -886,7 +886,10 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
     ) -> Result<ReadResourceResponse, ErrorData> {
         let read = Catalog::get().read(&request.uri);
         read.map(Into::into)
-            .ok_or_else(|| ErrorData::resource_not_found(request.uri, None))
+            // -32602, as the 2026-07-28 spec and SEP-2640 say; -32002 is the older code.
+            .ok_or_else(|| {
+                ErrorData::invalid_params(format!("unknown resource {}", request.uri), None)
+            })
     }
 
     async fn complete(

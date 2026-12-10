@@ -18,6 +18,8 @@ use std::sync::Arc;
 use url::Url;
 
 mod schema;
+#[cfg(test)]
+mod skill_commands;
 
 #[derive(Parser, Debug)]
 #[command(name = "ssoxy", version, about)]
@@ -698,135 +700,6 @@ mod tests {
             "site/src/content/docs/reference/cli.mdx is out of date: run \
              `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`"
         );
-    }
-
-    /// Every `ssoxy` command the skills in `skills/` teach, in a shell block, a host config
-    /// (`"command": "ssoxy"`) or inline code, parses with the CLI, so a renamed flag fails here
-    /// and not in an agent's session. (The recipes in `skills/*/references` are copies of the docs
-    /// pages, so this covers theirs too.)
-    #[test]
-    fn the_commands_the_skills_teach_parse() {
-        fn markdown_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                match path.is_dir() {
-                    true => markdown_files(&path, out),
-                    false if path.extension().is_some_and(|e| e == "md") => out.push(path),
-                    false => {}
-                }
-            }
-        }
-        /// The argument lists of `{"command": "ssoxy", "args": [...]}` anywhere in `value`.
-        fn host_entries(value: &serde_json::Value, out: &mut Vec<Vec<String>>) {
-            match value {
-                serde_json::Value::Object(map) => {
-                    if map.get("command").is_some_and(|c| c == "ssoxy")
-                        && let Some(args) = map.get("args").and_then(|a| a.as_array())
-                    {
-                        let args = args.iter().filter_map(|a| a.as_str());
-                        out.push(
-                            ["ssoxy"]
-                                .into_iter()
-                                .chain(args)
-                                .map(str::to_owned)
-                                .collect(),
-                        );
-                    }
-                    map.values().for_each(|v| host_entries(v, out));
-                }
-                serde_json::Value::Array(items) => items.iter().for_each(|v| host_entries(v, out)),
-                _ => {}
-            }
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-        let mut files = Vec::new();
-        markdown_files(&root, &mut files);
-        assert!(files.len() > 10, "{files:?}");
-        // `(file, command, inline)`: a command in prose may name a command without its arguments.
-        let mut lines: Vec<(String, String, bool)> = Vec::new();
-        let mut entries: Vec<(String, Vec<String>, bool)> = Vec::new();
-        for file in &files {
-            let name = file
-                .strip_prefix(&root)
-                .unwrap()
-                .display()
-                .to_string()
-                .replace('\\', "/");
-            let text = std::fs::read_to_string(file).unwrap().replace("\r\n", "\n");
-            let mut block: Option<(String, String)> = None;
-            for line in text.lines() {
-                match (&mut block, line.strip_prefix("```")) {
-                    (None, Some(lang)) => block = Some((lang.trim().to_owned(), String::new())),
-                    (Some((lang, body)), Some(_)) => {
-                        match lang.as_str() {
-                            "json" => {
-                                let mut found = Vec::new();
-                                if let Ok(json) = serde_json::from_str(body) {
-                                    host_entries(&json, &mut found);
-                                }
-                                entries.extend(found.into_iter().map(|a| (name.clone(), a, false)));
-                            }
-                            "sh" | "bash" | "zsh" | "shell" | "powershell" | "pwsh" => {
-                                // A `\` at the end of a line continues the command.
-                                let joined = body.replace("\\\n", " ");
-                                for l in joined.lines() {
-                                    let l = l.trim().trim_start_matches("$ ");
-                                    if l.starts_with("ssoxy ") {
-                                        lines.push((name.clone(), l.to_owned(), false));
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                        block = None;
-                    }
-                    (Some((_, body)), None) => {
-                        body.push_str(line);
-                        body.push('\n');
-                    }
-                    (None, None) => {
-                        // Inline code: `ssoxy allow add app.example.org`.
-                        for code in line.split('`').skip(1).step_by(2) {
-                            if code.starts_with("ssoxy ") {
-                                lines.push((name.clone(), code.to_owned(), true));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for (file, line, inline) in &lines {
-            let args =
-                shlex::split(line).unwrap_or_else(|| panic!("{file}: unbalanced quotes: {line}"));
-            entries.push((file.clone(), args, *inline));
-        }
-        // The skill's own steps are among them, so the test can't pass by finding nothing.
-        for step in ["setup", "allow", "mcp", "run", "shim"] {
-            assert!(
-                entries.iter().any(|(f, a, _)| f == "ssoxy-connect/SKILL.md"
-                    && a.get(1).is_some_and(|w| w == step)),
-                "SKILL.md teaches no `ssoxy {step}` line"
-            );
-        }
-        assert!(entries.len() > 30, "{}", entries.len());
-        for (file, args, inline) in &entries {
-            use clap::error::ErrorKind::{
-                DisplayHelp, DisplayHelpOnMissingArgumentOrSubcommand, DisplayVersion,
-                MissingRequiredArgument,
-            };
-            match Cli::try_parse_from(args) {
-                Ok(_) => {}
-                Err(e) if [DisplayHelp, DisplayVersion].contains(&e.kind()) => {}
-                Err(e)
-                    if *inline
-                        && [
-                            MissingRequiredArgument,
-                            DisplayHelpOnMissingArgumentOrSubcommand,
-                        ]
-                        .contains(&e.kind()) => {}
-                Err(e) => panic!("{file}: `{}` doesn't parse: {e}", args.join(" ")),
-            }
-        }
     }
 
     /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form (but

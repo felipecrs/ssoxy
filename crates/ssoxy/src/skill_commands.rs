@@ -1,0 +1,259 @@
+//! The `ssoxy` command lines the skills in `skills/` teach: each parses with the CLI, and each
+//! `run` (a `shim add` saves one) passes the checks `run` makes before it starts a command, so a
+//! renamed flag or a line that can't work fails here and not in an agent's session. The recipes
+//! under `skills/*/references` are copies of the docs pages, so this covers theirs too.
+use super::{Cli, Command};
+use clap::Parser as _;
+use clap::error::ErrorKind::{
+    DisplayHelp, DisplayHelpOnMissingArgumentOrSubcommand, DisplayVersion, InvalidValue,
+    MissingRequiredArgument,
+};
+use std::path::{Path, PathBuf};
+
+/// Text of a shell segment that names ssoxy without being a command of its own, with the reason. Any
+/// other segment of a shell line that names it but doesn't start with `ssoxy` fails the test: a
+/// line like `PATH=... ssoxy run ...` or `x=$(ssoxy ...)` would otherwise go unchecked.
+const NOT_COMMANDS: &[(&str, &str)] = &[
+    (
+        "command -v ssoxy",
+        "install-tools.md checks what a login shell finds",
+    ),
+    (
+        "mise use -g packslip:github.com/felipecrs/ssoxy",
+        "mcpproxy.md installs ssoxy",
+    ),
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    /// A shell block or a host entry: the whole command.
+    Whole,
+    /// Inline code in prose, which may name a command without its arguments.
+    Mention,
+}
+
+struct Line {
+    file: String,
+    argv: Vec<String>,
+    kind: Kind,
+}
+
+fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => markdown_files(&path, out),
+            false if path.extension().is_some_and(|e| e == "md") => out.push(path),
+            false => {}
+        }
+    }
+}
+
+/// The argument lists of `{"command": "ssoxy", "args": [...]}` anywhere in `value`.
+fn host_entries(value: &serde_json::Value, out: &mut Vec<Vec<String>>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.get("command").is_some_and(|c| c == "ssoxy")
+                && let Some(args) = map.get("args").and_then(|a| a.as_array())
+            {
+                let args = args.iter().filter_map(|a| a.as_str());
+                out.push(
+                    ["ssoxy"]
+                        .into_iter()
+                        .chain(args)
+                        .map(str::to_owned)
+                        .collect(),
+                );
+            }
+            map.values().for_each(|v| host_entries(v, out));
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| host_entries(v, out)),
+        _ => {}
+    }
+}
+
+/// Whether `token` is, or ends or starts, with the word `ssoxy` (not `ssoxy.invalid` or
+/// `ssoxy-connect`).
+fn names_ssoxy(token: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    token.split(|c| !word(c)).any(|w| w == "ssoxy")
+}
+
+/// The commands of a shell block: its lines, continued with `\` or a backtick, minus a prompt, cut
+/// at `&&`, `||`, `;` and `|`.
+fn shell_commands(file: &str, body: &str, out: &mut Vec<Line>) {
+    let joined = body.replace("\\\n", " ").replace("`\n", " ");
+    for line in joined.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let tokens =
+            shlex::split(line).unwrap_or_else(|| panic!("{file}: unbalanced quotes: {line}"));
+        let mut tokens = tokens.as_slice();
+        while let [first, rest @ ..] = tokens
+            && matches!(first.as_str(), "$" | ">" | "PS>")
+        {
+            tokens = rest;
+        }
+        for segment in tokens.split(|t| matches!(t.as_str(), "&&" | "||" | ";" | "|")) {
+            let Some(first) = segment.first() else {
+                continue;
+            };
+            if first == "ssoxy" {
+                out.push(Line {
+                    file: file.to_owned(),
+                    argv: segment.to_vec(),
+                    kind: Kind::Whole,
+                });
+            } else if segment.iter().any(|t| names_ssoxy(t)) {
+                let text = segment.join(" ");
+                let allowed = NOT_COMMANDS.iter().any(|(part, _)| text.contains(part));
+                assert!(
+                    allowed,
+                    "{file}: `{}` names ssoxy but doesn't start with it, so it can't be checked: \
+                     write the command on its own line, or list it in NOT_COMMANDS",
+                    segment.join(" ")
+                );
+            }
+        }
+    }
+}
+
+/// Every command line of every Markdown file under `root`.
+fn lines(root: &Path) -> Vec<Line> {
+    let mut files = Vec::new();
+    markdown_files(root, &mut files);
+    files.sort();
+    assert!(files.len() > 10, "{files:?}");
+    let mut out = Vec::new();
+    for path in &files {
+        let file = path
+            .strip_prefix(root)
+            .unwrap()
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        // The language and the lines of the fence being read: a fence may sit under a list item.
+        let mut block: Option<(String, String)> = None;
+        for line in text.lines() {
+            let fence = line.trim_start().strip_prefix("```");
+            match (&mut block, fence) {
+                (None, Some(lang)) => block = Some((lang.trim().to_owned(), String::new())),
+                (Some((lang, body)), Some(_)) => {
+                    match lang.as_str() {
+                        "json" | "jsonc" => {
+                            if body.contains("ssoxy") {
+                                let json = serde_json::from_str(body).unwrap_or_else(|e| {
+                                    panic!(
+                                        "{file}: a block that names ssoxy isn't JSON ({e}):\n{body}"
+                                    )
+                                });
+                                let mut found = Vec::new();
+                                host_entries(&json, &mut found);
+                                out.extend(found.into_iter().map(|argv| Line {
+                                    file: file.clone(),
+                                    argv,
+                                    kind: Kind::Whole,
+                                }));
+                            }
+                        }
+                        "" | "sh" | "bash" | "zsh" | "shell" | "powershell" | "pwsh"
+                        | "console" => shell_commands(&file, body, &mut out),
+                        _ => {}
+                    }
+                    block = None;
+                }
+                (Some((_, body)), None) => {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+                (None, None) => {
+                    // Inline code: `ssoxy allow add app.example.org`.
+                    for code in line.split('`').skip(1).step_by(2) {
+                        if code.starts_with("ssoxy ") {
+                            let argv = shlex::split(code)
+                                .unwrap_or_else(|| panic!("{file}: unbalanced quotes: {code}"));
+                            out.push(Line {
+                                file: file.clone(),
+                                argv,
+                                kind: Kind::Mention,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        assert!(block.is_none(), "{file}: a code fence is never closed");
+    }
+    out
+}
+
+/// Parses `argv` as the CLI does. `shim add NAME URL OPTIONS` takes its tail as free arguments, so
+/// the tail is read again the way `shim add` does, as `ssoxy run URL OPTIONS -- NAME`.
+fn check(line: &Line) -> Result<(), String> {
+    let at = format!("{}: `{}`", line.file, line.argv.join(" "));
+    let tolerated = |e: &clap::Error| {
+        let kind = e.kind();
+        // A mention may name a command, or a flag, without what it takes.
+        let unfinished = [
+            MissingRequiredArgument,
+            DisplayHelpOnMissingArgumentOrSubcommand,
+        ]
+        .contains(&kind)
+            || (kind == InvalidValue && e.to_string().contains("a value is required for"));
+        [DisplayHelp, DisplayVersion].contains(&kind) || (line.kind == Kind::Mention && unfinished)
+    };
+    let parse = |argv: &[String]| match Cli::try_parse_from(argv) {
+        Ok(cli) => Ok(Some(cli)),
+        Err(e) if tolerated(&e) => Ok(None),
+        Err(e) => Err(format!("{at} doesn't parse: {e}")),
+    };
+    let Some(cli) = parse(&line.argv)? else {
+        return Ok(());
+    };
+    let mut run = match cli.command {
+        Command::Run(cmd) => Some(cmd.run),
+        _ => None,
+    };
+    if let [_, shim, add, name, tail @ ..] = line.argv.as_slice()
+        && shim == "shim"
+        && add == "add"
+        && !tail.is_empty()
+    {
+        let mut argv = vec!["ssoxy".to_owned(), "run".to_owned()];
+        argv.extend(tail.iter().cloned());
+        if !tail.contains(&"--".to_owned()) {
+            argv.extend(["--".to_owned(), name.clone()]);
+        }
+        run = match parse(&argv)?.map(|cli| cli.command) {
+            Some(Command::Run(cmd)) => Some(cmd.run),
+            _ => None,
+        };
+    }
+    // The checks `run` makes before it starts: `{url}` and `{token}` in the right places.
+    // A mention that parsed in full is held to it as well: the skill's table is mentions.
+    match run {
+        Some(run) => ssoxy_core::run::ensure_target_reachable(&run)
+            .map_err(|e| format!("{at} can't run: {e:#}")),
+        None => Ok(()),
+    }
+}
+
+#[test]
+fn the_commands_the_skills_teach_parse_and_can_run() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let lines = lines(&root);
+    let failures: Vec<_> = lines.iter().filter_map(|l| check(l).err()).collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // The skill's own steps are among them, so the test can't pass by finding nothing.
+    for step in ["setup", "allow", "mcp", "run", "shim"] {
+        let found = lines.iter().any(|l| {
+            l.file == "ssoxy-connect/SKILL.md" && l.argv.get(1).is_some_and(|w| w == step)
+        });
+        assert!(found, "SKILL.md teaches no `ssoxy {step}` line");
+    }
+    let whole = lines.iter().filter(|l| l.kind == Kind::Whole).count();
+    assert!(whole > 25, "{whole}");
+}

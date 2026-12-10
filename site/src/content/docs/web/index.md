@@ -87,14 +87,18 @@ holds the same files, and the server's instructions give the skill's URI,
 it: `ssoxy run --mcp` and `ssoxy mcp` pass the wrapped server's messages on untouched.
 [ADR 0045](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0045-skills-over-mcp.md) says why one skill.
 
+A host that doesn't know the extension sees four changes: a `resources` capability and the
+extension's key in the server's capabilities, one entry (`SKILL.md`) in `resources/list`, and one
+more sentence in the instructions. The tools and the prompt stay as they were.
+
 Which hosts load it:
 
 | Host | Loads it | Source |
 |------|----------|--------|
-| Claude Code 2.1.331 and later | Yes, in public beta. It lists it as `<server>:ssoxy-connect` (`web:ssoxy-connect` for a server named `web`), and in auto mode loads it without a prompt. Not in `claude -p`, cloud sessions or the Agent SDK. On a Team or Enterprise plan, an organization turns MCP skills on first. | [Claude Code: use skills from MCP servers](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers) |
+| Claude Code 2.1.331 and later | Yes, in public beta. It lists it as `<server>:ssoxy-connect` (`web:ssoxy-connect` for a server named `web`). Its docs say auto mode, the default, loads it without a prompt (not confirmed here; a third-party report says each new version asks), and that in manual mode "Allow this version" lasts until the server changes the skill's files, so a release that edits a recipe asks again. Not in `claude -p`, cloud sessions or the Agent SDK. On a Team or Enterprise plan, an organization turns MCP skills on first. | [Claude Code: use skills from MCP servers](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers) |
 | MCPProxy | Yes, on by default: agents get it through `retrieve_skills` and `load_skill`, or natively on `/mcp/s/<server>`. With the default `scan` trust mode a new skill is approved after a clean scan, and a changed one waits for you, so a release that edits the skill or a recipe asks once more. | [MCPProxy: skills](https://docs.mcpproxy.app/features/skills) |
 | VS Code with GitHub Copilot, OpenCode | Listed with support in the MCP project's matrix. | [MCP client matrix](https://modelcontextprotocol.io/extensions/client-matrix) |
-| Claude Desktop, Cursor, other hosts | No: the matrix doesn't list them, and they ignore the extension. They still see the URI in the instructions. | [MCP client matrix](https://modelcontextprotocol.io/extensions/client-matrix) |
+| Claude Desktop, Cursor, other hosts | No: the matrix doesn't list them, and they ignore the extension. | [MCP client matrix](https://modelcontextprotocol.io/extensions/client-matrix) |
 
 It has not been tried in a real host yet. ssoxy's tests drive the server with a fake host that
 declares the extension and one that doesn't, and read each file back against its digest. The table
