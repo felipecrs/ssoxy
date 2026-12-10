@@ -18,6 +18,8 @@ use ratatui::Frame;
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 
+pub mod actions;
+pub mod catalog;
 pub mod extension;
 pub mod health;
 pub mod log;
@@ -33,16 +35,20 @@ pub enum Tab {
     Health,
     Settings,
     Extension,
+    Catalog,
+    Actions,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 8] = [
         Tab::Services,
         Tab::Sites,
         Tab::Log,
         Tab::Health,
         Tab::Settings,
         Tab::Extension,
+        Tab::Catalog,
+        Tab::Actions,
     ];
 
     pub fn title(self) -> &'static str {
@@ -53,6 +59,8 @@ impl Tab {
             Tab::Health => "Health",
             Tab::Settings => "Settings",
             Tab::Extension => "Extension",
+            Tab::Catalog => "Catalog",
+            Tab::Actions => "Actions",
         }
     }
 
@@ -76,6 +84,8 @@ impl Tab {
             Tab::Health => health::KEYS,
             Tab::Settings => settings::KEYS,
             Tab::Extension => extension::KEYS,
+            Tab::Catalog => catalog::KEYS,
+            Tab::Actions => actions::KEYS,
         }
     }
 }
@@ -89,6 +99,8 @@ pub fn key(app: &mut App, k: KeyEvent) {
         Tab::Health => health::key(app, k),
         Tab::Settings => settings::key(app, k),
         Tab::Extension => extension::key(app, k),
+        Tab::Catalog => catalog::key(app, k),
+        Tab::Actions => actions::key(app, k),
     }
 }
 
@@ -100,6 +112,8 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Tab::Health => health::draw(f, area, app, t),
         Tab::Settings => settings::draw(f, area, app, t),
         Tab::Extension => extension::draw(f, area, app, t),
+        Tab::Catalog => catalog::draw(f, area, app, t),
+        Tab::Actions => actions::draw(f, area, app, t),
     }
 }
 
@@ -121,6 +135,8 @@ pub fn filtered(app: &mut App) {
         }
         Tab::Settings => app.settings.sel = 0,
         Tab::Extension => app.ext.sel = 0,
+        Tab::Catalog => app.catalog.sel = 0,
+        Tab::Actions => app.actions.sel = 0,
         Tab::Health => {}
     }
 }
@@ -150,6 +166,10 @@ pub fn about(tab: Tab) -> &'static str {
         Tab::Sites => "the config file's sites and `allow`: changes them like `ssoxy allow`",
         Tab::Log => "log.jsonl, the audit of what ssoxy did (reads only)",
         Tab::Health => "the checks of `ssoxy setup` (reads only)",
+        Tab::Catalog => "the sites `ssoxy web` reads, built in and yours; `a` allows a site's host",
+        Tab::Actions => {
+            "what ssoxy can do on a site, and the command to run it (nothing runs here)"
+        }
         Tab::Extension => {
             "each browser's host registration and extension; `i` and `u` run `ssoxy setup` and `ssoxy uninstall`"
         }

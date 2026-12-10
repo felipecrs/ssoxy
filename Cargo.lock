@@ -4344,6 +4344,7 @@ dependencies = [
  "serde_json",
  "ssoxy-core",
  "ssoxy-extension",
+ "ssoxy-webtools",
  "tempfile",
  "url",
 ]

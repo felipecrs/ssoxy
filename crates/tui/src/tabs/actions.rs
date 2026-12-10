@@ -1,0 +1,296 @@
+//! **Actions**: what ssoxy can do for you on a site (`ssoxy web actions`), from the catalog: each
+//! action's title, what it changes on your account, its params, the origins it may act on, its daily
+//! limit and its last runs in the log. Nothing is run from here. An action clicks on a real site and
+//! has its own confirmation (ADR 0019), so the tab shows the exact command to run in a shell, where
+//! the confirmation is asked, and changes nothing.
+use crate::data::Event;
+use crate::fmt::{ago, clean, clip};
+use crate::state::{App, Nav};
+use crate::tabs::catalog::{ActionRow, EntryRow};
+use crate::theme::Theme;
+use crate::view::{empty, split, window};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+use ssoxy_core::log::Timestamp;
+
+pub const KEYS: &[(&str, &str)] = &[("/", "filter"), ("r", "reload")];
+
+#[derive(Default)]
+pub struct State {
+    pub sel: usize,
+    pub filter: String,
+}
+
+/// One action of one entry.
+pub struct Row<'a> {
+    pub entry: &'a EntryRow,
+    pub action: &'a ActionRow,
+}
+
+pub fn all(app: &App) -> Vec<Row<'_>> {
+    app.snap
+        .catalog
+        .entries
+        .list
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .actions
+                .iter()
+                .map(move |action| Row { entry, action })
+        })
+        .collect()
+}
+
+pub fn rows(app: &App) -> Vec<Row<'_>> {
+    let words: Vec<String> = app
+        .actions
+        .filter
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    all(app)
+        .into_iter()
+        .filter(|r| {
+            let hay = format!(
+                "{} {} {} {}",
+                r.entry.id, r.entry.name, r.action.id, r.action.title
+            )
+            .to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect()
+}
+
+pub fn resync(app: &mut App) {
+    let len = rows(app).len();
+    app.actions.sel = app.actions.sel.min(len.saturating_sub(1));
+}
+
+pub fn key(app: &mut App, k: KeyEvent) {
+    if let Some(nav) = Nav::of(&k) {
+        app.actions.sel = nav.apply(app.actions.sel, rows(app).len());
+        return;
+    }
+    if k.code == KeyCode::Char('r') {
+        app.reload();
+        app.say("Read the files again", false);
+    }
+}
+
+/// The command that runs `row` in a shell, with a placeholder for each param it takes. The shell is
+/// where ssoxy asks for the confirmation.
+pub fn command(row: &Row<'_>) -> String {
+    let mut c = format!("ssoxy web actions run {} {}", row.entry.id, row.action.id);
+    for (name, _) in &row.action.params {
+        c.push_str(&format!(" --param {name}=…"));
+    }
+    c
+}
+
+/// The command that lists what `row` could be done to now. It loads the site's page.
+pub fn list_command(row: &Row<'_>) -> String {
+    format!("ssoxy web actions list {} {}", row.entry.id, row.action.id)
+}
+
+/// The newest `n` lines of the log about `row`'s action: `done`, `failed`, `needs_user` and the like.
+fn runs<'a>(events: &'a [Event], row: &Row<'_>, n: usize) -> Vec<&'a Event> {
+    let what = format!("{} {}", row.entry.id, row.action.id);
+    events
+        .iter()
+        .filter(|e| e.kind == "action" && e.what == what && e.outcome != "acting")
+        .take(n)
+        .collect()
+}
+
+pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let rows = rows(app);
+    if let Some(e) = &app.snap.catalog.entries.error {
+        return empty(
+            f,
+            area,
+            " Actions ",
+            &format!("The catalog could not be read: {e}"),
+            t,
+        );
+    }
+    if rows.is_empty() {
+        let text = match app.actions.filter.is_empty() {
+            true => "No catalog entry has actions.",
+            false => "Nothing matches the filter.",
+        };
+        return empty(f, area, " Actions ", text, t);
+    }
+    let (list, detail) = split(area);
+    let sel = app.actions.sel.min(rows.len() - 1);
+    let now = app.snap.at.unwrap_or(Timestamp::UNIX_EPOCH);
+    let lines: Vec<Line> = rows
+        .iter()
+        .enumerate()
+        .map(|(n, r)| {
+            let last = runs(&app.snap.events, r, 1);
+            let last = match last.first() {
+                Some(e) => Span::styled(
+                    format!(
+                        "{} {} ago",
+                        e.outcome,
+                        e.at.map_or(String::new(), |at| ago(now, at))
+                    ),
+                    t.outcome(&e.outcome),
+                ),
+                None => Span::styled("never run", t.faint()),
+            };
+            let line = Line::from(vec![
+                Span::raw(format!(
+                    "{:<12} {:<24} ",
+                    clip(&r.entry.id, 12),
+                    clip(&r.action.id, 24)
+                )),
+                last,
+            ]);
+            if n == sel {
+                line.style(t.selected())
+            } else {
+                line
+            }
+        })
+        .collect();
+    let height = usize::from(list.height.saturating_sub(2));
+    let start = window(sel, lines.len(), height);
+    let shown: Vec<Line> = lines.into_iter().skip(start).take(height).collect();
+    f.render_widget(
+        Paragraph::new(shown).block(t.block(format!(" Actions: {} ", rows.len()))),
+        list,
+    );
+    if let Some(detail) = detail {
+        let lines = detail_lines(app, &rows[sel], now, t);
+        f.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .block(t.block(" Detail ")),
+            detail,
+        );
+    }
+}
+
+fn detail_lines<'a>(app: &'a App, r: &Row<'_>, now: Timestamp, t: &Theme) -> Vec<Line<'a>> {
+    let mut lines = vec![
+        Line::styled(r.action.title.clone(), t.bold()),
+        Line::raw(format!("On {} ({})", r.entry.name, r.entry.id)),
+        Line::raw(""),
+        Line::styled("What it changes", t.accent()),
+        Line::raw(r.action.effect.clone()),
+        Line::raw(""),
+        Line::raw(format!("Acts only on {}", r.action.origins.join(", "))),
+    ];
+    if let Some(n) = r.action.per_day {
+        lines.push(Line::raw(format!("At most {n} a day")));
+    }
+    if !r.action.params.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Params", t.accent()));
+        for (name, title) in &r.action.params {
+            lines.push(Line::raw(format!("  {name}: {title}")));
+        }
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "To run it, in a shell (ssoxy asks you there)",
+        t.accent(),
+    ));
+    lines.push(Line::raw(command(r)));
+    if r.action.lists {
+        lines.push(Line::styled(
+            "To see what it would act on (loads the page):",
+            t.faint(),
+        ));
+        lines.push(Line::raw(list_command(r)));
+    }
+    lines.push(Line::raw(""));
+    let history = runs(&app.snap.events, r, 5);
+    match history.is_empty() {
+        true => lines.push(Line::styled(
+            "Never run, as far as the log says.",
+            t.faint(),
+        )),
+        false => {
+            lines.push(Line::styled("Last runs", t.accent()));
+            for e in history {
+                let error = if e.error.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", clean(&e.error))
+                };
+                lines.push(Line::styled(
+                    format!(
+                        "{} ago: {}{error}",
+                        e.at.map_or(String::new(), |at| ago(now, at)),
+                        e.outcome
+                    ),
+                    t.outcome(&e.outcome),
+                ));
+            }
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::tests_support::*;
+    use crate::tabs::Tab;
+
+    fn open() -> (tempfile::TempDir, App) {
+        let (d, mut a) = app();
+        a.tab = Tab::Actions;
+        (d, a)
+    }
+
+    #[test]
+    fn every_action_of_the_catalog_is_a_row_with_the_command_to_run_it() {
+        let (_d, a) = open();
+        let rows = rows(&a);
+        assert!(rows.len() >= 5, "{}", rows.len());
+        let gog = rows.iter().find(|r| r.entry.id == "gog").unwrap();
+        assert!(
+            command(gog).starts_with("ssoxy web actions run gog "),
+            "{}",
+            command(gog)
+        );
+        assert!(!gog.action.effect.is_empty() && !gog.action.origins.is_empty());
+        // A param is a placeholder in the command, never a value.
+        if let Some(r) = rows.iter().find(|r| !r.action.params.is_empty()) {
+            assert!(command(r).contains("--param "), "{}", command(r));
+        }
+    }
+
+    #[test]
+    fn the_last_runs_come_from_the_log() {
+        let (_d, a) = open();
+        let rows = rows(&a);
+        let gog = rows
+            .iter()
+            .find(|r| r.entry.id == "gog" && r.action.id == "claim_free_games")
+            .unwrap();
+        let history = runs(&a.snap.events, gog, 5);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].outcome, "done");
+    }
+
+    #[test]
+    fn no_key_runs_anything_and_none_changes_a_file() {
+        let (_d, mut a) = open();
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        for c in ['x', 'a', 'y', 'm', 'b', 'i', 'u', 'd'] {
+            a.key(press(KeyCode::Char(c)));
+        }
+        a.key(press(KeyCode::Enter));
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        assert!(a.confirm.is_none() && a.input.is_none());
+    }
+}

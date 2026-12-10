@@ -303,6 +303,21 @@ mod tests {
         ] {
             assert!(extension.contains(want), "{want}\n{extension}");
         }
+        a.key(press(KeyCode::Char('7')));
+        let catalog = screen(&a, 120, 40, &theme());
+        for want in ["Catalog:", "Built in", "www.gog.com", "not allowed", "done"] {
+            assert!(catalog.contains(want), "{want}\n{catalog}");
+        }
+        a.key(press(KeyCode::Char('8')));
+        let actions = screen(&a, 120, 40, &theme());
+        for want in [
+            "Actions:",
+            "claim_free_games",
+            "ssoxy web actions run mercadolivre",
+            "never run",
+        ] {
+            assert!(actions.contains(want), "{want}\n{actions}");
+        }
         a.key(press(KeyCode::Char('?')));
         let help = screen(&a, 120, 40, &theme());
         assert!(

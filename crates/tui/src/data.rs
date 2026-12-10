@@ -3,7 +3,7 @@
 //! (ADR 0051). A [`Snapshot`] is built by [`Loader::load`] on a worker thread once a second and
 //! replaces the one on screen; nothing in it holds a cookie.
 use crate::fmt::{clean, clip};
-use crate::tabs::{extension, health, services, settings, sites};
+use crate::tabs::{catalog, extension, health, services, settings, sites};
 use serde_json::Value;
 use ssoxy_core::log::{self, Timestamp};
 use std::path::PathBuf;
@@ -235,6 +235,7 @@ pub struct Snapshot {
     pub sites: sites::Data,
     pub settings: settings::Data,
     pub extension: extension::Data,
+    pub catalog: catalog::Data,
     /// What the quick checks of the Health tab found: those that read a file, not a child.
     pub checks: Vec<health::Check>,
 }
@@ -250,6 +251,8 @@ pub struct Loader {
     ext_age: usize,
     /// Never asks the extension.
     quiet: bool,
+    /// The catalog, read again when a file of the user's folder changes.
+    catalog: Option<(catalog::Stamp, Arc<catalog::Entries>)>,
 }
 
 fn stamp(path: &std::path::Path) -> Option<(u64, SystemTime)> {
@@ -296,6 +299,15 @@ impl Loader {
             self.ext = (env.extension)();
         }
         self.ext_age = (self.ext_age + 1) % 5;
+        let files = catalog::stamp(&catalog::dir(env));
+        if self.catalog.as_ref().is_none_or(|(was, _)| *was != files) {
+            self.catalog = Some((files, Arc::new(catalog::read(env))));
+        }
+        let entries = self
+            .catalog
+            .as_ref()
+            .map(|(_, e)| e.clone())
+            .unwrap_or_default();
         let config = ssoxy_core::settings::Config::load(&env.config);
         let sites = sites::load(env, now, &self.events, &config);
         Snapshot {
@@ -305,6 +317,7 @@ impl Loader {
             checks: health::quick(env, &sites, &self.events, self.unreadable),
             settings: settings::load(env, &config),
             extension: extension::load(env),
+            catalog: catalog::load(entries, &sites.allow, &self.events),
             sites,
             events: self.events.clone(),
         }
@@ -383,7 +396,7 @@ pub mod tests {
         "\n",
         r#"{"event":"run","at":"2026-12-10T11:40:00Z","command":"run","host":"old.example.com","outcome":"exited","exit":3,"duration_ms":60000}"#,
         "\n",
-        r#"{"event":"action","at":"2026-12-10T11:59:00Z","site":"gog","action":"claim","item":"A game","host":"claude-code","url":"https://www.gog.com/x?code=SECRET","outcome":"done"}"#,
+        r#"{"event":"action","at":"2026-12-10T11:59:00Z","site":"gog","action":"claim_free_games","item":"A game","host":"claude-code","url":"https://www.gog.com/x?code=SECRET","outcome":"done"}"#,
         "\n",
     );
 
@@ -404,7 +417,7 @@ pub mod tests {
         assert!(fetch.text.contains("\"cookie\": \"…\""), "{}", fetch.text);
         assert!(fetch.text.contains("?…"), "{}", fetch.text);
         let action = Event::of(&lines[7], false);
-        assert_eq!(action.what, "gog claim");
+        assert_eq!(action.what, "gog claim_free_games");
         assert_eq!(action.client, "claude-code");
         assert_eq!(action.host, "www.gog.com");
         assert!(action.text.is_empty());

@@ -2,7 +2,7 @@
 //! The keys that every tab shares are handled by [`App::key`]; the rest go to the tab
 //! ([`crate::tabs`]).
 use crate::data::{Env, Loader, Snapshot};
-use crate::tabs::{self, Tab, extension, health, log, services, settings, sites};
+use crate::tabs::{self, Tab, actions, catalog, extension, health, log, services, settings, sites};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -79,6 +79,8 @@ pub struct App {
     pub health: health::State,
     pub settings: settings::State,
     pub ext: extension::State,
+    pub catalog: catalog::State,
+    pub actions: actions::State,
     pub tx: Sender<Msg>,
     /// Reads again right after a change, so that the screen shows what the file now holds.
     loader: Loader,
@@ -140,6 +142,8 @@ impl App {
             health: health::State::default(),
             settings: settings::State::default(),
             ext: extension::State::default(),
+            catalog: catalog::State::default(),
+            actions: actions::State::default(),
             tx,
             loader: Loader::quiet(),
         }
@@ -168,6 +172,8 @@ impl App {
             Tab::Health => "",
             Tab::Settings => &self.settings.filter,
             Tab::Extension => &self.ext.filter,
+            Tab::Catalog => &self.catalog.filter,
+            Tab::Actions => &self.actions.filter,
         }
     }
 
@@ -178,6 +184,8 @@ impl App {
             Tab::Log => self.log.filter = text,
             Tab::Settings => self.settings.filter = text,
             Tab::Extension => self.ext.filter = text,
+            Tab::Catalog => self.catalog.filter = text,
+            Tab::Actions => self.actions.filter = text,
             Tab::Health => {}
         }
     }
@@ -199,6 +207,8 @@ impl App {
                 sites::resync(self);
                 settings::resync(self);
                 extension::resync(self);
+                catalog::resync(self);
+                actions::resync(self);
                 for line in ssoxy_core::take_held() {
                     self.say(crate::fmt::clean(&line), true);
                 }
