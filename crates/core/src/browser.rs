@@ -331,6 +331,56 @@ pub fn running_as_us(pid: u32) -> bool {
     }
 }
 
+/// When process `pid` started, to tell it from another that was given the same id later. `None`
+/// when it can't be told: the process is gone, or isn't this user's to ask about. On Unix it asks
+/// `ps -o etime=`, which POSIX defines (`[[dd-]hh:]mm:ss` since the start), so it is good to the
+/// second.
+pub fn process_started(pid: u32) -> Option<jiff::Timestamp> {
+    #[cfg(windows)]
+    {
+        shell::started(pid)
+    }
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "etime=", "-p", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let seconds = parse_etime(&String::from_utf8_lossy(&out.stdout))?;
+        let seconds = i64::try_from(seconds).ok()?;
+        jiff::Timestamp::now()
+            .checked_sub(jiff::SignedDuration::from_secs(seconds))
+            .ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The seconds in `ps`'s `etime` (`[[dd-]hh:]mm:ss`).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_etime(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (days, rest) = match text.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, text),
+    };
+    let parts: Vec<u64> = rest
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let [h, m, s] = match parts.as_slice() {
+        [m, s] => [0, *m, *s],
+        [h, m, s] => [*h, *m, *s],
+        _ => return None,
+    };
+    Some(((days * 24 + h) * 60 + m) * 60 + s)
+}
+
 /// Starting a program through Explorer.
 #[cfg(windows)]
 mod shell {
@@ -452,6 +502,23 @@ mod shell {
         }
     }
 
+    /// When the process began, from the time Windows keeps for it.
+    pub(super) fn started(pid: u32) -> Option<jiff::Timestamp> {
+        use windows::Win32::System::Threading::GetProcessTimes;
+        // SAFETY: Owned closes the handle, and GetProcessTimes only writes the four times.
+        unsafe {
+            let process =
+                Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+            let (mut created, mut exited, mut kernel, mut user) = Default::default();
+            GetProcessTimes(*process, &mut created, &mut exited, &mut kernel, &mut user).ok()?;
+            // 100 ns ticks since 1601-01-01, where the Unix epoch is 11,644,473,600 s later.
+            let ticks =
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+            let since_unix = ticks.checked_sub(116_444_736_000_000_000)?;
+            jiff::Timestamp::from_nanosecond(i128::from(since_unix) * 100).ok()
+        }
+    }
+
     pub(crate) fn same_user(pid: u32) -> bool {
         // SAFETY: Owned closes the handle.
         unsafe {
@@ -544,6 +611,26 @@ mod shell {
 
 #[cfg(test)]
 mod running_tests {
+    #[test]
+    fn a_process_knows_when_it_started() {
+        let started = super::process_started(std::process::id()).expect("this process");
+        let age = jiff::Timestamp::now().duration_since(started).as_secs();
+        assert!((0..86_400).contains(&age), "{started}");
+        assert!(super::process_started(0).is_none() || cfg!(unix));
+    }
+
+    #[test]
+    fn etime_is_read_in_every_form_ps_prints_it() {
+        assert_eq!(super::parse_etime("  05:07\n"), Some(307));
+        assert_eq!(super::parse_etime("01:02:03"), Some(3723));
+        assert_eq!(
+            super::parse_etime("2-03:04:05"),
+            Some(2 * 86_400 + 3 * 3600 + 4 * 60 + 5)
+        );
+        assert_eq!(super::parse_etime(""), None);
+        assert_eq!(super::parse_etime("abc"), None);
+    }
+
     #[test]
     fn a_process_that_exited_is_not_running() {
         assert!(super::running_as_us(std::process::id()));

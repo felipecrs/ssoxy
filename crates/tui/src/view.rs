@@ -1,0 +1,464 @@
+//! Drawing: the frame around the tabs (header, tab bar, footer, help) and the helpers the tabs share.
+//! It reads the [`App`] and changes nothing, so a test draws it into a buffer and reads the screen
+//! (ADR 0051). Every string that came from a file was cleaned when it was loaded.
+use crate::state::{App, Confirm, Prompt};
+use crate::tabs::{self, Tab};
+use crate::theme::Theme;
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
+
+/// The smallest terminal the tabs are laid out for; a smaller one gets a note, not a broken frame.
+pub const MIN: (u16, u16) = (60, 12);
+
+pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
+    let area = f.area();
+    if area.width < MIN.0 || area.height < MIN.1 {
+        let text = format!(
+            "ssoxy: the terminal is {}x{}; the dashboard needs at least {}x{}.",
+            area.width, area.height, MIN.0, MIN.1
+        );
+        return f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), area);
+    }
+    let [head, tabs_bar, body, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    header(f, head, app, t);
+    tab_bar(f, tabs_bar, app, t);
+    tabs::draw(f, body, app, t);
+    footer(f, foot, app, t);
+    if app.help {
+        help(f, area, t);
+    }
+}
+
+fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let version = env!("CARGO_PKG_VERSION");
+    let now = app.snap.at.map(crate::fmt::stamp).unwrap_or_default();
+    let line = Line::from(vec![
+        Span::styled(
+            "◆ ssoxy ",
+            t.accent().add_modifier(ratatui::style::Modifier::BOLD),
+        ),
+        Span::styled(format!("{version}  "), t.faint()),
+        Span::styled(
+            crate::fmt::clip(
+                &app.snap.sites.path,
+                usize::from(area.width).saturating_sub(40),
+            ),
+            t.faint(),
+        ),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+    f.render_widget(
+        Paragraph::new(Span::styled(format!("{now} UTC"), t.faint())).alignment(Alignment::Right),
+        area,
+    );
+}
+
+fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let mut spans = Vec::new();
+    for (i, tab) in Tab::ALL.iter().enumerate() {
+        let label = format!(" {} {} ", i + 1, tab.title());
+        spans.push(match *tab == app.tab {
+            true => Span::styled(label, t.selected()),
+            false => Span::styled(label, t.faint()),
+        });
+        spans.push(Span::raw(" "));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let line = if let Some(input) = &app.input {
+        let what = match input.prompt {
+            Prompt::Filter => "Filter",
+            Prompt::AllowHost => "Allow host",
+        };
+        let hint = match input.prompt {
+            Prompt::Filter => "Enter keeps it, Esc drops it",
+            Prompt::AllowHost => "Enter allows it, Esc cancels",
+        };
+        Line::from(vec![
+            Span::styled(format!("{what}: "), t.accent()),
+            Span::raw(format!("{}▏", input.text)),
+            Span::styled(format!("   {hint}"), t.faint()),
+        ])
+    } else if let Some(Confirm::RemoveHost(host)) = &app.confirm {
+        Line::from(vec![
+            Span::styled(format!("Take {host} out of `allow`? "), t.warn()),
+            Span::styled("y/Enter yes, any other key no", t.faint()),
+        ])
+    } else if let Some(toast) = app.toast() {
+        Line::styled(
+            toast.text.clone(),
+            if toast.error { t.err() } else { t.ok() },
+        )
+    } else {
+        let mut spans = Vec::new();
+        let global: &[(&str, &str)] = &[("Tab", "next"), ("?", "help"), ("q", "quit")];
+        for (k, what) in app.tab.keys().iter().chain(global) {
+            spans.push(Span::styled(format!(" {k} "), t.selected()));
+            spans.push(Span::styled(format!("{what} "), t.faint()));
+        }
+        Line::from(spans)
+    };
+    f.render_widget(Paragraph::new(line), area);
+}
+
+/// A box with `title` and `text` in the middle of it, for a list with nothing to list.
+pub fn empty(f: &mut Frame, area: Rect, title: &str, text: &str, t: &Theme) {
+    f.render_widget(
+        Paragraph::new(vec![Line::raw(""), Line::raw(text.to_owned())])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
+            .style(t.faint())
+            .block(t.block(title.to_owned())),
+        area,
+    );
+}
+
+/// A list's area and, where there is room, a detail pane beside it or below it.
+pub fn split(area: Rect) -> (Rect, Option<Rect>) {
+    if area.width >= 110 {
+        let [a, b] = Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)])
+            .areas(area);
+        (a, Some(b))
+    } else if area.height >= 30 {
+        let [a, b] =
+            Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(area);
+        (a, Some(b))
+    } else {
+        (area, None)
+    }
+}
+
+/// The first line to draw so that line `sel` of `len` shows in `height` lines, with the cursor
+/// near the middle.
+pub fn window(sel: usize, len: usize, height: usize) -> usize {
+    if len <= height {
+        return 0;
+    }
+    sel.saturating_sub(height / 2).min(len - height)
+}
+
+fn help(f: &mut Frame, area: Rect, t: &Theme) {
+    let mut lines = vec![
+        Line::styled("Every tab", t.bold()),
+        Line::raw("  1-4, Tab, Shift-Tab   switch tab        / filter the list      ? this help"),
+        Line::raw(
+            "  ↑ ↓ j k PgUp PgDn g G  move               r read the files again q or Ctrl-C quit",
+        ),
+        Line::raw(""),
+    ];
+    for tab in Tab::ALL {
+        lines.push(Line::styled(
+            format!("{}: {}", tab.title(), tabs::about(tab)),
+            t.bold(),
+        ));
+        let keys: Vec<String> = tab.keys().iter().map(|(k, w)| format!("{k} {w}")).collect();
+        lines.push(Line::raw(format!("  {}", keys.join("   "))));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "It reads ssoxy's own files. It changes the allow list and a site's method and browser, the way `ssoxy allow` does, and logs each change.",
+        t.faint(),
+    ));
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let w = area.width.min(100);
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(t.block(" Help (any key closes) ")),
+        rect,
+    );
+}
+
+/// The screen as text, one line per row: what a test reads.
+#[cfg(test)]
+pub fn screen(app: &App, w: u16, h: u16, theme: &Theme) -> String {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| draw(f, app, theme)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::tests_support::*;
+    use ratatui::crossterm::event::KeyCode;
+
+    fn theme() -> Theme {
+        Theme::new(true, false)
+    }
+
+    #[test]
+    fn every_tab_draws_what_the_snapshot_holds() {
+        let (_d, mut a) = app();
+        let services = screen(&a, 120, 40, &theme());
+        for want in [
+            "◆ ssoxy",
+            "In use now",
+            "mcp.example.com",
+            "pid 4242",
+            "Connected in no browser",
+            "How each session is read",
+            "brave",
+            "Used in the last hour",
+            "www.example.com",
+        ] {
+            assert!(services.contains(want), "{want}\n{services}");
+        }
+        a.key(press(KeyCode::Char('2')));
+        let sites = screen(&a, 120, 40, &theme());
+        for want in [
+            "Sites in the config file",
+            "grafana",
+            "Allowed hosts",
+            "*.example.org",
+            "Turned away",
+            "nope.example",
+            "may use your session",
+        ] {
+            assert!(sites.contains(want), "{want}\n{sites}");
+        }
+        a.key(press(KeyCode::Char('3')));
+        let log = screen(&a, 120, 40, &theme());
+        for want in [
+            "Log: 8 of 8 lines",
+            "following",
+            "needs_user (site_not_allowed)",
+            "web fetch",
+            "failed (timeout)",
+        ] {
+            assert!(log.contains(want), "{want}\n{log}");
+        }
+        a.key(press(KeyCode::Char('4')));
+        let health = screen(&a, 120, 40, &theme());
+        for want in [
+            "Config file",
+            "Allow list",
+            "ssoxy setup",
+            "no ssoxy to run the check with",
+        ] {
+            assert!(health.contains(want), "{want}\n{health}");
+        }
+        a.key(press(KeyCode::Char('?')));
+        let help = screen(&a, 120, 40, &theme());
+        assert!(
+            help.contains("Help (any key closes)") && help.contains("a allow"),
+            "{help}"
+        );
+    }
+
+    #[test]
+    fn every_tab_draws_at_every_size_without_panicking() {
+        let (_d, mut a) = app();
+        for (w, h) in [
+            (80, 24),
+            (120, 40),
+            (200, 60),
+            (60, 12),
+            (40, 10),
+            (1, 1),
+            (10, 3),
+            (59, 11),
+        ] {
+            for tab in Tab::ALL {
+                a.tab = tab;
+                for detail in [false, true] {
+                    a.log.detail = detail;
+                    let s = screen(&a, w, h, &theme());
+                    assert_eq!(s.split('\n').count(), usize::from(h));
+                }
+            }
+        }
+        a.tab = Tab::Services;
+        assert!(screen(&a, 40, 10, &theme()).contains("needs at least 60x12"));
+    }
+
+    #[test]
+    fn the_footer_shows_the_keys_of_the_tab_and_the_prompts() {
+        let (_d, mut a) = app();
+        assert!(
+            screen(&a, 120, 30, &theme())
+                .lines()
+                .last()
+                .unwrap()
+                .contains("window 5m/1h/24h")
+        );
+        a.key(press(KeyCode::Char('2')));
+        assert!(
+            screen(&a, 120, 30, &theme())
+                .lines()
+                .last()
+                .unwrap()
+                .contains("a allow")
+        );
+        a.key(press(KeyCode::Char('a')));
+        typed(&mut a, "foo.example");
+        assert!(
+            screen(&a, 120, 30, &theme())
+                .lines()
+                .last()
+                .unwrap()
+                .contains("Allow host: foo.example")
+        );
+        a.key(press(KeyCode::Esc));
+        a.sites.sel = crate::tabs::sites::items(&a)
+            .iter()
+            .position(|i| matches!(i, crate::tabs::sites::Item::Allow(_)))
+            .unwrap();
+        a.key(press(KeyCode::Char('x')));
+        assert!(
+            screen(&a, 120, 30, &theme())
+                .lines()
+                .last()
+                .unwrap()
+                .contains("Take grafana.example.com out of `allow`?")
+        );
+    }
+
+    #[test]
+    fn a_secret_in_the_log_or_the_config_never_reaches_the_screen() {
+        let secret_config = r#"{
+  "allow": ["a.example"],
+  "sites": { "a": {
+    "url": "https://user:hunter2pw@a.example/path?access_token=QUERYSECRET",
+    "env": { "API_TOKEN": "ENVSECRET" },
+    "command": ["tool", "--token", "ARGSECRET"],
+    "profile": "Default"
+  } }
+}"#;
+        let log = concat!(
+            r#"{"event":"web","at":"2026-12-10T11:58:30Z","command":"web fetch","host":"a.example","outcome":"failed","error":"timeout","cookie":"SID=COOKIESECRET","set-cookie":"x=SETCOOKIESECRET","Authorization":"Bearer BEARERSECRET","detail":"https://a.example/p?code=URLSECRET and more","nested":{"password":"PWSECRET"}}"#,
+            "\n",
+            r#"{"event":"tool","at":"2026-12-10T11:58:31Z","tool":"search","client":"x\u001b[2Jy","host":"a.example","outcome":"done"}"#,
+            "\n",
+        );
+        let (_d, mut a) = app_with(secret_config, log);
+        a.log.detail = true;
+        let mut all = String::new();
+        for tab in Tab::ALL {
+            a.tab = tab;
+            a.sites.sel = 0;
+            for _ in 0..2 {
+                all.push_str(&screen(&a, 200, 60, &theme()));
+                a.key(press(KeyCode::Down));
+            }
+            all.push_str(&screen(&a, 80, 24, &theme()));
+        }
+        a.key(press(KeyCode::Char('?')));
+        all.push_str(&screen(&a, 200, 60, &theme()));
+        for secret in [
+            "COOKIESECRET",
+            "SETCOOKIESECRET",
+            "BEARERSECRET",
+            "URLSECRET",
+            "PWSECRET",
+            "QUERYSECRET",
+            "hunter2pw",
+            "ENVSECRET",
+            "ARGSECRET",
+        ] {
+            assert!(!all.contains(secret), "{secret} is on the screen");
+        }
+        // What may show does: the host, and the fact that there was a query.
+        assert!(all.contains("a.example"));
+    }
+
+    #[test]
+    fn what_a_file_says_never_drives_the_terminal() {
+        let bad = "\u{1b}[2J\u{202e}\u{7}\r";
+        let cleaned = crate::fmt::clean(bad);
+        assert!(
+            !cleaned
+                .chars()
+                .any(|c| c.is_control() || "\u{202e}\u{2066}".contains(c)),
+            "{cleaned:?}"
+        );
+        let json = serde_json::to_string(bad).unwrap();
+        let config = format!(
+            r#"{{ "allow": ["a.example"], "sites": {{ {json}: {{ "url": "https://a.example", "profile": {json} }} }} }}"#
+        );
+        let line = format!(
+            r#"{{"event":"web","at":"2026-12-10T11:58:30Z","command":"web fetch","host":"a.example","client":{json},"outcome":"failed","error":{json}}}"#
+        );
+        let (_d, mut a) = app_with(&config, &line);
+        a.log.detail = true;
+        a.say(bad, true);
+        let mut all = String::new();
+        for tab in Tab::ALL {
+            a.tab = tab;
+            let text = screen(&a, 160, 50, &theme());
+            all.push_str(&text);
+            assert!(
+                !text.chars().any(|c| c.is_control() && c != '\n'),
+                "{tab:?}: a control character is on the screen"
+            );
+            assert!(
+                !text.contains(['\u{202e}', '\u{2066}', '\u{200f}']),
+                "{tab:?}: a bidi override is on the screen"
+            );
+        }
+        // The values were read, and drawn with the characters escaped.
+        assert!(
+            all.contains("[2J"),
+            "the hostile values never reached a tab"
+        );
+    }
+
+    #[test]
+    fn no_color_draws_the_same_text_with_no_color_in_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::style::Color;
+        let (_d, a) = app();
+        for (mono, any_color) in [(true, false), (false, true)] {
+            let theme = Theme::new(mono, true);
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            terminal.draw(|f| draw(f, &a, &theme)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let colored = buffer
+                .content()
+                .iter()
+                .any(|c| !matches!(c.fg, Color::Reset) || !matches!(c.bg, Color::Reset));
+            assert_eq!(colored, any_color, "mono {mono}");
+        }
+        assert_eq!(
+            screen(&a, 120, 40, &Theme::new(true, true)),
+            screen(&a, 120, 40, &Theme::new(false, true))
+        );
+    }
+
+    #[test]
+    fn the_window_keeps_the_cursor_on_screen() {
+        assert_eq!(window(0, 5, 10), 0);
+        assert_eq!(window(50, 100, 10), 45);
+        assert_eq!(window(99, 100, 10), 90);
+    }
+}
