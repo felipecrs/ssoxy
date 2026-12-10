@@ -158,7 +158,8 @@ impl Failure {
                         let usage = cause.downcast_ref::<ssoxy_core::output::Usage>()?;
                         Some(Failure::new(Code::InvalidInput, usage.0.clone()))
                     })
-                    .or_else(|| not_allowed(cause)),
+                    .or_else(|| not_allowed(cause))
+                    .or_else(|| no_answer(cause)),
             };
             if let Some(mut f) = found {
                 if !context.is_empty() {
@@ -220,6 +221,24 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
         .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
         .user(n.0.clone()),
     )
+}
+
+/// `cause` as a failure when the extension's answer to an action's step was lost (ADR 0043): what
+/// was asked may have been done, and the run it started has been told to end. A page read that
+/// got no answer in time is left as it is.
+fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
+    let lost = cause.downcast_ref::<ssoxy_extension::ExtensionFailed>()?;
+    (lost.code == ssoxy_extension::code::NO_ANSWER && lost.what == "act").then(|| {
+        Failure::new(
+            Code::ExtensionNotConnected,
+            format!(
+                "the ssoxy extension did not answer when asked to {} ({})",
+                lost.what, lost.message
+            ),
+        )
+        .agent("Ask the user (see `user`) to check the browser, then call again.")
+        .user("is your browser still open and responding, with the ssoxy extension on?")
+    })
 }
 
 /// How `agent` points at `user` in the structured answer, which plain text says in place.
