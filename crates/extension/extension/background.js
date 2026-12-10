@@ -262,8 +262,7 @@ function keepTab(id) {
 }
 // Stops keeping tab `id` for the user without closing it: its alarm and session entry go.
 function unkeepTab(id) {
-  chrome.alarms.clear(KEEP + id);
-  return chrome.storage.session.remove(KEEP + id);
+  return Promise.all([chrome.alarms.clear(KEEP + id), chrome.storage.session.remove(KEEP + id)]);
 }
 async function letGo(id) {
   chrome.alarms.clear(KEEP + id);

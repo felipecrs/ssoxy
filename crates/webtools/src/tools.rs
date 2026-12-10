@@ -195,7 +195,14 @@ impl<T: Clone> Kept<T> {
 type Sharing = Arc<OnceCell<Result<Arc<Rendered>, Failure>>>;
 
 /// One question about allowing a host in the extension, and its answer once given: `Err` says why not.
-type Asking = Arc<OnceCell<Result<(), String>>>;
+type Asking = Arc<OnceCell<Result<(), NotAllowed>>>;
+
+/// Why the user did not allow a site in the extension.
+#[derive(Clone, Copy)]
+enum NotAllowed {
+    No,
+    Silence,
+}
 
 /// A call's hold on a load in `loading`. Let go, done or cancelled, the last call holding a load
 /// still there takes it out: a load cancelled with no call waiting on it would stay for good.
@@ -1258,11 +1265,15 @@ impl<B: Browse> Web<B> {
             .entry(host.to_owned())
             .or_default()
             .clone();
+        let cached = cell.initialized();
         let answer = cell
             .get_or_init(|| async {
                 let how = refused.user.as_deref().unwrap_or_default();
                 let text = format!(
-                    "{host} needs the ssoxy extension to be allowed in your browser, and it                      isn't. To allow it: {how} Accept here once you have, and ssoxy goes on with                      the same request (it waits up to {} minutes); decline to leave it. Only you                      can allow a site: ssoxy never does.",
+                    "{host} needs the ssoxy extension to be allowed in your browser, and it \
+                     isn't. To allow it: {how} Accept here once you have, and ssoxy goes on with \
+                     the same request (it waits up to {} minutes); decline to leave it. Only you \
+                     can allow a site: ssoxy never does.",
                     ANSWER_WITHIN.as_secs() / 60
                 );
                 let what = format!("Waiting for the user to allow {host} in the ssoxy extension");
@@ -1270,21 +1281,34 @@ impl<B: Browse> Web<B> {
                 let asking = tokio::time::timeout(ANSWER_WITHIN, ask.ask(&text));
                 match reporting(&what, Duration::ZERO, asking).await {
                     Ok(true) => Ok(()),
-                    Ok(false) => Err(format!(
-                        "The user chose not to allow {host} in the extension, or didn't answer."
-                    )),
-                    Err(_) => Err(format!(
-                        "The user didn't allow {host} in the extension within {} minutes.",
-                        ANSWER_WITHIN.as_secs() / 60
-                    )),
+                    Ok(false) => Err(NotAllowed::No),
+                    Err(_) => Err(NotAllowed::Silence),
                 }
             })
-            .await
-            .clone();
-        if answer.is_ok() {
-            lock(&self.extension_asks).remove(host);
+            .await;
+        let minutes = ANSWER_WITHIN.as_secs() / 60;
+        match answer {
+            Ok(()) => {
+                // Only the question this load used: a newer one may be open by now.
+                let mut asks = lock(&self.extension_asks);
+                if asks.get(host).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+                    asks.remove(host);
+                }
+                Ok(())
+            }
+            Err(NotAllowed::No) if cached => Err(format!(
+                "The user chose not to allow {host} in the extension earlier in this run."
+            )),
+            Err(NotAllowed::No) => Err(format!(
+                "The user chose not to allow {host} in the extension, or didn't answer."
+            )),
+            Err(NotAllowed::Silence) if cached => Err(format!(
+                "The user didn't answer the question about allowing {host} in the extension earlier in this run."
+            )),
+            Err(NotAllowed::Silence) => Err(format!(
+                "The user didn't allow {host} in the extension within {minutes} minutes."
+            )),
         }
-        answer
     }
 
     /// The error for the refusal `e` at `host`: what happened, and what the agent and the user
@@ -4059,6 +4083,7 @@ pub(crate) mod tests {
         let asked = lock(&user.asked).clone();
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert!(asked[0].contains("Allow gated.example"), "{}", asked[0]);
+        assert!(!asked[0].contains("  "), "{}", asked[0]);
         assert_eq!(lock(&w.browser.loads).len(), 2);
     }
 
@@ -4100,7 +4125,6 @@ pub(crate) mod tests {
         let _ = ASK.scope(user as Arc<dyn Ask>, fetch).await;
         assert!(lock(&w.not_allowed).is_empty());
         // And a no to `allow`'s question leaves the extension's to be asked.
-        lock(&w.not_allowed).insert("gated.example".into());
         let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let w2 = web_until_allowed(allowed.clone());
         lock(&w2.not_allowed).insert("gated.example".into());
@@ -4124,12 +4148,14 @@ pub(crate) mod tests {
             flag,
             asked: Mutex::default(),
         });
-        for _ in 0..2 {
+        for n in 0..2 {
             let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
             let e = ASK.scope(user.clone() as Arc<dyn Ask>, fetch).await;
             let f = Failure::of(&e.err().unwrap());
             assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
             assert!(f.message.contains("chose not to allow"), "{f}");
+            // The second load only reads the answer given before.
+            assert_eq!(f.message.contains("earlier in this run"), n == 1, "{f}");
             // The extension's own words stay, for the agent to pass on.
             assert!(f.user.unwrap().contains("Allow gated.example"));
         }

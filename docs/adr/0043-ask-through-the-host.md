@@ -126,7 +126,7 @@ extension that doesn't know an op answers `unsupported`.
 | Extension | What it gets with this ssoxy |
 |---|---|
 | 0.4.0 | Refused as before (`protocol_mismatch`, ADR 0036): nothing here changes it. |
-| 0.5.0 to 0.10.0 | Refused too, except behind a native host that started before ssoxy was updated (the TODO of #217 in `said()`). That is protocol 1: it has no `run`, no `hold` and no `no_answer`, and gets nothing of this ADR. |
+| 0.5.0 to 0.10.0 | Refused too, except behind a native host that started before ssoxy was updated (the TODO of #217 in `said()`). That is protocol 1, and `said()` maps its "not allowed" text to `site_not_allowed`, so the ask through the host and `run --mcp` starting while the site isn't allowed work with it. A lost connection is `no_answer` whatever the extension. What it lacks is the rest of #139: it has no `run`, so a lost `open` can't be closed and ends at the idle timeout, and no `hold`, so a run that needs the user stops at `needs_user`. |
 | A protocol-2 build from before this ADR (never in a store) | Everything works as before. `open` ignores `run`, names the run itself, and ssoxy follows the run it names. A lost `open` answer ends at the idle timeout, as before. `hold` answers `unsupported`: the item stops at `needs_user`. |
 | The extension in the 0.11.0 release | The whole of this ADR, if it was tagged after this change merged. |
 
