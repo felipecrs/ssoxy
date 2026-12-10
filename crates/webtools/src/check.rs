@@ -940,13 +940,13 @@ mod tests {
             checked("a", Status::Blocked),
             checked("c", Status::SignIn),
         ]);
-        later.checked = "2026-12-10".into();
+        later.checked = "2099-01-01".into();
         results.record(&later);
         // `a` stays as it was: a captcha says nothing of its definition. `c` never was.
         let keys: Vec<_> = results.0.keys().collect();
         assert_eq!(keys, ["a", "b"]);
         assert_eq!(results.0["a"].status, Status::Works);
-        assert_ne!(results.0["a"].checked, "2026-12-10");
+        assert_ne!(results.0["a"].checked, "2099-01-01");
         let json = serde_json::to_string(&results).unwrap();
         assert_eq!(serde_json::from_str::<Results>(&json).unwrap(), results);
     }
