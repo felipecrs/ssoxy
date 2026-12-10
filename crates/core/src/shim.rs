@@ -425,7 +425,7 @@ pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
 
 fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> Result<u8> {
     let name = args.name;
-    settings::check_name(&name)?;
+    settings::check_site_name(&name)?;
     if args.run.first().is_some_and(|a| a.starts_with('-')) {
         bail!("give the site's URL first: `{own} shim add {name} <url> [options]`");
     }
@@ -453,10 +453,11 @@ fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> R
             let mut names: Vec<String> = names.collect();
             match given {
                 Some(mut site) => {
-                    // Any case: one shim file on a filesystem that ignores it, such as Windows'.
-                    if let Some(other) = names.iter().find(|n| n.eq_ignore_ascii_case(&name)) {
+                    // An id is lowercase (`check_id`), so a name that differs only by case, which
+                    // would be one shim file where the filesystem ignores case, never gets here.
+                    if names.contains(&name) {
                         bail!(
-                            "a site named {other} exists: `{own} shim add {other}` makes it a shim \
+                            "a site named {name} exists: `{own} shim add {name}` makes it a shim \
                              as it is; to change it, edit it in {}",
                             paths.config.display()
                         );
@@ -989,7 +990,7 @@ fn make(paths: &Paths, name: &str, source: &Path, dry_run: bool) -> Result<bool>
 }
 
 fn remove(paths: &Paths, name: &str) -> Result<u8> {
-    settings::check_name(name)?;
+    settings::check_site_name(name)?;
     let _lock = paths.lock()?;
     let mut key = None;
     let unshim = |top: &jsonc_parser::cst::CstObject| {

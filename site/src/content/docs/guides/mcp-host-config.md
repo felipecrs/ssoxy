@@ -34,6 +34,10 @@ Add this to .mcp.json in your project, or ~/.claude.json.
 It prints nothing the host doesn't need: no URL, no token, no cookie. The host starts `ssoxy`, and
 ssoxy reads the site from your config file.
 
+The command reads no session and needs no `allow` entry. The server it prints does: the first time
+the host starts it, the site has to be in your [`allow` list](/reference/configuration/#allowed-sites),
+or it fails with `site_not_allowed` and the command that fixes it (`ssoxy allow add app.example.org`).
+
 ## What the entry runs
 
 | The site | The host starts | The entry |

@@ -1,7 +1,7 @@
 //! The stable codes of a failure, for an agent or a script to branch on instead of parsing a
 //! sentence. Every command that prints data reports them in `--json` (ADR 0038), `ssoxy web` in
 //! every tool result too; the list is documented at
-//! <https://ssoxy.felipecrs.com/web-tools/errors/>, and a test keeps that page and this enum in
+//! <https://ssoxy.felipecrs.com/web/errors/>, and a test keeps that page and this enum in
 //! step.
 use serde::Serialize;
 
@@ -142,7 +142,7 @@ impl Code {
                 "The page loaded and showed no text: it may not have finished, or be a bot check ssoxy doesn't know."
             }
             Code::SiteNotAllowed => {
-                "The user hasn't allowed this site in the ssoxy extension, so the browser won't let ssoxy read it."
+                "The user hasn't allowed this site: in the ssoxy extension, so the browser won't let ssoxy read it, or in `allow` in ssoxy's config file, so ssoxy won't use their session there."
             }
             Code::ExtensionNotConnected => {
                 "ssoxy can't reach the ssoxy extension in the user's browser: the browser is closed, the extension missing or old, or the choice of browser is open."
@@ -165,10 +165,11 @@ impl Code {
 
     /// The exit code of a command that failed with this code (ADR 0038). A class, not one per
     /// code: `run` passes its child's code through, so per-code values would collide with it.
-    /// 1 when the user has to act or said no, 2 for wrong arguments, 70 for everything else.
+    /// 1 when the user has to act (a sign-in, a site to allow) or said no, 2 for wrong arguments, 70 for
+    /// everything else.
     pub fn exit_code(self) -> u8 {
         match self {
-            Code::NeedsUser | Code::Declined => EXIT_USER,
+            Code::NeedsUser | Code::Declined | Code::SiteNotAllowed => EXIT_USER,
             Code::InvalidInput => EXIT_USAGE,
             _ => EXIT_FAILED,
         }
@@ -229,7 +230,8 @@ mod tests {
         for code in Code::ALL {
             assert!(matches!(code.exit_code(), 1 | 2 | 70), "{code}");
         }
-        assert_eq!(Code::SiteNotAllowed.exit_code(), 70);
+        // The site isn't allowed yet: the user's to fix, as a sign-in is (ADR 0040).
+        assert_eq!(Code::SiteNotAllowed.exit_code(), 1);
     }
 
     fn page(name: &str) -> String {
@@ -242,7 +244,7 @@ mod tests {
 
     #[test]
     fn the_docs_list_every_code_and_reason_once() {
-        let page = page("web-tools/errors.md");
+        let page = page("web/errors.md");
         for code in Code::ALL {
             let row = format!("| `{code}` |");
             assert_eq!(page.matches(&row).count(), 1, "errors.md lists {code}");

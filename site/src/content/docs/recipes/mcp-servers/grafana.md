@@ -20,6 +20,8 @@ mise use -g github:grafana/mcp-grafana
 
 ## Configuration
 
+Allow the site once, so ssoxy may use your session there: `ssoxy allow add grafana.example.org` ([why](/guides/connect-a-tool/)). Then add the server to your MCP host:
+
 ```json
 {
   "mcpServers": {

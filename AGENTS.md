@@ -8,7 +8,9 @@ build, test and release details for everyone.
 - `mise run check` runs fmt, clippy and the tests. Run it before you commit.
 - `mise run fmt:fix` formats.
 - Regenerate what a test reports as stale: `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema`
-  for `schema/config.schema.json`, `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
+  for `schema/config.schema.json`, `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema` for
+  `schema/catalog-entry.schema.json` (the docs build publishes both at `/schema/v0/`),
+  `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
   for the site's CLI reference, `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` for the
   site catalog page.
 - The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails
@@ -29,7 +31,7 @@ build, test and release details for everyone.
 ## Design rules
 
 - Core code stays generic: no code path for one website. Site behavior is data, such as the site
-  definitions in `crates/webtools/sites/`, in a format users can write too.
+  definitions in `crates/webtools/catalog/`, in a format users can write too.
   `crates/webtools/tests/no_site_in_code.rs` fails when shipped code names a built-in site.
 - Before adding code, check whether it can be a field in a site file or the config file. Prefer
   removing to adding: a flag, option or code path with a better replacement goes.
@@ -56,7 +58,7 @@ ADR 0038 sets it; [For agents](site/src/content/docs/reference/for-agents.md) sa
   `structuredContent`. Only `--json` picks it. Text goes to stdout, messages for a person to stderr.
 - Exit codes are classes: 0, 1 (partial, `needs_user`, `declined`), 2 (usage), 70 (ssoxy failed). A
   new failure is a `Failure` with one of the `ssoxy_core::code::Code`s; a new code needs a row in
-  `web-tools/errors.md`, and a test fails without it. Wrong arguments are `bail_usage!`.
+  `web/errors.md`, and a test fails without it. Wrong arguments are `bail_usage!`.
 - A check (captcha, sign-in, consent, subscription) is `needs_user` with a `reason`. Wait for the
   person where somebody can be asked, and otherwise stop. Never look for another way on your own.
 - Names follow the table in ADR 0038 (`<list>_total`, `<list>_first`, `more`, `warnings`, `host`).

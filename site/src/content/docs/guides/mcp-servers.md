@@ -23,7 +23,8 @@ command is a stdio MCP server:
 ```
 
 The server must send `APP_TOKEN` as its API token, as [Connect a tool](/guides/connect-a-tool/)
-describes.
+describes. The site has to be in your [`allow` list](/reference/configuration/#allowed-sites) first:
+`ssoxy allow add app.example.org`, once.
 
 ## Install the server first
 

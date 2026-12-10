@@ -236,6 +236,11 @@ mod tests {
             would: Vec::new(),
         };
         golden("shim_sync", false, &synced);
+        let allowed = crate::allow::Allowed {
+            file: "/home/user/.config/ssoxy/config.jsonc".into(),
+            allow: vec!["app.example.org".into(), "*.example.com".into()],
+        };
+        golden("allow_list", true, &allowed);
         // A failure is `error` and no `data`.
         let error = serde_json::json!({"code": "invalid_input", "message": "no such site"});
         let out = render_error(json, &error, &["a warning".into()]);

@@ -111,6 +111,10 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir, more: &[&s
         ])
         .env("SSOXY_ENDPOINT", endpoint)
         .env("SSOXY_HOME", state.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(state.path(), &["127.0.0.1"]),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -193,9 +197,95 @@ fn run_stops_when_the_extension_may_not_read_the_site() {
     }));
 
     let out = run.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(70));
-    assert!(stderr(&out).contains("allow 127.0.0.1 in the ssoxy extension, then try again"));
+    // `site_not_allowed`: the user's to fix, so exit 1, with the extension's own words to say it.
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("allow 127.0.0.1 in the ssoxy extension, then try again"),
+        "{}",
+        stderr(&out)
+    );
     assert!(out.stdout.is_empty(), "the command must not start");
+    ext.disconnect();
+}
+
+/// `ssoxy setup` asks the extension about a site only once the site is in `allow`: ssoxy would
+/// not use its session otherwise, so "allowed in Chrome" would be no answer to "what is missing".
+#[test]
+fn setup_asks_the_extension_only_about_sites_in_allow() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let config = dir.path().join("setup.jsonc");
+    let host = "127.0.0.1";
+    std::fs::write(
+        &config,
+        json!({ "method": "extension", "sites": { "app": { "url": up.origin() } } }).to_string(),
+    )
+    .unwrap();
+    let setup = |ep: &str, args: &[&str]| {
+        Command::new(BIN)
+            .arg("setup")
+            .args(args)
+            .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_ENDPOINT", ep)
+            .env("SSOXY_HOME", dir.path())
+            .env("SSOXY_CONFIG", &config)
+            // Where the OS keeps a browser's files, so the check sees none of this machine's.
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_DATA_HOME", dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ssoxy setup")
+    };
+
+    // Not in `allow`: said missing, with the fix, and the extension is never asked. Under `--json`
+    // that is the contract's partial answer: `ok` false, `data.missing`, exit code 1 (ADR 0038).
+    let mut ext = FakeExtension::connect(&ep, Some("chrome"));
+    ext.recv(); // ready
+    let out = setup(&ep, &["--json"]).wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["ok"], false, "{said}");
+    let report = said["data"]["report"].as_str().unwrap();
+    assert!(report.contains("app: not in `allow`"), "{said}");
+    let missing = said["data"]["missing"].as_array().unwrap();
+    assert!(
+        missing.iter().any(|m| m
+            .as_str()
+            .unwrap()
+            .contains(&format!("ssoxy allow add {host}"))),
+        "{said}"
+    );
+    drop(ext.to_host);
+    assert!(
+        read_frame(&mut ext.from_host).unwrap().is_none(),
+        "nothing was asked of the extension"
+    );
+    assert!(ext.host.wait().unwrap().success());
+
+    // In `allow`: asked as `run` asks, and its answer is the line.
+    let added = Command::new(BIN)
+        .args(["allow", "add", host])
+        .env("SSOXY_CONFIG", &config)
+        .env("SSOXY_HOME", dir.path())
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{}", stderr(&added));
+    let mut ext = FakeExtension::connect(&ep, Some("chrome"));
+    ext.recv(); // ready
+    let child = setup(&ep, &[]);
+    let req = ext.recv();
+    assert_eq!(req["type"], "cookies", "{req}");
+    ext.send(
+        json!({ "type": "cookies", "id": req["id"], "cookies": [chrome_cookie("sid", "/", None)] }),
+    );
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(said.contains("app: allowed in Chrome (1 cookie)"), "{said}");
+    assert!(!said.contains("sid-value"), "no value is printed: {said}");
     ext.disconnect();
 }
 
@@ -501,6 +591,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             .env("XDG_DATA_HOME", home.join(".local/share")) // Linux: the extension
             .env("SSOXY_ENDPOINT", home.join("host.sock"))
             .env("SSOXY_HOME", home)
+            .env("SSOXY_CONFIG", common::allow_hosts(home, &["example.test"]))
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ASK", "never") // nor dialogs
             .stdin(Stdio::null())

@@ -17,6 +17,10 @@ ssoxy request https://app.example.org/api/v1/me
 The URL can be a name from your [config file](/reference/configuration/), which stands for the
 site's URL, so `ssoxy request app` is the line above when the site `app` has that URL.
 
+The site has to be in your [`allow` list](/reference/configuration/#allowed-sites), like for every
+command that uses your session: a site outside it fails with `site_not_allowed` before ssoxy reads
+a cookie, and `ssoxy allow add app.example.org` is the fix.
+
 ## Flags
 
 The flags are curl's, so a call you tried with curl reads the same:
@@ -59,7 +63,7 @@ It is a `run` underneath, with the same rules:
 | Code | Meaning |
 |------|---------|
 | `0` | The site answered with a status below 400. |
-| `1` | You have to act: the session expired, so sign in and run it again. The site said nothing. |
+| `1` | You have to act: the session expired, so sign in and run it again, or the site isn't in your [`allow` list](/reference/configuration/#allowed-sites) (`site_not_allowed`), or in the extension, so allow it. The site said nothing. |
 | `22` | The site answered with 400 or more (curl's `--fail` code). The body is printed first. |
 | `70` | ssoxy failed: a flag it refuses, no connection, no session to read. Details on stderr. |
 | `2` | The arguments are wrong. |

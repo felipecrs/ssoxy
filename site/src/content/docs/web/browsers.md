@@ -1,0 +1,120 @@
+---
+title: Which browser loads the pages
+description: Your running browser through the extension, or ssoxy's own headless browser, and which hosts get your session.
+sidebar:
+  order: 2
+---
+
+The `method` in [ssoxy's config file](/reference/configuration/) picks one of two, and ssoxy never
+switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
+
+- `extension` (the default): **your running browser**, through the
+  [ssoxy browser extension](/getting-started/extension/), in background tabs that close once read. Sites work
+  here as they do for you. Every page loads there, the sites outside the catalog too, and nothing
+  else ever loads one: no plain HTTP request, no other browser, no other method
+  ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)).
+  A site you haven't allowed in the extension fails with `site_not_allowed`, which names the host
+  and the click ("Allow"), and when the extension doesn't answer the error is
+  `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
+  extension versions. When the extension runs in more than one browser, `--browser` or the config
+  file's `browser` picks one.
+  The one plain request left is an action's list that is a public JSON endpoint (ADR 0019): data, not
+  a page, and nothing falls back to it.
+- `cookies` or `capture`: **ssoxy's own browser**,
+  started without a window on the first request, on a new temporary profile that ssoxy deletes
+  when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
+  and closed after five idle minutes. Nothing shows on screen. Pages, their frames and their
+  dedicated workers see no `navigator.webdriver`, no `HeadlessChrome` in its user agent, and a
+  desktop's screen; shared and service workers still see `HeadlessChrome`
+  ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)). Until a live check shows it passes
+  their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
+  Magazine Luiza, Casas Bahia, Shopee, Booking.com) never load in it: searches leave them out and list each under
+  `skipped`, and an agent that names one gets a `extension_required` error that says how to
+  switch to `extension`.
+
+With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
+entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and
+`session_paths` the paths of those hosts that may carry a session (Google's, Bing's and Google
+Shopping's `/search`), but ssoxy copies your cookies for a host only when you allowed it
+([ADR 0040](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0040-one-allow-list.md)). Any
+other page loads in a private context with no cookies, like a private window, so a page an agent
+picks can't read what you see signed in; the catalog's sites still search, without your session,
+until you allow them (`ssoxy allow add www.mercadolivre.com.br`, or **Always allow** when a page
+asks for it). Google Hotels is in the catalog, but www.google.com shares your session only with
+`/search`, so `search_stays` loads it in a private context; a captcha, which comes at times, is
+reported as it is. An [action](/web/actions/)'s `origins` are the same kind of claim:
+its list reads your session only for a host in `allow`, while the run you confirm copies it for the
+sites its plan names, for that run only.
+
+With `extension`, the extension's own permission is the gate. Your browser is yours, so a page loads
+with the session it holds, and only on a site you allowed in the extension: for a site outside the
+catalog, the tab may roam that site's own domain and its subdomains and nothing else, and a redirect
+to another site loads as a page of its own, which needs its own permission. A link shortener or a
+tracker in front of a page works that way, through up to five other sites; past that, the call
+fails. If your browser doesn't say where the tab went (you didn't allow that site), the call fails
+as `site_not_allowed` and says which site sent it on. `allow` changes nothing there but
+where a tab may go.
+
+`session_paths` hold per host, across every site file: on a host where any site lists them, only
+the union of the paths they list gets your session, and a site there without a list adds none. So a site
+of your own on Google's host, such as Maps at `https://www.google.com/maps/search/{query}`, loads
+without your session until its file says `"session_paths": ["/maps"]`.
+
+A site's own redirect links, such as Google's `/goto` results and Bing's `/ck/a`, could forward
+to any site, so they never load with your session in ssoxy's own browser: ssoxy goes straight to the
+target when the link carries it, and otherwise loads the link in a private context and lets the
+redirect follow there. Any other redirect, script navigation or meta refresh that leaves the site's
+hosts is stopped before the request goes out: under the extension a rule on the reading tab blocks it,
+and the target loads as a page of its own, if you allowed it in the extension (else
+`site_not_allowed`, naming that site). A hop to one of the site's hosts that you haven't allowed in
+the extension does get the request (it is the site's), and the extension closes the tab as soon
+as it starts. Requests other than the tab's top-level loads (the page's images, scripts and frames)
+go out as on any visit.
+
+To let more hosts use your session, list them in `allow` in ssoxy's config file, the one list
+`run`, `mcp`, `request` and `cookies` read too ([Allowed sites](/reference/configuration/#allowed-sites)), or add
+one with `ssoxy allow add intranet.example.org`:
+
+```jsonc
+{
+  // Hosts that may load with your session: exact or *.example.org,
+  // as a URL writes them, never a wildcard on a public suffix such as *.com.br.
+  "allow": ["intranet.example.org", "*.example.com"],
+  // The language ssoxy's own browser asks sites for. Default: the system's.
+  "lang": "pt-BR"
+}
+```
+
+`"*"` lets every host load with your session: any page an agent opens could then read what you
+see signed in. An agent can't change the list. Here the list is for ssoxy's own browser; under
+`extension` your permission in the extension decides, and `allow` is not read. An agent with a shell can
+run `ssoxy allow add`, as it can edit any of your files; the MCP tools can't. When a host outside it sends ssoxy's own browser to a
+sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
+that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
+adds it to `allow` in your config file, keeping its comments and layout, and uses it at once; that also lets `ssoxy run`,
+`mcp`, `request` and `cookies` read that host's cookies) or
+**No** (not asked again until `ssoxy web` restarts). Only your answer in the host counts, never
+anything the agent passes. Other hosts tell the agent to ask you, and so does HTTP 401; a bare 403
+from an API host doesn't.
+
+## Signed-in sites
+
+Some sites show their content only to a signed-in visitor: Mercado Livre sends every browser
+without its session to a sign-in page. With `extension` your browser already has your session.
+ssoxy's own browser starts with none: when a site in `allow` shows
+it a sign-in page, ssoxy reads your cookies for that site's host from your browser, by your
+config's method, copies them into its browser and loads the page once more. With `cookies`, an
+HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so
+it never keeps a stale copy.
+
+With `capture`, each read is a capture: ssoxy asks for your screen (in a dialog, or through your
+MCP host), then opens a window of your browser with DevTools for a few seconds, as
+the capture method does. So only a sign-in page starts one, never a bare 401 or 403, which a store
+also sends to turn bots away. Your MCP host shows the call waiting meanwhile.
+
+When the wall is still there, ssoxy opens no window: the answer tells you to sign in to the site
+in your own browser, and the next call copies your session from there. When your cookies can't be
+read (a locked keyring, a capture you declined), the answer says why instead. A host you let in
+for one call has its cookies deleted from ssoxy's browser when the call ends; if they can't be,
+ssoxy's browser quits and its whole profile goes, or else the call fails.
+

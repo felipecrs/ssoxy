@@ -6,3 +6,5 @@ mise.local.lock
 mise.*.local.lock
 .mbx-*
 .tokensave/
+# Copied from schema/ by site/scripts/schemas.mjs.
+/site/public/schema/

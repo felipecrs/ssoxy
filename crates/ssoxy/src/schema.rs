@@ -178,6 +178,21 @@ pub const CONTRACTS: &[Contract] = &[
         data: data!(Uninstalled),
     },
     Contract {
+        command: "allow add",
+        effects: &[WritesFiles],
+        data: None,
+    },
+    Contract {
+        command: "allow remove",
+        effects: &[WritesFiles],
+        data: None,
+    },
+    Contract {
+        command: "allow list",
+        effects: &[],
+        data: data!(ssoxy_core::allow::Allowed),
+    },
+    Contract {
         command: "shim add",
         effects: &[WritesFiles],
         data: None,

@@ -5,6 +5,7 @@
 //! selector, and checks what the page says. Everything it does happens on its own `origins`; its
 //! `params` only go into URLs.
 use anyhow::{Result, bail, ensure};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use url::Url;
@@ -25,14 +26,14 @@ pub const PACE_MS: u64 = 3000;
 /// The longest value a param may take.
 pub const PARAM_MAX_LEN: usize = 200;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Action {
     /// What the action does, as a heading: "Claim the free game on GOG".
     pub title: String,
     /// What it changes in the user's account, in a sentence the user reads before saying yes.
     pub effect: String,
     /// The only origins its pages, frames and clicks may be on, such as `https://www.gog.com`.
+    #[schemars(with = "Vec<String>")]
     pub origins: Vec<Url>,
     /// Values the agent supplies, by name. The user sees each one, verbatim, before saying yes.
     #[serde(default)]
@@ -72,8 +73,7 @@ pub struct Action {
 }
 
 /// A value the agent gives the action: a store's name, a search term.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Param {
     /// Said to the agent and shown to the user.
     pub title: String,
@@ -83,8 +83,7 @@ pub struct Param {
 }
 
 /// How fast and how much the action may act, within ssoxy's hard limits.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct Limits {
     #[serde(default)]
     pub per_day: Option<u32>,
@@ -93,7 +92,6 @@ pub struct Limits {
 }
 
 /// Something on the page that hands the action over to the user.
-// No `deny_unknown_fields`: serde does not support it next to `flatten`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Wall {
     #[serde(flatten)]
@@ -103,8 +101,8 @@ pub struct Wall {
 }
 
 /// Where the items come from. URLs may hold the params, as `{name}`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum List {
     /// A rendered page, one item per element.
     Page(PageList),
@@ -112,8 +110,7 @@ pub enum List {
     Json(JsonList),
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct PageList {
     pub url: String,
     /// Matches once the items are on the page.
@@ -137,8 +134,7 @@ pub struct PageList {
     pub distinct: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct JsonList {
     pub url: String,
     /// JSON pointer to the array of items.
@@ -157,8 +153,7 @@ pub struct JsonList {
 }
 
 /// A condition on a JSON item.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Cond {
     pub pointer: String,
     /// The value equals this.
@@ -171,25 +166,45 @@ pub struct Cond {
 
 /// A value read from an item's element: an attribute, or its text when `attr` is left out. A
 /// bare string is a selector whose text is read.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
 pub enum Field {
     Text(String),
     Full {
         /// Under the item; the item itself when left out.
-        #[serde(default)]
         css: Option<String>,
-        #[serde(default)]
         attr: Option<String>,
         /// Words to cut from the end, like " giveaway" after GOG's game names.
-        #[serde(default)]
         strip: Option<String>,
         /// Read every element `css` matches, in page order, and join their values with this:
         /// for an id no one element holds, like a coupon's title and what it applies to. Each
         /// element's text has a space between its text nodes ("Compra mínima" "R$" "200").
-        #[serde(default)]
         join: Option<String>,
     },
+}
+
+impl<'de> Deserialize<'de> for Field {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Full {
+            css: Option<String>,
+            attr: Option<String>,
+            strip: Option<String>,
+            join: Option<String>,
+        }
+        use serde::de::Error;
+        Ok(match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(s) => Field::Text(s),
+            v => {
+                let f: Full = crate::sites::lenient(v, "a field").map_err(D::Error::custom)?;
+                Field::Full {
+                    css: f.css,
+                    attr: f.attr,
+                    strip: f.strip,
+                    join: f.join,
+                }
+            }
+        })
+    }
 }
 
 /// Elements that match `css` and, when given, whose text contains `text` (case ignored). A
@@ -204,17 +219,38 @@ pub struct Target {
     pub in_item: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum TargetDef {
     Css(String),
     Full {
         css: String,
-        #[serde(default)]
         text: Option<String>,
-        #[serde(default)]
         in_item: bool,
     },
+}
+
+impl<'de> Deserialize<'de> for TargetDef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Full {
+            css: String,
+            #[serde(default)]
+            text: Option<String>,
+            #[serde(default)]
+            in_item: bool,
+        }
+        use serde::de::Error;
+        Ok(match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(css) => TargetDef::Css(css),
+            v => {
+                let f: Full = crate::sites::lenient(v, "a target").map_err(D::Error::custom)?;
+                TargetDef::Full {
+                    css: f.css,
+                    text: f.text,
+                    in_item: f.in_item,
+                }
+            }
+        })
+    }
 }
 
 impl From<TargetDef> for Target {
@@ -251,8 +287,8 @@ impl From<AnyOfDef> for AnyOf {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Step {
     /// Load a page: a URL template over the item's fields and the params.
     Goto(String),
@@ -268,8 +304,8 @@ pub enum Step {
     StopIf(StopIf),
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Expect {
     /// The target appears.
     Shown(Target),
@@ -281,7 +317,6 @@ pub enum Expect {
     Away,
 }
 
-// No `deny_unknown_fields`: serde does not support it next to `flatten`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StopIf {
     #[serde(flatten)]
@@ -292,11 +327,123 @@ pub struct StopIf {
     pub why: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
     Done,
     NeedsUser,
+}
+
+/// The members of a target written as an object.
+fn target_members() -> serde_json::Value {
+    serde_json::json!({
+        "css": { "type": "string" },
+        "text": { "type": "string", "description": "Only elements whose text contains this, case ignored." },
+        "in_item": { "type": "boolean", "description": "Only inside the item's own row of the list page. Steps only." }
+    })
+}
+
+impl JsonSchema for Target {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Target".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Elements that match `css` and, when given, whose text contains `text` (case ignored). A bare string is a selector.",
+            "anyOf": [
+                { "type": "string" },
+                { "type": "object", "properties": target_members(), "required": ["css"] }
+            ]
+        })
+    }
+}
+
+impl JsonSchema for AnyOf {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AnyOf".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let one = generator.subschema_for::<Target>();
+        json_schema!({
+            "description": "A target, or a list of them, as a `wait` takes it.",
+            "anyOf": [one, { "type": "array", "items": one }]
+        })
+    }
+}
+
+impl JsonSchema for Field {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Field".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A value read from an item's element: an attribute, or its text when `attr` is left out. A bare string is a selector whose text is read.",
+            "anyOf": [
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": {
+                        "css": { "type": "string" },
+                        "attr": { "type": "string" },
+                        "strip": { "type": "string" },
+                        "join": { "type": "string" }
+                    }
+                }
+            ]
+        })
+    }
+}
+
+/// A target's members next to `members`, for the two types that flatten one.
+fn with_target(description: &str, members: serde_json::Value, required: &[&str]) -> Schema {
+    let mut properties = target_members();
+    properties
+        .as_object_mut()
+        .expect("an object")
+        .extend(members.as_object().expect("an object").clone());
+    let mut required = required.to_vec();
+    required.push("css");
+    json_schema!({
+        "description": description,
+        "type": "object",
+        "properties": properties,
+        "required": required
+    })
+}
+
+impl JsonSchema for Wall {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Wall".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        with_target(
+            "Something on the page that hands the action over to the user.",
+            serde_json::json!({ "why": { "type": "string", "description": "What the user has to do, said to them." } }),
+            &["why"],
+        )
+    }
+}
+
+impl JsonSchema for StopIf {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "StopIf".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let outcome = generator.subschema_for::<Stop>();
+        with_target(
+            "Stops the action when the target is on the page.",
+            serde_json::json!({
+                "outcome": outcome,
+                "why": { "type": "string", "description": "Said to the user." }
+            }),
+            &["outcome", "why"],
+        )
+    }
 }
 
 impl Action {

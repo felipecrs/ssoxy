@@ -23,6 +23,10 @@ more. It defends against callers that don't share your access:
   `--allow-anonymous`, a request with no token at all goes to the site without your session.
 - Other sites never get your cookies: ssoxy reads only the browser the extension runs in, or the
   one you pick with `--browser`, and sends cookies only to the site you name.
+- ssoxy reads a site's cookies only if its host is in your `allow` list, which only you write
+  (`ssoxy allow add`): a command for a site outside it stops with `site_not_allowed` before reading
+  anything. [The allow list](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#the-allow-list)
+  says what an agent with a shell can still do.
 - Cookie values never go to logs or error messages, and the command never sees the site's
   `Set-Cookie` headers. ssoxy writes no cookie to disk, except that reading Firefox's cookies copies
   Firefox's own database for a moment (see [Firefox](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#firefox)).

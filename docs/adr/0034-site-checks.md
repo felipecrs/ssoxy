@@ -75,7 +75,7 @@ review, ADR 0029), so the report names the browser and asks the filer to add the
 
 **Status comes from real machines, not CI.** Stores in Brazil may block GitHub's runners, and ssoxy
 may stop having its own browser (#162). The owner runs `ssoxy web check --write-status`, commits
-`crates/webtools/sites/status.json`, and regenerates the catalog page, which a test keeps in step
+`crates/webtools/catalog/status.json`, and regenerates the catalog page, which a test keeps in step
 with the site files. A scheduled run for the sites that answer from a runner is left for later.
 
 ## Consequences

@@ -1,0 +1,157 @@
+---
+title: When a site says no
+description: "Captchas, sign-in walls and rate limits: the error object every tool returns, and how the agent waits for you."
+sidebar:
+  order: 3
+---
+
+ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
+you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
+that says which, and what to do: ask you, wait, or choose another source.
+
+Every failure is the same object, in `structuredContent` (each tool's output schema describes
+it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
+of `search_products` and each action of `list_actions` has its own `error`. `ssoxy web ... --json`
+prints it inside the [envelope](/reference/for-agents/) every command shares:
+`{"ok": false, "error": {...}, "warnings": []}`.
+
+| Field | What it holds |
+|-------|---------------|
+| `code` | What kind, to branch on: one of the codes below. |
+| `reason` | With `needs_user`, what the user has to do: one of the reasons below. |
+| `host` | The host that failed. |
+| `message` | What happened. |
+| `status` | The HTTP status, with `http_status`. |
+| `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish or came back empty. |
+| `agent` | What the agent can do now: usually to ask you, then call again, or another source to choose; for `wrong_tool` the exact call to make. |
+| `user` | What to ask you, when only you can change the answer. |
+| `via` | How the page was loaded, on a failure of a load: the same object a result carries (see [How a page was loaded](#how-a-page-was-loaded)). A store's or site's failure inside a result has none: the result's `via` covers it. |
+
+A site a call left out is `{"site": "google", "error": {...}}` in the result's `skipped`: it
+needs your own browser and ssoxy can't reach it, say. Anything else to know about a run, said
+once, is a string in `warnings`.
+
+## Error codes
+
+The list is stable: a code keeps its meaning, and a new kind of failure gets a new code. Branch on
+`code`, never on the text of `message`.
+
+| Code | When | What to do |
+|------|------|------------|
+| `needs_user` | Only you can go on: a site showed a captcha, a sign-in page, a consent page or a subscription wall, and `reason` says which. ssoxy never answers one, and looks for no other way around it. | Ask the user, naming the site (`host`) and what to do (`user`), then call again. Leave the site alone for `retry_after_s`. |
+| `rate_limited` | The site asked ssoxy to slow down (HTTP 429, or its own page). | Wait `retry_after_s`. |
+| `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |
+| `unfinished` | The page didn't finish loading what ssoxy waits for. | Try again in a moment. |
+| `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
+| `site_not_allowed` | The user hasn't allowed the site: in the ssoxy extension, so the browser won't let ssoxy read it (`message` names the host, and `user` the click), or in `allow` in ssoxy's config file, which `run`, `mcp`, `request` and `cookies` check for every method (`message` says which, `host` the host, and `user` the command to fix it). A command exits `1` for it, as for `needs_user`: it is the user's to fix. | Ask the user to click the extension's icon on that site and "Allow", or to run `ssoxy allow add <host>`, then call again. |
+| `extension_not_connected` | ssoxy can't reach the extension in the user's browser. `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
+| `extension_required` | The site loads only in the user's own browser, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`). | Use another source, or ask the user to switch `method` to `extension`. |
+| `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
+| `invalid_input` | An argument is wrong, or the URL isn't http or https; `message` says which. | Fix it and call again. |
+| `not_found` | There is nothing at that address, or the site lists nothing for it. | Check the address or the name. |
+| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, a redirect through more than five other sites, or redirects in a loop. It can't run an action in your own browser through the extension yet either. | Use another source. |
+| `declined` | You said no to a confirmation, or nothing could ask you, so nothing was done. | Don't call again unasked: ask the user first. |
+| `other` | Any other failure; `message` has its text. | Read `message`. |
+
+## What `needs_user` needs
+
+| Reason | What the user does |
+|--------|--------------------|
+| `captcha` | Answers the site's captcha or bot check, in its tab of their own browser. |
+| `sign_in` | Signs in to the site, in their own browser. |
+| `consent` | Answers the site's cookie consent page. |
+| `subscription` | Has or buys the plan the site shows this page to; `user` names it. |
+
+## How a page was loaded
+
+Every answer has a `via` field, so an agent can say which browser read the pages:
+
+```json
+"via": { "method": "extension", "browser": "chrome" }
+```
+
+`method` is the config's `method`. `extension` loads every page in your running browser, through the
+ssoxy extension, and nothing else loads one: no plain request, no other browser. `cookies` and
+`capture` load in ssoxy's own browser, started without a window. `browser` is the browser's id, as
+`--browser` takes it (`chrome`, `edge`, `brave`), when ssoxy knows it.
+
+Right after you upgrade ssoxy, the extension's host that is still running from before reports its
+version as unknown, and ssoxy lists it that way in `extension_not_connected`, until the browser
+reconnects the extension (restart the browser, or reload the extension).
+
+A page that shows no text at all is the `empty_page` error, so a blank page isn't mistaken for an
+empty one; this is `fetch`, where the page is the answer. When a page is a bot check ssoxy
+recognizes, such as Anubis's, ssoxy first looks at its tab every two seconds for eight seconds,
+without touching the page: a proof of work or a script that sets a cookie and reloads is past by
+then, as in any browser. If it isn't, the page goes to you as a captcha does, below. ssoxy never
+answers a check or looks for another way around one.
+
+A page that found nothing is an error as well when it may not have finished loading:
+it shows none of what its site's `ready` selector names and no text of its own (a blank page, a
+footer alone), or it lacks the data its site's `each` `script` reads. A page with text of its
+own and no results, such as "no results for …", is an empty result, and so is a loading screen
+that shows any text of its own. A product search reports
+each store's outcome on its own, so one store's refusal doesn't hide the others' products, and an
+error several stores share is said in full once. When no store answers, not even with nothing
+found, the answer is still that list of stores, each with its error, flagged with `isError` (and
+the command exits 1).
+
+## When a check shows up
+
+One rule, for every tool and every command: when a site shows a check (a captcha, a sign-in,
+consent or subscription page) in your own browser, ssoxy keeps its tab, brings it to the front, says
+which site it is and what to do, waits, and goes on from the same step once you have answered. It
+never looks for another way by itself: no other engine, store or address, and no other browser.
+The agent chooses another source only after you have had your say.
+
+It waits when somebody can be asked: your MCP host can ask you questions (form elicitation), or
+what ssoxy says reaches you: you run the command in a terminal, or ssoxy's dialogs (`--ask`) or
+desktop notifications (`--notify`) are on. It tells you once per site, with a line on stderr and a
+desktop notification, and
+tells the host every ten seconds that it is still waiting when the host asked for progress. In
+this order:
+
+1. ssoxy keeps the tab open and brings it to the front. Through the extension, a tab is kept
+   only when its page is at a captcha or sign-in path. It stays open while you go through pages
+   the extension can't see, such as another site's sign-in, and the extension closes it after six
+   minutes in any case.
+2. Your MCP host, the terminal or a dialog asks you to answer the page in that tab. Decline, and
+   the tool call ends there with `needs_user`.
+3. ssoxy checks the same tab every two seconds, without reloading it.
+4. Once the page is past the check, ssoxy reads it there, going back to the page it asked for if
+   your answer led elsewhere, and the tool answers as usual.
+
+All of it, the question included, takes at most five minutes.
+
+When nobody can be asked (a host that can't ask, no terminal, `--ask never` and `--notify never`),
+or after the five minutes, or when you say no, the call stops with `needs_user`, naming the site
+and the `reason`, and the tab closes. The error's `agent` tells the agent to ask you, then call
+again, and which other sources it may choose, and `retry_after_s` to leave that site alone for a
+while. Cancelling
+the tool call closes the tab.
+
+A host that takes MCP tasks (the `io.modelcontextprotocol/tasks` extension, such as Claude Code)
+doesn't hold the tool call open meanwhile. When a call starts to wait for you, or for something
+slow such as another call's load of the same page, it answers a task at once and goes on in it:
+the task's status says what it waits for, the question about the page reaches the host through
+the task, and the host polls for the answer. Cancelling the task closes the tab too. A call that
+doesn't wait answers at once, and so does every call from a host without tasks, MCPProxy
+included.
+
+ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
+for one person's use. Respect each site's terms; this is not a crawler.
+
+As an MCP server, `ssoxy web` writes one line on stderr each time it loads a page: `loaded`,
+or the failure's code and message, such as `ssoxy web: lista.mercadolivre.com.br in ssoxy's
+own browser: needs_user: …`. A page loaded again with your copied session writes a line for each. Your MCP
+host keeps them in the server's log: MCPProxy in `server-<name>.log` (`mcpproxy upstream logs
+<name>`), Claude Code in its MCP logs. The commands below don't write them.
+
+To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEB_DUMP` to a folder. Each
+page that ends refused, or without what the tool looked for, is written there as it was read:
+`<time>-<n>-<host>.html` with its HTML, and a `.json` beside it with the URL, title, HTTP status,
+the browser that loaded it (`own` or `user`), whether the site's reader found anything,
+the characters of main or article text the captcha test counted, and the refusal. A page from a
+signed-in session holds what that session shows you: keep the folder to yourself, and delete it
+when done.
+

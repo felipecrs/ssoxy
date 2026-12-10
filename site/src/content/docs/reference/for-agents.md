@@ -7,7 +7,7 @@ sidebar:
 
 An agent that runs `ssoxy` from a shell reads one thing: the output of `--json`. It is the same
 for every command that prints data, and it is the same data an MCP host gets from the
-[web tools](/web-tools/) as `structuredContent`.
+[web tools](/web/) as `structuredContent`.
 
 ```sh
 ssoxy web search "rust html to markdown" --json
@@ -25,7 +25,7 @@ ssoxy web search "rust html to markdown" --json
 |-------|---------------|
 | `ok` | `true` when the command did all of its job, which is exit code `0`. |
 | `data` | What the command answered, exactly what its MCP tool answers as `structuredContent`. With `ok: false`, an answer that is only partial, such as stores that failed next to stores that didn't. |
-| `error` | Instead of `data`, when there is no answer: `{"code", "message", …}`, the same object every failure is ([When a site says no](/web-tools/errors/)). `code` is what to branch on; `agent` says what to do next, `user` what to ask the person. |
+| `error` | Instead of `data`, when there is no answer: `{"code", "message", …}`, the same object every failure is ([When a site says no](/web/errors/)). `code` is what to branch on; `agent` says what to do next, `user` what to ask the person. |
 | `warnings` | Anything to know about the run, said once: a list of strings, always there. |
 
 `--json` is the only thing that chooses. A pipe doesn't turn it on, and a terminal doesn't turn it

@@ -7,13 +7,13 @@ sidebar:
 
 Four exit codes are ssoxy's own, and they mean the same for every command, with `--json` or
 without (`web catalog check` adds two, [below](#web-catalog-check)). They are classes, not reasons: the
-reason is the error's `code` (see [When a site says no](/web-tools/errors/) and
+reason is the error's `code` (see [When a site says no](/web/errors/) and
 [For agents](/reference/for-agents/)).
 
 | Code | Meaning |
 |------|---------|
 | `0` | The command did all of its job. With `--json`, `ok` is `true`. |
-| `1` | It answered only in part, or it needs you, or you said no: some stores failed or none answered, a site showed a check or a sign-in page (`needs_user`), you declined the confirmation (`declined`). With `--json`, `ok` is `false`, with `data` for a partial answer and `error` for none. |
+| `1` | It answered only in part, or it needs you, or you said no: some stores failed or none answered, a site showed a check or a sign-in page (`needs_user`), you haven't allowed the site yet, in `allow` or in the extension (`site_not_allowed`), you declined the confirmation (`declined`). With `--json`, `ok` is `false`, with `data` for a partial answer and `error` for none. |
 | `2` | The arguments to ssoxy are wrong (`invalid_input`; usage on stderr). |
 | `70` | ssoxy itself failed, before or while running (details on stderr; with `--json`, the `error`). |
 
@@ -37,7 +37,7 @@ gets its one object, `{"ok": false, "error": {"code": "other", …}}`, before it
 
 ## `web catalog check`
 
-[`ssoxy web catalog check`](/web-tools/check/) says which entries work, so it has two codes more,
+[`ssoxy web catalog check`](/web/check/) says which entries work, so it has two codes more,
 which a script can tell apart from `1`:
 
 | Code | Meaning |
@@ -55,7 +55,7 @@ With `--report`, which prints the body of an issue for one broken entry: `0` it 
 ## `request` and `setup`
 
 `ssoxy request` has its own, since its "command" is one HTTP request: `0` for a status below 400,
-`1` when the session expired and you have to sign in, `22` for 400 or more (curl's `--fail` code),
+`1` when you have to act (the session expired, or the site isn't allowed in `allow` or in the extension), `22` for 400 or more (curl's `--fail` code),
 `2` for wrong arguments and `70` when ssoxy fails. See
 [Make one request](/guides/request/#exit-codes). Its stdout is the site's answer as it sent it, and
 its `--json` is curl's (a JSON body to send), so it prints no envelope: ssoxy's own failures are

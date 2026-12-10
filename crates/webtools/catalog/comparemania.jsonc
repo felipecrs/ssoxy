@@ -1,0 +1,66 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "comparemania",
+      "name": "CompareMania",
+      "kind": "cashback",
+      "test": { "query": "amazon", "min": 2, "fields": ["program", "rate"], "page": ["store"] },
+      // Its store pages have no accents: "Pão de Açúcar" is cashback-pao-de-acucar.
+      "url": "https://www.comparemania.com.br/cashback-{query:ascii_slug}",
+      "ready": "table",
+      "each": "table tbody tr",
+      "fields": {
+        "program": "td",
+        "rate": "td + td"
+      },
+      "page": {
+        "store": { "css": "h1", "matches": " n[ao] (.+)$" }
+      },
+      // The catalog's stores, by id, where its pages name them otherwise than the catalog.
+      "stores": { "amazon": "Amazon" },
+      // Its names follow no rule a URL can: "Hoteis.com" is `cashback-hoteiscom` and "Trip.com"
+      // `cashback-tripcom`, but "Booking.com" is "Booking" (measured 2026-12-09). When a store's
+      // page has no offers, `cashback` looks for the store here, by its name, with or without a
+      // domain at the end, and gives the closest names when there is none. This page lists the
+      // site's most popular stores, about 40 of the 2,500 it has pages for (the rest are in
+      // `/lojas/cashback-mais-popular/pagina/1` to `34`, which this definition doesn't read), so
+      // a store that isn't here may still have a page: "Expedia" does.
+      "index": {
+        "url": "https://www.comparemania.com.br/cashback",
+        "ready": "table",
+        "each": "table tbody tr td:first-child a"
+      }
+    },
+    {
+      "id": "comparemania_promos",
+      "name": "CompareMania",
+      "kind": "promo",
+      "sign_in": true,
+      "test": { "min": 3, "fields": ["title", "url", "from", "to", "bonus"] },
+      // Signed-in visitors only: the page sends anyone else to /account/login, which the shared
+      // sign-in marks catch (2026-12-09).
+      "url": "https://www.comparemania.com.br/promocoes-bonificadas",
+      "dates": "dd/mm/yyyy",
+      "ready": ".tab-content",
+      // One tab per kind of promotion, each card a link to the program's page, active and
+      // ended ones alike: ssoxy leaves out those past their date.
+      "each": ".tab-pane a[href]:has(p)",
+      "fields": {
+        "title": "p",
+        "url": { "attr": "href", "strip_params": ["utm_source", "utm_medium", "utm_campaign"] },
+        // The first logo is where the points come from, the last where they go.
+        "from": { "css": "img[alt]:first-of-type", "attr": "alt" },
+        "to": { "css": "img[alt]:last-of-type", "attr": "alt" },
+        "bonus": { "css": "p", "matches": "(?:até )?([\\d,]+)% de bônus" },
+        "until": { "css": "span", "matches": "Válido até (\\d\\d/\\d\\d/\\d{4})" },
+        "kind": { "closest": ".tab-pane", "css": "h3", "matches": "^(.+?) ativ[ao]s e encerrad[ao]s$" }
+      }
+    }
+  ],
+  "challenges": {
+    // A page for subscribers only, shown to a visitor without the plan.
+    "subscription": { "html": ["Somente assinantes podem visualizar"] }
+  }
+}

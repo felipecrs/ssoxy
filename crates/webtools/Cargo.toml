@@ -44,9 +44,12 @@ htmd = "0.7.0"
 # Decodes click-tracking links that carry their target in base64url (Bing).
 base64 = "0.23.1"
 # Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns. `cst`
-# adds a host to `webtools.allow` in the config file without touching the rest of it.
+# adds a host to `allow` in the config file without touching the rest of it.
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
 regex = "1.13.2"
+# Names the keys of a catalog file that this version doesn't know, to warn about and skip them, as the
+# config file does: a file written for a newer ssoxy may hold keys it added.
+serde_ignored = "0.1.14"
 # Actions (ADR 0019): store dates (Epic's promotion ends) and the audit log's timestamps, and a
 # stay's dates. The system time zone dates a promotion's last day where the user is.
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
@@ -56,7 +59,7 @@ getrandom = "0.4.3"
 regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa-backtrack", "hybrid"] }
 # The Public Suffix List, compiled in: `session` never names one (`*.com.br`).
 psl = "2.1.272"
-# Accents off for `{query:ascii-slug}`.
+# Accents off for `{query:ascii_slug}`.
 unicode-normalization = "0.1.26"
 # The throwaway profile of ssoxy's own browser.
 tempfile = "3.27.0"

@@ -489,6 +489,10 @@ impl Results {
     }
 }
 
+/// The file of the built-in sites' last results, from the repository's root: what the docs'
+/// catalog page is made from and `ssoxy web catalog check --write-status` writes.
+pub const STATUS_FILE: &str = "crates/webtools/catalog/status.json";
+
 /// The docs' catalog page: every built-in site, from its file, with its last results.
 pub fn catalog(results: &Results) -> Result<String> {
     let mut files: Vec<(&str, Sites)> = Vec::new();
@@ -498,14 +502,14 @@ pub fn catalog(results: &Results) -> Result<String> {
     let mut page = String::from(
         "---\ntitle: Site catalog\ndescription: \"The sites ssoxy web ships with, what each is for, \
          and whether it still works.\"\nsidebar:\n  order: 7\n---\n\n\
-         <!-- Generated from crates/webtools/sites by `SSOXY_WRITE_CATALOG=1 cargo test -p \
-         ssoxy-webtools catalog`: edit the site files, and crates/webtools/sites/status.json \
+         <!-- Generated from crates/webtools/catalog by `SSOXY_WRITE_CATALOG=1 cargo test -p \
+         ssoxy-webtools catalog`: edit the site files, and crates/webtools/catalog/status.json \
          with `ssoxy web catalog check --write-status`, not this page. -->\n\n\
          These are the sites `ssoxy web` knows without any file of yours. Each has a test case \
-         in its file, which [`ssoxy web catalog check`](/web-tools/check/) runs against the real site \
+         in its file, which [`ssoxy web catalog check`](/web/check/) runs against the real site \
          through your own browser. A site marked broken is one whose last check found its page \
          changed: [file it](https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml), \
-         or fix its file and send a pull request. [Add a site](/web-tools/sites/) of your own \
+         or fix its file and send a pull request. [Add a site](/web/sites/) of your own \
          the same way.\n",
     );
     let kinds = [
@@ -565,7 +569,7 @@ pub fn catalog(results: &Results) -> Result<String> {
             };
             let yes = |b| if b { "yes" } else { "no" };
             page += &format!(
-                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/{file}.jsonc) (`{}`) | {} | {} | {} | {status} | {checked} |\n",
+                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/{file}.jsonc) (`{}`) | {} | {} | {} | {status} | {checked} |\n",
                 s.name,
                 s.id,
                 s.host().unwrap_or_default(),
@@ -580,13 +584,13 @@ pub fn catalog(results: &Results) -> Result<String> {
         .filter(|(_, s)| s.kind.is_none())
         .collect();
     if !rows.is_empty() {
-        page += "\n## Actions only\n\nSites with [actions](/web-tools/actions/) and nothing to \
+        page += "\n## Actions only\n\nSites with [actions](/web/actions/) and nothing to \
                  search, so `ssoxy web catalog check` does not run them.\n\n\
                  | Site | Actions |\n|------|---------|\n";
         for (file, s) in rows {
             let actions: Vec<_> = s.actions.keys().map(|a| format!("`{a}`")).collect();
             page += &format!(
-                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/sites/{file}.jsonc) (`{}`) | {} |\n",
+                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/{file}.jsonc) (`{}`) | {} |\n",
                 s.name,
                 s.id,
                 actions.join(", "),
@@ -999,12 +1003,35 @@ mod tests {
         assert_eq!(serde_json::from_str::<Results>(&json).unwrap(), results);
     }
 
+    /// The docs tell a contributor to run `check --write-status` on the file the catalog page
+    /// reads, and that folder is the one the sites are in.
+    #[test]
+    fn the_docs_name_the_results_file_the_catalog_page_reads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(STATUS_FILE).parent().unwrap().is_dir());
+        for doc in [
+            "site/src/content/docs/web/check.md",
+            "CONTRIBUTING.md",
+            "docs/adr/0034-site-checks.md",
+        ] {
+            let text = std::fs::read_to_string(root.join(doc)).unwrap();
+            assert!(text.contains(STATUS_FILE), "{doc} names {STATUS_FILE}");
+            assert!(
+                !text.contains("webtools/sites/"),
+                "{doc} names the old folder"
+            );
+        }
+        let check =
+            std::fs::read_to_string(root.join("site/src/content/docs/web/check.md")).unwrap();
+        assert!(check.contains(&format!("--write-status {STATUS_FILE}")));
+    }
+
     /// The docs' catalog is every built-in site, with the results file's last results.
     /// `SSOXY_WRITE_CATALOG=1` writes the page.
     #[test]
     fn the_catalog_page_is_up_to_date() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let results = Results::read(&root.join("sites/status.json")).unwrap();
+        let results = Results::read(&root.join("../..").join(STATUS_FILE)).unwrap();
         let known: Vec<String> = Sites::built_in()
             .unwrap()
             .iter()
@@ -1013,18 +1040,18 @@ mod tests {
         for id in results.0.keys() {
             assert!(
                 known.contains(id),
-                "sites/status.json has `{id}`, which is no built-in site"
+                "{STATUS_FILE} has `{id}`, which is no built-in site"
             );
         }
         let page = catalog(&results).unwrap();
-        let file = root.join("../../site/src/content/docs/web-tools/catalog.md");
+        let file = root.join("../../site/src/content/docs/web/catalog.md");
         if std::env::var_os("SSOXY_WRITE_CATALOG").is_some() {
             std::fs::write(&file, &page).unwrap();
         }
         let committed = std::fs::read_to_string(&file).unwrap_or_default();
         assert!(
             committed.replace("\r\n", "\n") == page,
-            "site/src/content/docs/web-tools/catalog.md is out of date: run \
+            "site/src/content/docs/web/catalog.md is out of date: run \
              `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog`"
         );
     }

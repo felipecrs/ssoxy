@@ -482,7 +482,7 @@ impl<B: Browse + 'static> Web<B> {
     /// The offers and the page fields of the place page at `url`, read with `site`'s `place`.
     async fn place_page(&self, site: &Site, url: &str) -> Result<(Vec<Item>, Item)> {
         let url = Url::parse(url)?;
-        let wait = (site.place.as_ref()).and_then(|p| p.wait.clone());
+        let wait = (site.place.as_ref()).and_then(|p| p.ready.clone());
         let load = Load {
             ready: wait,
             ..Load::default()

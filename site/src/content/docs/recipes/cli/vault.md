@@ -8,7 +8,7 @@ IAP, where the browser's session gets you past the proxy and Vault's own token d
 
 Install the CLI once, globally, with `mise use -g vault` (add `@2.2.2` to pin the version tested), or as
 [HashiCorp describes](https://developer.hashicorp.com/vault/install). [Install the tools ssoxy runs](/guides/install-tools/) covers the `PATH`
-your shell and MCP host need. Then add the shim:
+your shell and MCP host need. Allow the site once, so ssoxy may use your session there: `ssoxy allow add vault.example.org` ([why](/guides/connect-a-tool/)). Then add the shim:
 
 ```sh
 ssoxy shim add vault https://vault.example.org --env 'VAULT_ADDR={url}' \

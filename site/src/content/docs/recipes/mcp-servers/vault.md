@@ -30,6 +30,8 @@ mise use -g "http:vault-mcp-server[url=https://releases.hashicorp.com/vault-mcp-
 
 ## MCP host configuration
 
+Allow the site once, so ssoxy may use your session there: `ssoxy allow add vault.example.com` ([why](/guides/connect-a-tool/)). Then add the server to your MCP host:
+
 ```json
 {
   "mcpServers": {
