@@ -78,7 +78,7 @@ Missing:
 ```
 
 For each browser it says whether the native messaging host is registered and whether the extension
-is added and connected, and for each site in your config file that uses the extension whether it
+is added and connected (and new enough to speak ssoxy's protocol), and for each site in your config file that uses the extension whether it
 may read it (it counts the cookies it can send and prints none). A site with `"method": "cookies"`
 or `"capture"`, its own or the top-level one, never asks the extension, so `setup` leaves it out. When
 no site of your config file uses the extension, a missing host or extension is no problem, and
@@ -105,6 +105,14 @@ when several are, it stops and asks you to pick one with `--browser` or `"browse
 ([ADR 0028](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0028-one-endpoint-per-browser.md)).
 When the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
 within a minute of the fix.
+
+The two must speak the same protocol. When they don't, the popup says "Update ssoxy" or "Update
+the extension", and `ssoxy` says the same for a browser it can reach, naming it. Update ssoxy as
+you installed it ([update or remove](/getting-started/install/#update-or-remove)); the extension
+reconnects within a minute and needs no browser restart. A copy from a store updates by itself (the
+stores take a few days to approve a new version); one loaded unpacked is replaced by running `ssoxy setup --browser <browser> --unpacked`
+again and reloading it on the browser's extensions page
+([ADR 0036](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0036-extension-protocol-v2.md)).
 
 ## A site you haven't allowed yet
 

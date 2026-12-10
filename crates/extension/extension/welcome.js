@@ -12,7 +12,7 @@ const GIVE_UP_MS = 2 * 60 * 1000;
 let shown = "";
 async function connect(since = Date.now()) {
   const late = Date.now() - since >= GIVE_UP_MS;
-  const c = connection(await chrome.runtime.sendMessage("status"), late ? "Then check again." : "This page checks again by itself.");
+  const c = connection(await chrome.runtime.sendMessage({ type: "status" }), late ? "Then check again." : "This page checks again by itself.");
   const line = statusLine(c);
   // Only when it changed: #status is a live region, so each rewrite is read out again.
   if (line.textContent + late !== shown) {

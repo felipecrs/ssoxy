@@ -81,6 +81,8 @@ pub(crate) struct BrowserFacts {
     /// The version of its extension that is connected now, if one is: `Some(None)` for one too old
     /// to say.
     pub connected: Option<Option<String>>,
+    /// Whether that extension speaks ssoxy's protocol: one that doesn't is too old (or too new).
+    pub speaks: bool,
     pub copy: Copy,
 }
 
@@ -125,6 +127,10 @@ fn gather(sites: &[(String, Url)], wanted: bool) -> Facts {
                 .iter()
                 .find(|c| c.browser == Some(browser))
                 .map(|c| c.version.clone()),
+            speaks: up
+                .iter()
+                .find(|c| c.browser == Some(browser))
+                .is_some_and(|c| c.protocol == Some(crate::PROTOCOL)),
             copy: match browser.store_copy() {
                 Some(store) => Copy::Store(store),
                 None if extension_written() => Copy::Unpacked,
@@ -160,12 +166,9 @@ fn allowed(url: &Url, connected: &[HostBrowser]) -> Allowed {
     let mut refused = Vec::new();
     for &browser in connected {
         crate::use_browser(Some(browser));
-        match crate::ask(url) {
-            Ok(reply) => match reply.error {
-                None => return Allowed::Yes(browser, reply.cookies.len()),
-                Some(e) if e.starts_with(crate::NOT_ALLOWED) => refused.push(browser),
-                Some(e) => return Allowed::Unknown(e),
-            },
+        match crate::may_read(url) {
+            Ok(Some(cookies)) => return Allowed::Yes(browser, cookies),
+            Ok(None) => refused.push(browser),
             Err(e) => return Allowed::Unknown(format!("{e:#}")),
         }
     }
@@ -231,6 +234,18 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) 
             }
         }
         match (&b.connected, &b.copy) {
+            (Some(Some(version)), _) if !b.speaks => {
+                let _ = writeln!(
+                    out,
+                    "  extension: connected, version {version}, which doesn't speak ssoxy's \
+                     protocol {}: update it, or restart the browser if ssoxy was just updated",
+                    crate::PROTOCOL
+                );
+                missing.push(format!(
+                    "{name}: update the ssoxy extension, or restart the browser if ssoxy was \
+                     just updated"
+                ));
+            }
             (Some(Some(version)), _) => {
                 let _ = writeln!(out, "  extension: connected, version {version}");
             }
@@ -370,6 +385,7 @@ mod tests {
             present: true,
             registrations: Vec::new(),
             connected: None,
+            speaks: true,
             copy: Copy::None,
         }
     }
@@ -420,6 +436,25 @@ mod tests {
         assert!(
             text.contains("Edge\n  native messaging host: not registered"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn an_extension_that_does_not_speak_the_protocol_is_missing_an_update() {
+        let exe = std::env::current_exe().unwrap();
+        let mut chrome = browser(HostBrowser::Chrome);
+        chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
+        chrome.connected = Some(Some("0.4.0".into()));
+        chrome.speaks = false;
+        let (text, missing) = report_of(&facts(vec![chrome], vec![]));
+        assert!(
+            text.contains("connected, version 0.4.0, which doesn't speak ssoxy's protocol"),
+            "{text}"
+        );
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(
+            missing[0].contains("update the ssoxy extension"),
+            "{missing:?}"
         );
     }
 
