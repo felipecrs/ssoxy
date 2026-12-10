@@ -194,12 +194,10 @@ fn no_pre_tool_use_hook_can_fail() {
     let claude = json(&out, "plugins/ssoxy/hooks/hooks.json");
     let hook = &claude["hooks"]["PreToolUse"][0];
     assert_eq!(hook["matcher"], "WebFetch|WebSearch");
-    assert!(
-        hook["hooks"][0]["command"]
-            .as_str()
-            .unwrap()
-            .ends_with("|| exit 0")
-    );
+    // Claude Code runs it in PowerShell without Git Bash, and Windows PowerShell 5.1 does not
+    // parse `||` or `&&`: `; exit 0` reads the same in both shells.
+    let command = hook["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.ends_with("; exit 0"), "{command}");
     // Claude Code without Git Bash blocks the call when a hook fails, unless told not to.
     assert_eq!(hook["hooks"][0]["onFailure"], "continue");
     // The plugin asks for the oldest ssoxy its files work with, not for its own release.
@@ -207,8 +205,18 @@ fn no_pre_tool_use_hook_can_fail() {
         .as_str()
         .unwrap();
     assert!(
-        start.contains(&format!("--min-version {MIN_VERSION} ")),
+        start.ends_with(&format!("--min-version {MIN_VERSION}")),
         "{start}"
+    );
+    for command in [command, start] {
+        assert!(
+            !command.contains("||") && !command.contains("&&"),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        claude["hooks"]["SessionStart"][0]["hooks"][0]["onFailure"],
+        "continue"
     );
     let copilot = json(&out, "plugins/ssoxy/com.github.copilot/hooks/hooks.json");
     let hook = &copilot["hooks"]["preToolUse"][0];

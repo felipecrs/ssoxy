@@ -48,9 +48,10 @@ stops it only when **all** of these hold:
 The agent then reads a message that names the command (`ssoxy web fetch '<url>'`, or the `fetch`
 tool of the MCP server). Every other call goes through untouched, and so does every call the hook
 can't decide: it never blocks an agent because something went wrong, whether ssoxy is missing,
-older than 0.11, slow, or the config file doesn't parse. On Windows without Git Bash, Claude Code runs the hook in
-PowerShell; in Windows PowerShell 5.1 its `||` doesn't parse, so the hook does nothing there
-rather than block anything (install Git for Windows, or PowerShell 7, for it to work).
+older than 0.11, slow, or the config file doesn't parse. The hook's command is `ssoxy hook
+pre-tool-use --host claude-code; exit 0`, which Git Bash, PowerShell 7 and Windows PowerShell 5.1
+(where Claude Code runs it without Git Bash) all read. When two browsers are connected and the config
+file names none, the message also lists them and says to pass `--browser <name>`.
 
 A web **search** is left to the host, because it names no site. To send it to ssoxy as well, set
 `hook.search` in the [config file](/reference/configuration/):
@@ -68,9 +69,9 @@ To remove the hook altogether, disable the plugin in the host (`/plugin disable 
 in Claude Code, `copilot plugin disable ssoxy`), which also removes the MCP server and the skills,
 or set `"fetch": false` and keep them.
 
-At the start of a session the plugin also checks that ssoxy is there: a missing or too old ssoxy
-shows as a notice to the agent, which tells you to update it. opencode has no such step; its MCP
-server shows as failed.
+At the start of a session the plugin also checks ssoxy: one older than the plugin needs shows as a
+notice to the agent, which tells you to update it, and a missing one (or one before 0.11) shows as
+a hook error to you. opencode has no such step; its MCP server shows as failed.
 
 ## Not the usual contract
 

@@ -215,8 +215,13 @@ impl Env {
     }
 
     /// The reason to give the agent, when the call is one the hook stops. `ready` says whether
-    /// ssoxy can load pages now: asked only once everything else has agreed.
-    fn reason(&self, call: &Call, ready: impl FnOnce(&Env) -> bool) -> Option<String> {
+    /// ssoxy can load pages now, and in which browsers when it has to be told: asked only once
+    /// everything else has agreed.
+    fn reason(
+        &self,
+        call: &Call,
+        ready: impl FnOnce(&Env) -> Option<Vec<String>>,
+    ) -> Option<String> {
         let reason = match call.kind {
             Kind::Fetch => {
                 let url = call.url.as_ref().filter(|u| self.fetch && self.knows(u))?;
@@ -243,7 +248,13 @@ impl Env {
                 )
             }
         };
-        ready(self).then_some(reason)
+        Some(match ready(self)?.as_slice() {
+            [] | [_] => reason,
+            several => format!(
+                "{reason} If it asks which browser, pick one of {} with `--browser <name>`, or set                  `browser` in the ssoxy config file.",
+                several.join(", ")
+            ),
+        })
     }
 }
 
@@ -259,15 +270,22 @@ fn command(verb: &str, text: &str) -> String {
 
 /// Whether ssoxy can read pages now: the extension, if the session is read through it, is
 /// connected in the config file's browser, or in any when it names none (several are fine: `ssoxy
-/// web` then asks which, and says so). A method that needs no extension is always ready.
-fn ready(env: &Env) -> bool {
+/// web` then asks which, and says so, so the answer lists them). A method that needs no extension
+/// is always ready. `None` is not ready.
+fn ready(env: &Env) -> Option<Vec<String>> {
     if !env.extension {
-        return true;
+        return Some(Vec::new());
     }
     ssoxy_extension::use_browser(env.browser);
     match env.browser {
-        Some(_) => ssoxy_extension::reachable().is_ok(),
-        None => !ssoxy_extension::connected().is_empty(),
+        Some(_) => ssoxy_extension::reachable().ok().map(|_| Vec::new()),
+        None => Some(
+            ssoxy_extension::connected()
+                .iter()
+                .map(|c| format!("{:?}", c.browser).to_lowercase())
+                .collect::<Vec<_>>(),
+        )
+        .filter(|names| !names.is_empty()),
     }
 }
 
@@ -438,13 +456,13 @@ mod tests {
             call(json!({ "tool_name": "WebFetch", "tool_input": { "url": url } })).unwrap()
         };
         let e = env(&["*.wiki.example.org", "*"], true, false);
-        let stop = |u: &str| e.reason(&fetch(u), |_| true);
+        let stop = |u: &str| e.reason(&fetch(u), |_| Some(Vec::new()));
         let reason = stop("https://a.wiki.example.org/page").unwrap();
         assert!(reason.contains("ssoxy web fetch 'https://a.wiki.example.org/page'"));
         // A catalog host, with nothing allowed.
         assert!(
             env(&[], true, false)
-                .reason(&fetch("https://www.kabum.com.br/x"), |_| true)
+                .reason(&fetch("https://www.kabum.com.br/x"), |_| Some(Vec::new()))
                 .is_some()
         );
         // Neither, `*` aside; not http. An intranet name or an address the user allowed is.
@@ -452,20 +470,31 @@ mod tests {
         assert!(stop("http://wiki/page").is_none());
         assert!(stop("file:///etc/passwd").is_none());
         let intranet = env(&["wiki", "10.1.2.3"], true, false);
-        let stop = |u: &str| intranet.reason(&fetch(u), |_| true);
+        let stop = |u: &str| intranet.reason(&fetch(u), |_| Some(Vec::new()));
         assert!(stop("http://wiki/page").is_some());
         assert!(stop("http://10.1.2.3:8080/x").is_some());
         assert!(stop("http://10.1.2.4/").is_none());
         // Turned off, or ssoxy can't load pages.
         assert!(
             env(&[], false, false)
-                .reason(&fetch("https://www.kabum.com.br/x"), |_| true)
+                .reason(&fetch("https://www.kabum.com.br/x"), |_| Some(Vec::new()))
                 .is_none()
         );
         assert!(
-            e.reason(&fetch("https://a.wiki.example.org/"), |_| false)
+            e.reason(&fetch("https://a.wiki.example.org/"), |_| None)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn two_browsers_are_named_in_the_reason() {
+        let e = env(&["a.wiki.example.org"], true, false);
+        let url = call(json!({ "tool_name": "WebFetch", "tool_input": { "url": "https://a.wiki.example.org/" } })).unwrap();
+        let two = |_: &Env| Some(vec!["chrome".to_owned(), "brave".to_owned()]);
+        let reason = e.reason(&url, two).unwrap();
+        assert!(reason.contains("chrome, brave") && reason.contains("--browser <name>"));
+        let one = e.reason(&url, |_| Some(vec!["chrome".to_owned()])).unwrap();
+        assert!(!one.contains("--browser"));
     }
 
     #[test]
@@ -473,13 +502,21 @@ mod tests {
         let search =
             call(json!({ "toolName": "web_search", "toolArgs": { "query": "rust hooks" } }))
                 .unwrap();
-        assert!(env(&[], true, false).reason(&search, |_| true).is_none());
-        let reason = env(&[], true, true).reason(&search, |_| true).unwrap();
+        assert!(
+            env(&[], true, false)
+                .reason(&search, |_| Some(Vec::new()))
+                .is_none()
+        );
+        let reason = env(&[], true, true)
+            .reason(&search, |_| Some(Vec::new()))
+            .unwrap();
         assert!(reason.contains("ssoxy web search 'rust hooks'"));
         // A query that can't be quoted gives the verb alone.
         let odd =
             call(json!({ "tool_name": "WebSearch", "tool_input": { "query": "it's" } })).unwrap();
-        let reason = env(&[], true, true).reason(&odd, |_| true).unwrap();
+        let reason = env(&[], true, true)
+            .reason(&odd, |_| Some(Vec::new()))
+            .unwrap();
         assert!(reason.contains("`ssoxy web search` with the same text"));
     }
 

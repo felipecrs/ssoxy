@@ -93,9 +93,9 @@ writes make that hold for what the binary can't do:
 
 | Case | Claude Code | Copilot |
 |---|---|---|
-| `ssoxy` not installed | "can't start" is a non-blocking error unless `onFailure: "block"` is set; the command also ends `\|\| exit 0` | a non-zero exit of a `preToolUse` command **denies the call**, so the command ends `\|\| exit 0` (bash) or `; exit 0` (PowerShell) |
-| `ssoxy` before 0.11, with no `hook` command (clap exits `2`) | exit `2` **blocks the call**, so `\|\| exit 0` | the same |
-| A shell that can't parse `\|\| exit 0` (Windows PowerShell 5.1: Claude Code runs shell-form hooks in PowerShell when Git Bash isn't installed) | a failure; with `onFailure` unset it **blocks the call** there, so the hook sets `"onFailure": "continue"` (Claude Code 2.1.295 and later) and is inert in that shell | its `powershell` field has no `\|\|` |
+| `ssoxy` not installed | "can't start" is a non-blocking error unless `onFailure: "block"` is set; the command also ends `; exit 0` | a non-zero exit of a `preToolUse` command **denies the call**, so the command ends `\|\| exit 0` (bash) or `; exit 0` (PowerShell) |
+| `ssoxy` before 0.11, with no `hook` command (clap exits `2`) | exit `2` **blocks the call**, so `; exit 0` | the same |
+| A shell that can't parse `\|\|` (Windows PowerShell 5.1, which Claude Code runs shell-form hooks in when Git Bash isn't installed: measured, exit 1 with "The token '\|\|' is not a valid statement separator") | Claude's commands have no `\|\|` or `&&`: `ssoxy … ; exit 0` parses and exits 0 in `sh` and in PowerShell 5.1 and 7, with stdout kept (measured). Its `"onFailure": "continue"` (Claude Code 2.1.295 and later) covers a failure that still happens | its `powershell` field has no `\|\|` |
 | The hook times out | non-blocking, except in that Windows case with `onFailure` unset, which blocks: the same `"onFailure": "continue"` | always fails open; `timeoutSec` is 10 |
 | Arguments the binary can't read (a `--host` from a newer plugin) | clap's error is printed and the exit code is `0`: `hook` is the one command whose usage errors don't exit `2` | the same |
 
@@ -119,9 +119,17 @@ for Copilot, the only field it reads there), when this ssoxy is older than `--mi
 ssoxy with `hook`, raised only when the plugin's files need more. It is not the plugin's own
 version, which is the release's: a plugin updated from Git must not scold users whose package
 manager lags a release. The notice advises, and doesn't forbid ssoxy's tools.
-The generated command ends `|| echo '…'` with the same notice for the case where ssoxy isn't
-there or is too old to have the command. It checks, and installs nothing. opencode has no such
-step: its MCP server fails to start when ssoxy is missing, and opencode shows that.
+Claude Code's command is plain `ssoxy hook session-start …` with `"onFailure": "continue"`: a
+shell that can't parse `||` rules out a fallback `echo` in the command, so when ssoxy isn't there
+or is too old to have the command, the failure shows to the user as a hook error (the shell's
+"not recognized" or clap's usage error), not to the agent. Copilot's `bash` and `powershell`
+fields each use their own shell's fallback (`|| echo '…'`, `if (-not $?) { … }`) with the same
+notice. It checks, and installs nothing. opencode has no such step: its MCP server fails to start
+when ssoxy is missing, and opencode shows that.
+
+When two browsers are connected and the config names none, the deny reason also lists them and
+says to pass `--browser <name>` (or set `browser` in the config file), so the agent doesn't spend a
+round on `ssoxy web`'s question.
 
 ### Hook protocol, not ADR 0038's contract
 

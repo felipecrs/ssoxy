@@ -242,10 +242,10 @@ fn an_extension_in_two_browsers_is_still_an_extension() {
     let call = fetch("s", "https://a.docs.test-site.example/");
     assert_eq!(home.hook("pre-tool-use", "claude-code", &call), "");
     let mut hosts = [home.extension("chrome"), home.extension("brave")];
-    assert!(
-        home.hook("pre-tool-use", "claude-code", &call)
-            .contains("deny")
-    );
+    let out = home.hook("pre-tool-use", "claude-code", &call);
+    assert!(out.contains("deny"), "{out}");
+    // With two, the agent is told to pick one, so it does not spend a round on the question.
+    assert!(out.contains("--browser <name>"), "{out}");
     // The config's browser, when it is not the one that is connected, is not ready.
     let other = Home::new(r#"{ "allow": ["a.docs.test-site.example"], "browser": "brave" }"#);
     let mut host = other.extension("chrome");

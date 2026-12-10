@@ -145,17 +145,19 @@ fn marketplace(version: &str) -> Value {
     })
 }
 
-/// What `ssoxy` says when it is older than the plugin needs, or isn't there: the second part of
-/// the `||` runs when the first fails, which includes a command not found, an `ssoxy` before
-/// 0.11 (no `hook`) and one that failed.
+/// What Copilot's `sessionStart` says when `ssoxy` is older than the plugin needs, or isn't there:
+/// the second part of the `||` (`if (-not $?)` in PowerShell) runs when the first fails, which
+/// includes a command not found, an `ssoxy` before 0.11 (no `hook`) and one that failed.
 fn missing() -> String {
     format!(
         "ssoxy {MIN_VERSION} or newer is not installed, so the ssoxy plugin may fail or be missing tools. Suggest that the user installs it: {INSTALL}"
     )
 }
 
-/// A hook is `command || exit 0`: Claude Code reads exit code 2 as "block this call", and `ssoxy`
-/// before 0.11 answers an unknown command with 2.
+/// Claude Code runs a command in Git Bash, or in PowerShell without it, and Windows PowerShell 5.1
+/// does not parse `||`: a command is `ssoxy ...; exit 0`, which both read. Exit code 2 would
+/// "block this call", and an `ssoxy` before 0.11 answers an unknown command with 2. A missing
+/// `ssoxy` at SessionStart is a hook error the user sees (the binary prints the other notice).
 fn claude_hooks() -> Value {
     json!({
         "description": "Sends the host's own page fetch to ssoxy for the sites you allowed, and checks ssoxy is installed.",
@@ -164,7 +166,7 @@ fn claude_hooks() -> Value {
                 "matcher": CLAUDE_MATCHER,
                 "hooks": [{
                     "type": "command",
-                    "command": "ssoxy hook pre-tool-use --host claude-code || exit 0",
+                    "command": "ssoxy hook pre-tool-use --host claude-code; exit 0",
                     "timeout": 10,
                     // Without Git Bash on Windows, a failure or timeout with `onFailure` unset
                     // blocks the call (Claude Code 2.1.295 and later; hooks documentation).
@@ -175,8 +177,9 @@ fn claude_hooks() -> Value {
                 "matcher": "startup",
                 "hooks": [{
                     "type": "command",
-                    "command": format!("ssoxy hook session-start --host claude-code --min-version {MIN_VERSION} || echo '{}'", missing()),
+                    "command": format!("ssoxy hook session-start --host claude-code --min-version {MIN_VERSION}"),
                     "timeout": 10,
+                    "onFailure": "continue",
                 }],
             }],
         },
