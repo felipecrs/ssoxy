@@ -1,4 +1,4 @@
-//! The local log (ADR 0042, ADR 0043): one file in ssoxy's data folder, `log.jsonl`, with one JSON
+//! The local log (ADR 0042, ADR 0044): one file in ssoxy's data folder, `log.jsonl`, with one JSON
 //! object per line. Every line has an `event` that says what kind it is and an `at` timestamp; the
 //! other fields belong to the event. `action` is the audit log of what `ssoxy web` did on a site
 //! for you; a command writes a line named after it (`run`, `web`, `allow`, ...), and an MCP tool
@@ -49,6 +49,9 @@ pub fn append(path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
 }
 
 fn append_capped(path: &Path, event: &str, fields: &impl Serialize, max: u64) -> Result<()> {
+    if !may_write(path) {
+        return Ok(());
+    }
     // Written by hand so that `event` is first whatever the order of a JSON object's keys is.
     let body = serde_json::to_string(fields)?;
     let Some(rest) = body.strip_prefix('{') else {
@@ -72,6 +75,30 @@ fn append_capped(path: &Path, event: &str, fields: &impl Serialize, max: u64) ->
     file.open(path)
         .and_then(|mut f| f.write_all(line.as_bytes()))
         .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Whether this process may create or write the log at `path`. Not as root, on Unix: a root run
+/// (`sudo ssoxy setup --system`) is the machine's, not the user's, and a folder or file it made in
+/// the user's own data folder would belong to root and lock the user out of it. A data folder that
+/// already is root's (a root-only install) is root's to write.
+#[cfg(unix)]
+fn may_write(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let dir = path.parent().and_then(|d| std::fs::metadata(d).ok());
+    root_may_write(euid, dir.map(|m| m.uid()))
+}
+
+#[cfg(not(unix))]
+fn may_write(_: &Path) -> bool {
+    true
+}
+
+/// [`may_write`]'s rule: anyone but root may; root only into a folder that already belongs to it.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn root_may_write(euid: u32, dir_owner: Option<u32>) -> bool {
+    euid != 0 || dir_owner == Some(0)
 }
 
 /// Sets the log aside as `log.jsonl.1` when it has passed `max`. It runs before the line is
@@ -316,6 +343,18 @@ mod tests {
         std::fs::write(&stuck, "x".repeat(200)).unwrap();
         append_capped(&stuck, "x", &line(1), 85).unwrap();
         assert!(read(&stuck).ends_with("\"n\":1}\n"));
+    }
+
+    #[test]
+    fn root_writes_no_log_in_a_folder_that_is_not_its_own() {
+        // A user writes anywhere they could; root, in the user's folder or in one that isn't there
+        // yet, would leave a folder or file the user can't use.
+        assert!(root_may_write(1000, Some(1000)));
+        assert!(root_may_write(1000, None));
+        assert!(!root_may_write(0, Some(1000)));
+        assert!(!root_may_write(0, None));
+        // A data folder root already owns is root's to write in.
+        assert!(root_may_write(0, Some(0)));
     }
 
     #[test]

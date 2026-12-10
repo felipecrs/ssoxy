@@ -1,4 +1,4 @@
-//! What a command writes to the local log when it ends (ADR 0043): one line, named after its first
+//! What a command writes to the local log when it ends (ADR 0044): one line, named after its first
 //! word, with its words, the host it used your session for, how it ended and how long it took. A
 //! command that only reads ssoxy's own state (`schema`, `log`, `allow list`, `shim list`,
 //! `mcp config`, `web catalog list`) writes none. Nothing it was given besides a host: no query,

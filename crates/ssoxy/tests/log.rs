@@ -1,4 +1,4 @@
-//! `ssoxy log` and what commands write to the local log (ADR 0043), through the real binary with a
+//! `ssoxy log` and what commands write to the local log (ADR 0044), through the real binary with a
 //! home of its own: nothing here starts a browser, asks anyone or opens a page.
 use serde_json::Value;
 use std::process::{Command, Output, Stdio};

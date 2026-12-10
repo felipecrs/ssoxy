@@ -790,7 +790,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
 
 impl<B: Acts + 'static> Server<B> {
     /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
-    /// (ADR 0043): which tool, for which MCP client, about which host or site, and how it ended.
+    /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
     /// Nothing of the arguments but the host of a `url` and the id of a `site`: no query, no
     /// search text, no page content.
     async fn routed(

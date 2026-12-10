@@ -1,4 +1,4 @@
-//! `ssoxy log`: reads the local log (ADR 0043). It needs no browser and no extension, only the
+//! `ssoxy log`: reads the local log (ADR 0044). It needs no browser and no extension, only the
 //! file, which it reads whole, newest last, from `log.jsonl.1` and `log.jsonl`. A line it can't
 //! read (the last one, while another ssoxy is writing it) is counted and skipped; an event it
 //! doesn't know is shown as it was written.

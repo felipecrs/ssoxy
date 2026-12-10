@@ -70,7 +70,7 @@ ADR 0038 sets it; [For agents](site/src/content/docs/reference/for-agents.md) sa
   A command that does more than read ssoxy's own state is logged by `crates/ssoxy/src/record.rs` (add
   its words there); a new event or field goes in the table of `site/src/content/docs/reference/log.md`.
   Never log a query, a search text, page content or a cookie, and give an address to
-  `ssoxy_core::log::redact_url` first (ADR 0043).
+  `ssoxy_core::log::redact_url` first (ADR 0044).
 
 ## Docs
 

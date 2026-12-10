@@ -32,6 +32,7 @@ the same thing as the file does. See [its flags](/reference/cli/).
   The log holds at most about 8 MiB, always the newest lines, and no line is lost to a rotation.
   Delete the files whenever you like. An action's daily limit counts only today's lines of both
   files: deleting them gives it back.
+- **Not as root:** on Linux and macOS a command run as root (`sudo ssoxy setup --system`) writes no line: it is the machine's, not yours, and a file it made in your data folder would belong to root.
 - **When:** a command writes its one line when it ends, with the time it began. A command that is
   killed (`kill -9`, a host that stops a stdio server) writes none; its `tool` and `action` lines
   were written as each call ended or before each click.

@@ -1,4 +1,4 @@
-# ADR 0043: The log rotates, `ssoxy log` reads it, every command writes to it
+# ADR 0044: The log rotates, `ssoxy log` reads it, every command writes to it
 
 Status: accepted (2026-12-10). Finishes what ADR 0042 left to [#182](https://github.com/felipecrs/ssoxy/issues/182):
 the file it made grows forever, has no reader, and only `action` writes to it. Part of the pre-1.0
@@ -85,6 +85,16 @@ families are new, and one field is renamed.
   `mcp` and `web mcp`, which an MCP host may stop that way, the `tool` lines and the
   `action` lines are the record, and they are written as each call ends or before each click.
 
+### A root run writes no log
+
+On Unix a process whose effective user is root writes nothing to the log, and creates no folder or
+lock for it. `sudo ssoxy setup --browser chrome --system` is the documented way to set up a
+machine, and it runs with the user's `HOME`: its log line made `~/.local/share/ssoxy` belong to
+root, and the user's next `ssoxy setup` could not create the folders it keeps there (found by CI's
+policy step on macOS). A root run is the machine's, not the user's, so it has no line in the user's
+log; the exception is a data folder that already belongs to root. Windows has no such user, and its
+elevated runs write the data folder's own access.
+
 ### What is not written
 
 - Cookies, tokens, passwords, what was typed into a field, a page's content, a search's text,
@@ -134,6 +144,9 @@ families are new, and one field is renamed.
 - `an_address_loses_its_query_fragment_and_password`,
   `the_log_keeps_an_address_without_its_query_and_a_page_note_short`: a secret in a query, in a
   `cause` that quotes an address, and 1,000 characters of `detail`.
+- `root_writes_no_log_in_a_folder_that_is_not_its_own` tests the rule; the CI steps that run `sudo
+  ssoxy setup --system` (macOS and Linux "Test reading enterprise policies") exercise it, which a
+  developer's machine can't (not root).
 - `commands_write_one_line_each_and_the_reader_shows_them` runs the real binary: `allow add`, a
   `run` stopped at the gate with `site_not_allowed`, the reader's filters and table, and the
   secret that was in two of the arguments is not in the file. The read-only commands wrote none.
