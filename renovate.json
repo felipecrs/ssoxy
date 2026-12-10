@@ -2,7 +2,8 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "security:minimumReleaseAgeNpm", "security:minimumReleaseAgeCrate"],
   "description": [
-    "npm packages and crates wait three days after a release (the security:minimumReleaseAge presets), and site/pnpm-workspace.yaml and .cargo/config.toml hold the same three days for pnpm and cargo themselves. pnpm refuses lockfile entries younger than its age, so an earlier PR only fails the docs build and spends CI. Renovate works on Monday mornings (UTC) and, outside that window, leaves existing PRs alone, so a master that keeps moving does not rebase them and rerun their CI all week. Vulnerability fixes ignore both."
+    "npm packages and crates wait three days after a release (the security:minimumReleaseAge presets), and site/pnpm-workspace.yaml and .cargo/config.toml hold the same three days for pnpm and cargo themselves. pnpm refuses lockfile entries younger than its age, so an earlier PR only fails the docs build and spends CI. Renovate works on Monday mornings (UTC) and, outside that window, leaves existing PRs alone, so a master that keeps moving does not rebase them and rerun their CI all week. Vulnerability fixes ignore both.",
+    "GitHub Actions, the mise tools and the Docker Hub images wait the same three days, in the packageRules below. There is no global minimumReleaseAge on purpose: Renovate holds an update with no release date for ever (minimumReleaseAgeBehaviour defaults to timestamp-required), and a global rule would hold Quay images and git refs, and stall the lock file maintenance PR that automerges. So each rule names the datasources that give a date, and what has none is listed here. Quay gives no date (its own rule below). git-tags and git-refs give none either: nothing here uses them, since deny.toml refuses git crates and mise.toml names no git tool, so a git dependency added later updates without a wait until someone writes its rule. e2e/src/consts.rs holds a Docker image and a Chrome MSI that no manager reads, so Renovate never updates them. mise's own minimum_release_age (24 hours) does not hold back the exact versions mise.toml pins, and Renovate does not read it."
   ],
   "schedule": ["before 6am on monday"],
   "updateNotScheduled": false,
@@ -57,6 +58,19 @@
       "description": "The benchmarks' tool versions are the ones the published numbers came from: a new version needs a new run, so it is not a dependency update",
       "matchFileNames": ["benchmarks/mise.toml"],
       "enabled": false
+    },
+    {
+      "description": "Three days for what Renovate can date: GitHub Actions (github-tags and github-digest; the date of the tag or commit), the mise tools (node-version, rust-version, github-tags for zig and cargo-zigbuild, github-releases for mr-boxington) and Docker Hub images (the date a tag was last pushed, which a digest update takes too). timestamp-required is Renovate's default, set here so a later global change can't loosen it: a release with no date is held, never let through. internalChecksFilter strict, also the default, skips a pending version and takes the newest one that has aged",
+      "matchDatasources": ["github-tags", "github-releases", "github-digest", "node-version", "rust-version", "docker"],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-required",
+      "internalChecksFilter": "strict"
+    },
+    {
+      "description": "Quay images (Argo CD, oauth2-proxy) can't wait: Renovate reads only the tag names from Quay (QuayTagsResponse in its docker datasource has no date), so the rule above would hold them for ever. They update the day they are released",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["quay.io/**"],
+      "minimumReleaseAge": null
     },
     {
       "description": "psl is pinned exactly: crates/extension/extension/suffixes.js is the extension's copy of its list, and every change to the list is a store upload. So it updates alone, monthly, never automerged, and not with the weekly lock maintenance. This rule stays last: a later rule wins over the grouping rules above",
