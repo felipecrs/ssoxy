@@ -234,15 +234,20 @@ against key files where they can be avoided
      --attribute-mapping=google.subject=assertion.sub \
      --attribute-condition="assertion.repository_id == '1475058242' && assertion.ref.startsWith('refs/tags/v') && assertion.environment == 'chrome-web-store'"
    POOL=$(gcloud iam workload-identity-pools describe github --project="$PROJECT_ID" --location=global --format='value(name)')
+   SUB="$(gh api repos/felipecrs/ssoxy/actions/oidc/customization/sub --jq .sub_claim_prefix):environment:chrome-web-store"
    gcloud iam service-accounts add-iam-policy-binding "ssoxy-publisher@$PROJECT_ID.iam.gserviceaccount.com" \
      --project="$PROJECT_ID" --role=roles/iam.workloadIdentityUser \
-     --member="principal://iam.googleapis.com/$POOL/subject/repo:felipecrs/ssoxy:environment:chrome-web-store"
+     --member="principal://iam.googleapis.com/$POOL/subject/$SUB"
    gcloud iam workload-identity-pools providers describe ssoxy --project="$PROJECT_ID" --location=global \
      --workload-identity-pool=github --format='value(name)'
    ```
 
    The last command prints the provider's name for `CWS_WORKLOAD_IDENTITY_PROVIDER`. Google can
-   take five minutes to apply the binding.
+   take five minutes to apply the binding. `SUB` is the subject of GitHub's OIDC token. This repository
+   uses immutable subjects, so it carries the owner's and repository's IDs
+   (`repo:felipecrs@29582865/ssoxy@1475058242:environment:chrome-web-store`): a binding on the plain
+   `repo:felipecrs/ssoxy:...` form fails with `iam.serviceAccounts.getAccessToken` denied (the first
+   release, v0.11.0, hit this).
 2. In the Developer Dashboard's Account section, add the service account's email,
    `ssoxy-publisher@PROJECT_ID.iam.gserviceaccount.com`. A publisher can have one.
 
