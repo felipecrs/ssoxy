@@ -3781,6 +3781,11 @@ pub(crate) mod tests {
             asked[0].contains("Always writes it into `allow`"),
             "{asked:?}"
         );
+        // `allow` is the one list: the user hears that it also opens the host to the commands.
+        assert!(
+            asked[0].contains("`ssoxy run`, `serve` and `cookies` read your cookies"),
+            "{asked:?}"
+        );
         assert!(lock(&saved).is_empty());
         assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
         // (A page read lately comes from memory: a new run asks again.)
