@@ -7,6 +7,7 @@
 use crate::data::Env;
 use anyhow::{Result, bail};
 use clap::ValueEnum;
+use jsonc_parser::cst::CstObject;
 use serde_json::Value;
 use ssoxy_core::config::{Browser, BrowserKind};
 use ssoxy_core::log::{self, Outcome, Timestamp};
@@ -119,55 +120,112 @@ fn check(config: &Config, site: &str) -> Result<()> {
     Ok(())
 }
 
-/// Sets `key` of the site called `site` to `value`, or removes it for `None` (the site then
-/// follows the defaults). Comments and layout of the file stay, and a value the config would
-/// refuse leaves the file as it was. Returns whether the file changed: a value the site already
-/// had is no change and is not logged.
-pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<bool> {
+/// Where a field is: the top of the file or one site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Site(String),
+}
+
+/// What the config file holds at `path` in `scope`, as JSON; `None` for a key that is not there.
+pub fn current(config: &Config, scope: &Scope, path: &[String]) -> Option<Value> {
+    let root = match scope {
+        Scope::Global => serde_json::to_value(config).ok()?,
+        Scope::Site(name) => serde_json::to_value(config.site(name)?.1).ok()?,
+    };
+    path.iter()
+        .try_fold(&root, |v, key| v.get(key.as_str()))
+        .filter(|v| !v.is_null())
+        .cloned()
+}
+
+/// Makes `path` hold `value` in the object `obj`, or removes it for `None`, and with it the
+/// objects above that are left empty.
+fn apply(obj: &CstObject, path: &[String], value: &Option<Value>) {
+    match path {
+        [] => {}
+        [key] => match value {
+            Some(v) => settings::set(obj, key, v),
+            None => settings::unset(obj, key),
+        },
+        [key, rest @ ..] => {
+            let child = match value {
+                Some(_) => Some(obj.object_value_or_set(key)),
+                None => obj.object_value(key),
+            };
+            let Some(child) = child else { return };
+            apply(&child, rest, value);
+            if value.is_none() && child.properties().is_empty() {
+                settings::unset(obj, key);
+            }
+        }
+    }
+}
+
+/// Sets the key at `path` of `scope` to `value`, or removes it for `None` (it then follows the
+/// defaults). Comments and layout of the file stay, and a value the config would refuse leaves the
+/// file as it was. Returns whether the file changed: a value that is already there is no change and
+/// is not logged. The log line names the key and never the value.
+pub fn set_field(env: &Env, scope: &Scope, path: &[String], value: Option<Value>) -> Result<bool> {
     let began = (env.now)();
     let config = Config::load(&env.config)?;
-    if config.site(site).is_none() {
-        bail!("no site named {site}");
+    if let Scope::Site(name) = scope
+        && config.site(name).is_none()
+    {
+        bail!("no site named {name}");
     }
-    let had = site_value(&config, site, key);
-    if had.as_deref() == value {
+    if current(&config, scope, path) == value {
         return Ok(false);
     }
     let paths = env.paths();
     let _lock = paths.lock()?;
-    let want = value.map(|v| Value::String(v.to_owned()));
     let saved = settings::update(
         &env.config,
         |top| {
-            let Some(site) = top
-                .object_value("sites")
-                .and_then(|sites| sites.object_value(site))
-            else {
-                bail!("no site named {site} in the config file");
+            let obj = match scope {
+                Scope::Global => top.clone(),
+                Scope::Site(name) => {
+                    let sites = top.object_value("sites");
+                    let Some(site) = sites.and_then(|s| s.object_value(name)) else {
+                        bail!("no site named {name} in the config file");
+                    };
+                    site
+                }
             };
-            match &want {
-                Some(v) => settings::set(&site, key.name(), v),
-                None => settings::unset(&site, key.name()),
-            }
+            apply(&obj, path, &value);
             Ok(())
         },
-        |config| check(config, site),
+        |config| match scope {
+            Scope::Site(name) => check(config, name),
+            Scope::Global => config.sites.keys().try_for_each(|name| check(config, name)),
+        },
     )?;
-    let host = saved
-        .site(site)
-        .and_then(|(_, s)| url::Url::parse(&s.url).ok())
-        .and_then(|u| u.host_str().map(str::to_owned));
-    audit(
-        env,
-        &format!("tui site set {}", key.name()),
-        host,
-        Vec::new(),
-        began,
-    );
+    let (command, host) = match scope {
+        Scope::Global => (format!("tui set {}", path.join(".")), None),
+        Scope::Site(name) => (
+            format!("tui site set {}", path.join(".")),
+            saved
+                .site(name)
+                .and_then(|(_, s)| url::Url::parse(&s.url).ok())
+                .and_then(|u| u.host_str().map(str::to_owned)),
+        ),
+    };
+    audit(env, &command, host, Vec::new(), began);
     Ok(true)
 }
 
+/// Sets `key` of the site called `site` to `value`, or removes it for `None`; see [`set_field`].
+pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<bool> {
+    set_field(
+        env,
+        &Scope::Site(site.to_owned()),
+        &[key.name().to_owned()],
+        value.map(|v| Value::String(v.to_owned())),
+    )
+}
+
 /// The value of `key` in the config file for `site`, as the file spells it.
+#[cfg(test)]
 pub fn site_value(config: &Config, site: &str, key: Key) -> Option<String> {
     let (_, s) = config.site(site)?;
     match key {

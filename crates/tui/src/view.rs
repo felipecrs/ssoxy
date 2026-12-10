@@ -62,10 +62,21 @@ fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
 }
 
 fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    // Every title when they fit; else only the open tab's, and the others as their number.
+    let full: usize = Tab::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| format!(" {} {} ", i + 1, tab.title()).chars().count() + 1)
+        .sum();
+    let short = usize::from(area.width) < full;
     let mut spans = Vec::new();
     for (i, tab) in Tab::ALL.iter().enumerate() {
-        let label = format!(" {} {} ", i + 1, tab.title());
-        spans.push(match *tab == app.tab {
+        let on = *tab == app.tab;
+        let label = match (short, on) {
+            (true, false) => format!(" {} ", i + 1),
+            _ => format!(" {} {} ", i + 1, tab.title()),
+        };
+        spans.push(match on {
             true => Span::styled(label, t.selected()),
             false => Span::styled(label, t.faint()),
         });
@@ -79,10 +90,12 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         let what = match input.prompt {
             Prompt::Filter => "Filter",
             Prompt::AllowHost => "Allow host",
+            Prompt::Setting => "Value",
         };
         let hint = match input.prompt {
             Prompt::Filter => "Enter keeps it, Esc drops it",
             Prompt::AllowHost => "Enter allows it, Esc cancels",
+            Prompt::Setting => "Enter saves it, Esc cancels (`d` unsets a key)",
         };
         Line::from(vec![
             Span::styled(format!("{what}: "), t.accent()),
@@ -267,6 +280,17 @@ mod tests {
         ] {
             assert!(health.contains(want), "{want}\n{health}");
         }
+        a.key(press(KeyCode::Char('5')));
+        let settings = screen(&a, 120, 40, &theme());
+        for want in [
+            "Settings: the top of the file",
+            "web.method",
+            "top-level `method`",
+            "hook.fetch",
+            "In effect:",
+        ] {
+            assert!(settings.contains(want), "{want}\n{settings}");
+        }
         a.key(press(KeyCode::Char('?')));
         let help = screen(&a, 120, 40, &theme());
         assert!(
@@ -371,6 +395,13 @@ mod tests {
                 a.key(press(KeyCode::Down));
             }
             all.push_str(&screen(&a, 80, 24, &theme()));
+        }
+        // The site's own keys, in the Settings tab: its address, and `env` and `command`.
+        a.tab = Tab::Settings;
+        a.key(press(KeyCode::Char('s')));
+        for _ in 0..30 {
+            all.push_str(&screen(&a, 200, 60, &theme()));
+            a.key(press(KeyCode::Down));
         }
         a.key(press(KeyCode::Char('?')));
         all.push_str(&screen(&a, 200, 60, &theme()));

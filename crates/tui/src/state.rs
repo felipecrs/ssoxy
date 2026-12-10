@@ -2,7 +2,7 @@
 //! The keys that every tab shares are handled by [`App::key`]; the rest go to the tab
 //! ([`crate::tabs`]).
 use crate::data::{Env, Loader, Snapshot};
-use crate::tabs::{self, Tab, health, log, services, sites};
+use crate::tabs::{self, Tab, health, log, services, settings, sites};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -27,6 +27,8 @@ pub enum Prompt {
     Filter,
     /// A host for the allow list.
     AllowHost,
+    /// A value for a key of the config file (the Settings tab).
+    Setting,
 }
 
 pub struct Input {
@@ -54,6 +56,7 @@ pub struct App {
     pub sites: sites::State,
     pub log: log::State,
     pub health: health::State,
+    pub settings: settings::State,
     pub tx: Sender<Msg>,
     /// Reads again right after a change, so that the screen shows what the file now holds.
     loader: Loader,
@@ -113,6 +116,7 @@ impl App {
             sites: sites::State::default(),
             log: log::State::default(),
             health: health::State::default(),
+            settings: settings::State::default(),
             tx,
             loader: Loader::quiet(),
         }
@@ -139,6 +143,7 @@ impl App {
             Tab::Sites => &self.sites.filter,
             Tab::Log => &self.log.filter,
             Tab::Health => "",
+            Tab::Settings => &self.settings.filter,
         }
     }
 
@@ -147,6 +152,7 @@ impl App {
             Tab::Services => self.services.filter = text,
             Tab::Sites => self.sites.filter = text,
             Tab::Log => self.log.filter = text,
+            Tab::Settings => self.settings.filter = text,
             Tab::Health => {}
         }
     }
@@ -166,6 +172,7 @@ impl App {
                 // What a config or an events change did to the cursors.
                 log::resync(self);
                 sites::resync(self);
+                settings::resync(self);
                 for line in ssoxy_core::take_held() {
                     self.say(crate::fmt::clean(&line), true);
                 }
@@ -259,9 +266,7 @@ impl App {
             }
             KeyCode::Enter => {
                 let Input { prompt, text } = self.input.take().expect("input");
-                if prompt == Prompt::AllowHost {
-                    tabs::submitted(self, &text);
-                }
+                tabs::submitted(self, prompt, &text);
             }
             KeyCode::Backspace => {
                 input.text.pop();
@@ -349,12 +354,16 @@ mod tests {
         assert_eq!(a.tab, Tab::Log);
         a.key(press(KeyCode::Tab));
         assert_eq!(a.tab, Tab::Health);
-        a.key(press(KeyCode::Tab));
-        assert_eq!(a.tab, Tab::Services);
+        // Tab wraps round the whole bar, and Shift-Tab goes back.
+        for _ in 0..Tab::ALL.len() {
+            a.key(press(KeyCode::Tab));
+        }
+        assert_eq!(a.tab, Tab::Health);
         a.key(press(KeyCode::BackTab));
-        assert_eq!(a.tab, Tab::Health);
+        assert_eq!(a.tab, Tab::Log);
+        // A number past the last tab does nothing.
         a.key(press(KeyCode::Char('9')));
-        assert_eq!(a.tab, Tab::Health);
+        assert_eq!(a.tab, Tab::Log);
         a.key(press(KeyCode::Char('q')));
         assert!(a.quit);
     }

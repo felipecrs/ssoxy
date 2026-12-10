@@ -3,7 +3,7 @@
 //! (ADR 0051). A [`Snapshot`] is built by [`Loader::load`] on a worker thread once a second and
 //! replaces the one on screen; nothing in it holds a cookie.
 use crate::fmt::{clean, clip};
-use crate::tabs::{health, services, sites};
+use crate::tabs::{health, services, settings, sites};
 use serde_json::Value;
 use ssoxy_core::log::{self, Timestamp};
 use std::path::PathBuf;
@@ -30,6 +30,9 @@ pub struct Env {
     pub extension: fn() -> Vec<services::Ext>,
     /// The time.
     pub now: fn() -> Timestamp,
+    /// An environment variable that is set and not empty (the Settings tab shows what overrides
+    /// the file).
+    pub var: fn(&str) -> Option<String>,
 }
 
 impl Env {
@@ -44,6 +47,7 @@ impl Env {
             started: ssoxy_core::browser::process_started,
             extension: services::connected,
             now: Timestamp::now,
+            var: |k| std::env::var(k).ok().filter(|v| !v.is_empty()),
         })
     }
 
@@ -226,6 +230,7 @@ pub struct Snapshot {
     pub unreadable: usize,
     pub services: services::Data,
     pub sites: sites::Data,
+    pub settings: settings::Data,
     /// What the quick checks of the Health tab found: those that read a file, not a child.
     pub checks: Vec<health::Check>,
 }
@@ -288,12 +293,13 @@ impl Loader {
         }
         self.ext_age = (self.ext_age + 1) % 5;
         let config = ssoxy_core::settings::Config::load(&env.config);
-        let sites = sites::load(env, now, &self.events, config);
+        let sites = sites::load(env, now, &self.events, &config);
         Snapshot {
             at: Some(now),
             unreadable: self.unreadable,
             services: services::load(env, now, &self.events, &sites, &self.ext),
             checks: health::quick(env, &sites, &self.events, self.unreadable),
+            settings: settings::load(env, &config),
             sites,
             events: self.events.clone(),
         }
@@ -320,6 +326,7 @@ pub mod tests {
             extension: Vec::new,
             // The time of the fixture's log.
             now: || "2026-12-10T12:00:00Z".parse().unwrap(),
+            var: |_| None,
         };
         (dir, env)
     }

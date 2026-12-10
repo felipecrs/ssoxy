@@ -9,6 +9,7 @@
 //! that writes.
 mod data;
 mod edit;
+mod fields;
 mod fmt;
 mod state;
 mod tabs;

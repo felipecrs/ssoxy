@@ -79,7 +79,7 @@ pub struct Data {
 /// How far back a turned-away host is listed.
 const BLOCKED_SECONDS: i64 = 24 * 3600;
 
-pub fn load(env: &Env, now: Timestamp, events: &[Event], config: anyhow::Result<Config>) -> Data {
+pub fn load(env: &Env, now: Timestamp, events: &[Event], config: &anyhow::Result<Config>) -> Data {
     let mut data = Data {
         path: env.config.display().to_string(),
         default_method: Method::default().id().to_owned(),
@@ -113,7 +113,7 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], config: anyhow::Result<
                     SiteRow {
                         name: clean(name),
                         url: clean(&ssoxy_core::log::redact_url(&s.url)),
-                        method: Method::of(&config, s).id().to_owned(),
+                        method: Method::of(config, s).id().to_owned(),
                         method_set: s.method.map(|m| m.0.id().to_owned()),
                         browser_set: s.browser.map(|b| b.0.id().to_owned()),
                         profile: s.profile.as_deref().map(clean),

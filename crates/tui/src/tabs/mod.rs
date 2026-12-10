@@ -12,7 +12,7 @@
 //!
 //! `view::tests` draws every tab at several sizes, so a new one is covered by adding it to
 //! [`Tab::ALL`].
-use crate::state::{App, Confirm};
+use crate::state::{App, Confirm, Prompt};
 use crate::theme::Theme;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyEvent;
@@ -21,6 +21,7 @@ use ratatui::layout::Rect;
 pub mod health;
 pub mod log;
 pub mod services;
+pub mod settings;
 pub mod sites;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,10 +30,17 @@ pub enum Tab {
     Sites,
     Log,
     Health,
+    Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Services, Tab::Sites, Tab::Log, Tab::Health];
+    pub const ALL: [Tab; 5] = [
+        Tab::Services,
+        Tab::Sites,
+        Tab::Log,
+        Tab::Health,
+        Tab::Settings,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -40,6 +48,7 @@ impl Tab {
             Tab::Sites => "Sites",
             Tab::Log => "Log",
             Tab::Health => "Health",
+            Tab::Settings => "Settings",
         }
     }
 
@@ -61,6 +70,7 @@ impl Tab {
             Tab::Sites => sites::KEYS,
             Tab::Log => log::KEYS,
             Tab::Health => health::KEYS,
+            Tab::Settings => settings::KEYS,
         }
     }
 }
@@ -72,6 +82,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         Tab::Sites => sites::key(app, k),
         Tab::Log => log::key(app, k),
         Tab::Health => health::key(app, k),
+        Tab::Settings => settings::key(app, k),
     }
 }
 
@@ -81,6 +92,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Tab::Sites => sites::draw(f, area, app, t),
         Tab::Log => log::draw(f, area, app, t),
         Tab::Health => health::draw(f, area, app, t),
+        Tab::Settings => settings::draw(f, area, app, t),
     }
 }
 
@@ -100,13 +112,18 @@ pub fn filtered(app: &mut App) {
             app.log.sel = 0;
             app.log.sel_key = None;
         }
+        Tab::Settings => app.settings.sel = 0,
         Tab::Health => {}
     }
 }
 
-/// A host was typed in the allow prompt and confirmed with Enter.
-pub fn submitted(app: &mut App, text: &str) {
-    sites::add_host(app, text);
+/// A line was typed in a prompt and confirmed with Enter.
+pub fn submitted(app: &mut App, prompt: Prompt, text: &str) {
+    match prompt {
+        Prompt::AllowHost => sites::add_host(app, text),
+        Prompt::Setting => settings::submitted(app, text),
+        Prompt::Filter => {}
+    }
 }
 
 /// A change waiting for `y` was confirmed.
@@ -123,5 +140,8 @@ pub fn about(tab: Tab) -> &'static str {
         Tab::Sites => "the config file's sites and `allow`: changes them like `ssoxy allow`",
         Tab::Log => "log.jsonl, the audit of what ssoxy did (reads only)",
         Tab::Health => "the checks of `ssoxy setup` (reads only)",
+        Tab::Settings => {
+            "every key of the config file, at the top and for each site: changes them like editing the file"
+        }
     }
 }
