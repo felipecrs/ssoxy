@@ -75,6 +75,12 @@ pub struct SignIn {
     /// How long a sign-in can take to reach what the method reads: after Continue, ssoxy keeps
     /// reading until it shows up or this much time has passed.
     pub settles: Duration,
+    /// How long ssoxy waits, after opening the site, for the site to renew the session by itself
+    /// (single sign-in sites do it on a page load) before it asks the user to sign in: the
+    /// session is read every [`PAUSE`] until it is back or this much time has passed. Zero where
+    /// a read cannot happen without the user, such as the capture method's, which takes the
+    /// screen only after the user clicks Continue.
+    pub renews_within: Duration,
 }
 
 impl Default for SignIn {
@@ -85,6 +91,7 @@ impl Default for SignIn {
             after: None,
             takes_screen: false,
             settles: Duration::ZERO,
+            renews_within: Duration::ZERO,
         }
     }
 }
@@ -124,6 +131,8 @@ pub fn start(target: &Url, dir: Option<&Path>) -> Start {
 /// What [`guide`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Guide {
+    /// The site renewed its own session after ssoxy opened it: no dialog showed.
+    Renewed,
     /// The dialog showed until the user signed in, gave up, or did not answer.
     Shown,
     /// No dialog could show. The login page opened (unless `no_open`): the caller tells the user
@@ -160,8 +169,10 @@ pub(crate) fn set_guiding(on: bool) {
     with(&GUIDING, |g| g.store(on, Ordering::Relaxed));
 }
 
-/// Opens the login page with `open` and asks the user in a dialog to sign in, then click
-/// Continue. Continue re-reads the session with `reread`: until it is renewed, the dialog shows
+/// Opens the login page with `open`. If the method can read the session without the user
+/// ([`SignIn::renews_within`]), it gives the site that long to renew the session by itself, as
+/// [`renew`] does, and shows no dialog when it does. Otherwise it asks the user in a dialog to sign
+/// in, then click Continue, with the page already open (never a second one). Continue re-reads the session with `reread`: until it is renewed, the dialog shows
 /// again with what went wrong. `held` is this wrapper's claim from [`start`], and the cooldown
 /// starts again when the dialog closes, so a closed dialog does not come back at once. Blocking.
 #[expect(clippy::too_many_arguments)]
@@ -174,16 +185,23 @@ pub fn guide(
     how: &SignIn,
     open: impl FnOnce(),
     mut reread: impl FnMut() -> Refresh,
+    settled: impl FnOnce(),
 ) -> Guide {
     if !no_open {
         open();
     }
     with(&RENEWED, |r| r.store(false, Ordering::Relaxed));
     with(&GUIDING, |g| g.store(true, Ordering::Relaxed));
+    let renewed = !no_open && !how.renews_within.is_zero() && renew(target, how, &mut reread);
+    // `settled` is the caller's cue that the wait for the site is over.
+    settled();
     let host = target.host_str().unwrap_or_default();
     let steps = instructions(how, login_url, !no_open);
     let (mut heading, mut text) = (format!("Sign in to {host}"), steps.clone());
     let guided = loop {
+        if renewed {
+            break Guide::Renewed;
+        }
         if was_renewed() {
             break Guide::Shown;
         }
@@ -236,6 +254,49 @@ pub fn guide(
     stamp(target, dir, "login");
     drop(held);
     guided
+}
+
+/// What ssoxy tells the user when it opens `host` in `browser` by itself. Only the host: no path
+/// or query, which can hold tokens (ADR 0044).
+fn renewing_notice(host: &str, browser: &str) -> String {
+    format!(
+        "ssoxy opened {host} in {browser} to renew the session. It asks you to sign in only if \
+         that does not work."
+    )
+}
+
+/// After ssoxy opened the site in the browser: tells the user why, then reads the session every
+/// [`PAUSE`] for up to [`SignIn::renews_within`] and returns true as soon as it is back, as a
+/// session read again with other cookies than the expired ones, or one a request found working.
+/// Returns false when the time is up, when the read fails for another reason (a locked keychain, a
+/// browser to quit: the dialog says what to do, and waiting would not help), or when ssoxy is
+/// stopping. Blocking.
+pub fn renew(target: &Url, how: &SignIn, mut reread: impl FnMut() -> Refresh) -> bool {
+    with(&RENEWED, |r| r.store(false, Ordering::Relaxed));
+    let host = target.host_str().unwrap_or_default();
+    notify::tell(
+        "is renewing your session",
+        &renewing_notice(host, &how.browser),
+    );
+    let opened = Instant::now();
+    loop {
+        // The page needs time to load and redirect before a read can find anything.
+        std::thread::sleep(PAUSE);
+        if was_renewed() {
+            return true;
+        }
+        if ask::closing() {
+            return false;
+        }
+        match reread() {
+            Refresh::Renewed => return true,
+            Refresh::LoggedOut | Refresh::Stale(_) => {}
+            Refresh::Failed(_) | Refresh::Declined(_) => return false,
+        }
+        if opened.elapsed() + PAUSE > how.renews_within {
+            return false;
+        }
+    }
 }
 
 /// The sign-in steps, the same for every method but where and what to do after.
@@ -327,17 +388,49 @@ fn now_unix() -> i64 {
 mod tests {
     use super::*;
     use crate::ask::tests::{answering, asked};
+    use std::cell::Cell;
 
     /// Runs [`guide`] for `https://app.test/api`, with `reread` as Continue's read.
     fn run_guide(dir: &Path, how: &SignIn, reread: impl FnMut() -> Refresh) -> Guide {
+        run_guide_opening(dir, how, false, &Cell::new(0), reread)
+    }
+
+    /// [`run_guide`] that counts the pages it opens in `opened`.
+    fn run_guide_opening(
+        dir: &Path,
+        how: &SignIn,
+        no_open: bool,
+        opened: &Cell<u32>,
+        reread: impl FnMut() -> Refresh,
+    ) -> Guide {
         let target = Url::parse("https://app.test/api").unwrap();
         let login = Url::parse("https://app.test/login").unwrap();
         let Start::Here(held) = start(&target, Some(dir)) else {
             panic!("another guide holds the site");
         };
-        let guided = guide(held, &target, &login, Some(dir), false, how, || {}, reread);
+        let open = || opened.set(opened.get() + 1);
+        let guided = guide(
+            held,
+            &target,
+            &login,
+            Some(dir),
+            no_open,
+            how,
+            open,
+            reread,
+            || {},
+        );
         assert!(!guiding(), "the guide is over");
         guided
+    }
+
+    /// A method that reads the session without the user and gives the site `within` to renew it.
+    fn renewing(within: Duration) -> SignIn {
+        SignIn {
+            browser: "Chrome".into(),
+            renews_within: within,
+            ..SignIn::default()
+        }
     }
 
     #[test]
@@ -445,6 +538,169 @@ mod tests {
         assert_eq!(
             run_guide(dir.path(), &SignIn::default(), || unreachable!()),
             Guide::Unshown
+        );
+    }
+
+    #[test]
+    fn a_site_that_renews_itself_shows_no_dialog() {
+        answering(&[Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let (opened, reads) = (Cell::new(0), Cell::new(0));
+        // The page needs a moment: the first read finds the expired session, the second its renewal.
+        let read = || {
+            reads.set(reads.get() + 1);
+            if reads.get() < 2 {
+                Refresh::LoggedOut
+            } else {
+                Refresh::Renewed
+            }
+        };
+        let how = renewing(Duration::from_secs(30));
+        let guided = run_guide_opening(dir.path(), &how, false, &opened, read);
+        assert_eq!(guided, Guide::Renewed);
+        assert_eq!((opened.get(), reads.get()), (1, 2));
+        assert!(asked().is_empty(), "no dialog: {:?}", asked());
+        // The cooldown starts at once, as after a dialog, so the other wrappers of the site leave
+        // the user alone, and an expiry again within a minute does not open ten tabs.
+        let target = Url::parse("https://app.test/").unwrap();
+        assert!(matches!(start(&target, Some(dir.path())), Start::Skip));
+    }
+
+    #[test]
+    fn a_site_that_does_not_renew_shows_the_dialog_once_in_the_page_already_open() {
+        answering(&[Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let (opened, reads) = (Cell::new(0), Cell::new(0));
+        // Quiet while the dialog is not up, then the sign-in Continue reads.
+        let read = || {
+            reads.set(reads.get() + 1);
+            if asked().is_empty() {
+                Refresh::LoggedOut
+            } else {
+                Refresh::Renewed
+            }
+        };
+        let how = renewing(Duration::from_millis(30));
+        let guided = run_guide_opening(dir.path(), &how, false, &opened, read);
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(
+            opened.get(),
+            1,
+            "the dialog reuses the page the attempt opened"
+        );
+        assert_eq!(
+            asked(),
+            [
+                "Sign in to app.test: ssoxy opened https://app.test/login in Chrome. Sign in \
+                 there, and click Continue."
+            ]
+        );
+        // Bounded: one read per pause up to the time given, plus Continue's.
+        let silent = reads.get() - 1;
+        assert!((1..=31).contains(&silent), "{silent} reads in 30 ms");
+    }
+
+    #[test]
+    fn the_wait_ends_at_once_when_a_read_fails_for_another_reason() {
+        answering(&[Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut rereads = vec![
+            Refresh::Failed("quit Chrome first".into()),
+            Refresh::Renewed,
+        ];
+        let how = renewing(Duration::from_secs(3600));
+        let started = Instant::now();
+        let guided = run_guide(dir.path(), &how, || rereads.remove(0));
+        assert_eq!(guided, Guide::Shown);
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "it did not wait the hour"
+        );
+        assert!(rereads.is_empty());
+        assert_eq!(asked().len(), 1);
+    }
+
+    #[test]
+    fn a_request_that_finds_the_session_working_ends_the_wait() {
+        answering(&[]);
+        let dir = tempfile::tempdir().unwrap();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            renewed();
+            Refresh::LoggedOut
+        };
+        let how = renewing(Duration::from_secs(3600));
+        assert_eq!(run_guide(dir.path(), &how, read), Guide::Renewed);
+        assert_eq!(reads.get(), 1);
+        assert!(asked().is_empty());
+    }
+
+    #[test]
+    fn without_opening_the_page_nothing_waits_for_the_site() {
+        // `SSOXY_NO_OPEN`: ssoxy opens nothing, so nothing can renew: the dialog as before, and the
+        // only read is Continue's.
+        answering(&[Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let (opened, reads) = (Cell::new(0), Cell::new(0));
+        let read = || {
+            reads.set(reads.get() + 1);
+            Refresh::Renewed
+        };
+        let how = renewing(Duration::from_secs(3600));
+        let guided = run_guide_opening(dir.path(), &how, true, &opened, read);
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!((opened.get(), reads.get()), (0, 1));
+        assert_eq!(
+            asked(),
+            [
+                "Sign in to app.test: Sign in at https://app.test/login in Chrome, and click \
+              Continue."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_method_that_cannot_read_without_the_user_does_not_wait() {
+        // The capture method takes the screen only after Continue: no silent read.
+        answering(&[Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let how = SignIn {
+            takes_screen: true,
+            ..SignIn::default()
+        };
+        let mut rereads = vec![Refresh::Renewed];
+        assert_eq!(
+            run_guide(dir.path(), &how, || rereads.remove(0)),
+            Guide::Shown
+        );
+        assert_eq!(asked().len(), 1);
+    }
+
+    #[test]
+    fn with_no_dialog_the_attempt_is_the_whole_of_it() {
+        // `--ask never`: the proxy opens the site and calls `renew`.
+        let target = Url::parse("https://app.test/api?token=secret").unwrap();
+        let how = renewing(Duration::from_millis(30));
+        let mut rereads = vec![Refresh::Stale(Duration::from_secs(1)), Refresh::Renewed];
+        assert!(renew(&target, &how, || rereads.remove(0)));
+        let reads = Cell::new(0);
+        let waited = Instant::now();
+        assert!(!renew(&target, &how, || {
+            reads.set(reads.get() + 1);
+            Refresh::LoggedOut
+        }));
+        assert!((1..=31).contains(&reads.get()), "{} reads", reads.get());
+        assert!(waited.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_notice_names_the_host_and_nothing_else_of_the_address() {
+        let notice = renewing_notice("app.test", "Chrome");
+        assert_eq!(
+            notice,
+            "ssoxy opened app.test in Chrome to renew the session. It asks you to sign in only \
+             if that does not work."
         );
     }
 }

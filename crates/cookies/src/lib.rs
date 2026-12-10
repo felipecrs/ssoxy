@@ -78,6 +78,7 @@ impl CookieSource for RookieSource {
                 // every 15 seconds (browser.sessionstore.interval).
                 after: Some("Firefox can take 15 seconds to save the sign-in.".to_owned()),
                 settles: std::time::Duration::from_secs(20),
+                renews_within: std::time::Duration::from_secs(20),
                 ..Default::default()
             };
         }
@@ -91,6 +92,7 @@ impl CookieSource for RookieSource {
                 "{name} can take half a minute to save the sign-in where ssoxy reads it."
             )),
             settles: std::time::Duration::from_secs(35),
+            renews_within: std::time::Duration::from_secs(35),
             ..Default::default()
         }
     }

@@ -87,6 +87,9 @@ struct State<U> {
     /// Whether this process's sign-in dialog is open, from the moment it is claimed: requests
     /// that wait for it ([`hold`]) watch it close.
     signing: tokio::sync::watch::Sender<bool>,
+    /// Whether ssoxy opened the site to let it renew its own session ([`login::renew`]), which
+    /// comes before the dialog: requests wait for it to end, whatever runs them.
+    renewing: tokio::sync::watch::Sender<bool>,
     /// Whether `serve` fronts the proxy ([`start_for_serve`]).
     serve: bool,
     /// What answers a `CONNECT` to the site's host, for a site on HTTPS ([`tunnel`]).
@@ -166,6 +169,7 @@ async fn start_as<U: Upstream>(
         csrf: Default::default(),
         quiet_reads: Default::default(),
         signing: tokio::sync::watch::Sender::new(false),
+        renewing: tokio::sync::watch::Sender::new(false),
         serve,
         mitm,
         page: (args.bridge && !serve)
@@ -207,8 +211,9 @@ async fn start_as<U: Upstream>(
     })
 }
 
-/// When dialogs are on, opens the login page and guides the user through signing in, on a thread
-/// of its own ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
+/// When dialogs are on, opens the login page, lets the site renew its own session if the method
+/// can read it meanwhile, and otherwise guides the user through signing in, on a thread of its own
+/// ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
 /// open. When they are off, or when a dialog closed within the cooldown, it returns false, and the
 /// caller tells the user as before. `fallback` is that notice, for a dialog that could not show.
 fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
@@ -219,12 +224,17 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
     // that comes in between waits with the dialog instead of finding the lock held elsewhere.
     // With this process's dialog already open, `start` stays `Elsewhere`: a dialog is under way.
     let mut start = login::Start::Elsewhere;
+    let how = state.upstream.sign_in();
     state.signing.send_if_modified(|open| {
         if *open {
             return false;
         }
         start = login::start(&state.target, state.args.state_dir.as_deref());
         *open = matches!(start, login::Start::Here(_));
+        if *open {
+            let renews = !state.args.no_open && !how.renews_within.is_zero();
+            state.renewing.send_replace(renews);
+        }
         *open
     });
     let held = match start {
@@ -243,9 +253,12 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
             login_url,
             args.state_dir.as_deref(),
             args.no_open,
-            &state.upstream.sign_in(),
+            &how,
             || state.upstream.open_login(login_url),
             || runtime.block_on(state.upstream.reread()),
+            || {
+                state.renewing.send_replace(false);
+            },
         );
         state.signing.send_replace(false);
         if guided == login::Guide::Unshown {
@@ -865,6 +878,7 @@ async fn handle<U: Upstream>(
     }
 
     let (mut retried, mut rotated, mut tokened, mut held) = (false, false, false, false);
+    let mut waited = false;
     loop {
         let sent = Instant::now();
         let mut resp = match state.upstream.send(request.clone()).await {
@@ -1052,6 +1066,17 @@ async fn handle<U: Upstream>(
             )
         };
         if !host_signs_in && guide(&state, notice(!state.args.no_open)) {
+            // The site may renew its own session now that it is open: wait for that, once. The
+            // wait is bounded by the method's own time ([`login::SignIn::renews_within`]), unlike
+            // a sign-in, and the session read meanwhile reseeded the jar. If it did not work, the
+            // request goes on to the dialog as before.
+            if !waited && *state.renewing.borrow() {
+                waited = true;
+                drop(resp);
+                let _ = state.renewing.subscribe().wait_for(|on| !on).await;
+                (retried, tokened) = (true, new_session(&state, tokened));
+                continue;
+            }
             // Once, so a dialog closed without a session ends in the 401 below.
             if !held && hold(&state) {
                 held = true;
@@ -1142,6 +1167,24 @@ async fn handle<U: Upstream>(
             let state = Arc::clone(&state);
             tokio::task::spawn_blocking(move || state.upstream.open_login(&login_url));
         });
+        // Without a dialog, opening the site is the whole attempt: give it the time to renew the
+        // session by itself, then say to log in as before.
+        let how = state.upstream.sign_in();
+        if opened && !state.args.no_open && !how.renews_within.is_zero() {
+            drop(resp);
+            let (site, runtime) = (Arc::clone(&state), tokio::runtime::Handle::current());
+            let renewed = tokio::task::spawn_blocking(move || {
+                login::renew(&site.target, &how, || {
+                    runtime.block_on(site.upstream.reread())
+                })
+            })
+            .await
+            .unwrap_or(false);
+            if renewed {
+                (retried, tokened) = (true, new_session(&state, tokened));
+                continue;
+            }
+        }
         let msg = notice(opened);
         // Only the wrapper that won the login dedupe notifies, so one expiry is one
         // notification however many requests and wrappers hit it.
@@ -1764,6 +1807,113 @@ mod tests {
                 assert_eq!(request.await.unwrap().unwrap().status(), 200);
             }
         });
+    }
+
+    /// A site that renews its own session once the browser opens it, which the Nth read of the
+    /// session finds: 401 until then. Counts the pages opened and the reads.
+    struct Renews {
+        renews_at: usize,
+        within: Duration,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+        opened: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Renews {
+        fn new(renews_at: usize) -> Self {
+            Self {
+                renews_at,
+                within: Duration::from_secs(30),
+                reads: Arc::default(),
+                opened: Arc::default(),
+            }
+        }
+    }
+
+    impl Upstream for Renews {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+            let renewed = self.reads.load(SeqCst) >= self.renews_at;
+            Fake::new(if renewed { 200 } else { 401 }).send(req).await
+        }
+
+        fn open_login(&self, _: &Url) {
+            self.opened.fetch_add(1, SeqCst);
+        }
+
+        fn sign_in(&self) -> login::SignIn {
+            login::SignIn {
+                renews_within: self.within,
+                ..Default::default()
+            }
+        }
+
+        async fn reread(&self) -> Refresh {
+            if self.reads.fetch_add(1, SeqCst) + 1 >= self.renews_at {
+                Refresh::Renewed
+            } else {
+                Refresh::LoggedOut
+            }
+        }
+    }
+
+    async fn get_data(proxy: &Proxy) -> reqwest::Response {
+        client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// A request to a site that renews its own session when the browser opens it: the request
+    /// waits for that, the browser opens once, and the answer is the renewed session's.
+    async fn renewed_without_a_word() {
+        let site = Renews::new(2);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_at("http://app.test", site).await;
+        assert_eq!(get_data(&proxy).await.status(), 200);
+        assert_eq!((reads.load(SeqCst), opened.load(SeqCst)), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_the_site_renews_itself_goes_unnoticed() {
+        renewed_without_a_word().await;
+    }
+
+    #[tokio::test]
+    async fn so_it_does_with_a_dialog_ready_to_show() {
+        // The dialog never shows: no answer is queued for it.
+        crate::ask::tests::answering(&[]);
+        renewed_without_a_word().await;
+    }
+
+    #[tokio::test]
+    async fn a_site_that_does_not_renew_costs_the_wait_and_then_the_usual_answer() {
+        let mut site = Renews::new(usize::MAX);
+        site.within = Duration::from_millis(30);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_at("http://app.test", site).await;
+        let started = Instant::now();
+        let resp = get_data(&proxy).await;
+        assert_eq!(resp.status(), 401);
+        assert!(
+            resp.text()
+                .await
+                .unwrap()
+                .contains("log in at http://app.test/")
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!((1..=31).contains(&reads.load(SeqCst)));
+        assert_eq!(opened.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_opens_no_page_waits_for_nothing() {
+        let site = Renews::new(1);
+        let (reads, opened) = (site.reads.clone(), site.opened.clone());
+        let (proxy, _dir) = serve_with("http://app.test", site, &["--no-open"]).await;
+        assert_eq!(get_data(&proxy).await.status(), 401);
+        assert_eq!((reads.load(SeqCst), opened.load(SeqCst)), (0, 0));
     }
 
     #[tokio::test]
