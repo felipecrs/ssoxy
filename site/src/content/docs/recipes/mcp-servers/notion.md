@@ -33,7 +33,7 @@ a `200` and no redirect (checked 2026-12-09). Use `app.notion.com` links, or all
 
 ## Read pages with ssoxy web
 
-The `fetch` tool of [`ssoxy web`](/web-tools/) loads a page in your browser, signed in as you, and
+The `fetch` tool of [`ssoxy web`](/web/) loads a page in your browser, signed in as you, and
 returns it as Markdown. It works for a guest because it needs no token and no API: the page loads
 as it does when you open it. Add the server to your MCP host once:
 
