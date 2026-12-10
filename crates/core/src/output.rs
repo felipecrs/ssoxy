@@ -140,10 +140,11 @@ pub fn json_printable(value: &impl Serialize) -> String {
         .collect()
 }
 
-/// A failure as the end of a command reports it: the `error` object, what a person reads on
-/// stderr, and the exit code.
+/// A failure as the end of a command reports it: the `error` object, the run's `warnings`, what a
+/// person reads on stderr, and the exit code.
 pub struct Report {
     pub error: Value,
+    pub warnings: Vec<String>,
     pub text: String,
     pub code: u8,
 }

@@ -25,7 +25,7 @@
     ],
     "via": {
       "method": "cookies",
-      "browser": "Chrome"
+      "browser": "chrome"
     }
   },
   "warnings": []

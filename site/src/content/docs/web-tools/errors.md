@@ -105,8 +105,9 @@ never looks for another way by itself: no other engine, store or address, and no
 The agent chooses another source only after you have had your say.
 
 It waits when somebody can be asked: your MCP host can ask you questions (form elicitation), or
-you run the command in a terminal, or ssoxy's dialogs are on (`--ask`). It tells you once per
-site, with a line on stderr and a desktop notification (`--notify never` turns those off), and
+what ssoxy says reaches you: you run the command in a terminal, or ssoxy's dialogs (`--ask`) or
+desktop notifications (`--notify`) are on. It tells you once per site, with a line on stderr and a
+desktop notification, and
 tells the host every ten seconds that it is still waiting when the host asked for progress. In
 this order:
 
@@ -122,10 +123,11 @@ this order:
 
 All of it, the question included, takes at most five minutes.
 
-When nobody can be asked (a host that can't ask, no terminal, `--ask never`), or after the five
-minutes, or when you say no, the call stops with `needs_user`, naming the site and the `reason`,
-and the tab closes. The error's `agent` tells the agent to ask you, then call again, and which
-other sources it may choose, and `retry_after_s` to leave that site alone for a while. Cancelling
+When nobody can be asked (a host that can't ask, no terminal, `--ask never` and `--notify never`),
+or after the five minutes, or when you say no, the call stops with `needs_user`, naming the site
+and the `reason`, and the tab closes. The error's `agent` tells the agent to ask you, then call
+again, and which other sources it may choose, and `retry_after_s` to leave that site alone for a
+while. Cancelling
 the tool call closes the tab.
 
 A host that takes MCP tasks (the `io.modelcontextprotocol/tasks` extension, such as Claude Code)

@@ -96,12 +96,21 @@ impl Answer for Stayed {
     fn failed(&self) -> bool {
         Stayed::failed(self)
     }
+
+    fn partial(&self) -> bool {
+        Stayed::partial(self)
+    }
 }
 
 impl Stayed {
     /// No site answered, not even with nothing found.
     pub fn failed(&self) -> bool {
         self.stays.is_empty() && self.sites.iter().all(|s| s.error.is_some())
+    }
+
+    /// A site failed or was left out: the stays are of the others.
+    pub fn partial(&self) -> bool {
+        !self.skipped.is_empty() || self.sites.iter().any(|s| s.error.is_some())
     }
 
     pub fn markdown(&self) -> String {

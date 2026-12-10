@@ -300,6 +300,7 @@ Commands:
   site      Search one website with its own search: a domain or URL, or the id of a site with a definition, such as `booking` (built in) or one in ssoxy's sites folder
   add       Add a site definition to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
   cashback  What cashback sites and points programs pay at a store
+  check     Run each site's test case for real, in your own browser, and say which sites work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per site, one site at a time, and only the way the config picks: never another. Exit code: 0 every site works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the site needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/
   actions   Act for yourself on a site, as an agent would through `list_actions` and `run_action`: claim a free game, turn on cashback at a store
   help      Print this message or the help of the given subcommand(s)
 
@@ -333,7 +334,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -384,7 +385,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -446,7 +447,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -506,7 +507,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -577,7 +578,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -646,7 +647,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -695,7 +696,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -749,7 +750,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -820,7 +821,59 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web check`
+
+```text
+Run each site's test case for real, in your own browser, and say which sites work, which are broken and which need you. Try it first when a search comes back empty. It loads one page per site, one site at a time, and only the way the config picks: never another. Exit code: 0 every site works, 1 one is broken, 3 none is broken but some need you (a sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130 Ctrl-C. With --report: 0 it printed a report, 3 the site needs you, 4 it works, so a script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/
+
+Usage: ssoxy web check [OPTIONS] [SITES]...
+
+Arguments:
+  [SITES]...
+          The sites to check, by id. Without any, every site that has a test case
+
+Options:
+      --report
+          Print a GitHub issue body for the one broken site named, with nothing from your session in it, to file as a "Broken site" issue
+
+      --write-status <FILE>
+          Record the sites that work and the ones that are broken, with today's date, in this JSON file, keeping what it holds of the others. The docs' catalog page is made from it
+
+      --browser <BROWSER>
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --notify <NOTIFY>
+          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -890,7 +943,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -932,7 +985,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
@@ -987,7 +1040,7 @@ Options:
           [default: auto]
 
       --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog

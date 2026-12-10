@@ -18,6 +18,7 @@ use tokio::sync::OnceCell;
 use url::Url;
 
 pub mod actions;
+mod check;
 mod flights;
 mod promos;
 
@@ -79,11 +80,6 @@ pub fn netted_lines(text: &str) -> String {
 /// field the Markdown the commands print shows.
 fn net(field: &str) -> String {
     crate::page::cut(field, NET)
-}
-
-/// `error` as the command line prints it: its [`Failure`] as text, cut to [`NET`] characters.
-pub fn netted_error(error: &anyhow::Error) -> String {
-    crate::page::cut(&Failure::of(error).to_string(), NET)
 }
 
 /// An [`Code::InvalidInput`] failure unless `query` says something.
@@ -471,6 +467,11 @@ pub trait Answer: Serialize {
     fn failed(&self) -> bool {
         false
     }
+    /// Answered, but not all of what was asked: a store or site that failed, or was left out.
+    /// The command exits 1, and its envelope has `ok: false` with the `data`.
+    fn partial(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -640,6 +641,11 @@ impl Shopped {
         self.products.is_empty() && self.stores.iter().all(|s| s.error.is_some())
     }
 
+    /// A store failed or was left out: the products are of the others.
+    pub fn partial(&self) -> bool {
+        !self.skipped.is_empty() || self.stores.iter().any(|s| s.error.is_some())
+    }
+
     /// The products at `detail`.
     pub fn at(mut self, detail: items::Detail) -> Self {
         if detail == items::Detail::Brief {
@@ -754,13 +760,13 @@ impl<B: Browse> Web<B> {
     }
 
     /// Runs `call` as a tool call of its own: the notes made while it runs go to its answer
-    /// only. When it fails, they and the run's notice end its error: a fallback profile explains
-    /// a sign-in wall better than the advice to sign in.
+    /// only. When it fails, they go with its error, as the `warnings` of its answer: a fallback
+    /// profile explains a sign-in wall better than the advice to sign in.
     async fn in_call<T>(&self, call: impl Future<Output = Result<T>>) -> Result<T> {
         let call = async {
             call.await.map_err(|e| match self.warnings() {
                 notes if notes.is_empty() => e,
-                notes => anyhow::anyhow!("{e:#} Note: {}", notes.join(" ")),
+                warnings => Failure::with_warnings(&e, warnings),
             })
         };
         NOTICES.scope(Default::default(), call).await
@@ -2235,6 +2241,10 @@ impl Answer for Shopped {
     fn failed(&self) -> bool {
         Shopped::failed(self)
     }
+
+    fn partial(&self) -> bool {
+        Shopped::partial(self)
+    }
 }
 
 impl Answer for Cashback {
@@ -3236,7 +3246,7 @@ pub(crate) mod tests {
         }
 
         async fn browser(&self) -> Option<String> {
-            Some("Chrome".into())
+            Some("chrome".into())
         }
 
         async fn seed(&self, _host: &str, cookies: Vec<ssoxy_core::cookie::Cookie>) -> Result<()> {
@@ -3380,7 +3390,7 @@ pub(crate) mod tests {
 
     /// [`golden`] for an [`Answer`].
     pub(crate) fn golden_answer(name: &str, got: &impl Answer) {
-        golden(name, !got.failed(), got, got.warnings());
+        golden(name, !got.failed() && !got.partial(), got, got.warnings());
     }
 
     /// What a call left out: each site, the code of its failure, and what the user can change.
@@ -3415,12 +3425,19 @@ pub(crate) mod tests {
         let got = w.fetch("https://store.test/p/kettle", Extract::Auto, 0, 1000);
         golden_answer("web_fetch", &got.await.unwrap());
 
-        let w = web(vec![(
-            "lista.mercadolivre.com.br",
-            fixture("mercadolivre.html", "about:blank"),
-        )]);
-        let ml = ["mercadolivre".to_owned()];
-        let got = w.shop("ssd", &ml, Sort::Relevance, 2).await.unwrap();
+        // One store answers and one fails: the answer is partial, `ok` false and `data` there.
+        let mut down = Page::from_html("about:blank", "");
+        down.status = 503;
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            ("www.amazon.com.br", down),
+        ]);
+        let two = ["mercadolivre".to_owned(), "amazon".to_owned()];
+        let got = w.shop("ssd", &two, Sort::Relevance, 2).await.unwrap();
+        assert!(got.partial() && !got.failed());
         golden_answer("web_shop", &got);
 
         let mut w = web(vec![(
@@ -4431,13 +4448,13 @@ pub(crate) mod tests {
         let via = got.await.unwrap().via;
         let want = Loaded {
             method: "extension".into(),
-            browser: Some("Chrome".into()),
+            browser: Some("chrome".into()),
         };
         assert_eq!(via, want);
         let json = serde_json::to_value(&via).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"method": "extension", "browser": "Chrome"})
+            serde_json::json!({"method": "extension", "browser": "chrome"})
         );
         // ssoxy's own browser, under the method the config named.
         let own = web_with(
@@ -4553,7 +4570,7 @@ pub(crate) mod tests {
         // The failure says how it loaded, as an answer does.
         let via = Loaded {
             method: "extension".into(),
-            browser: Some("Chrome".into()),
+            browser: Some("chrome".into()),
         };
         assert_eq!(f.via, Some(Box::new(via)));
         // Five other sites on the way, and the page is the sixth.
@@ -4774,14 +4791,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_calls_notes_end_its_error() {
+    async fn a_failed_calls_notes_go_with_its_error_as_warnings() {
         let w = web_with(Via::Own, Fake::default());
         let failed = w.in_call(async {
             note("A note.".into());
             Err::<(), _>(anyhow::anyhow!("It failed."))
         });
         let e = failed.await.err().unwrap();
-        assert_eq!(format!("{e:#}"), "It failed. Note: A note.");
+        let f = Failure::of(&e);
+        assert_eq!((f.code, f.message.as_str()), (Code::Other, "It failed."));
+        assert_eq!(Failure::warnings_of(&e), ["A note."]);
+        // Not in the `error` object, which is the same as ever.
+        assert!(serde_json::to_value(&f).unwrap().get("warnings").is_none());
     }
 
     #[tokio::test]
@@ -6324,6 +6345,7 @@ pub(crate) mod tests {
         let got = w.shop("ssd", &ml, Sort::Relevance, 2).await.unwrap();
         let s = &got.stores[0];
         assert_eq!((s.products_total, s.more, s.pages_read), (4, true, 1));
+        assert!(!got.partial(), "every store answered");
         let got = w.shop("ssd", &ml, Sort::Relevance, 100).await.unwrap();
         let s = &got.stores[0];
         assert!(!s.more && s.pages_read == 1 && s.products_total < 100);

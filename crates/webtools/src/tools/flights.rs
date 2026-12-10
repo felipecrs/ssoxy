@@ -60,12 +60,21 @@ impl Answer for Flown {
     fn failed(&self) -> bool {
         Flown::failed(self)
     }
+
+    fn partial(&self) -> bool {
+        Flown::partial(self)
+    }
 }
 
 impl Flown {
     /// No site answered, not even with nothing found.
     pub fn failed(&self) -> bool {
         self.flights.is_empty() && self.sites.iter().all(|s| s.error.is_some())
+    }
+
+    /// A site failed or was left out: the flights are of the others.
+    pub fn partial(&self) -> bool {
+        !self.skipped.is_empty() || self.sites.iter().any(|s| s.error.is_some())
     }
 
     pub fn markdown(&self) -> String {

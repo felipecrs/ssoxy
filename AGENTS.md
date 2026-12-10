@@ -9,12 +9,15 @@ build, test and release details for everyone.
 - `mise run fmt:fix` formats.
 - Regenerate what a test reports as stale: `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema`
   for `schema/config.schema.json`, `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
-  for the site's CLI reference.
+  for the site's CLI reference, `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` for the
+  site catalog page.
 - The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails
   on a broken internal link.
 
 ## Never touch the user's desktop or session
 
+- `ssoxy web check`, like every `ssoxy web` command, loads real sites in the user's own browser:
+  leave it to them. The tests run each site's case against pages saved from it.
 - Set `SSOXY_NO_OPEN=1` for every ssoxy binary or test you run. Without it, ssoxy opens login pages
   in the user's browser. `mise run test` sets it, with its own `SSOXY_HOME`, `SSOXY_CONFIG` and
   extension endpoint.

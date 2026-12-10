@@ -2,15 +2,16 @@
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
 use crate::browser::{Browser, Via};
+use crate::check::{Checked, Results, Run};
 use crate::failure::{Code, Failure};
 use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::mcp::{self, Server};
 use crate::printable;
-use crate::sites::{MAX_FILE, Sites};
+use crate::sites::{MAX_FILE, Site, Sites};
 use crate::tools::actions::{Acting, Actions, Ran, ask_in_dialog};
 use crate::tools::{Answer, Sort, Web, netted, netted_lines};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
 use ssoxy_core::ask::Ask;
@@ -177,6 +178,28 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Run each site's test case for real, in your own browser, and say which sites work, which
+    /// are broken and which need you. Try it first when a search comes back empty. It loads
+    /// one page per site, one site at a time, and only the way the config picks: never another.
+    /// Exit code: 0 every site works, 1 one is broken, 3 none is broken but some need you (a
+    /// sign-in, allowing the site in the extension, a captcha), 70 ssoxy itself failed, 130
+    /// Ctrl-C. With --report: 0 it printed a report, 3 the site needs you, 4 it works, so a
+    /// script files an issue only after a 0. See https://ssoxy.felipecrs.com/web-tools/check/.
+    Check {
+        /// The sites to check, by id. Without any, every site that has a test case.
+        sites: Vec<String>,
+        /// Print a GitHub issue body for the one broken site named, with nothing from your
+        /// session in it, to file as a "Broken site" issue.
+        #[arg(long, requires = "sites", conflicts_with = "json")]
+        report: bool,
+        /// Record the sites that work and the ones that are broken, with today's date, in this
+        /// JSON file, keeping what it holds of the others. The docs' catalog page is made from
+        /// it.
+        #[arg(long, value_name = "FILE")]
+        write_status: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Act for yourself on a site, as an agent would through `list_actions` and `run_action`:
     /// claim a free game, turn on cashback at a store.
     Actions {
@@ -240,9 +263,9 @@ pub struct BrowserArgs {
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     notify: Notify,
     /// Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns
-    /// them off when `CI` is set. With them off, and no terminal, nobody can be asked to answer a
-    /// captcha, a sign-in or a consent page that stops a page in your own browser: the command
-    /// then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site
+    /// them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be
+    /// asked to answer a captcha, a sign-in or a consent page that stops a page in your own
+    /// browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site
     /// and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never
     /// looks for another way.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
@@ -276,7 +299,8 @@ impl Command {
             | Command::Flight { out, .. }
             | Command::Promos { out, .. }
             | Command::Site { out, .. }
-            | Command::Cashback { out, .. } => out.json,
+            | Command::Cashback { out, .. }
+            | Command::Check { out, .. } => out.json,
             Command::Actions { command } => match command {
                 ActionsCommand::List { out, .. }
                 | ActionsCommand::Check { out }
@@ -349,7 +373,8 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         | Command::Flight { out, .. }
         | Command::Promos { out, .. }
         | Command::Site { out, .. }
-        | Command::Cashback { out, .. } => &out.browser,
+        | Command::Cashback { out, .. }
+        | Command::Check { out, .. } => &out.browser,
         Command::Actions { command } => match command {
             ActionsCommand::List { out, .. }
             | ActionsCommand::Check { out }
@@ -358,6 +383,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         Command::Add { .. } => unreachable!("handled above"),
     };
     let (web, browser) = web(args)?;
+    let json = command.json();
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
     // deletes the profile it left (`browser::sweep`).
     let done = tokio::select! {
@@ -365,6 +391,12 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         code = stopped() => {
             // A question still open, such as a capture's for the screen, closes as Not now.
             ssoxy_core::ask::close();
+            // Under `--json` stdout still gets its one object, with the code the signal gives.
+            let error = serde_json::json!({
+                "code": Code::Other,
+                "message": "stopped before it was done, by Ctrl-C or a termination signal",
+            });
+            ssoxy_core::output::emit_error(json, &error, &[]);
             Ok(code)
         }
     };
@@ -537,9 +569,108 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             let got = web.cashback(&store).await?;
             answer(&out, &got)
         }
+        Command::Check {
+            sites,
+            report,
+            write_status,
+            out,
+        } => {
+            // Nobody is asked to answer a page here: a site that needs the user is its result.
+            let web = web.attended(false);
+            check(&web, &sites, report, write_status.as_deref(), &out).await
+        }
         Command::Actions { command } => actions(command, web).await,
         Command::Add { .. } => unreachable!("handled before"),
     }
+}
+
+/// The sites `ids` name, or every site with a test case, as `check` takes them.
+fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
+    if ids.is_empty() {
+        return Ok(sites.iter().filter(|s| s.test.is_some()).collect());
+    }
+    let mut chosen = Vec::new();
+    for id in ids {
+        let Some(site) = sites.iter().find(|s| s.id == *id) else {
+            let known: Vec<_> = (sites.iter())
+                .filter(|s| s.test.is_some())
+                .map(|s| s.id.as_str())
+                .collect();
+            ssoxy_core::bail_usage!("no site `{id}`: use {}", known.join(", "));
+        };
+        if site.test.is_none() {
+            ssoxy_core::bail_usage!(
+                "`{id}` has no `test` in its definition: see https://ssoxy.felipecrs.com/web-tools/sites/"
+            );
+        }
+        if !chosen.iter().any(|s: &&Site| s.id == site.id) {
+            chosen.push(site);
+        }
+    }
+    Ok(chosen)
+}
+
+/// `ssoxy web check`: each chosen site's case, one at a time, then how the run went as `--json`,
+/// `--report` or text asks.
+async fn check(
+    web: &Web<Browser>,
+    ids: &[String],
+    report: bool,
+    write_status: Option<&std::path::Path>,
+    out: &Out,
+) -> Result<u8> {
+    let chosen = chosen(web.sites(), ids)?;
+    if report && let Some(own) = chosen.iter().find(|s| s.source.is_some()) {
+        ssoxy_core::bail_usage!(
+            "`{}` is defined in your own sites folder: a report is for the built-in sites. \
+             Fix your file, or remove it to check the built-in one",
+            own.id
+        );
+    }
+    if report && chosen.len() != 1 {
+        ssoxy_core::bail_usage!("--report takes one site: `ssoxy web check <site> --report`");
+    }
+    if let Some(failure) = web.browser_problem().await {
+        return Err(failure.into());
+    }
+    let (mut done, text) = (Vec::<Checked>::new(), !out.json.json && !report);
+    for site in chosen {
+        let got = web.check(site).await?;
+        if text {
+            println!("{}", printable(&got.line()));
+        }
+        done.push(got);
+    }
+    let run = Run::new(web.env().await, done);
+    if let Some(path) = write_status {
+        let mut results = Results::read(path)?;
+        results.record(&run);
+        results.write(path)?;
+    }
+    if report {
+        let id = run.sites[0].site.as_str();
+        let reported = run.reported(id)?;
+        if reported.stdout.is_empty() {
+            eprintln!("{}", printable(&reported.stderr));
+            return Ok(reported.code);
+        }
+        print!("{}", printable(&reported.stdout));
+        eprintln!(
+            "File it at https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml, \
+             or save the report with `ssoxy web check {id} --report > report.md` and run `gh \
+             issue create --repo felipecrs/ssoxy --title \"Broken site: {id}\" --body-file \
+             report.md`."
+        );
+        return Ok(reported.code);
+    } else if out.json.json {
+        show(out, run.exit_code() == 0, &run, "", &[]);
+    } else {
+        println!("{}", run.summary());
+        for line in run.todo() {
+            println!("{}", printable(&line));
+        }
+    }
+    Ok(run.exit_code())
 }
 
 async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
@@ -557,8 +688,8 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                     web.list_actions(&site, action.as_deref(), &params).await?
                 }
             };
-            show(&out, true, &got, &listed(&got), &got.warnings);
-            Ok(0)
+            show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
+            Ok(u8::from(got.partial()))
         }
         ActionsCommand::Check { out } => {
             let (mut all, mut notes) = (Vec::new(), Vec::new());
@@ -576,8 +707,8 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                 warnings: notes,
             };
             tell_new(&got);
-            show(&out, true, &got, &listed(&got), &got.warnings);
-            Ok(0)
+            show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
+            Ok(u8::from(got.partial()))
         }
         ActionsCommand::Run {
             site,
@@ -772,7 +903,7 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
         }
         String::from_utf8(body).with_context(|| format!("{url} is not UTF-8 text"))?
     } else if source.contains("://") {
-        bail!("{source}: give an https URL or a path");
+        ssoxy_core::bail_usage!("{source}: give an https URL or a path");
     } else {
         std::fs::read_to_string(source).with_context(|| format!("reading {source}"))?
     };
@@ -858,11 +989,14 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::notify::init(b.notify);
     ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
-    // Somebody can answer a page that needs them: at a terminal, or at a desktop that shows
-    // dialogs (`--ask never`, or `CI`, turn those off).
+    // Somebody can answer a page that needs them when what ssoxy says reaches them: a line on a
+    // terminal's stderr, a dialog, or a desktop notification (`--ask never`, `--notify never` and
+    // `CI` turn those off). Else the call stops with `needs_user` at once, as the ADR says.
     let attended = {
         use std::io::IsTerminal as _;
-        std::io::stderr().is_terminal() || ssoxy_core::ask::available()
+        std::io::stderr().is_terminal()
+            || ssoxy_core::ask::available()
+            || ssoxy_core::notify::is_on()
     };
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
@@ -952,22 +1086,23 @@ fn show(out: &Out, ok: bool, got: &impl serde::Serialize, markdown: &str, warnin
     // A page's words can reach a warning: cut and escaped like the rest.
     let warnings: Vec<String> = warnings
         .iter()
-        .map(|w| printable(&netted_field(w)))
+        .map(|w| printable(&netted_lines(w)))
         .collect();
     let data = netted(got).unwrap_or_default();
     ssoxy_core::output::emit(out.json, ok, &data, &warnings, &printable(markdown));
 }
 
-/// `field` cut to the net's length.
-fn netted_field(field: &str) -> String {
-    netted_lines(field)
+/// An [`Answer`] as `--json` asks, and its exit code: 1 when nothing answered, or only in part.
+fn answer(out: &Out, got: &impl Answer) -> Result<u8> {
+    let code = exit_of(got);
+    show(out, code == 0, got, &got.markdown(), got.warnings());
+    Ok(code)
 }
 
-/// An [`Answer`] as `--json` asks, and its exit code: 1 when nothing answered.
-fn answer(out: &Out, got: &impl Answer) -> Result<u8> {
-    let failed = got.failed();
-    show(out, !failed, got, &got.markdown(), got.warnings());
-    Ok(u8::from(failed))
+/// 0 for an answer that is whole; 1 for one that is partial (a store or site failed or was left
+/// out) or that failed as a whole.
+fn exit_of(got: &impl Answer) -> u8 {
+    u8::from(got.failed() || got.partial())
 }
 
 /// The browser whose extension loads the pages: `--browser`, else the config file's `browser` when
@@ -1023,6 +1158,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_answer_with_a_failed_store_or_a_site_left_out_exits_1() {
+        use crate::tools::{Shopped, Skipped, StoreAnswer};
+        let store = |error: Option<Failure>| StoreAnswer {
+            store: "s".into(),
+            url: "https://s.test/".into(),
+            products_total: 0,
+            more: false,
+            pages_read: 1,
+            error,
+        };
+        let shopped = |stores, skipped| Shopped {
+            via: Default::default(),
+            products: Vec::new(),
+            stores,
+            skipped,
+            warnings: Vec::new(),
+        };
+        let whole = shopped(vec![store(None)], Vec::new());
+        assert_eq!(exit_of(&whole), 0);
+        let down = Failure::new(Code::HttpStatus, "down");
+        let partial = shopped(vec![store(None), store(Some(down.clone()))], Vec::new());
+        assert!(partial.partial() && !partial.failed());
+        assert_eq!(exit_of(&partial), 1);
+        let left_out = Skipped {
+            site: "t".into(),
+            error: down,
+        };
+        let skipped = shopped(vec![store(None)], vec![left_out]);
+        assert_eq!(exit_of(&skipped), 1);
+    }
+
+    #[test]
     fn web_add_prints_where_it_saved_and_which_sites() {
         let added = Added {
             path: "/home/user/.config/ssoxy/sites/shop.jsonc".into(),
@@ -1071,5 +1238,37 @@ mod tests {
         // The config's Firefox is for the cookies method.
         let firefox = config(Some(AnyBrowser::Firefox));
         assert_eq!(extension_browser(None, &firefox).unwrap(), None);
+    }
+
+    #[test]
+    fn check_takes_the_sites_with_a_case_and_names_the_ones_that_have_none() {
+        let sites = Sites::built_in().unwrap();
+        let all = chosen(&sites, &[]).unwrap();
+        // Every built-in site that searches has a case; one with only actions has none.
+        assert_eq!(all.len(), sites.iter().filter(|s| s.kind.is_some()).count());
+        let ids = |names: &[&str]| -> Result<Vec<String>> {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            Ok(chosen(&sites, &names)?
+                .iter()
+                .map(|s| s.id.clone())
+                .collect())
+        };
+        // Once each, in the order asked.
+        assert_eq!(ids(&["kabum", "bing", "kabum"]).unwrap(), ["kabum", "bing"]);
+        let e = ids(&["nope"]).unwrap_err().to_string();
+        assert!(e.starts_with("no site `nope`: use google, bing,"), "{e}");
+        let e = ids(&["gog"]).unwrap_err().to_string();
+        assert!(e.starts_with("`gog` has no `test`"), "{e}");
+        let mine = Sites::parse(
+            r#"{"sites": [{"id": "mine", "name": "Mine", "kind": "site",
+                "url": "https://mine.test/?q={query}", "items": "li", "fields": {"title": "a"}}]}"#,
+        )
+        .unwrap();
+        assert!(chosen(&mine, &[]).unwrap().is_empty());
+        let e = chosen(&mine, &["mine".into()]).unwrap_err().to_string();
+        assert!(
+            e.starts_with("`mine` has no `test` in its definition"),
+            "{e}"
+        );
     }
 }

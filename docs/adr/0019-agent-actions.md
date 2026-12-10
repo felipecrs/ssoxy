@@ -245,8 +245,8 @@ ssoxy never types, so such a field is never filled.
 ssoxy never solves, fills or works around any of them. When the run is in the user's own
 browser and the page is one they can answer there (a captcha, a sign-in, or a `needs_user` page
 the recipe names), ssoxy waits for them in that tab, as `ssoxy web` does for any page that
-needs them: it brings the tab to the front, asks through the host's form (or opens it with
-`--show-challenges`), and looks at the tab until the guard no longer stops there. Then, if the
+needs them: it brings the tab to the front, asks through the host's form (or, from the shell, where a terminal, a dialog or a
+notification reaches the user), and looks at the tab until the guard no longer stops there. Then, if the
 tab is back on the action's origins and no guard stops there, it runs that item and the ones
 after it once more; the user confirmed them already. If the user took the tab anywhere else,
 ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page or form, even

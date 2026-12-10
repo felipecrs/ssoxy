@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 use ssoxy_core::output::CONTRACT;
 use ssoxy_extension::{Installed, Uninstalled};
+use ssoxy_webtools::check::Run;
 use ssoxy_webtools::cli::Added;
 use ssoxy_webtools::tools::actions::{Actions, Ran};
 use ssoxy_webtools::tools::{
@@ -128,6 +129,11 @@ pub const CONTRACTS: &[Contract] = &[
         command: "web cashback",
         effects: &[LoadsPages, AsksUser],
         data: data!(Cashback),
+    },
+    Contract {
+        command: "web check",
+        effects: &[LoadsPages, WritesFiles],
+        data: data!(Run),
     },
     Contract {
         command: "web add",

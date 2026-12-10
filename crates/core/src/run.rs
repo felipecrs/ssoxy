@@ -11,7 +11,7 @@ use crate::{
     proxy, rewrite,
     upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::io::IsTerminal;
 use std::process::{ExitCode, ExitStatus};
 use std::sync::{Arc, OnceLock};
@@ -46,6 +46,7 @@ static INTERRUPTED: OnceLock<bool> = OnceLock::new();
 pub fn exit(result: Result<u8>) -> ExitCode {
     exit_as(result, Json::default(), |e| Report {
         error: serde_json::json!({"code": Code::Other, "message": format!("{e:#}")}),
+        warnings: Vec::new(),
         text: format!("{e:#}"),
         code: Code::Other.exit_code(),
     })
@@ -63,8 +64,9 @@ pub fn exit_as(
         Ok(code) => code,
         Err(e) => {
             let r = report(&e);
-            output::emit_error(json, &r.error, &[]);
+            output::emit_error(json, &r.error, &r.warnings);
             eprintln!("ssoxy: {}", r.text);
+            r.warnings.iter().for_each(|w| eprintln!("ssoxy: {w}"));
             notify::desktop("stopped", &notify::first_line(&e));
             r.code
         }
@@ -515,7 +517,7 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
         .into_iter()
         .find(|p| own.iter().any(|a| a.contains(p)))
     {
-        bail!(
+        crate::bail_usage!(
             "{secret} can't go in the command's arguments: pass it through --env, or rename the \
              command's own variable if it's template syntax, such as curl's {{{{token}}}}\nother \
              users on the machine can read a command's arguments, so ssoxy puts its token only in \
@@ -526,7 +528,7 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
     let mut values = own.iter().chain(args.env.iter().map(|(_, v)| v));
     if !proxied && !values.any(|s| s.contains(URL)) {
         // The fix first: a notification shows only the first line.
-        bail!(
+        crate::bail_usage!(
             "put {{url}} where the command takes the site's URL, such as `--env 'APP_URL={{url}}'` \
              or `-- some-tool --url '{{url}}/api'`, quoted for PowerShell and fish\nno argument or \
              --env value has {{url}}, which ssoxy replaces with its proxy's URL; the site's own URL \
@@ -534,7 +536,7 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
         );
     }
     if !proxied && !args.env.iter().any(|(_, v)| v.contains(TOKEN)) {
-        bail!(
+        crate::bail_usage!(
             "put {{token}} in an --env value, such as `--env 'API_TOKEN={{token}}'`, quoted for \
              PowerShell and fish\nthe command must send ssoxy's per-run token on every request, and \
              no --env value has {{token}}, which ssoxy replaces with it"

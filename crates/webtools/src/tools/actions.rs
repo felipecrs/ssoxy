@@ -82,6 +82,14 @@ pub struct Actions {
     pub warnings: Vec<String>,
 }
 
+impl Actions {
+    /// An action whose list couldn't be read, such as for a sign-in the user has to make: the
+    /// others' are still answers.
+    pub fn partial(&self) -> bool {
+        self.actions.iter().any(|a| a.error.is_some())
+    }
+}
+
 /// What a confirmed run did.
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Ran {
@@ -1221,6 +1229,8 @@ pub(crate) mod tests {
         let error = got.actions[0].error.as_ref().unwrap();
         assert!(error.message.contains("store"));
         assert_eq!(error.code, Code::InvalidInput);
+        // An action whose list couldn't be read is a partial answer: the command exits 1.
+        assert!(got.partial());
         let none = BTreeMap::new();
         let e = magalu
             .list_actions("nowhere", None, &none)

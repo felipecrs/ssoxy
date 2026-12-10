@@ -196,13 +196,37 @@ fn main() -> std::process::ExitCode {
     }
     ssoxy_core::bridge::serve_if_child();
     let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
-    let cli = Cli::parse_from(args);
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(e) => return usage_error(&e, &args),
+    };
     let json = cli.json();
     ssoxy_core::run::exit_as(
         dispatch(cli),
         json,
         ssoxy_webtools::failure::Failure::report,
     )
+}
+
+/// What a command line clap rejects ends as: help and version print as clap does, and any other
+/// is a usage error, `invalid_input` with exit code 2, which under `--json` is also the envelope on
+/// stdout (ADR 0038), as every other error is. Clap's own text stays on stderr.
+fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::ExitCode {
+    let _ = e.print();
+    if !e.use_stderr() {
+        return std::process::ExitCode::SUCCESS;
+    }
+    // After `--` the arguments are a command's own, which may have a `--json` of its own.
+    let own = args.iter().take_while(|a| *a != "--");
+    if own.clone().any(|a| a == "--json") {
+        let text = e.render().to_string();
+        let message = text.trim_start_matches("error: ");
+        // Its first paragraph: what is wrong. The usage that follows is for stderr.
+        let message = message.split("\n\n").next().unwrap_or(message).trim();
+        let error = serde_json::json!({ "code": "invalid_input", "message": message });
+        output::emit_error(Json { json: true }, &error, &[]);
+    }
+    std::process::ExitCode::from(ssoxy_core::code::EXIT_USAGE)
 }
 
 /// Returns the process exit code.

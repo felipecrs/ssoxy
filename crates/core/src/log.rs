@@ -35,10 +35,12 @@ pub fn append(path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut file = std::fs::OpenOptions::new();
+    file.create(true).append(true);
+    // What the user did, and where: for the user alone.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(path)
         .and_then(|mut f| f.write_all(line.as_bytes()))
         .with_context(|| format!("writing {}", path.display()))
 }
@@ -74,6 +76,15 @@ mod tests {
         assert_eq!(event(lines.next().unwrap()).as_deref(), Some("other"));
         assert_eq!(event("{broken"), None);
         assert!(append(&file, "x", &serde_json::json!([1])).is_err());
+        // Readable by the user only, on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 
     #[test]

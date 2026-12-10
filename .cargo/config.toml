@@ -8,3 +8,9 @@ xtask = "run --package xtask --"
 # https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Cargo does not consider a version published less than three days ago when it resolves dependencies,
+# the same three days Renovate waits (renovate.json). Respected as of Rust 1.100, which mise.toml pins.
+# https://doc.rust-lang.org/cargo/reference/config.html#registryglobal-min-publish-age
+[registry]
+global-min-publish-age = "3 days"

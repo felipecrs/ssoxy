@@ -30,5 +30,6 @@ or `failed`). The daily limit of an action counts these lines, so deleting them 
 | `cause` | What stopped it for you: a captcha's frame, a path or a title. |
 
 The log holds no cookies, and none of the keys or codes a store hands out: those go only to you, in
-the answer. Another state file sits next to it, `actions-seen.json`: the open items `ssoxy web
+the answer. On Linux and macOS only you can read it. It is never trimmed: delete it, or its old
+lines, when you like (an action's daily limit counts only today's). Another state file sits next to it, `actions-seen.json`: the open items `ssoxy web
 actions check` already told you about.

@@ -22,7 +22,7 @@
     "one_page": true,
     "via": {
       "method": "cookies",
-      "browser": "Chrome"
+      "browser": "chrome"
     }
   },
   "warnings": []

@@ -13,6 +13,9 @@
       "id": "shopee",
       "name": "Shopee",
       "kind": "shop",
+      "test": { "query": "mouse", "min": 3, "fields": ["title", "url", "price"] },
+      // A browser signed out of Shopee gets a bot check or its sign-in page (2026-12-05).
+      "sign_in": true,
       "currency": "BRL",
       "decimal": ",",
       "units": { "mil": 1000 },

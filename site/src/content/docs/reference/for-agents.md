@@ -37,7 +37,11 @@ With it, stdout has the one object and nothing else.
 `0` success, `1` the answer is partial or the user has to act or said no, `2` the arguments are
 wrong, `70` ssoxy itself failed. The same for every command, with or without `--json`, and the same
 as `ok`: [Exit codes](/reference/exit-codes/). The reason is in `error.code`, never in the exit
-code.
+code. Partial means a store or site of a search failed or was left out: `ok` is `false`, `data`
+holds the answers of the others, and each failed one has its own `error`. A usage error under
+`--json` is the same object, `invalid_input`, on stdout; clap's text stays on stderr. The one
+command with codes of its own is [`web check`](/reference/exit-codes/#web-check), which says which
+sites work.
 
 ## When the user has to act
 

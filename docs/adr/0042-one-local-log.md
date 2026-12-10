@@ -27,7 +27,10 @@ viewer for #182, or the next audit) would have been a third file.
 - `webtools/actions.jsonl` is gone, with nothing to migrate (ssoxy is before 1.0).
 - State is not log. `actions-seen.json` stays a small file next to the log (it was in `webtools/`), because a notifier
   reads and rewrites it as a whole; the lock files (`actions-<site>.lock`) stay beside them too.
-- The log holds no cookies, and none of the keys or codes a store hands out.
+- The log holds no cookies, and none of the keys or codes a store hands out. It is created
+  readable by the user alone (`0600` on Unix; Windows keeps the data folder's own access).
+- It is never trimmed: a line is a few hundred bytes and an action adds a handful a day. Rotating
+  or pruning it is #182's job, with the viewer.
 - No viewer: #182 asks for one, and this ADR leaves it. The file is the interface, a line per
   event, for `jq` or an agent.
 

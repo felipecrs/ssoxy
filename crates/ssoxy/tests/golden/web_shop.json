@@ -1,5 +1,5 @@
 {
-  "ok": true,
+  "ok": false,
   "data": {
     "products": [
       {
@@ -31,11 +31,24 @@
         "products_total": 4,
         "more": true,
         "pages_read": 1
+      },
+      {
+        "store": "amazon",
+        "url": "https://www.amazon.com.br/s?k=ssd",
+        "products_total": 0,
+        "pages_read": 0,
+        "error": {
+          "code": "unfinished",
+          "host": "www.amazon.com.br",
+          "message": "amazon.com.br's page (https://www.amazon.com.br/s) showed none of what ssoxy waits for there (\"[data-component-type=s-search-result]\") when it was read, and nothing of its own, so it may not have finished loading: a page in a background tab can stall.",
+          "retry_after_s": 10,
+          "agent": "Try again in a moment, or use another source."
+        }
       }
     ],
     "via": {
       "method": "cookies",
-      "browser": "Chrome"
+      "browser": "chrome"
     }
   },
   "warnings": []

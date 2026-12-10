@@ -365,8 +365,14 @@ fn answer<T: serde::Serialize>(got: anyhow::Result<T>, failed: bool) -> CallTool
     let mut got = match got.and_then(|got| crate::tools::netted(&got)) {
         Ok(got) => CallToolResult::structured(got),
         Err(e) => {
-            let f = serde_json::json!({ "error": Failure::of(&e) });
-            CallToolResult::structured_error(crate::tools::netted(&f).unwrap_or(f))
+            let f = Failure::of(&e);
+            let mut answer = serde_json::json!({ "error": f });
+            // What the call noted, next to the error: not in it.
+            let warnings = Failure::warnings_of(&e);
+            if !warnings.is_empty() {
+                answer["warnings"] = serde_json::json!(warnings);
+            }
+            CallToolResult::structured_error(crate::tools::netted(&answer).unwrap_or(answer))
         }
     };
     got.is_error = Some(failed);
@@ -1074,9 +1080,17 @@ mod tests {
         let json = got.structured_content.unwrap();
         assert_eq!(json["error"]["code"], "rate_limited");
         assert_eq!(json["error"]["host"], "a.test");
+        assert!(json.get("warnings").is_none());
         // The same JSON as text.
         let text = got.content[0].as_text().unwrap().text.clone();
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json);
+        // What the call noted goes next to the error, not in it.
+        let slow = Failure::new(Code::RateLimited, "slow down").into();
+        let noted = Failure::with_warnings(&slow, vec!["a fallback profile".into()]);
+        let json = answer::<()>(Err(noted), true).structured_content.unwrap();
+        assert_eq!(json["warnings"], serde_json::json!(["a fallback profile"]));
+        assert_eq!(json["error"]["code"], "rate_limited");
+        assert!(json["error"].get("warnings").is_none());
         let server = Server::new(
             crate::tools::tests::web(Vec::new()),
             Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),

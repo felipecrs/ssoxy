@@ -34,10 +34,38 @@ pub struct Failure {
     pub via: Option<Box<crate::tools::Loaded>>,
 }
 
+/// A failure with what its call noted before it failed. The answer says the notes as its
+/// `warnings`, next to the `error`, not in it.
+#[derive(Debug)]
+struct Noted {
+    failure: Failure,
+    warnings: Vec<String>,
+}
+
+impl std::fmt::Display for Noted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.failure.fmt(f)
+    }
+}
+
+impl std::error::Error for Noted {}
+
 /// What kind of failure, to branch on: the list is at <https://ssoxy.felipecrs.com/web-tools/errors/>.
 pub use ssoxy_core::code::{Code, Reason};
 
 impl Failure {
+    /// `error` as a failure that carries the `warnings` its call noted before it failed.
+    pub fn with_warnings(error: &anyhow::Error, warnings: Vec<String>) -> anyhow::Error {
+        let failure = Failure::of(error);
+        Noted { failure, warnings }.into()
+    }
+
+    /// What the call noted before `error`: the `warnings` of its answer.
+    pub fn warnings_of(error: &anyhow::Error) -> Vec<String> {
+        let noted = error.chain().find_map(|c| c.downcast_ref::<Noted>());
+        noted.map(|n| n.warnings.clone()).unwrap_or_default()
+    }
+
     /// A failure of `code` with only its `message`.
     pub fn new(code: Code, message: impl Into<String>) -> Failure {
         Failure {
@@ -124,10 +152,12 @@ impl Failure {
         for cause in error.chain() {
             let found = match cause.downcast_ref::<Failure>() {
                 Some(f) => Some(f.clone()),
-                None => (cause.downcast_ref::<Refusal>().map(Failure::from)).or_else(|| {
-                    let usage = cause.downcast_ref::<ssoxy_core::output::Usage>()?;
-                    Some(Failure::new(Code::InvalidInput, usage.0.clone()))
-                }),
+                None => (cause.downcast_ref::<Noted>().map(|n| n.failure.clone()))
+                    .or_else(|| cause.downcast_ref::<Refusal>().map(Failure::from))
+                    .or_else(|| {
+                        let usage = cause.downcast_ref::<ssoxy_core::output::Usage>()?;
+                        Some(Failure::new(Code::InvalidInput, usage.0.clone()))
+                    }),
             };
             if let Some(mut f) = found {
                 if !context.is_empty() {
@@ -152,6 +182,9 @@ impl Failure {
         };
         ssoxy_core::output::Report {
             error: crate::tools::netted(&f).unwrap_or_default(),
+            warnings: (Failure::warnings_of(error).iter())
+                .map(|w| crate::printable(&crate::tools::netted_lines(w)))
+                .collect(),
             text: crate::printable(&crate::tools::netted_lines(&text)),
             code: f.code.exit_code(),
         }
@@ -226,9 +259,8 @@ impl From<&Refusal> for Failure {
                     ),
                 )
                 .agent(format!(
-                    "{SEE_USER}, then call again. Until they have answered it, leave {site} \
-                     alone for {} minutes.",
-                    CAPTCHA_WAIT_S / 60
+                    "{SEE_USER}, then call again. If they don't answer it, leave {site} alone \
+                     for {CAPTCHA_WAIT_S} seconds (`retry_after_s`)."
                 ))
                 .user(format!(
                     "answer {site}'s captcha or bot check in its tab of your own browser."

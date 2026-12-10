@@ -3,6 +3,8 @@
 pub mod act;
 pub mod actions;
 pub mod browser;
+pub mod case;
+pub mod check;
 pub mod cli;
 mod dom;
 mod embedded;

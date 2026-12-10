@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Four exit codes are ssoxy's own, and they mean the same for every command, with `--json` or
-without. They are classes, not reasons: the reason is the error's `code` (see
+without (`web check` adds two, [below](#web-check)). They are classes, not reasons: the reason is the error's `code` (see
 [When a site says no](/web-tools/errors/) and [For agents](/reference/for-agents/)).
 
 | Code | Meaning |
@@ -22,6 +22,29 @@ without. They are classes, not reasons: the reason is the error's `code` (see
 |------|---------|
 | the command's own code | the command exited on its own (on Windows, all 32 bits of it) |
 | `128` + signal number | the command was killed by a signal (Linux and macOS); after a Ctrl-C that kills it, ssoxy dies of `SIGINT` instead (see below), which shells show as `130` |
+
+## `ssoxy web`
+
+A `web` command that is stopped before it is done, by Ctrl-C or a signal, exits with the shell's
+code for it: `130` for Ctrl-C, `143` for SIGTERM and `129` for SIGHUP. With `--json` stdout still
+gets its one object, `{"ok": false, "error": {"code": "other", …}}`, before it exits.
+
+## `web check`
+
+[`ssoxy web check`](/web-tools/check/) says which sites work, so it has two codes more, which a
+script can tell apart from `1`:
+
+| Code | Meaning |
+|------|---------|
+| `0` | Every site works. |
+| `1` | A site is broken. |
+| `3` | No site is broken, but some need you: a sign-in, allowing the site in the extension, a captcha. |
+| `2` | A name is not a site with a test case, or a flag is wrong. |
+| `70` | ssoxy itself failed, such as when it can't reach the browser. |
+
+With `--report`, which prints the body of an issue for one broken site: `0` it printed a report,
+`3` the site needs you, `4` it works, so a script files an issue only after a `0`. With `--json`,
+`ok` is `true` exactly when the code is `0`.
 
 ## Stopping
 

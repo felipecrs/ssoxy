@@ -18,7 +18,7 @@
     "products_total": 1,
     "via": {
       "method": "cookies",
-      "browser": "Chrome"
+      "browser": "chrome"
     }
   },
   "warnings": []
