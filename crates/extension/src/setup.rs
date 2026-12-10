@@ -41,9 +41,15 @@ fn packaged_app() -> Vec<String> {
 /// `ssoxy setup`: with `--browser`, registers the host (or lists what it would write), then checks
 /// the setup against `sites`, the config file's that use the extension, by name and URL. `wanted`
 /// is whether the config file uses the extension at all (or has nothing yet): when it doesn't, a
-/// missing host or extension is no problem. Exits 0 when everything works, and 1 when something
+/// missing host or extension is no problem. `web` is `Some` when `ssoxy web` uses the extension,
+/// with the browser the config names for it, if one. Exits 0 when everything works, and 1 when something
 /// is missing; the messages about registering go to stderr, the check to stdout.
-pub fn setup(args: SetupArgs, sites: &[(String, Url)], wanted: bool) -> Result<u8> {
+pub fn setup(
+    args: SetupArgs,
+    sites: &[(String, Url)],
+    wanted: bool,
+    web: Option<Option<HostBrowser>>,
+) -> Result<u8> {
     let mut data = Setup {
         registered: None,
         would: Vec::new(),
@@ -83,7 +89,7 @@ pub fn setup(args: SetupArgs, sites: &[(String, Url)], wanted: bool) -> Result<u
         }
     }
     let registering = args.browser.is_some();
-    let (text, missing) = report(&gather(sites, wanted), registering);
+    let (text, missing) = report(&gather(sites, wanted, web), registering);
     // Registering is what was asked for, and it worked: what is left is for the user to do. A bare
     // `setup` is the check, which fails while something is missing.
     let code = u8::from(!registering && !missing.is_empty());
@@ -181,6 +187,9 @@ pub(crate) struct Facts {
     /// Whether the user's sites use the extension: a host or extension that isn't there is
     /// missing only then.
     pub wanted: bool,
+    /// `Some` when `ssoxy web` loads pages through the extension, with the browser the config file
+    /// names for it: that browser needs the host and a connected extension, whatever the sites do.
+    pub web: Option<Option<HostBrowser>>,
     pub browsers: Vec<BrowserFacts>,
     /// The sites of the config file, by name, with whether the extension may read each.
     pub sites: Vec<(String, Allowed)>,
@@ -190,7 +199,7 @@ pub(crate) struct Facts {
 
 /// Asks what there is to ask: the registrations on disk, each host, and the extension about each
 /// site. Blocking.
-fn gather(sites: &[(String, Url)], wanted: bool) -> Facts {
+fn gather(sites: &[(String, Url)], wanted: bool, web: Option<Option<HostBrowser>>) -> Facts {
     let up = crate::connected();
     let registrations = registered();
     let browsers = HostBrowser::value_variants()
@@ -242,6 +251,7 @@ fn gather(sites: &[(String, Url)], wanted: bool) -> Facts {
     crate::use_browser(None);
     Facts {
         wanted,
+        web,
         browsers,
         sites: checked,
         unchecked,
@@ -267,6 +277,18 @@ fn allowed(url: &Url, connected: &[HostBrowser]) -> Allowed {
 pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) {
     let mut out = String::new();
     let mut missing = Vec::new();
+    // The browser `ssoxy web` loads pages in, when the config file names one for it.
+    let web_browser = facts.web.flatten();
+    if let Some(web) = facts.web {
+        let in_ = web.map_or(
+            "whichever browser has the extension connected".to_owned(),
+            |b| b.kind().name().to_owned(),
+        );
+        let _ = writeln!(
+            out,
+            "`ssoxy web` loads pages through the extension, in {in_}.\n"
+        );
+    }
     for b in &facts.browsers {
         let registered = !b.registrations.is_empty();
         if !(registered || b.present || b.connected.is_some()) {
@@ -378,8 +400,21 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) 
                  Firefox works only that way.\n"
             );
         }
-        missing
-            .push("register the host: `ssoxy setup --browser <chrome|edge|brave|chromium>`".into());
+        let which = web_browser.map_or("<chrome|edge|brave|chromium>", HostBrowser::name);
+        missing.push(format!(
+            "register the host: `ssoxy setup --browser {which}`"
+        ));
+    } else if let Some(b) = web_browser.filter(|want| {
+        let facts = facts.browsers.iter().find(|b| b.browser == *want);
+        facts.is_some_and(|b| b.registrations.is_empty())
+    }) {
+        // Another browser has the host, but `ssoxy web` is set to use this one.
+        missing.push(format!(
+            "{}: `ssoxy web` uses the extension in {0}, which has no host: `ssoxy setup \
+             --browser {}`",
+            b.kind().name(),
+            b.name()
+        ));
     } else if !any && missing.is_empty() {
         missing.push("start a browser that has the ssoxy extension".into());
     }
@@ -388,8 +423,8 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>) 
         if !missing.is_empty() {
             let _ = writeln!(
                 out,
-                "None of your sites uses the extension method, so ssoxy doesn't need the host or \
-                 the extension here.\n"
+                "None of your sites, and not `ssoxy web`, uses the extension method, so ssoxy \
+                 doesn't need the host or the extension here.\n"
             );
         }
         missing.clear();
@@ -534,6 +569,7 @@ mod tests {
     fn facts(browsers: Vec<BrowserFacts>, sites: Vec<(String, Allowed)>) -> Facts {
         Facts {
             wanted: true,
+            web: None,
             browsers,
             sites,
             unchecked: Vec::new(),
@@ -673,7 +709,7 @@ mod tests {
         let (text, missing) = report_of(&f);
         assert!(missing.is_empty(), "{missing:?}");
         assert!(
-            text.contains("None of your sites uses the extension method"),
+            text.contains("None of your sites, and not `ssoxy web`, uses the extension method"),
             "{text}"
         );
         assert!(
@@ -684,6 +720,60 @@ mod tests {
         // The same machine is missing a host for a config that does use the extension.
         let (_, missing) = report_of(&facts(vec![browser(HostBrowser::Chrome)], vec![]));
         assert_eq!(missing.len(), 1);
+    }
+
+    /// `ssoxy web` on the extension makes the host and the extension wanted even when every site
+    /// reads the cookie store, and in the browser the config names for it: a host that another
+    /// browser has is no help.
+    #[test]
+    fn web_on_the_extension_wants_the_host_in_the_browser_it_names() {
+        let exe = std::env::current_exe().unwrap();
+        let mut chrome = browser(HostBrowser::Chrome);
+        chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
+        chrome.connected = Some(Some("0.7.0".into()));
+        let brave = browser(HostBrowser::Brave);
+        let mut f = facts(vec![chrome.clone(), brave.clone()], vec![]);
+        // No site uses the extension, and no `web` either: nothing is missing.
+        f.wanted = false;
+        let (text, missing) = report_of(&f);
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(!text.contains("`ssoxy web` loads pages"), "{text}");
+        // `web` on the extension in Brave, which has no host.
+        f.wanted = true;
+        f.web = Some(Some(HostBrowser::Brave));
+        let (text, missing) = report_of(&f);
+        assert!(
+            text.starts_with("`ssoxy web` loads pages through the extension, in Brave."),
+            "{text}"
+        );
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(
+            missing[0].contains("`ssoxy web` uses the extension in Brave, which has no host")
+                && missing[0].contains("`ssoxy setup --browser brave`"),
+            "{missing:?}"
+        );
+        // With the host in Brave, and its extension connected, everything works.
+        let mut ready = brave;
+        ready.registrations = vec![registration(HostBrowser::Brave, exe.to_str())];
+        ready.connected = Some(Some("0.7.0".into()));
+        f.browsers = vec![chrome, ready];
+        let (text, missing) = report_of(&f);
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(text.ends_with("Everything works.\n"), "{text}");
+        // No browser has a host: the command to run names the browser `web` uses.
+        f.browsers = vec![browser(HostBrowser::Chrome), browser(HostBrowser::Brave)];
+        let (_, missing) = report_of(&f);
+        assert_eq!(
+            missing,
+            ["register the host: `ssoxy setup --browser brave`"]
+        );
+        // `web` names no browser: whichever has the extension connected will do.
+        f.web = Some(None);
+        let (text, _) = report_of(&f);
+        assert!(
+            text.contains("in whichever browser has the extension connected"),
+            "{text}"
+        );
     }
 
     #[test]
