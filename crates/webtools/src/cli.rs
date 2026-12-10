@@ -307,6 +307,44 @@ pub enum ExtractArg {
 }
 
 impl Command {
+    /// Its words as `ssoxy` is typed, such as `web search`: what the local log calls it.
+    pub fn words(&self) -> &'static str {
+        match self {
+            Command::Mcp(_) => "web mcp",
+            Command::Search { .. } => "web search",
+            Command::Fetch { .. } => "web fetch",
+            Command::Products { .. } => "web products",
+            Command::Stays { .. } => "web stays",
+            Command::Flights { .. } => "web flights",
+            Command::Promos { .. } => "web promos",
+            Command::Website { .. } => "web website",
+            Command::Cashback { .. } => "web cashback",
+            Command::Catalog { command } => match command {
+                CatalogCommand::List { .. } => "web catalog list",
+                CatalogCommand::Add { .. } => "web catalog add",
+                CatalogCommand::Check { .. } => "web catalog check",
+            },
+            Command::Actions { command } => match command {
+                ActionsCommand::List { .. } => "web actions list",
+                ActionsCommand::Notify { .. } => "web actions notify",
+                ActionsCommand::Run { .. } => "web actions run",
+            },
+        }
+    }
+
+    /// The host of the one page the command is asked to load, for the local log: none for a
+    /// search, which loads the engine's.
+    pub fn host(&self) -> Option<String> {
+        let address = match self {
+            Command::Fetch { url, .. } => url,
+            // A domain or URL, or the id of a catalog entry, which names no host.
+            Command::Website { website, .. } if website.contains(['.', ':']) => website,
+            _ => return None,
+        };
+        let url = Url::parse(address).or_else(|_| Url::parse(&format!("https://{address}")));
+        url.ok()?.host_str().map(str::to_owned)
+    }
+
     /// Whether the command prints `--json`'s envelope.
     pub fn json(&self) -> Json {
         match self {
@@ -349,8 +387,27 @@ fn dispatch(command: Command) -> Result<u8> {
 
 /// Adds `host` to `allow` in the config file, which keeps its comments and layout.
 fn save_allow(host: &str) -> Result<()> {
-    let _lock = Paths::get()?.lock()?;
-    ssoxy_core::allow::save(&[host.to_owned()], &[]).map(|_| ())
+    let paths = Paths::get()?;
+    let _lock = paths.lock()?;
+    let began = std::time::Instant::now();
+    let at = jiff::Timestamp::now();
+    let saved = ssoxy_core::allow::save(&[host.to_owned()], &[]);
+    // The local log says who allowed what, as `ssoxy allow add` does.
+    let error = saved.is_err().then_some("other");
+    let line = ssoxy_core::log::Command {
+        at,
+        command: "allow add",
+        host: None,
+        hosts: vec![host.to_owned()],
+        outcome: ssoxy_core::log::Outcome::of(0, error),
+        error,
+        exit: 0,
+        duration_ms: began.elapsed().as_millis() as u64,
+    };
+    if let Err(e) = line.write(&ssoxy_core::log::path(&paths)) {
+        ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+    }
+    saved.map(|_| ())
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {

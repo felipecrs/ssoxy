@@ -788,6 +788,61 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
     alone for `retry_after_s` seconds.";
 
+impl<B: Acts + 'static> Server<B> {
+    /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
+    /// (ADR 0043): which tool, for which MCP client, about which host or site, and how it ended.
+    /// Nothing of the arguments but the host of a `url` and the id of a `site`: no query, no
+    /// search text, no page content.
+    async fn routed(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let at = jiff::Timestamp::now();
+        let began = std::time::Instant::now();
+        let tool = request.name.to_string();
+        let arg = |key: &str| {
+            let value = request.arguments.as_ref()?.get(key)?;
+            value.as_str().map(str::to_owned)
+        };
+        let host = arg("url").and_then(|u| {
+            let u = url::Url::parse(&u).ok()?;
+            u.host_str().map(str::to_owned)
+        });
+        let site = arg("site");
+        let client = context.client_info().map(|i| i.name);
+        let log = self.acting.log.path().to_owned();
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let got = self.tool_router.call(call).await;
+        // A call that became a task is still running: its end is no line of ours.
+        let error = match &got {
+            Ok(rmcp::model::CallToolResponse::Complete(r)) if r.is_error == Some(true) => Some(
+                (r.structured_content.as_ref())
+                    .and_then(|v| v.pointer("/error/code")?.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "other".into()),
+            ),
+            Err(_) => Some("other".into()),
+            _ => None,
+        };
+        let exit = u8::from(error.is_some());
+        let outcome = ssoxy_core::log::Outcome::of(exit, error.as_deref());
+        let line = ssoxy_core::log::Tool {
+            at,
+            tool: &tool,
+            client: client.as_deref(),
+            host,
+            site: site.as_deref(),
+            outcome,
+            error: error.as_deref(),
+            duration_ms: began.elapsed().as_millis() as u64,
+        };
+        if let Err(e) = line.write(&log) {
+            ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+        }
+        got
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler]
 impl<B: Acts + 'static> ServerHandler for Server<B> {
@@ -816,8 +871,7 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         {
             return self.tasked(request, context).await;
         }
-        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(call).await
+        self.routed(request, context).await
     }
 
     async fn get_task(
