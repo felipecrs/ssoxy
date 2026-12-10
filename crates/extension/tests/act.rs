@@ -17,6 +17,12 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(90);
 
+/// How long a scenario may take: it makes dozens of browser calls in a row (the read test, about
+/// a hundred), and on a macOS runner with a dozen browsers going at once a whole file of these
+/// tests took 60 to 84 s to pass, so one scenario at 90 s was a coin flip (#213). Only a hung
+/// browser takes this long, and the job's own limit is 30 minutes.
+const SCENARIO: Duration = Duration::from_secs(300);
+
 /// Every request the lab answered, as `host path`.
 type Hits = Arc<Mutex<Vec<String>>>;
 
@@ -287,11 +293,13 @@ impl Lab {
             .replace("OTHER", &format!("http://localhost:{}", self.port))
             .replace("PORT", &self.port.to_string());
         let params = json!({ "expression": code, "awaitPromise": true, "returnByValue": true });
+        let began = std::time::Instant::now();
         let r = self
             .mux
-            .call("Runtime.evaluate", params, Some(&self.session), WAIT)
+            .call("Runtime.evaluate", params, Some(&self.session), SCENARIO)
             .await
             .unwrap_or_else(|e| panic!("the scenario didn't answer: {e:#}"));
+        eprintln!("the scenario took {} ms", began.elapsed().as_millis());
         let out = r["result"]["value"].clone();
         assert!(
             out.is_object() && r.get("exceptionDetails").is_none(),
@@ -315,9 +323,13 @@ const COMMON: &str = r#"
   const rules = async () => (await chrome.declarativeNetRequest.getSessionRules()).map((r) => r.id).sort((a, b) => a - b);
   const exists = (tab) => chrome.tabs.get(tab).then(() => true, () => false);
   const html = (p) => p.page?.html ?? "";
-  // Waits up to 10 s for `f()` to be true.
+  // Waits for `f()` to be true, up to a minute (it returns the moment it is, and a runner with a
+  // dozen browsers on it can hold a page's load back for longer than ten seconds), and says whether it was.
   const until = async (f) => {
-    for (const end = Date.now() + 10000; Date.now() < end && !(await f()); ) await pause(100);
+    for (const end = Date.now() + 60000; ; await pause(100)) {
+      if (await f()) return true;
+      if (Date.now() >= end) return false;
+    }
   };
 "#;
 
@@ -679,7 +691,7 @@ async fn a_worker_passes_no_form_on_but_its_own_posts_go() {
   // The user browsed the other site before: its worker is installed.
   const seen = (m) => until(async () => (await (await fetch(`BASE/seen?${m}`)).text()) === "yes");
   const warm = await chrome.tabs.create({ url: "OTHER/swgo?m=warm", active: false });
-  await seen("warm");
+  out.warm = await seen("warm");
   await chrome.tabs.remove(warm.id);
   const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
   await act({ op: "goto", run, tab, url: "BASE/form", challenge: "" });
@@ -688,13 +700,16 @@ async fn a_worker_passes_no_form_on_but_its_own_posts_go() {
   out.post = (await act({ op: "read", run, tab, challenge: "" })).page.blocked ?? false;
   // The user's own tab on that site, while the run is open: its worker's POST goes through.
   const user = await chrome.tabs.create({ url: "OTHER/swgo?m=user", active: false });
-  await seen("user");
+  out.user = await seen("user");
   await chrome.tabs.remove(user.id);
   await act({ op: "close", run });
   return out;
 "##,
         )
         .await;
+    // Each worker's own POST was seen to arrive: the waits above end when it does, or give up.
+    assert_eq!(out["warm"], true, "{out:#}");
+    assert_eq!(out["user"], true, "{out:#}");
     assert_eq!(out["post"], true, "{out:#}");
     assert_eq!(
         lab.leaks(),
@@ -1212,6 +1227,13 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
   const sent = [];
   const saved = port;
   const out = {};
+  // The worker has tried its host already (a name no host has), and the browser reports each
+  // failed try as a disconnect some time later, when a loaded runner gets to it. That handler
+  // clears `port` whatever it holds by then, a fake included, so the first connect() below found
+  // none and started a host (#213). So wait for the browser's answer, and stop the alarm that tries
+  // again each minute.
+  await chrome.alarms.clear(RECONNECT);
+  out.settled = await until(() => status !== "connecting");
   // A port that logs what the worker posts, and counts the times the worker closes it.
   let disconnects = 0;
   const fake = (log) => ({
@@ -1301,6 +1323,10 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
 "##,
         )
         .await;
+    assert_eq!(
+        out["settled"], true,
+        "the worker's own try never ended: {out:#}"
+    );
     assert_eq!(out["connecting"], "connecting", "{out:#}");
     let hello = &out["hello"];
     assert_eq!(hello["type"], "hello", "{out:#}");
