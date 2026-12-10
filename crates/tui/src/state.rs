@@ -71,10 +71,11 @@ pub enum Confirm {
     /// Allow this host, the one a catalog entry loads (`entry` says which, and it may be a file the
     /// person wrote or got from someone).
     AllowHost { host: String, entry: String },
-    /// Register the native messaging host for this browser (`ssoxy setup --browser`).
-    Setup(String),
+    /// Register the native messaging host for this browser (`ssoxy setup --browser`). `also` names
+    /// the other browsers that read the same manifest file.
+    Setup { id: String, also: Vec<String> },
     /// Remove it (`ssoxy uninstall --browser`).
-    Uninstall(String),
+    Uninstall { id: String, also: Vec<String> },
 }
 
 impl Confirm {
@@ -85,13 +86,23 @@ impl Confirm {
             Confirm::AllowHost { host, entry } => format!(
                 "Allow {host}, the host of catalog entry {entry}? Commands may then use your session there. "
             ),
-            Confirm::Setup(id) => format!(
-                "Register ssoxy's native messaging host for {id} (ssoxy setup --browser {id})? "
+            Confirm::Setup { id, also } => format!(
+                "Run `ssoxy setup --browser {id}`? It writes the native messaging host's manifest (and on Windows a registry key) outside ssoxy's folders{}",
+                shared(also, "which they read as well")
             ),
-            Confirm::Uninstall(id) => format!(
-                "Remove ssoxy's native messaging host for {id} (ssoxy uninstall --browser {id})? "
+            Confirm::Uninstall { id, also } => format!(
+                "Run `ssoxy uninstall --browser {id}`? It deletes the native messaging host's manifest (and on Windows its registry key) outside ssoxy's folders{}",
+                shared(also, "so they lose the host too")
             ),
         }
+    }
+}
+
+/// ", and the file is the one that X read too" for the browsers that share a manifest, then `?`.
+fn shared(also: &[String], what: &str) -> String {
+    match also.is_empty() {
+        true => "? ".to_owned(),
+        false => format!(": {} use the same file, {what}? ", also.join(", ")),
     }
 }
 

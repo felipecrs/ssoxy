@@ -35,9 +35,34 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
     if let Some(pick) = &app.pick {
         pick_list(f, area, pick, t);
     }
+    if let Some(confirm) = &app.confirm {
+        question(f, area, &confirm.question(), t);
+    }
     if app.help {
         help(f, area, app, t);
     }
+}
+
+/// A question in a box in the middle of the screen, wrapped, so that it is read whole at any width.
+fn question(f: &mut Frame, area: Rect, text: &str, t: &Theme) {
+    let w = area.width.min(72);
+    let inner = usize::from(w.saturating_sub(2)).max(1);
+    let rows = text.chars().count().div_ceil(inner) as u16 + 1;
+    let h = (rows + 2).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(crate::fmt::clean(text))
+            .wrap(Wrap { trim: true })
+            .style(t.warn())
+            .block(t.block(" Confirm ")),
+        rect,
+    );
 }
 
 /// The values of a key, in a box in the middle of the screen, with the cursor on one.
@@ -147,10 +172,12 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             Span::styled(" Esc ", t.selected()),
             Span::styled("cancels", t.faint()),
         ])
-    } else if let Some(confirm) = &app.confirm {
+    } else if app.confirm.is_some() {
         Line::from(vec![
-            Span::styled(confirm.question(), t.warn()),
-            Span::styled("y/Enter yes, any other key no", t.faint()),
+            Span::styled(" y ", t.selected()),
+            Span::styled("yes (Enter too) ", t.faint()),
+            Span::styled(" any other key ", t.selected()),
+            Span::styled("no", t.faint()),
         ])
     } else if let Some(toast) = app.toast() {
         Line::styled(
@@ -464,12 +491,14 @@ mod tests {
             .position(|i| matches!(i, crate::tabs::sites::Item::Allow(_)))
             .unwrap();
         a.key(press(KeyCode::Char('x')));
+        let asked = screen(&a, 120, 30, &theme());
         assert!(
-            screen(&a, 120, 30, &theme())
-                .lines()
-                .last()
-                .unwrap()
-                .contains("Take grafana.example.com out of `allow`?")
+            asked.contains("Take grafana.example.com out of `allow`?"),
+            "{asked}"
+        );
+        assert!(
+            asked.lines().last().unwrap().contains("any other key"),
+            "{asked}"
         );
     }
 

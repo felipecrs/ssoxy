@@ -155,8 +155,8 @@ pub fn confirmed(app: &mut App, what: Confirm) {
     match what {
         Confirm::RemoveHost(host) => sites::remove_host(app, &host),
         Confirm::AllowHost { host, .. } => catalog::allow_host(app, &host),
-        Confirm::Setup(id) => extension::confirmed(app, "setup", id),
-        Confirm::Uninstall(id) => extension::confirmed(app, "uninstall", id),
+        Confirm::Setup { id, .. } => extension::confirmed(app, "setup", id),
+        Confirm::Uninstall { id, .. } => extension::confirmed(app, "uninstall", id),
     }
 }
 

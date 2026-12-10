@@ -18,7 +18,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use serde_json::Value;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const KEYS: &[(&str, &str)] = &[
     ("i", "set up"),
@@ -88,7 +87,7 @@ pub struct State {
     pub sel: usize,
     pub filter: String,
     /// Stops the `setup` or `uninstall` that is running.
-    cancel: Option<Arc<AtomicBool>>,
+    job: Option<Arc<crate::child::Job>>,
     /// What is running, for the title.
     pub running: Option<String>,
 }
@@ -157,12 +156,20 @@ pub fn key(app: &mut App, k: KeyEvent) {
         KeyCode::Char(c @ ('i' | 'u')) => {
             let Some(b) = selected(app) else { return };
             let id = b.id.clone();
+            // The browsers that read the manifest this one has: a change reaches them too.
+            let mut also: Vec<String> = b
+                .manifests
+                .iter()
+                .flat_map(|m| m.shared_with.iter().cloned())
+                .collect();
+            also.sort();
+            also.dedup();
             if app.ext.running.is_some() {
                 return app.say("Wait: another command is running", true);
             }
             app.confirm = Some(match c {
-                'i' => Confirm::Setup(id),
-                _ => Confirm::Uninstall(id),
+                'i' => Confirm::Setup { id, also },
+                _ => Confirm::Uninstall { id, also },
             });
         }
         _ => {}
@@ -175,14 +182,14 @@ pub fn confirmed(app: &mut App, command: &'static str, id: String) {
         return app.say("No ssoxy to run it with", true);
     };
     stop(app);
-    let cancel = Arc::new(AtomicBool::new(false));
-    app.ext.cancel = Some(cancel.clone());
+    let job = Arc::new(crate::child::Job::default());
+    app.ext.job = Some(job.clone());
     app.ext.running = Some(format!("ssoxy {command} --browser {id}"));
     let tx = app.tx.clone();
     std::thread::spawn(move || {
         let args = [command, "--browser", id.as_str(), "--json"];
-        let answer = crate::child::run(&exe, &args, &cancel).and_then(|out| parse(&out));
-        if !cancel.load(Ordering::Relaxed) {
+        let answer = crate::child::run(&exe, &args, &job).and_then(|out| parse(&out));
+        if !job.stopped() {
             let _ = tx.send(Msg::Child(format!("{command} {id}"), answer));
         }
     });
@@ -207,15 +214,15 @@ pub fn parse(stdout: &str) -> Result<String, String> {
 
 /// Kills the command that is running, if one is: when another starts, and when the dashboard closes.
 pub fn stop(app: &mut App) {
-    if let Some(cancel) = app.ext.cancel.take() {
-        cancel.store(true, Ordering::Relaxed);
+    if let Some(job) = app.ext.job.take() {
+        job.stop();
     }
 }
 
 /// The command ended.
 pub fn done(app: &mut App, what: &str, result: Result<String, String>) {
     app.ext.running = None;
-    app.ext.cancel = None;
+    app.ext.job = None;
     match result {
         Ok(messages) => {
             let text = match messages.is_empty() {
@@ -230,6 +237,8 @@ pub fn done(app: &mut App, what: &str, result: Result<String, String>) {
         ),
     }
     app.reload();
+    // `setup` looks at the files this changed.
+    super::health::rerun(app);
 }
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
@@ -427,12 +436,37 @@ mod tests {
     fn i_and_u_ask_first_and_a_no_does_nothing() {
         let (_d, mut a) = open();
         a.key(press(KeyCode::Char('i')));
-        assert_eq!(a.confirm, Some(Confirm::Setup("chrome".into())));
+        assert_eq!(
+            a.confirm,
+            Some(Confirm::Setup {
+                id: "chrome".into(),
+                also: vec!["Brave".into()]
+            })
+        );
+        // The question says what the command writes, where, and who else reads it, whole at 60x12.
+        let q = a.confirm.as_ref().unwrap().question();
+        assert!(
+            q.contains("ssoxy setup --browser chrome")
+                && q.contains("outside ssoxy's folders")
+                && q.contains("Brave use the same file"),
+            "{q}"
+        );
+        let screen = crate::view::screen(&a, 60, 12, &crate::theme::Theme::new(true, false));
+        assert!(
+            screen.contains("Brave use the same") && screen.contains("Confirm"),
+            "{screen}"
+        );
         a.key(press(KeyCode::Char('n')));
         assert!(a.confirm.is_none() && a.ext.running.is_none());
         a.key(press(KeyCode::Down));
         a.key(press(KeyCode::Char('u')));
-        assert_eq!(a.confirm, Some(Confirm::Uninstall("edge".into())));
+        assert_eq!(
+            a.confirm,
+            Some(Confirm::Uninstall {
+                id: "edge".into(),
+                also: vec![]
+            })
+        );
         // With no ssoxy to run (as in every test), a yes only says so: nothing is started.
         a.key(press(KeyCode::Char('y')));
         assert!(a.toast().unwrap().error && a.ext.running.is_none());
@@ -462,5 +496,18 @@ mod tests {
         );
         done(&mut a, "setup chrome", Err("no".into()));
         assert!(a.toast().unwrap().error);
+    }
+
+    /// `setup` is what the Health tab's report is about: after a registration it runs again, if it
+    /// ran before, and not if the person never opened the tab.
+    #[test]
+    fn a_registration_makes_the_health_report_run_again_if_it_ran() {
+        let (_d, mut a) = open();
+        done(&mut a, "setup chrome", Ok(String::new()));
+        assert!(!a.health.ran && a.health.report.is_none());
+        a.health.ran = true;
+        done(&mut a, "setup chrome", Ok(String::new()));
+        // No ssoxy to run it with in a test: it says so, which is that it tried.
+        assert!(matches!(a.health.report, Some(Err(_))));
     }
 }

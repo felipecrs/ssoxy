@@ -17,7 +17,6 @@ use ratatui::widgets::{Paragraph, Wrap};
 use serde_json::Value;
 use ssoxy_core::config::BrowserKind;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const KEYS: &[(&str, &str)] = &[("r", "run the check again"), ("↑↓", "scroll")];
 
@@ -190,8 +189,8 @@ pub fn parse(stdout: &str) -> Result<Report, String> {
 }
 
 /// Runs `exe setup --json` and reads its answer.
-fn run_child(exe: &std::path::Path, cancel: &AtomicBool) -> Result<Report, String> {
-    parse(&crate::child::run(exe, &["setup", "--json"], cancel)?)
+fn run_child(exe: &std::path::Path, job: &crate::child::Job) -> Result<Report, String> {
+    parse(&crate::child::run(exe, &["setup", "--json"], job)?)
 }
 
 #[derive(Default)]
@@ -202,12 +201,19 @@ pub struct State {
     pub report: Option<Result<Report, String>>,
     pub scroll: usize,
     /// Stops the check that is running.
-    cancel: Option<Arc<AtomicBool>>,
+    job: Option<Arc<crate::child::Job>>,
 }
 
 /// The tab was opened: the slow check runs the first time.
 pub fn opened(app: &mut App) {
     if !app.health.ran {
+        start(app);
+    }
+}
+
+/// What the check said is stale after a change the check looks at: it runs again, if it ran before.
+pub fn rerun(app: &mut App) {
+    if app.health.ran {
         start(app);
     }
 }
@@ -222,12 +228,12 @@ fn start(app: &mut App) {
         return;
     };
     app.health.running = true;
-    let cancel = Arc::new(AtomicBool::new(false));
-    app.health.cancel = Some(cancel.clone());
+    let job = Arc::new(crate::child::Job::default());
+    app.health.job = Some(job.clone());
     let tx = app.tx.clone();
     std::thread::spawn(move || {
-        let answer = run_child(&exe, &cancel);
-        if !cancel.load(Ordering::Relaxed) {
+        let answer = run_child(&exe, &job);
+        if !job.stopped() {
             let _ = tx.send(Msg::Health(answer));
         }
     });
@@ -236,15 +242,15 @@ fn start(app: &mut App) {
 /// Kills the check that is running, if one is: when `r` starts another, and when the dashboard
 /// closes.
 pub fn stop(app: &mut App) {
-    if let Some(cancel) = app.health.cancel.take() {
-        cancel.store(true, Ordering::Relaxed);
+    if let Some(job) = app.health.job.take() {
+        job.stop();
     }
 }
 
 /// The slow check answered.
 pub fn done(app: &mut App, r: Result<Report, String>) {
     app.health.running = false;
-    app.health.cancel = None;
+    app.health.job = None;
     app.health.report = Some(r);
     app.health.scroll = 0;
 }
