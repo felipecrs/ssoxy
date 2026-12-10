@@ -21,6 +21,8 @@ use url::Url;
 mod plugin_tree;
 mod record;
 mod schema;
+#[cfg(test)]
+mod skill_commands;
 
 #[derive(Parser, Debug)]
 #[command(name = "ssoxy", version, about)]

@@ -6,6 +6,7 @@ use crate::failure::Failure;
 use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::sites::Kind;
+use crate::skills::Catalog;
 use crate::tools::actions::Acting;
 use crate::tools::{
     ASK, Allow, Ask, Cashback, Fetched, Flown, PROGRESS, Progress, Promos, Searched, Shopped,
@@ -15,7 +16,9 @@ use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolResult, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema,
-    EnumSchema, ErrorData, Icon, JsonObject, ProgressNotificationParam,
+    EnumSchema, ErrorData, GetSkillRequestParams, GetSkillResult, Icon, JsonObject,
+    ListResourcesResult, ListSkillsResult, PaginatedRequestParams, ProgressNotificationParam,
+    ReadResourceRequestParams, ReadResourceResponse,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
@@ -29,6 +32,8 @@ use std::time::Duration;
 
 mod actions;
 mod prompts;
+#[cfg(test)]
+mod skills_tests;
 mod tasks;
 
 pub struct Server<B: Acts + 'static> {
@@ -814,7 +819,8 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     branch on its `code` (`needs_user`, `site_not_allowed` and `extension_not_connected` need \
     the user to act in their browser; `reason` says why for `needs_user`), do what its `agent` \
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
-    alone for `retry_after_s` seconds.";
+    alone for `retry_after_s` seconds. To set ssoxy up in front of another MCP server or CLI, load \
+    the skill `skill://ssoxy-connect/SKILL.md`.";
 
 impl<B: Acts + 'static> Server<B> {
     /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
@@ -890,6 +896,8 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
             .enable_prompts()
             .enable_completions()
             .enable_tasks()
+            .enable_resources()
+            .enable_skills()
             .build();
         let server = rmcp::model::Implementation::new("ssoxy", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
@@ -935,6 +943,45 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         _: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
         self.tasks.cancel_task(&request.task_id)
+    }
+
+    async fn list_skills(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        Ok(Catalog::get().list_skills())
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        Catalog::get().get_skill(&request.uri)
+    }
+
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(
+            Catalog::get().resources(),
+        ))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let read = Catalog::get().read(&request.uri);
+        read.map(Into::into)
+            // -32602, as the 2026-07-28 spec and SEP-2640 say; -32002 is the older code.
+            .ok_or_else(|| {
+                ErrorData::invalid_params(format!("unknown resource {}", request.uri), None)
+            })
     }
 
     async fn complete(
