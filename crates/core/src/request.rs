@@ -23,8 +23,12 @@ const TOKEN_ENV: &str = "SSOXY_REQUEST_TOKEN";
 const SPEC_ENV: &str = "SSOXY_REQUEST_SPEC";
 /// The exit code for an HTTP status of 400 or more, as `curl --fail` has it.
 pub const HTTP_ERROR: u8 = 22;
+/// The exit code when the session expired and the user has to sign in: ssoxy's, not the site's.
+pub const NEEDS_YOU: u8 = 1;
 /// The largest body `--data @file` reads: a request body is a few kilobytes of JSON.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
+/// How much of a 401's body is read to tell ssoxy's own answer from the site's.
+const MAX_SIGN_IN_ANSWER: usize = 64 * 1024;
 /// Headers the user can't set: the session is the credential, and ssoxy's proxy uses
 /// `Authorization` for its own secret.
 const REFUSED: [&str; 5] = [
@@ -205,7 +209,8 @@ fn child() -> Result<u8> {
 }
 
 /// Sends the request to `url`, the proxy's, with `token`, and writes the answer to `out`. The exit
-/// code: 0, or [`HTTP_ERROR`] for a status of 400 or more.
+/// code: 0, [`HTTP_ERROR`] for a status of 400 or more, or [`NEEDS_YOU`] when ssoxy itself answered
+/// that the session expired: the site said nothing, so `out` gets nothing.
 async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<u8> {
     let client = crate::upstream::http_client()
         .no_proxy() // the proxy is on loopback; HTTP_PROXY must not catch it
@@ -226,27 +231,55 @@ async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<
         req = req.header(name, value);
     }
     if spec.json {
-        req = req
-            .header(CONTENT_TYPE, "application/json")
-            .header(reqwest::header::ACCEPT, "application/json");
+        // The defaults, for a header the user didn't give: theirs replaces them, not joins them.
+        let given = |name: &str| {
+            spec.headers
+                .iter()
+                .any(|(n, _)| n.eq_ignore_ascii_case(name))
+        };
+        if !given("content-type") {
+            req = req.header(CONTENT_TYPE, "application/json");
+        }
+        if !given("accept") {
+            req = req.header(reqwest::header::ACCEPT, "application/json");
+        }
     }
     if let Some(b) = body {
         req = req.body(b);
     }
     let mut resp = req.send().await.context("the request failed")?;
     let status = resp.status();
-    let terminal = out_is_terminal();
+    // A 401 may be ssoxy's own answer for a session that expired, which the user must act on: its
+    // body is held until it is known which.
+    let mut held = Vec::new();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        while held.len() < MAX_SIGN_IN_ANSWER {
+            match resp.chunk().await.context("reading the answer")? {
+                Some(chunk) => held.extend_from_slice(&chunk),
+                None => break,
+            }
+        }
+        if expired(&held) {
+            crate::eprintln!(
+                "ssoxy: the session expired: sign in to the site in your browser, then run the                  command again"
+            );
+            return Ok(NEEDS_YOU);
+        }
+    }
+    let mut shown = Shown::new(out_is_terminal());
     if spec.include {
         let mut head = format!("{:?} {status}\r\n", resp.version());
         for (name, value) in resp.headers() {
             head += &format!("{name}: {}\r\n", String::from_utf8_lossy(value.as_bytes()));
         }
         head += "\r\n";
-        out.write_all(shown(head.as_bytes(), terminal).as_slice())?;
+        out.write_all(&shown.push(head.as_bytes()))?;
     }
+    out.write_all(&shown.push(&held))?;
     while let Some(chunk) = resp.chunk().await.context("reading the answer")? {
-        out.write_all(&shown(&chunk, terminal))?;
+        out.write_all(&shown.push(&chunk))?;
     }
+    out.write_all(&shown.finish())?;
     out.flush()?;
     if status.as_u16() >= 400 {
         crate::eprintln!("ssoxy: the server answered {status}");
@@ -255,24 +288,48 @@ async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<
     Ok(0)
 }
 
+/// Whether `body` is ssoxy's own answer for an expired session, not the site's: JSON with the error
+/// `session_expired`, or the text that a client taking no JSON gets, either saying `ssoxy: the
+/// session for ...`. A site that imitates it only changes the exit code.
+fn expired(body: &[u8]) -> bool {
+    const OURS: &str = "ssoxy: the session for ";
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) {
+        return json["error"] == "session_expired"
+            && json["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with(OURS));
+    }
+    std::str::from_utf8(body).is_ok_and(|text| text.starts_with(OURS))
+}
+
 /// The request body `text` stands for: itself, a file's content for `@file`, or standard input's
-/// for `@-`.
+/// for `@-`, which can't be longer than [`MAX_BODY`].
 fn body(text: &str) -> Result<Vec<u8>> {
     let Some(file) = text.strip_prefix('@') else {
         return Ok(text.as_bytes().to_vec());
     };
-    let mut bytes = Vec::new();
     match file {
-        "-" => std::io::stdin()
-            .lock()
-            .take(MAX_BODY)
-            .read_to_end(&mut bytes),
-        path => std::fs::File::open(path)
-            .with_context(|| format!("reading {path}"))?
-            .take(MAX_BODY)
-            .read_to_end(&mut bytes),
+        "-" => read_up_to(std::io::stdin().lock(), MAX_BODY),
+        path => read_up_to(
+            std::fs::File::open(path).with_context(|| format!("reading {path}"))?,
+            MAX_BODY,
+        ),
     }
-    .context("reading the body")?;
+}
+
+/// All of `from`, which must not be more than `limit` bytes: sending the first part of a body as if
+/// it were the whole would write a wrong record on the site.
+fn read_up_to(from: impl Read, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    from.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .context("reading the body")?;
+    if bytes.len() as u64 > limit {
+        bail!(
+            "the body is over {} MiB, which ssoxy doesn't send",
+            limit >> 20
+        );
+    }
     Ok(bytes)
 }
 
@@ -280,12 +337,65 @@ fn out_is_terminal() -> bool {
     std::io::stdout().is_terminal()
 }
 
-/// `bytes` as they go to stdout: unchanged, except to a terminal, where the control characters a
-/// site could use to write on the user's screen (all but line breaks and tabs) show as `\u{..}`.
-fn shown(bytes: &[u8], terminal: bool) -> Vec<u8> {
-    if !terminal {
-        return bytes.to_vec();
+/// The answer's bytes as they go to stdout: unchanged, except to a terminal, where the control
+/// characters a site could use to write on the user's screen (all but line breaks and tabs) show as
+/// `\u{..}`. A character that a chunk of the answer ends in the middle of waits for the next chunk,
+/// so that it prints whole.
+struct Shown {
+    terminal: bool,
+    /// The start of a character, from the end of the last chunk.
+    held: Vec<u8>,
+}
+
+impl Shown {
+    fn new(terminal: bool) -> Self {
+        Self {
+            terminal,
+            held: Vec::new(),
+        }
     }
+
+    /// What to write for `chunk`.
+    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        if !self.terminal {
+            return chunk.to_vec();
+        }
+        self.held.extend_from_slice(chunk);
+        let ready = self.held.len() - unfinished_char(&self.held);
+        let out = escaped(&self.held[..ready]);
+        self.held.drain(..ready);
+        out
+    }
+
+    /// What to write for what is left once the answer ends: a character that never finished is an
+    /// invalid one.
+    fn finish(&mut self) -> Vec<u8> {
+        escaped(&std::mem::take(&mut self.held))
+    }
+}
+
+/// How many bytes at the end of `bytes` are the start of a UTF-8 character that more bytes finish:
+/// at most 3.
+fn unfinished_char(bytes: &[u8]) -> usize {
+    for back in 1..=bytes.len().min(3) {
+        let byte = bytes[bytes.len() - back];
+        // Continuation bytes (10xxxxxx) go on to the byte before; a lead byte says how long it is.
+        if byte & 0xC0 == 0x80 {
+            continue;
+        }
+        let len = match byte {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return 0,
+        };
+        return if back < len { back } else { 0 };
+    }
+    0
+}
+
+/// `bytes` with each control character but a line break or a tab written out.
+fn escaped(bytes: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(bytes);
     text.chars()
         .map(
@@ -361,11 +471,49 @@ mod tests {
     #[test]
     fn a_terminal_gets_no_escape_sequences_but_a_pipe_gets_every_byte() {
         let hostile = b"ok\x1b]52;c;aGk=\x07 \x9b2J\n\tdone";
-        let to_terminal = String::from_utf8(shown(hostile, true)).unwrap();
+        let mut terminal = Shown::new(true);
+        let to_terminal = String::from_utf8(terminal.push(hostile)).unwrap();
         assert!(!to_terminal.contains('\x1b'), "{to_terminal}");
         assert!(to_terminal.contains("\\u{1b}") && to_terminal.contains("\n\tdone"));
-        assert_eq!(shown(hostile, false), hostile);
-        assert_eq!(shown(&[0xff, 0xfe], false), [0xff, 0xfe]);
+        let mut pipe = Shown::new(false);
+        assert_eq!(pipe.push(hostile), hostile);
+        assert_eq!(pipe.push(&[0xff, 0xfe]), [0xff, 0xfe]);
+        assert!(pipe.finish().is_empty());
+    }
+
+    /// A character that the network splits between two chunks prints whole on a terminal, as one
+    /// that came in one chunk does, wherever the split falls.
+    #[test]
+    fn a_character_split_between_chunks_prints_whole_on_a_terminal() {
+        let text = "caf\u{e9} \u{20ac}5 \u{1f600}!";
+        for cut in 0..=text.len() {
+            let (first, second) = text.as_bytes().split_at(cut);
+            let mut terminal = Shown::new(true);
+            let mut out = terminal.push(first);
+            out.extend(terminal.push(second));
+            out.extend(terminal.finish());
+            assert_eq!(String::from_utf8(out).unwrap(), text, "cut at {cut}");
+        }
+        // A character that never finishes is an invalid one, shown once the answer ends.
+        let mut terminal = Shown::new(true);
+        assert_eq!(terminal.push(b"ok\xe2\x82"), b"ok");
+        assert_eq!(String::from_utf8(terminal.finish()).unwrap(), "\u{fffd}");
+    }
+
+    #[test]
+    fn only_ssoxy_s_own_answer_for_an_expired_session_is_one() {
+        let own = br#"{"error":"session_expired","message":"ssoxy: the session for https://a.test expired; sign in"}"#;
+        assert!(expired(own));
+        assert!(expired(
+            b"ssoxy: the session for https://a.test expired; sign in\n"
+        ));
+        // A site's own 401 is the site's, even one that names the same error.
+        assert!(!expired(
+            br#"{"error":"session_expired","message":"please log in again"}"#
+        ));
+        assert!(!expired(br#"{"error":"unauthorized"}"#));
+        assert!(!expired(b"Unauthorized"));
+        assert!(!expired(b""));
     }
 
     /// A server that answers one request with `answer` and sends back what it received.
@@ -433,5 +581,60 @@ mod tests {
         let at = format!("@{}", file.display());
         assert_eq!(body(&at).unwrap(), b"{\"a\":1}");
         assert!(format!("{:#}", body("@/no/such/file").unwrap_err()).contains("reading"));
+    }
+
+    /// A body past the limit is an error: the first part of it sent as the whole would write a
+    /// wrong record on the site.
+    #[test]
+    fn a_body_over_the_limit_is_refused_not_cut() {
+        assert_eq!(read_up_to(&b"12345"[..], 5).unwrap(), b"12345");
+        let e = read_up_to(&b"123456"[..], 5).unwrap_err();
+        assert!(format!("{e:#}").contains("the body is over"), "{e:#}");
+    }
+
+    #[tokio::test]
+    async fn json_sets_the_two_headers_the_user_did_not_give() {
+        let (url, seen) = once("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+        let spec = parse(&[
+            "--json",
+            "{}",
+            "-H",
+            "content-type: application/vnd.api+json",
+        ])
+        .unwrap()
+        .spec()
+        .unwrap();
+        send(url, "t", spec, Vec::new()).await.unwrap();
+        let request = seen.await.unwrap().to_ascii_lowercase();
+        // One Content-Type, the user's; Accept is still the default.
+        assert_eq!(request.matches("content-type:").count(), 1, "{request}");
+        assert!(
+            request.contains("content-type: application/vnd.api+json"),
+            "{request}"
+        );
+        assert!(request.contains("accept: application/json"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn a_401_that_is_ssoxy_s_expired_session_exits_for_the_user_and_prints_nothing() {
+        let own = r#"{"error":"session_expired","message":"ssoxy: the session for https://a.test expired"}"#;
+        let answer = Box::leak(
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\n\r\n{own}",
+                own.len()
+            )
+            .into_boxed_str(),
+        );
+        let (url, _) = once(answer).await;
+        let mut out = Vec::new();
+        let spec = parse(&[]).unwrap().spec().unwrap();
+        let code = send(url, "t", spec, &mut out).await.unwrap();
+        assert_eq!((code, out.as_slice()), (NEEDS_YOU, &b""[..]));
+        // The site's own 401 is its answer, with the status's exit code.
+        let (url, _) = once("HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\n\r\nno").await;
+        let mut out = Vec::new();
+        let spec = parse(&[]).unwrap().spec().unwrap();
+        let code = send(url, "t", spec, &mut out).await.unwrap();
+        assert_eq!((code, out.as_slice()), (HTTP_ERROR, &b"no"[..]));
     }
 }

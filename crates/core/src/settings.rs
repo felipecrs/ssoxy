@@ -637,6 +637,18 @@ impl Config {
         found.map(|(n, s)| (n.as_str(), s))
     }
 
+    /// The sites that read the session through the extension, by name and URL: those whose own
+    /// `method`, else the top-level one, else the default, is `extension`. A site that reads the
+    /// cookie store or captures on screen never asks the extension, so a check of the extension
+    /// has nothing to say about it. One with a URL that isn't valid is left out.
+    pub fn extension_sites(&self) -> Vec<(String, url::Url)> {
+        let sites = self.sites.iter();
+        sites
+            .filter(|(_, site)| Method::of(self, site) == Method::Extension)
+            .filter_map(|(name, site)| Some((name.clone(), url::Url::parse(&site.url).ok()?)))
+            .collect()
+    }
+
     /// The settings a run of `site` gets, the site's over the defaults, as JSON members.
     pub fn settings(&self, site: Option<&Site>) -> Map<String, Value> {
         let mut out = members(self);
@@ -743,8 +755,12 @@ fn members(v: &impl Serialize) -> Map<String, Value> {
 }
 
 /// Whether `name` can name a site, and so a shim: a command's name, which doesn't start with
-/// `ssoxy` (a binary started under its own name is no shim).
+/// `ssoxy` (a binary started under its own name is no shim), and isn't `config`, which `ssoxy mcp`
+/// reads as its own subcommand where it takes a site.
 pub fn check_name(name: &str) -> Result<()> {
+    if name == "config" {
+        bail!("a site can't be named config: `ssoxy mcp config` is a command, not a site");
+    }
     let command_name = !name.is_empty()
         && !name.starts_with(['.', '-'])
         && name
@@ -1754,6 +1770,13 @@ mod tests {
                 "{e}"
             );
         }
+        // `ssoxy mcp config` is a command where `mcp` takes a site, so no site can have its name.
+        let text = "{\n\"sites\": {\"config\": {\"url\": \"https://a.test\"}}}";
+        let e = format!("{:#}", Config::parse(text).unwrap_err());
+        assert!(
+            e.contains("a site can't be named config") && e.contains("line 2"),
+            "{e}"
+        );
         assert!(
             Config::parse("").unwrap().sites.is_empty(),
             "an empty file is no config"
@@ -2219,6 +2242,34 @@ mod tests {
             expand(&["ssoxy", "mcp", "config", "tc"]),
             ["ssoxy", "mcp", "config", "tc"]
         );
+    }
+
+    /// `setup` asks the extension only about the sites that use it: the site's `method`, else the
+    /// top's, else the default.
+    #[test]
+    fn only_the_sites_that_use_the_extension_are_its_to_check() {
+        let names = |text: &str| -> Vec<String> {
+            let config = Config::parse(text).unwrap();
+            config
+                .extension_sites()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        let mixed = r#"{"sites": {
+            "default": {"url": "https://a.test"},
+            "ext": {"url": "https://b.test", "method": "extension"},
+            "cookies": {"url": "https://c.test", "method": "cookies", "browser": "firefox"},
+            "capture": {"url": "https://d.test", "method": "capture", "browser": "chrome"}
+        }}"#;
+        assert_eq!(names(mixed), ["default", "ext"]);
+        // The top's method is the default of the sites with none of their own, and a site's own wins.
+        let top = r#"{"method": "cookies", "browser": "chrome", "sites": {
+            "plain": {"url": "https://a.test"},
+            "ext": {"url": "https://b.test", "method": "extension"}
+        }}"#;
+        assert_eq!(names(top), ["ext"]);
+        assert!(names("{}").is_empty());
     }
 
     #[cfg(feature = "schema")]

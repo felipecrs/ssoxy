@@ -28,13 +28,9 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .expect("spawn ssoxy")
 }
 
-/// Where `setup` writes the extension, with `home` as the home folder.
+/// Where `setup` writes the extension: `extension` in `SSOXY_HOME`, which is `home`.
 fn extension(home: &Path) -> std::path::PathBuf {
-    if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/ssoxy/extension")
-    } else {
-        home.join("ssoxy/extension")
-    }
+    home.join("extension")
 }
 
 fn text(b: &[u8]) -> String {

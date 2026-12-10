@@ -366,32 +366,34 @@ The extension method gets the cookies from a companion extension in the running 
 other methods:
 
 - Once the extension is listed in the Chrome Web Store and Edge Add-ons,
-  `ssoxy install` has the browser add it from its store with an external extension
+  `ssoxy setup --browser <browser>` has the browser add it from its store with an external extension
   entry that names the extension's ID and the store's update URL: on Windows an
   `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and Chromium read too
   (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
   file in the `External Extensions` folder of the browser's user data folder
   ([HKCU](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), [user data folder](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)). The browser keeps the
-  extension in its profile. Until then, and with `--unpacked`, `install` writes the extension's
-  files to `ssoxy/extension` in the local data directory instead (`%LOCALAPPDATA%\ssoxy\extension`,
-  `~/Library/Application Support/ssoxy/extension` or `~/.local/share/ssoxy/extension`). It writes
+  extension in its profile. Until then, and with `--unpacked`, `setup` writes the extension's
+  files to `extension` in ssoxy's data folder instead (`%LOCALAPPDATA%\ssoxy\extension` on Windows,
+  `~/.local/share/ssoxy/extension` on macOS and Linux, or `SSOXY_HOME`). It writes
   the native messaging host manifest to the
   browser's `NativeMessagingHosts` directory on macOS and Linux, and on Windows to
-  `%LOCALAPPDATA%\ssoxy\<browser>` with an `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
+  `hosts\<browser>` in the data folder (`%LOCALAPPDATA%\ssoxy\hosts\<browser>`) with an
+  `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
   key that points to it. `ssoxy uninstall` removes them, the entry too, so the browser
-  removes the extension the next time it starts, and the folders `install`
+  removes the extension the next time it starts, and the folders `setup`
   made for them once they are empty. It leaves the empty `ssoxy` folder, and on macOS and Linux
-  a browser vendor's folder such as `BraveSoftware` when `install` had to create it. On Linux, when
-  a browser's Flathub Flatpak is installed, `install` also writes the manifest to its
-  `~/.var/app/<app ID>/config/<profile>/NativeMessagingHosts`.
-- `ssoxy install --system`, run as an administrator, registers the host for every user:
+  a browser vendor's folder such as `BraveSoftware` when `setup` had to create it. On Linux, when
+  a browser's Flathub Flatpak is installed, `setup` also writes the manifest to its
+  `~/.var/app/<app ID>/config/<profile>/NativeMessagingHosts`. `--dry-run` on either lists
+  every file and registry value instead of changing one.
+- `ssoxy setup --system --browser <browser>`, run as an administrator, registers the host for every user:
   the manifest goes to `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts` with an
   `HKLM\SOFTWARE\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy` key on Windows, to
   `/Library/Google/Chrome`, `/Library/Microsoft/Edge` or `/Library/Application Support/Chromium`
   on macOS, and to `/etc/opt/chrome`, `/etc/opt/edge` or `/etc/chromium` on Linux, the last two
-  shared by Brave and Chromium. On macOS and Linux the manifest is 0644 and the folders `install`
+  shared by Brave and Chromium. On macOS and Linux the manifest is 0644 and the folders `setup`
   creates are 0755. Every user's browser then starts the program the manifest names, so that
-  program has to be somewhere only administrators can change; `install --system` warns when it
+  program has to be somewhere only administrators can change; `setup --system` warns when it
   isn't ([company machines](https://ssoxy.felipecrs.com/guides/company-machines/#a-machine-wide-native-messaging-host)).
 - While the browser runs with the extension, the host listens on a Unix socket in a 0700
   `ssoxy-extension` directory under `/run/user/<uid>` or the cache directory, or on a named pipe
@@ -420,7 +422,7 @@ other methods:
   across restarts. Chrome 137 removed `--load-extension` from branded builds because unwanted
   software commonly used it to load extensions
   ([announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)).
-  This applies to the extension loaded unpacked with `install --unpacked`. From the store, the
+  This applies to the extension loaded unpacked with `setup --unpacked`. From the store, the
   extension's files sit in the browser's profile, which the user can write to as well, but Google
   Chrome checks a Chrome Web Store extension's files against hashes the store signed and turns
   the extension off when they differ
@@ -522,8 +524,8 @@ over the accessibility bus (AT-SPI). See
 - The desktop asks before ssoxy may type, in its own dialog, and ssoxy asks for the keyboard only,
   never the pointer or the screen. ssoxy never answers or hides that dialog.
 - To skip the dialog on later runs, ssoxy keeps the portal's restore token in
-  `$XDG_STATE_HOME/ssoxy/ssoxy.remote-desktop-token` (by default under `~/.local/state`),
-  readable by your user only. A program running as you that reads that file can start a keyboard
+  `state/ssoxy.remote-desktop-token` in ssoxy's data folder (`~/.local/share/ssoxy`, or
+  `SSOXY_HOME`), readable by your user only. A program running as you that reads that file can start a keyboard
   session without the dialog, as the desktop's "remember" option intends. Delete the file to be
   asked again.
 - ssoxy checks over AT-SPI that the browser's window is the active window before every burst of

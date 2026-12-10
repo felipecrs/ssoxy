@@ -47,9 +47,9 @@ It is a `run` underneath, with the same rules:
   through ssoxy's proxy, which adds them.
 - A redirect is the site's answer, as for curl without `-L`: ssoxy doesn't follow it, so the session
   never goes to another site by a redirect.
-- When the session has expired, ssoxy says so and where to sign in, as for `run`: the answer is
-  ssoxy's `session_expired` message with the login address, and ssoxy guides you to the login page
-  as [it does for `run`](/reference/dialogs-and-notifications/). Sign in, then run it again.
+- When the session has expired, ssoxy says so on stderr, prints nothing on stdout and exits `1`, and
+  guides you to the login page as [it does for `run`](/reference/dialogs-and-notifications/). Sign
+  in, then run it again.
 - On a terminal, control characters in the answer show as `\u{…}`, so a site can't write on your
   screen. A pipe or a file gets every byte as it came.
 
@@ -58,10 +58,12 @@ It is a `run` underneath, with the same rules:
 | Code | Meaning |
 |------|---------|
 | `0` | The site answered with a status below 400. |
+| `1` | You have to act: the session expired, so sign in and run it again. The site said nothing. |
 | `22` | The site answered with 400 or more (curl's `--fail` code). The body is printed first. |
 | `70` | ssoxy failed: a flag it refuses, no connection, no session to read. Details on stderr. |
 | `2` | The arguments are wrong. |
 
-A script tells the site's refusal (`22`) from ssoxy's own failure (`70`) by the code.
+A script tells the site's refusal (`22`) from what you have to do (`1`) and from ssoxy's own
+failure (`70`) by the code. A body over 64 MiB for `--data @file` is refused with `70`, not cut.
 
 See [ADR 0037](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0037-the-command-tree.md).

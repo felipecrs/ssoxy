@@ -552,7 +552,7 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
              --browser <{}>` once, add the extension to the browser as it says (it is at {}), \
              then try again. To read the browser's cookie store instead, set \"method\": \
              \"cookies\" and a \"browser\" in the config file, or pass `--method cookies \
-             --browser <name>` to `ssoxy run`, `mcp`, `serve` or `cookies`; Firefox works only \
+             --browser <name>` to `ssoxy run`, `mcp`, `request` or `cookies`; Firefox works only \
              that way ({e})",
             browsers.join("|"),
             store::Store::ChromeWebStore.page()

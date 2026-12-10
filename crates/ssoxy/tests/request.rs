@@ -185,16 +185,16 @@ fn what_cannot_be_sent_is_refused_before_anything_starts() {
 }
 
 #[test]
-fn an_expired_session_says_so_and_where_to_sign_in_and_exits_22() {
+fn an_expired_session_exits_1_for_the_user_not_22_for_the_site() {
     let up = common::start();
     let out = User::new().request(&[&format!("{}/always401", up.origin())]);
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(22), "{stdout}{stderr}");
-    // ssoxy's own answer replaces the site's 401, and says where to sign in.
-    assert!(stdout.contains("session_expired"), "{stdout}");
+    // The site said nothing: ssoxy did, so a script reads the exit code as "sign in", not as the
+    // site's refusal (22), and stdout holds nothing that looks like the site's answer.
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert_eq!(stdout, "", "{stderr}");
     assert!(
-        stdout.contains(&format!("log in at {}/", up.origin())),
-        "{stdout}"
+        stderr.contains("expired") && stderr.contains("sign in"),
+        "{stderr}"
     );
-    assert!(stderr.contains("expired"), "{stderr}");
 }

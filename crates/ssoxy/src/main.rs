@@ -32,7 +32,8 @@ enum Command {
     /// Print the names (never values) of the cookies ssoxy would send to SITE.
     Cookies(CookiesCmd),
     /// Make one HTTP request to a site with your browser session, as curl would, and print the
-    /// answer. Exits 22 when the server answers 400 or more.
+    /// answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and
+    /// you have to sign in.
     Request(RequestCmd),
     /// Web search, pages as Markdown, and product, stay, flight, cashback and points promotion
     /// search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host.
@@ -75,48 +76,29 @@ struct Source {
     profile: Option<String>,
 }
 
-/// The methods that read the session without the screen, which `capture` needs.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
-enum Quiet {
-    /// Read the browser's cookie store.
-    Cookies,
-    /// Ask the ssoxy extension in your running browser.
-    Extension,
+/// `--method` for the commands that make no use of the screen (`capture` takes the keyboard and
+/// mouse, so a command that runs in the background, or just prints, has no use for it): `cookies`
+/// and `extension` only, so `--help` doesn't offer what the command would refuse.
+fn method_no_screen(arg: clap::Arg) -> clap::Arg {
+    use clap::builder::{PossibleValuesParser, TypedValueParser};
+    let parser = PossibleValuesParser::new(["cookies", "extension"])
+        .map(|name| Method::from_str(&name, false).expect("the name of a method"));
+    arg.value_parser(parser)
+        .help(
+            "How ssoxy reads your session: `cookies` reads the browser's cookie store, \
+             `extension` asks the ssoxy extension in your running browser (see `ssoxy setup \
+             --help`). Default: `extension`.",
+        )
+        .long_help(None::<&str>)
 }
 
-/// How ssoxy reads your session, for the subcommands that make no use of the screen (`capture`
-/// takes the keyboard and mouse, so a command that runs in the background, or just prints, has no
-/// use for it).
-#[derive(Args, Debug)]
-struct Store {
-    /// How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks
-    /// the ssoxy extension in your running browser (see `ssoxy setup --help`). Default:
-    /// `extension`.
-    #[arg(long, value_enum)]
-    method: Option<Quiet>,
-    /// The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The
-    /// `extension` method needs it only when the extension is connected in more than one browser.
-    #[arg(long, value_enum)]
-    browser: Option<Browser>,
-    /// `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or
-    /// full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the
-    /// site, except when Firefox's profiles.ini names the profile of exactly one installation (a
-    /// removed one counts): then it reads that profile.
-    #[arg(long)]
-    profile: Option<String>,
-}
-
-impl Store {
-    fn source(&self) -> Source {
-        Source {
-            method: self.method.map(|m| match m {
-                Quiet::Cookies => Method::Cookies,
-                Quiet::Extension => Method::Extension,
-            }),
-            browser: self.browser,
-            profile: self.profile.clone(),
-        }
-    }
+/// `--browser` for the same commands, which don't drive one.
+fn browser_no_screen(arg: clap::Arg) -> clap::Arg {
+    arg.help(
+        "The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The \
+         `extension` method needs it only when the extension is connected in more than one browser.",
+    )
+    .long_help(None::<&str>)
 }
 
 /// How the `capture` method drives the browser to copy the session.
@@ -194,20 +176,28 @@ enum McpSub {
 }
 
 #[derive(Args, Debug)]
+#[command(
+    mut_arg("method", method_no_screen),
+    mut_arg("browser", browser_no_screen)
+)]
 struct CookiesCmd {
     /// The site: a name in the config, or its URL, e.g. https://app.example.org
     #[arg(value_name = "SITE")]
     site: Url,
     #[command(flatten)]
-    source: Store,
+    source: Source,
 }
 
 #[derive(Args, Debug)]
+#[command(
+    mut_arg("method", method_no_screen),
+    mut_arg("browser", browser_no_screen)
+)]
 struct RequestCmd {
     #[command(flatten)]
     request: ssoxy_core::request::RequestArgs,
     #[command(flatten)]
-    source: Store,
+    source: Source,
 }
 
 #[derive(Args, Debug)]
@@ -279,7 +269,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Cookies(cmd) => {
-            let source = cmd.source.source();
+            let source = cmd.source;
             fits(&source, &[])?;
             match source.method() {
                 Method::Cookies => {
@@ -295,7 +285,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             Ok(0)
         }
         Command::Request(RequestCmd { request, source }) => {
-            let source = self::source(&source.source(), &request.url, "request")?;
+            let source = self::source(&source, &request.url, "request")?;
             let run = request.into_run()?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
@@ -327,20 +317,16 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
     Ok(0)
 }
 
-/// The sites of the config file, by name and URL, for `setup` to check. None when it can't be read:
-/// the check is of ssoxy, not of the file.
+/// The sites of the config file that use the extension, by name and URL, for `setup` to check.
+/// None when it can't be read: the check is of ssoxy, not of the file.
 fn configured_sites() -> Vec<(String, Url)> {
     let Ok(paths) = ssoxy_core::settings::Paths::get() else {
         return Vec::new();
     };
-    let Ok(config) = ssoxy_core::settings::Config::load(&paths.config) else {
-        return Vec::new();
-    };
-    config
-        .sites
-        .iter()
-        .filter_map(|(name, site)| Some((name.clone(), Url::parse(&site.url).ok()?)))
-        .collect()
+    match ssoxy_core::settings::Config::load(&paths.config) {
+        Ok(config) => config.extension_sites(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The source `run` and `mcp` read the session with, the capture method's included: for `target`,

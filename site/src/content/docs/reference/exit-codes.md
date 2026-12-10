@@ -13,7 +13,8 @@ sidebar:
 | `2` | the arguments to ssoxy are wrong (usage on stderr) |
 
 `ssoxy request` has its own, since its "command" is one HTTP request: `0` for a status below 400,
-`22` for 400 or more (curl's `--fail` code), `70` when ssoxy fails. See
+`1` when the session expired and you have to sign in, `22` for 400 or more (curl's `--fail` code),
+`70` when ssoxy fails. See
 [Make one request](/guides/request/#exit-codes). `ssoxy setup` exits `0` when it found nothing
 missing, or after it registered a browser, and `1` when something is missing.
 

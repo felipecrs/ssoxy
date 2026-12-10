@@ -65,7 +65,8 @@ site says.
 
 The cost is two readings of `mcp`'s first argument, a site's name or the word `config`
 (`ssoxy mcp config`, below). clap's `args_conflicts_with_subcommands` and `subcommand_negates_reqs`
-make both parse, and `ssoxy mcp config` shadows a site named `config`, which the docs say.
+make both parse, and `ssoxy mcp config` would shadow a site named `config`, so the config file
+refuses that name, as it does a name that is no command's.
 
 `mcp --port` takes the screen for nothing: the `capture` method, which takes the keyboard and the
 mouse, is refused before anything starts. `cookies` and `request` list only the methods they can
@@ -77,7 +78,10 @@ capture` is a usage error naming the two). `mcp` is one command with two reading
 
 `setup` with no flags checks the whole chain and changes nothing: for each browser, whether the
 native messaging host is registered and the extension added and connected, and for each site of the
-config file, whether the extension may read it. It says in plain words what is missing, in order,
+config file that uses the extension (its `method`, else the top-level one, else the default),
+whether the extension may read it: a site that reads the cookie store or captures on screen never
+asks the extension, so the check has nothing to say about it. It says in plain words what is
+missing, in order,
 and exits `0` or `1`. With `--browser` it first registers, as `install` did, then checks, and exits
 `0`: what is left is the user's to do (allow a site, start the browser), not a failure of the
 command. `uninstall` stays, with help text of its own (it said "Browser to register the host with",
@@ -94,11 +98,15 @@ cookies came back and prints that count, never a name or a value.
 Everything ssoxy writes besides the config file is under one folder, `SSOXY_HOME` or `ssoxy` in
 the OS's data folder: the unpacked extension (`extension/`), the Windows host manifests
 (`hosts/`), the shims (`shims/`), the lock, the state (`state/`: the login dedupe, the capture's
-screen lock and the tokens `mcp --port` gave hosts) and what `ssoxy web actions` remembers
-(`webtools/`). Before, `SSOXY_HOME` moved the config file, the shims and the lock only, the host
-manifests and the extension were under the OS's data folder and the state under its cache folder,
-so a test or a second install could not isolate itself without `SSOXY_STATE_DIR`, and that
-variable is gone.
+screen lock, the tokens `mcp --port` gave hosts and the Wayland desktop's restore token) and what
+`ssoxy web actions` remembers (`webtools/`). Before, `SSOXY_HOME` moved the config file, the shims
+and the lock only, the host manifests and the extension were under the OS's data folder and the
+state under its cache folder, so a test or a second install could not isolate itself without
+`SSOXY_STATE_DIR`, and that variable is gone.
+
+The screen lock is now per data folder too: two ssoxy processes with different `SSOXY_HOME` don't
+share it, so they could both take the keyboard for the `capture` method at once. That is what an
+isolated test wants, and nobody else sets `SSOXY_HOME` to two values on one screen.
 
 It is a breaking change for two groups. On macOS the data folder is `~/.local/share/ssoxy` (not
 `~/Library/Application Support`, as shims already were, for the space in it), so the unpacked
@@ -135,9 +143,11 @@ a redirect is not followed (the answer is the site's), and the child never holds
 - `-X` and `--request` set the HTTP method, as curl's do. `--method` already means how ssoxy reads
   the session, on every command that reads one, so reusing it for the HTTP verb would have the
   same flag mean two things on one line.
-- It exits `22` for a status of 400 or more, curl's `--fail` code, after printing the body; `70`
-  for ssoxy's own failures and `2` for usage, as every command does. A script tells a refusal from
-  a failure.
+- It exits `22` for a status of 400 or more, curl's `--fail` code, after printing the body; `1`
+  when the session expired, because ssoxy's own answer replaces the site's 401 and the user has to
+  sign in (it prints nothing on stdout and says so on stderr); `70` for ssoxy's own failures and
+  `2` for usage, as every command does. A script tells the site's refusal (`22`) from what the
+  user must do (`1`) and from a failure (`70`). A body past 64 MiB is refused, not cut.
 - `Authorization`, `Cookie`, `Host`, `Content-Length` and `Proxy-Authorization` can't be set: the
   session is the credential, and the proxy uses `Authorization` for its own token.
 - The hidden `probe` was not folded in. It sends one request too, but it is a test client: its
@@ -199,8 +209,8 @@ was cut off in the fetch; they were not checked against a running host.
 - `mcp config` makes the host-by-host table above a test: the four formats, a URL, a site, a site
   with a `port`, and each refusal (`crates/ssoxy/tests/mcp_config.rs`).
 - `request` is tested through the real binary against the fake upstream: the session reaches the
-  site and ssoxy's token doesn't, a body makes a POST, `@file`, `--json`, `-i`, exit `22` on a 404
-  and on an expired session, and the refused headers (`crates/ssoxy/tests/request.rs`).
+  site and ssoxy's token doesn't, a body makes a POST, `@file`, `--json`, `-i`, exit `22` on a 404,
+  exit `1` on an expired session, and the refused headers (`crates/ssoxy/tests/request.rs`).
 - `clap` can't build a flattened required argument when the subcommand that negates it is used:
   `Option<flatten>` still tries to build the struct, because an argument with a default (`--ask`)
   puts the group in the matches. `ssoxy mcp config` failed with "required argument `url`" until

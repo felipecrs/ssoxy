@@ -19,7 +19,7 @@ Commands:
   run        Run a command with a loopback proxy that attaches your browser session for SITE
   mcp        Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session for its site attached to every request. With --port, serve it over HTTP instead
   cookies    Print the names (never values) of the cookies ssoxy would send to SITE
-  request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more
+  request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in
   web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
   setup      Check that ssoxy works, and say in plain words what is missing: which browsers have its native messaging host, whether the extension is connected in each, and which of your sites it may read. With --browser, also register the host for that browser and add the extension to it: from its store once the extension is listed there, else written for you to load unpacked. Run it once per browser, and again after an upgrade
   uninstall  Remove a browser's native messaging host registration and the entry that adds the extension from its store, and the extension's unpacked files once no browser is registered
@@ -260,14 +260,12 @@ Arguments:
 
 Options:
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`). Default: `extension`
-
-          Possible values:
-          - cookies:   Read the browser's cookie store
-          - extension: Ask the ssoxy extension in your running browser
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`). Default: `extension`.
+          
+          [possible values: cookies, extension]
 
       --browser <BROWSER>
-          The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The `extension` method needs it only when the extension is connected in more than one browser
+          The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The `extension` method needs it only when the extension is connected in more than one browser.
           
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 
@@ -275,13 +273,13 @@ Options:
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Print help
 ```
 
 ## `ssoxy request`
 
 ```text
-Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more
+Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in
 
 Usage: ssoxy request [OPTIONS] <URL>
 
@@ -331,14 +329,12 @@ Options:
           [default: auto]
 
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`). Default: `extension`
-
-          Possible values:
-          - cookies:   Read the browser's cookie store
-          - extension: Ask the ssoxy extension in your running browser
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`). Default: `extension`.
+          
+          [possible values: cookies, extension]
 
       --browser <BROWSER>
-          The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The `extension` method needs it only when the extension is connected in more than one browser
+          The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The `extension` method needs it only when the extension is connected in more than one browser.
           
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 

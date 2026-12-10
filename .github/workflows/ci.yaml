@@ -199,7 +199,7 @@ jobs:
           ./target/debug/ssoxy.exe uninstall --browser edge
           Remove-Item -Recurse $key
           foreach ($want in 'ExtensionDeveloperModeSettings is 1', 'NativeMessagingBlocklist contains "*"', '"installation_mode": "blocked" for "*"') {
-            if (-not $out.Contains($want)) { throw "install did not say: $want" }
+            if (-not $out.Contains($want)) { throw "setup did not say: $want" }
           }
           # A machine-wide host: a manifest in Program Files that the HKLM key points Edge at.
           $out = ./target/debug/ssoxy.exe setup --browser edge --system | Out-String
