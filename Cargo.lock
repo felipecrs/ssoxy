@@ -4336,6 +4336,8 @@ name = "ssoxy-tui"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
+ "clap",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

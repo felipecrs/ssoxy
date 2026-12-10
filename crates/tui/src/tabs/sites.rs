@@ -275,7 +275,7 @@ fn cycle(app: &mut App, site: usize, key: Key) {
     for _ in 0..=key.values().len() {
         let to = key.next(at.as_deref());
         match edit::site_set(&app.env, &name, key, to) {
-            Ok(()) => {
+            Ok(_) => {
                 app.say(
                     format!(
                         "{name}: {} is now {}",
@@ -307,8 +307,12 @@ pub fn add_host(app: &mut App, host: &str) {
         return;
     }
     match edit::allow_add(&app.env, host) {
-        Ok(pattern) => {
-            app.say(format!("Allowed {pattern}"), false);
+        Ok((pattern, changed)) => {
+            let said = match changed {
+                true => format!("Allowed {pattern}"),
+                false => format!("{pattern} was already allowed"),
+            };
+            app.say(said, false);
             app.reload();
         }
         Err(e) => app.say(clean(&format!("{e:#}")), true),

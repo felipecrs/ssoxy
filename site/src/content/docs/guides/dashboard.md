@@ -37,6 +37,11 @@ in them.
 
 `NO_COLOR` turns every color off; weight and underline then say what color would.
 
+A key with `Ctrl` or `Alt` does nothing, except `Ctrl-C`, so a terminal's own shortcuts never change a
+setting. The cost is that characters typed with `AltGr` (on some keyboard layouts) cannot be typed
+into a prompt; hosts are ASCII, so this only matters for a filter. A paste goes into the prompt that
+is open (its first line only) and is ignored anywhere else.
+
 ## Services
 
 What is in use now and lately. The frames in this page are drawn by the dashboard's own tests, from
@@ -68,8 +73,9 @@ a sample config file and log.
 ```
 
 - **In use now** lists the commands that keep running (`run`, `mcp`, `web mcp`), with their host and
-  process id. They write a `running` line to the log when they begin; a command that was killed
-  wrote no ending and its process is gone, so it is not listed.
+  process id. They write a `running` line to the log once they have run for a second; a command that
+  was killed wrote no ending, and one whose process is gone (or was started at another time than the
+  line says, as when the system reuses its process id) is not listed.
 - **Extension** lists the browsers where the ssoxy extension is connected, with its version.
 - **How each session is read** groups the sites of the config file, and `ssoxy web`, by browser and
   method.
@@ -109,7 +115,7 @@ with `site_not_allowed`.
 | Key | What it does |
 |-----|--------------|
 | `a` | Allow a host. A prompt takes a host, a `*.domain`, a URL or a site's name, as `ssoxy allow add` does; `Enter` allows it. On a host turned away, the prompt has it typed in. `*` is never added: write it in the file yourself. |
-| `x` | Take the host under the cursor out of `allow`, after a `y`. |
+| `x` | Take the host under the cursor out of `allow`, after a `y` (`Enter` also confirms; any other key cancels). |
 | `m` | Set the site's `method`: `cookies`, `extension`, `capture`, and then not set (the site follows the defaults). |
 | `b` | Set the site's `browser` the same way. |
 

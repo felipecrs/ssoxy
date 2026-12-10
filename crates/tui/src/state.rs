@@ -120,7 +120,7 @@ impl App {
 
     pub fn say(&mut self, text: impl Into<String>, error: bool) {
         self.toast = Some(Toast {
-            text: text.into(),
+            text: crate::fmt::clean(&text.into()),
             error,
             at: Instant::now(),
         });
@@ -167,7 +167,7 @@ impl App {
                 log::resync(self);
                 sites::resync(self);
                 for line in ssoxy_core::take_held() {
-                    self.say(line, true);
+                    self.say(crate::fmt::clean(&line), true);
                 }
             }
             Msg::Health(r) => health::done(self, r),
@@ -223,6 +223,18 @@ impl App {
         if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
             tabs::opened(self);
         }
+    }
+
+    /// Text pasted into the terminal: the first line of it goes into the prompt that is open, with
+    /// no control characters, and nothing else is done with it. A paste that acted as keys would
+    /// press Enter in the prompt and `m` and `b` outside it.
+    pub fn paste(&mut self, text: &str) {
+        let Some(input) = self.input.as_mut() else {
+            return;
+        };
+        let line = text.split(['\n', '\r']).next().unwrap_or_default();
+        input.text.extend(line.chars().filter(|c| !c.is_control()));
+        self.sync_filter();
     }
 
     /// Opens the prompt for a host to allow, with `text` typed in already.

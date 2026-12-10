@@ -3,7 +3,8 @@
 Status: accepted (2026-12-10). Follows the dashboard of `mmate`
 ([ADR 0019 there](https://github.com/felipecrs/mmate/blob/master/docs/adr/0019-terminal-dashboard.md)).
 Builds on [ADR 0038](0038-one-output-contract.md) (the output contract),
-[ADR 0042](0042-local-log.md) and [ADR 0044](0044-rotation-reader-and-events.md) (the log),
+[ADR 0042](0042-local-log.md) and [ADR 0044](0044-rotation-reader-and-events.md) (the log; this ADR
+amends 0044 where it says a command writes one line, when it ends: see "What is in use now"),
 [ADR 0040](0040-one-allow-list.md) (the allow list) and
 [ADR 0029](0029-cheap-to-maintain.md) (what is cheap to keep).
 
@@ -22,7 +23,9 @@ audits what it did, and changes the settings, without leaving the terminal.
 ## Decision
 
 `ssoxy` with no command, when stdin **and** stdout are terminals, opens a dashboard. In a pipe or a
-script it prints the help and exits 2 as before, so nothing that calls it breaks. `ssoxy tui` is the
+script it prints the help and exits 2 as before, so nothing that calls it breaks. The same happens
+when the terminal passes `is_terminal` but cannot be put in raw mode (below): the help, a line on
+stderr saying why, and exit 2. `ssoxy tui` is the
 same command by name (for `--help`, the docs and the reference); without a terminal it is a usage
 error: exit 2, and the envelope of ADR 0038 for an argument error.
 
@@ -96,16 +99,23 @@ escape sequence in it must not drive the terminal.
 ### What is in use now
 
 Nothing recorded a running command. The smallest record that tells is one more line in the log, the
-`running` line: a command that keeps running (`run`, `mcp`, `mcp --port`, `web mcp`) writes
-`{"event":"mcp","at":…,"command":"mcp","host":…,"outcome":"running","pid":…}` once it has passed the
-gates that stop it at once, and its ordinary line, with the same `at`, when it ends. The dashboard
-lists a `running` line that has no ending and whose process is still running as this user
-(`browser::running_as_us`, which `ssoxy` already used for its sign-in lock). A command that was
-killed wrote no ending; its process is gone, so it is not listed.
+`running` line: a command that keeps running (`run`, `mcp`, `web mcp`) writes
+`{"event":"mcp","at":…,"command":"mcp","host":…,"outcome":"running","pid":…}` and, when it ends, its
+ordinary line with the same `at`. **This amends ADR 0044**, which wrote one line per command, when
+it ends, "not as two lines": the ending line is still that line, and the `running` line is an extra
+one for a command that lives long enough to be worth listing. It is written only after the command
+has lived for a second (a thread sleeps, then writes), so a short `run`, which a shim may call often,
+writes one line as before. A command that outlives a rotation of the log writes the line again, so
+the file in use holds it (a check every 10 minutes: the file is smaller than it was).
 
-The check does not know that a pid was reused by another program after a kill, and then lists the
-dead command until that program ends. A process's start time would close it, at a cost per platform
-that a list for a person does not repay.
+The dashboard lists a `running` line that has no ending and whose pid is that of the command: the
+process is alive as this user (`browser::running_as_us`, which `ssoxy` already used for its sign-in
+lock), its id is more than 1 (a hand-edited `"pid":0` makes `kill(0, 0)` succeed), and it **started
+when the line says**: `browser::process_started` reads the start time (`GetProcessTimes` on
+Windows, `ps -o etime=` on Unix) and `same_process` accepts a start from 120 s before the line's
+`at` to 2 s after it, so a pid reused by another program after a kill is not listed. When the start
+time cannot be read the process is accepted. A command that was killed wrote no ending; its process
+is gone, so it is not listed.
 
 ### The slow check
 
@@ -114,6 +124,31 @@ the dashboard runs it in a hidden child, once when the Health tab first opens an
 reading its envelope (`data.missing`, `data.report`), as `mmate`'s dashboard does with its own
 commands. It never registers a browser: that stays `ssoxy setup --browser`. The child writes the
 `setup` line of the log like any other run.
+
+### The terminal
+
+`std::io::IsTerminal` is true for the pseudo-terminals of MSYS and Cygwin on Windows (Git Bash's
+mintty): its documentation says that on Windows it checks for a console *or* for an MSYS/Cygwin
+`-pty` named pipe (<https://doc.rust-lang.org/std/io/trait.IsTerminal.html>, std 1.100.1), and
+it says the result may change. Raw mode is a console call that does not work on those pipes.
+`ratatui::run` calls `init`, which panics when raw mode fails, so a bare `ssoxy` in Git Bash would
+have died with exit 101 where it printed the help before. The dashboard calls `ratatui::try_init`
+and, when that fails, restores the terminal and falls back to the help, with a hint on stderr (run it
+through `winpty`, or use Windows Terminal or PowerShell). `refusal` decides the no-terminal case as
+a pure function and has a test. I could not run it in mintty, so the fallback is checked by that
+test and by reading the code, not in Git Bash.
+
+A paste arrives as key presses in a terminal that does not send bracketed paste (the Windows
+console), and a newline in it would act as `Enter` in a prompt and the rest as commands (`m` and `b`
+rewrite the config). The dashboard turns bracketed paste on (and off when it closes), handles
+`Event::Paste` by putting the first line into the prompt that is open and ignoring it elsewhere,
+and, for a terminal without it, takes eight or more typed characters read in one go as a paste. A
+person does not type eight keys inside one 200 ms read, and a key held down does not make one
+(releases and repeats are ignored: `handle`).
+
+On Unix, SIGTERM and SIGHUP (a closed terminal, `kill`) make the loop end, which restores the
+terminal and shows the stderr lines held meanwhile. This is `libc::signal` with a handler that
+stores to an atomic, since `libc` is already in the tree; a crate for signals is not needed for two.
 
 ### The library
 
@@ -140,24 +175,36 @@ underline and dimming say what color would; without 24-bit color the palette fal
   the terminal first (the module docs of `ratatui::init` in 0.30.2). The application patterns page
   splits an app into a model, messages, an update and a side-effect-free view
   (<https://ratatui.rs/concepts/application-patterns/the-elm-architecture/>).
-- **The cost of the dependency.** 21 crates join the tree of `ssoxy`, all MIT or MIT/Apache-2.0
-  (`cargo tree -p ssoxy` against the union of the other crates' trees; ratatui, ratatui-core,
-  ratatui-widgets, ratatui-crossterm, crossterm, crossterm_winapi, winapi, compact_str, castaway,
-  lru, kasuari, itertools, instability, line-clipping, strum, strum_macros, convert_case,
-  unicode-truncate, unicode-width, allocator-api2, static_assertions). `cargo deny check` passes
-  (advisories, bans, licenses, sources). The release binary (Windows x86_64, the profile of `Cargo.toml`) goes from 13,195,776 to 13,430,272
+- **The cost of the dependency.** `Cargo.lock` gains 84 packages (537 to 621 against `master`), and
+  that number is misleading: ratatui lists its optional backends (termwiz, termina) and what they
+  need (pest, palette, phf and more) in the lock whether or not they are built, and the features
+  chosen here build none of them (`cargo tree -p ssoxy -i termwiz` finds nothing). What compiles on
+  Windows is 31 packages new to the tree, besides `ssoxy-tui` (`cargo tree -p ssoxy --prefix none`
+  against `master`'s lock): ratatui, ratatui-core, ratatui-widgets, ratatui-crossterm, crossterm,
+  crossterm_winapi, winapi, compact_str, castaway, lru, kasuari, itertools, instability,
+  line-clipping, strum, strum_macros, convert_case, unicode-truncate, unicode-width, allocator-api2,
+  static_assertions, phf and its three helpers, bit-set, bit-vec, bitflags, getrandom, thiserror and
+  thiserror-impl. On Unix, `signal-hook`, `signal-hook-mio` and `nix` are built too. (The first
+  version of this ADR said 21: it counted only the crates that are not in the tree under another
+  name or version.) `cargo deny check` passes (advisories, bans, licenses, sources). The release binary (Windows x86_64, the profile of `Cargo.toml`) goes from 13,195,776 to 13,430,272
   bytes, 229 KiB or 1.8%, against `master` at 5753b037.
 - **Reading a full log is cheap enough.** The log holds at most about 8 MiB, and parsing 58,000 lines of it
   (`big_log_timing`, run with `--release --ignored`) took 0.7 s once and 21 ms when the file had not
   changed, on a machine that was also building. The
   loader reads it again only when a file's size or time changed, and aggregates the rest from memory
   once a second.
+- **The UI-thread read.** A change made in the dashboard reads the log again on the UI thread: 0.7 s
+  for a full 8 MiB log, measured above, during which the screen does not redraw or take keys.
+  Keys pressed meanwhile queue and are handled after. It happens only after a write the dashboard
+  made itself, once per key, and is the cost taken to keep the code simple (ADR 0029).
 - **The tests.** `TestBackend` draws every tab into a buffer at 40x10, 60x12, 80x24, 120x40 and
   200x60, and the tests read the screen text; keys go in and state comes out; the config writes are
   tried against a file with comments, a bad value and a file that does not parse; a log with a
   cookie-looking field, a token in an address, a password in a config address, an `env` and a
-  `command` argument, and an escape sequence is drawn on every tab and none of those reaches the
-  screen; `NO_COLOR` is checked by reading the colors of the buffer. The binary is run with piped
+  `command` argument is drawn on every tab and none of those reaches the screen; a site name, a
+  profile, a client name, an error and a toast that hold an escape sequence, a bell, a carriage
+  return and a bidirectional override are drawn on every tab and no control character or override is
+  in the buffer; `NO_COLOR` is checked by reading the colors of the buffer. The binary is run with piped
   stdio: the help is the one in `tests/golden/no_command_help.txt` and `ssoxy tui` refuses.
   Nothing in them starts a terminal, a browser or a window.
 
@@ -183,18 +230,19 @@ underline and dimming say what color would; without 24-bit color the palette fal
 
 ## Consequences
 
-- `ssoxy log` shows a `running` line for every `run`, `mcp` and `web mcp` while it runs, and one more
-  line, its ending, as always. A `running` line without an ending is a command that was killed.
+- `ssoxy log` shows a `running` line for every `run`, `mcp` and `web mcp` that lives for more than a
+  second, and its ending line, as always. A `running` line without an ending is a command that is
+  still running or that was killed; `ssoxy log --json` shows it as `outcome: "running"` (ADR 0044
+  said otherwise: see above).
 - `ssoxy tui` is in `ssoxy schema` and the CLI reference, with the effect "writes files".
 - The `tui` event is in the log: `command` (`tui allow add`, `tui allow remove`, `tui site set method`, `tui site set browser`),
   `host` for a site, `hosts` for the allow list.
 - One more dependency tree in the binary.
-- `run` writes two lines instead of one, so a shim that is called often fills the 4 MiB of the log
-  sooner and the log keeps a shorter history. The ending line is the one that counts for `ssoxy log`
-  users; the `running` line is only for the dashboard. If that cost shows, write the `running` line
-  only for a command that has run longer than a second.
-- A change made in the dashboard reads the log again on the UI thread, which takes as long as the
-  parse above for a full log.
+- A `run` that lasts more than a second writes two lines instead of one, so a shim that is called
+  often for long commands fills the 4 MiB of the log sooner. The ending line is the one that counts
+  for `ssoxy log` users; the `running` line is only for the dashboard.
+- Keys with `Ctrl` or `Alt` are ignored (`Ctrl-C` quits), so characters typed with `AltGr` on some
+  layouts do not reach a prompt. Hosts are ASCII; the filter is the only place it shows.
 - An agent that runs `ssoxy` inside a pseudo-terminal it controls (a tmux session, `script`) has a
   terminal and gets the dashboard. That is not a new power: such an agent can already run
   `ssoxy allow add` or edit the config file, and what stops it is the permission its host asks of

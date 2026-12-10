@@ -16,6 +16,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use serde_json::Value;
 use ssoxy_core::config::BrowserKind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 pub const KEYS: &[(&str, &str)] = &[("r", "run the check again"), ("↑↓", "scroll")];
 
@@ -187,13 +190,19 @@ pub fn parse(stdout: &str) -> Result<Report, String> {
     }
 }
 
-/// Runs `exe setup --json` and reads its answer. No window opens for it, and nothing may ask.
-fn run_child(exe: &std::path::Path) -> Result<Report, String> {
+/// How long the slow check may take before it is stopped.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Runs `exe setup --json` and reads its answer. No window opens for it, nothing may ask, and it is
+/// killed when it takes longer than [`TIMEOUT`] or `cancel` is set.
+fn run_child(exe: &std::path::Path, cancel: &AtomicBool) -> Result<Report, String> {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["setup", "--json"])
         .env("SSOXY_ASK", "never")
         .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_NO_OPEN", "1")
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -202,10 +211,35 @@ fn run_child(exe: &std::path::Path) -> Result<Report, String> {
         // it from ever making one of its own.
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("could not run {}: {e}", exe.display()))?;
-    parse(&String::from_utf8_lossy(&out.stdout))
+    let mut stdout = child.stdout.take().ok_or("no output to read")?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+        text
+    });
+    let began = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(e) => return Err(format!("could not wait for setup: {e}")),
+        }
+        let why = match (cancel.load(Ordering::Relaxed), began.elapsed() > TIMEOUT) {
+            (true, _) => "stopped",
+            (_, true) => "stopped: it took more than 30 seconds",
+            _ => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("`ssoxy setup` was {why}"));
+    }
+    parse(&reader.join().unwrap_or_default())
 }
 
 #[derive(Default)]
@@ -215,6 +249,8 @@ pub struct State {
     pub ran: bool,
     pub report: Option<Result<Report, String>>,
     pub scroll: usize,
+    /// Stops the check that is running.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// The tab was opened: the slow check runs the first time.
@@ -225,24 +261,38 @@ pub fn opened(app: &mut App) {
 }
 
 fn start(app: &mut App) {
-    if app.health.running {
-        return;
-    }
+    // `r` while it runs starts it again: the one that runs is killed.
+    stop(app);
     app.health.ran = true;
     let Some(exe) = app.env.exe.clone() else {
+        app.health.running = false;
         app.health.report = Some(Err("no ssoxy to run the check with".into()));
         return;
     };
     app.health.running = true;
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.health.cancel = Some(cancel.clone());
     let tx = app.tx.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(Msg::Health(run_child(&exe)));
+        let answer = run_child(&exe, &cancel);
+        if !cancel.load(Ordering::Relaxed) {
+            let _ = tx.send(Msg::Health(answer));
+        }
     });
+}
+
+/// Kills the check that is running, if one is: when `r` starts another, and when the dashboard
+/// closes.
+pub fn stop(app: &mut App) {
+    if let Some(cancel) = app.health.cancel.take() {
+        cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The slow check answered.
 pub fn done(app: &mut App, r: Result<Report, String>) {
     app.health.running = false;
+    app.health.cancel = None;
     app.health.report = Some(r);
     app.health.scroll = 0;
 }

@@ -6,8 +6,9 @@
 //! what a person changed in the dashboard.
 use crate::data::Env;
 use anyhow::{Result, bail};
+use clap::ValueEnum;
 use serde_json::Value;
-use ssoxy_core::config::Browser;
+use ssoxy_core::config::{Browser, BrowserKind};
 use ssoxy_core::log::{self, Outcome, Timestamp};
 use ssoxy_core::settings::{self, Config, Method};
 
@@ -30,8 +31,13 @@ impl Key {
     /// defaults).
     pub fn values(self) -> Vec<&'static str> {
         match self {
-            Key::Method => vec!["cookies", "extension", "capture"],
-            Key::Browser => vec!["chrome", "edge", "brave", "chromium", "vivaldi", "firefox"],
+            Key::Method => Method::value_variants().iter().map(|m| m.id()).collect(),
+            // The Chromium browsers, then Firefox, which only the `cookies` method reads.
+            Key::Browser => BrowserKind::value_variants()
+                .iter()
+                .map(|b| b.id())
+                .chain(["firefox"])
+                .collect(),
         }
     }
 
@@ -63,14 +69,19 @@ fn audit(env: &Env, command: &str, host: Option<String>, hosts: Vec<String>, beg
 }
 
 /// Adds `host` (a host, a pattern, a URL, a site's name: as `allow add` takes it) to the allow
-/// list. Returns the pattern written.
-pub fn allow_add(env: &Env, host: &str) -> Result<String> {
+/// list. Returns the pattern, and whether the list changed: one that was already there is no change
+/// and is not logged.
+pub fn allow_add(env: &Env, host: &str) -> Result<(String, bool)> {
     let began = (env.now)();
+    let before = Config::load(&env.config)?.allow;
     let added = ssoxy_core::allow::add(&env.paths(), &[host.to_owned()])?;
     let _ = ssoxy_core::allow::take_accepted();
     let pattern = added.into_iter().next().unwrap_or_default();
-    audit(env, "tui allow add", None, vec![pattern.clone()], began);
-    Ok(pattern)
+    let changed = !before.contains(&pattern);
+    if changed {
+        audit(env, "tui allow add", None, vec![pattern.clone()], began);
+    }
+    Ok((pattern, changed))
 }
 
 /// Takes `host` out of the allow list. Errors when it was not there.
@@ -110,9 +121,18 @@ fn check(config: &Config, site: &str) -> Result<()> {
 
 /// Sets `key` of the site called `site` to `value`, or removes it for `None` (the site then
 /// follows the defaults). Comments and layout of the file stay, and a value the config would
-/// refuse leaves the file as it was.
-pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<()> {
+/// refuse leaves the file as it was. Returns whether the file changed: a value the site already
+/// had is no change and is not logged.
+pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<bool> {
     let began = (env.now)();
+    let config = Config::load(&env.config)?;
+    if config.site(site).is_none() {
+        bail!("no site named {site}");
+    }
+    let had = site_value(&config, site, key);
+    if had.as_deref() == value {
+        return Ok(false);
+    }
     let paths = env.paths();
     let _lock = paths.lock()?;
     let want = value.map(|v| Value::String(v.to_owned()));
@@ -144,11 +164,10 @@ pub fn site_set(env: &Env, site: &str, key: Key, value: Option<&str>) -> Result<
         Vec::new(),
         began,
     );
-    Ok(())
+    Ok(true)
 }
 
 /// The value of `key` in the config file for `site`, as the file spells it.
-#[cfg(test)]
 pub fn site_value(config: &Config, site: &str, key: Key) -> Option<String> {
     let (_, s) = config.site(site)?;
     match key {
@@ -194,7 +213,7 @@ mod tests {
         let (dir, env) = env_in(CONFIG);
         assert_eq!(
             allow_add(&env, "https://Wiki.example.com/p?token=SECRET").unwrap(),
-            "wiki.example.com"
+            ("wiki.example.com".to_owned(), true)
         );
         let text = std::fs::read_to_string(&env.config).unwrap();
         for kept in [
@@ -228,6 +247,29 @@ mod tests {
         assert_eq!(lines[0]["hosts"], json!(["wiki.example.com"]));
         assert_eq!(lines[1]["command"], "tui allow remove");
         assert!(!log.contains("SECRET"), "{log}");
+    }
+
+    #[test]
+    fn a_change_that_changes_nothing_is_not_logged() {
+        let (dir, env) = env_in(CONFIG);
+        let (host, changed) = allow_add(&env, "grafana.example.com").unwrap();
+        assert_eq!((host.as_str(), changed), ("grafana.example.com", false));
+        assert!(!site_set(&env, "grafana", Key::Method, Some("cookies")).unwrap());
+        assert!(!site_set(&env, "wiki", Key::Browser, None).unwrap());
+        assert_eq!(std::fs::read_to_string(&env.config).unwrap(), CONFIG);
+        assert!(!dir.path().join("log.jsonl").exists());
+    }
+
+    #[test]
+    fn a_site_change_is_logged_by_its_key_and_never_its_value() {
+        let (dir, env) = env_in(CONFIG);
+        assert!(site_set(&env, "wiki", Key::Browser, Some("brave")).unwrap());
+        let log = std::fs::read_to_string(dir.path().join("log.jsonl")).unwrap();
+        assert!(
+            log.contains("\"command\":\"tui site set browser\""),
+            "{log}"
+        );
+        assert!(!log.contains("brave"), "{log}");
     }
 
     #[test]

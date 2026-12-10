@@ -384,12 +384,52 @@ mod tests {
             "hunter2pw",
             "ENVSECRET",
             "ARGSECRET",
-            "\u{1b}",
         ] {
             assert!(!all.contains(secret), "{secret} is on the screen");
         }
         // What may show does: the host, and the fact that there was a query.
         assert!(all.contains("a.example"));
+    }
+
+    #[test]
+    fn what_a_file_says_never_drives_the_terminal() {
+        let bad = "\u{1b}[2J\u{202e}\u{7}\r";
+        let cleaned = crate::fmt::clean(bad);
+        assert!(
+            !cleaned
+                .chars()
+                .any(|c| c.is_control() || "\u{202e}\u{2066}".contains(c)),
+            "{cleaned:?}"
+        );
+        let json = serde_json::to_string(bad).unwrap();
+        let config = format!(
+            r#"{{ "allow": ["a.example"], "sites": {{ {json}: {{ "url": "https://a.example", "profile": {json} }} }} }}"#
+        );
+        let line = format!(
+            r#"{{"event":"web","at":"2026-12-10T11:58:30Z","command":"web fetch","host":"a.example","client":{json},"outcome":"failed","error":{json}}}"#
+        );
+        let (_d, mut a) = app_with(&config, &line);
+        a.log.detail = true;
+        a.say(bad, true);
+        let mut all = String::new();
+        for tab in Tab::ALL {
+            a.tab = tab;
+            let text = screen(&a, 160, 50, &theme());
+            all.push_str(&text);
+            assert!(
+                !text.chars().any(|c| c.is_control() && c != '\n'),
+                "{tab:?}: a control character is on the screen"
+            );
+            assert!(
+                !text.contains(['\u{202e}', '\u{2066}', '\u{200f}']),
+                "{tab:?}: a bidi override is on the screen"
+            );
+        }
+        // The values were read, and drawn with the characters escaped.
+        assert!(
+            all.contains("[2J"),
+            "the hostile values never reached a tab"
+        );
     }
 
     #[test]

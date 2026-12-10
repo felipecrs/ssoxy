@@ -301,12 +301,17 @@ fn main() -> std::process::ExitCode {
     ssoxy_core::probe_if_asked(&args);
     // No command, at a terminal: the dashboard. In a pipe or a script, the help as ever.
     if args.len() == 1 && ssoxy_tui::interactive() {
-        let result = ssoxy_tui::run();
-        return ssoxy_core::run::exit_as(
-            result,
-            Json::default(),
-            ssoxy_webtools::failure::Failure::report,
-        );
+        match ssoxy_tui::run() {
+            // A terminal that can't be put in raw mode (Git Bash's): the help, as in a pipe.
+            Ok(ssoxy_tui::Opened::NoTerminal(why)) => ssoxy_core::eprintln!("ssoxy: {why}"),
+            result => {
+                return ssoxy_core::run::exit_as(
+                    result.map(|_| 0),
+                    Json::default(),
+                    ssoxy_webtools::failure::Failure::report,
+                );
+            }
+        }
     }
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
@@ -435,7 +440,10 @@ fn dispatch(cli: Cli) -> Result<u8> {
             setup(args, &sites, wanted, web)
         }
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
-        Command::Tui => ssoxy_tui::run(),
+        Command::Tui => match ssoxy_tui::run()? {
+            ssoxy_tui::Opened::Closed => Ok(0),
+            ssoxy_tui::Opened::NoTerminal(why) => bail_usage!("{why}"),
+        },
         Command::Log(args) => ssoxy_core::log::view::command(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Schema(cmd) => {

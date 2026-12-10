@@ -48,6 +48,26 @@ pub fn connected() -> Vec<Ext> {
         .collect()
 }
 
+/// How far from the start of a command (`at`, taken as it begins) its process may have started: it
+/// began a moment before, and clocks and the times the platforms keep are not exact.
+const START_BEFORE_SECONDS: i64 = 120;
+const START_AFTER_SECONDS: i64 = 2;
+
+/// Whether a process that started at `started` can be the command that began at `at`.
+pub fn same_process(started: Timestamp, at: Timestamp) -> bool {
+    let early = at.as_second() - started.as_second();
+    (-START_AFTER_SECONDS..=START_BEFORE_SECONDS).contains(&early)
+}
+
+/// Whether process `pid` is the command whose `running` line says it began at `at`: it is running
+/// as this user, it is not a system process, and it started when the command did. Where the start
+/// can't be told, a running process is taken to be it.
+fn is_that_process(env: &Env, pid: u32, at: Timestamp) -> bool {
+    pid > 1
+        && (env.alive)(pid)
+        && (env.started)(pid).is_none_or(|started| same_process(started, at))
+}
+
 /// A command that is running now.
 #[derive(Clone, Debug)]
 pub struct Proc {
@@ -117,7 +137,11 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], sites: &sites::Data, ex
         let (Some(pid), Some(at)) = (e.pid, e.at) else {
             continue;
         };
-        if !ended.contains(&(e.kind.as_str(), e.what.as_str(), e.at)) && (env.alive)(pid) {
+        let own = !ended.contains(&(e.kind.as_str(), e.what.as_str(), e.at))
+            && is_that_process(env, pid, at)
+            // Written again after a rotation of the log: one entry for each.
+            && !data.running.iter().any(|p| p.pid == pid && p.since == at);
+        if own {
             data.running.push(Proc {
                 command: e.what.clone(),
                 host: e.host.clone(),
@@ -455,6 +479,48 @@ mod tests {
             ("mcp", 4242)
         );
         assert_eq!(d.running[0].host, "mcp.example.com");
+    }
+
+    #[test]
+    fn a_process_that_started_at_another_time_is_not_the_command() {
+        let at = |t: &str| t.parse::<Timestamp>().unwrap();
+        let began = at("2026-12-10T11:30:00Z");
+        assert!(same_process(at("2026-12-10T11:29:59Z"), began));
+        assert!(same_process(at("2026-12-10T11:30:01Z"), began));
+        assert!(same_process(at("2026-12-10T11:28:30Z"), began));
+        // Started after the command, or long before it: the id was given to another program.
+        assert!(!same_process(at("2026-12-10T11:30:10Z"), began));
+        assert!(!same_process(at("2026-12-10T10:00:00Z"), began));
+        let (_dir, mut a) = app();
+        a.env.started = |_| "2026-12-10T11:59:00Z".parse().ok();
+        let snap = crate::data::Loader::quiet().load(&a.env, (a.env.now)());
+        assert!(snap.services.running.is_empty());
+        // Unknown start: the running process is taken for the command.
+        a.env.started = |_| None;
+        let snap = crate::data::Loader::quiet().load(&a.env, (a.env.now)());
+        assert_eq!(snap.services.running.len(), 1);
+    }
+
+    #[test]
+    fn pid_zero_and_one_are_never_a_command_and_a_rewritten_line_is_listed_once() {
+        let log = concat!(
+            r#"{"event":"mcp","at":"2026-12-10T11:30:00Z","command":"mcp","host":"a.example","outcome":"running","pid":0}"#,
+            "\n",
+            r#"{"event":"mcp","at":"2026-12-10T11:30:00Z","command":"mcp","host":"a.example","outcome":"running","pid":1}"#,
+            "\n",
+            r#"{"event":"mcp","at":"2026-12-10T11:30:00Z","command":"mcp","host":"a.example","outcome":"running","pid":4242}"#,
+            "\n",
+            r#"{"event":"mcp","at":"2026-12-10T11:30:00Z","command":"mcp","host":"a.example","outcome":"running","pid":4242}"#,
+            "\n",
+        );
+        let (_dir, a) = app_with(CONFIG, log);
+        assert_eq!(
+            a.snap.services.running.len(),
+            1,
+            "{:?}",
+            a.snap.services.running
+        );
+        assert_eq!(a.snap.services.running[0].pid, 4242);
     }
 
     #[test]

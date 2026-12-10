@@ -60,10 +60,14 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 read ssoxy's own state and write nothing (what the dashboard changes it writes as `tui` lines), and
 neither does `hook`, which only answers the agent's host.
 
-A command that keeps running (`run`, `mcp`, `mcp --port` and `web mcp`) also writes a line with
-`outcome: "running"` and its `pid` once it has begun, with the same `command`, `host` and `at` as the
-line it writes when it ends. A `running` line with no ending, whose process is gone, is a command
-that was killed. [The dashboard](/guides/dashboard/) lists the ones still running.
+A command that keeps running (`run`, `mcp` and `web mcp`; `mcp --port` is `mcp` too) also writes a
+line with `outcome: "running"` and its `pid`, with the same `command`, `host` and `at` as the line
+it writes when it ends. It writes it only after it has lived for a second, so a short `run` writes
+one line, as before. A long-lived command writes it again if the log was rotated since, so the file
+it is in always has it. `ssoxy log --json` lists these lines like any other, with `outcome:
+"running"`: one without an ending line is a command that is still running or that was killed.
+[The dashboard](/guides/dashboard/) tells them apart by the process: the process id must be alive as
+you, and must have started when the line says.
 
 | Field | What it holds |
 |-------|---------------|

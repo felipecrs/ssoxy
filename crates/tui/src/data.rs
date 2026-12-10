@@ -23,6 +23,9 @@ pub struct Env {
     pub exe: Option<PathBuf>,
     /// Whether process `pid` is running as this user.
     pub alive: fn(u32) -> bool,
+    /// When process `pid` started, if it can be told: with it, a process that was given a dead
+    /// command's id later is not taken for that command.
+    pub started: fn(u32) -> Option<Timestamp>,
     /// The ssoxy extensions connected now, as their hosts say.
     pub extension: fn() -> Vec<services::Ext>,
     /// The time.
@@ -38,6 +41,7 @@ impl Env {
             data: paths.data,
             exe: std::env::current_exe().ok(),
             alive: ssoxy_core::browser::running_as_us,
+            started: ssoxy_core::browser::process_started,
             extension: services::connected,
             now: Timestamp::now,
         })
@@ -311,6 +315,8 @@ pub mod tests {
             data: dir.path().to_owned(),
             exe: None,
             alive: |_| true,
+            // The moment the fixture's running commands began.
+            started: |_| "2026-12-10T11:30:00Z".parse().ok(),
             extension: Vec::new,
             // The time of the fixture's log.
             now: || "2026-12-10T12:00:00Z".parse().unwrap(),
