@@ -60,7 +60,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `captcha` | Answers the site's captcha or bot check, in its tab of their own browser. |
 | `sign_in` | Signs in to the site, in their own browser. |
 | `consent` | Answers the site's cookie consent page. |
-| `subscription` | Has or buys the plan the site shows this page to; `user` names it. |
+| `subscription` | Has the site's paid plan, or signs in there with the account that has it, in their own browser. |
 
 ## How a page was loaded
 
