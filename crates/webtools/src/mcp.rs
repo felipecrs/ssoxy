@@ -1005,7 +1005,7 @@ mod tests {
     async fn fetch_unallowed(host: Asking) -> CallToolResult {
         let web = crate::tools::tests::web_until_allowed(host.allowed.clone());
         let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
-        let info = rmcp::model::ClientInfo::from(rmcp::ClientHandler::get_info(&host));
+        let info = rmcp::ClientHandler::get_info(&host);
         let mut seen = rmcp::model::InitializeResult::new(
             rmcp::model::ServerCapabilities::builder()
                 .enable_tools()

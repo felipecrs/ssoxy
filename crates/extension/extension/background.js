@@ -255,8 +255,10 @@ const KEEP = "keep:";
 const isKept = async (id) =>
   !!(await chrome.alarms.get(KEEP + id)) && KEEP + id in (await chrome.storage.session.get(KEEP + id));
 function keepTab(id) {
-  chrome.storage.session.set({ [KEEP + id]: true });
-  chrome.alarms.create(KEEP + id, { when: Date.now() + KEEP_MS });
+  return Promise.all([
+    chrome.storage.session.set({ [KEEP + id]: true }),
+    chrome.alarms.create(KEEP + id, { when: Date.now() + KEEP_MS }),
+  ]);
 }
 async function letGo(id) {
   chrome.alarms.clear(KEEP + id);

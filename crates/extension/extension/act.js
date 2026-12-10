@@ -176,7 +176,7 @@ async function actOpen(a) {
 async function actHold(r, a) {
   await dnr.updateSessionRules({ removeRuleIds: [ruleOf(a.tab)] });
   r.unguarded.add(a.tab);
-  keepTab(a.tab);
+  await keepTab(a.tab);
   return { held: true };
 }
 
