@@ -474,12 +474,11 @@ mod tests {
         report(f, false)
     }
 
-    /// A test process is no packaged app, so `setup` says nothing about one.
+    /// `setup` warns exactly when the process has a package identity, wherever the tests run.
     #[cfg(windows)]
     #[test]
-    fn a_plain_process_is_not_a_packaged_app() {
-        assert!(!crate::win::packaged());
-        assert!(packaged_app().is_empty());
+    fn setup_warns_when_the_process_is_packaged() {
+        assert_eq!(packaged_app().is_empty(), !crate::win::packaged());
     }
 
     /// What `setup` and `uninstall` print with `--json`, as the golden files say (ADR 0038).

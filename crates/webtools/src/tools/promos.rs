@@ -111,7 +111,7 @@ impl<B: Browse + 'static> Web<B> {
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
                 .map(str::to_lowercase);
-            // A promotion runs through its last day, where the user is.
+            // A promotion runs through its last day; one a day past it may still show (`earliest_today`).
             let today = items::earliest_today();
             let answers = join_all(chosen.iter().map(|s| async move {
                 let url = s.url("", 1)?;

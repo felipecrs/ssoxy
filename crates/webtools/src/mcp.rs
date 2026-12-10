@@ -187,7 +187,7 @@ pub struct WebsiteArgs {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct CashbackArgs {
-    /// The store: its id in the catalog (`mercadolivre`), or its name as the cashback site
+    /// The store: its id in the catalog, or its name as the cashback site
     /// writes it ("Magazine Luiza"). A domain at the end ("Booking.com") is tried as written and
     /// without; a store the site doesn't know gets its closest names back.
     pub store: String,

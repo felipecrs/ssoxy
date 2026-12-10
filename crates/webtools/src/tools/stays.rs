@@ -228,9 +228,7 @@ pub fn trip(checkin: &str, checkout: &str, adults: u8) -> Result<Trip> {
         let f = Failure::new(Code::InvalidInput, why);
         f.agent("Call again with the dates or guests fixed.").into()
     };
-    // Today somewhere on Earth: no time zone is more than a day from UTC's date.
-    let today = (jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now())).date();
-    if checkin < today.yesterday().unwrap_or(today) {
+    if checkin < items::earliest_today() {
         return Err(invalid(format!("`checkin` {checkin} is in the past")));
     }
     if checkout <= checkin {

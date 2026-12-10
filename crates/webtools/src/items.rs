@@ -83,7 +83,7 @@ pub struct Product {
     /// The price before a discount, when the store shows one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was_price: Option<f64>,
-    /// The store searched (`stores` argument id), such as `mercadolivre`.
+    /// The store searched (`stores` argument id, listed in the tool's description).
     pub store: String,
     /// Who sells it, when the store names a seller or, for Google Shopping, the merchant.
     #[serde(skip_serializing_if = "Option::is_none")]
