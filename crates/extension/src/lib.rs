@@ -64,58 +64,34 @@ pub fn use_browser(browser: Option<HostBrowser>) {
     *BROWSER.lock().unwrap_or_else(PoisonError::into_inner) = browser;
 }
 
+/// Whether a site the user hasn't allowed in the extension is [`NotReady`] instead of
+/// [`NotAllowed`]: for an MCP server, which its host can't restart after the user clicks Allow. One
+/// per process, set before the first read, as [`use_browser`] is.
+static START_UNALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on [`ExtensionSource`] starts the command even while the extension may not read the
+/// site, answering each request with the extension's own words (the click to make) until a later
+/// read works (ADR 0043).
+pub fn start_unallowed() {
+    START_UNALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The extension method as a [`CookieSource`]: ask the running browser's ssoxy extension.
 pub struct ExtensionSource;
 
 impl CookieSource for ExtensionSource {
     fn load(&self, target: &Url) -> Result<Found> {
-        load_for(target)
+        load_for(target).map_err(|e| match e.downcast_ref::<NotAllowed>() {
+            Some(refused) if START_UNALLOWED.load(std::sync::atomic::Ordering::Relaxed) => {
+                NotReady(refused.0.clone()).into()
+            }
+            _ => e,
+        })
     }
 
     /// The running browser's extension answers with `chrome.cookies.getAll`, which shows nothing.
     fn reads_silently(&self) -> bool {
         true
-    }
-}
-
-/// A source of an MCP server, whose host cannot restart it when the user allows a site: a read
-/// the extension refuses (the user hasn't allowed the site in it) is [`NotReady`], so the command
-/// starts anyway and answers each request with the extension's own words, which name the click,
-/// until a later read works (ADR 0043). Any other result is `inner`'s.
-pub struct UntilAllowed(pub std::sync::Arc<dyn CookieSource>);
-
-impl CookieSource for UntilAllowed {
-    fn load(&self, target: &Url) -> Result<Found> {
-        self.0
-            .load(target)
-            .map_err(|e| match e.downcast_ref::<NotAllowed>() {
-                Some(refused) => NotReady(refused.0.clone()).into(),
-                None => e,
-            })
-    }
-
-    fn open_login(&self, login_url: &Url) {
-        self.0.open_login(login_url);
-    }
-
-    fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
-        self.0.sign_in()
-    }
-
-    fn start_logged_out(&self) -> bool {
-        self.0.start_logged_out()
-    }
-
-    fn read_at_start(&self) -> bool {
-        self.0.read_at_start()
-    }
-
-    fn reread_after(&self) -> std::time::Duration {
-        self.0.reread_after()
-    }
-
-    fn reads_silently(&self) -> bool {
-        self.0.reads_silently()
     }
 }
 
@@ -410,13 +386,18 @@ fn exchange(request: &serde_json::Value) -> Result<(Said, Option<HostBrowser>)> 
     let (mut conn, browser) = open()?;
     conn.write_all(&encode(request.to_string().as_bytes()))
         .context("sending the request to the ssoxy native host")?;
-    let body = match read_answer(conn) {
+    Ok((answer_of(read_answer(conn))?, browser))
+}
+
+/// What the host's reply said, or `no_answer` when none was read ([`lost`]).
+fn answer_of(read: Result<Vec<u8>>) -> Result<Said> {
+    let body = match read {
         Ok(body) => body,
-        Err(e) => return Ok((lost(&e), browser)),
+        Err(e) => return Ok(lost(&e)),
     };
     let reply: serde_json::Value =
         serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")?;
-    Ok((said(reply), browser))
+    Ok(said(reply))
 }
 
 /// The answer of a request that went out and got none (a host that died, a connection that
@@ -1449,7 +1430,8 @@ mod tests {
     #[test]
     fn an_answer_that_never_came_is_no_answer_for_whoever_asked() {
         let e = anyhow::anyhow!("the ssoxy native host closed the connection without answering");
-        let got = settled(lost(&e), "act", None).unwrap_err();
+        // The way `exchange` reads what the connection gave: nothing is `no_answer`.
+        let got = settled(answer_of(Err(e)).unwrap(), "act", None).unwrap_err();
         let failed = got.downcast_ref::<ExtensionFailed>().expect("typed");
         assert_eq!(failed.code, code::NO_ANSWER);
         assert_eq!(failed.what, "act");

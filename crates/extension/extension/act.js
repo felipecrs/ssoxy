@@ -111,7 +111,8 @@ async function act(a) {
     if (!r.tabs.has(a.tab)) return fail("tab_gone", "the action's tab is gone");
     if (r.unguarded.has(a.tab) && GUARDED.has(a.op)) {
       r.unguarded.delete(a.tab);
-      await guardTab(a.tab, r);
+      // The tab is the run's again: the hold's alarm must not close it mid-run.
+      await Promise.all([guardTab(a.tab, r), unkeepTab(a.tab)]);
     }
     switch (a.op) {
       case "hold":
@@ -196,8 +197,7 @@ async function endRun(id, keep) {
   if (r.tabs.has(keep)) {
     await edit(() => chrome.tabs.ungroup(keep)).catch(() => {});
     // The user's now: no alarm of a hold closes it.
-    chrome.alarms.clear(KEEP + keep);
-    chrome.storage.session.remove(KEEP + keep);
+    unkeepTab(keep);
   }
   await dnr.updateSessionRules({ removeRuleIds: [...r.tabs].map(ruleOf) }).catch(() => {});
   await guardTabless().catch(() => {});

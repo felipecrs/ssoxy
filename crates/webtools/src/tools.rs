@@ -194,6 +194,9 @@ impl<T: Clone> Kept<T> {
 /// call loading it is cancelled, one of those waiting loads it instead.
 type Sharing = Arc<OnceCell<Result<Arc<Rendered>, Failure>>>;
 
+/// One question about allowing a host in the extension, and its answer once given: `Err` says why not.
+type Asking = Arc<OnceCell<Result<(), String>>>;
+
 /// A call's hold on a load in `loading`. Let go, done or cancelled, the last call holding a load
 /// still there takes it out: a load cancelled with no call waiting on it would stay for good.
 struct Holding<'a> {
@@ -409,6 +412,10 @@ pub struct Web<B> {
     save_allow: Option<SaveAllow>,
     /// Hosts the user said no to, this run: not asked again.
     not_allowed: Mutex<HashSet<String>>,
+    /// The question about allowing a host in the extension, by host, from the first load that
+    /// asks it: a load meanwhile waits for its answer instead of asking again. An answer of yes
+    /// leaves the map, so a later refusal asks anew; a no stays for the run.
+    extension_asks: Mutex<HashMap<String, Asking>>,
     /// Where the user's own cookies come from, to copy into ssoxy's browser.
     cookies: Option<Arc<dyn CookieSource>>,
     /// Whether somebody is there to answer a page in the user's browser that needs them: at a
@@ -696,6 +703,7 @@ impl<B: Browse> Web<B> {
             session: Mutex::new(session),
             save_allow: None,
             not_allowed: Mutex::default(),
+            extension_asks: Mutex::default(),
             cookies: None,
             attended: false,
             told: Mutex::default(),
@@ -1246,35 +1254,37 @@ impl<B: Browse> Web<B> {
         let Ok(ask) = ASK.try_with(Arc::clone) else {
             return Err(String::new());
         };
-        if !lock(&self.not_allowed).insert(host.to_owned()) {
-            return Err(format!(
-                "The user chose not to allow {host} in the extension."
-            ));
+        let cell = lock(&self.extension_asks)
+            .entry(host.to_owned())
+            .or_default()
+            .clone();
+        let answer = cell
+            .get_or_init(|| async {
+                let how = refused.user.as_deref().unwrap_or_default();
+                let text = format!(
+                    "{host} needs the ssoxy extension to be allowed in your browser, and it                      isn't. To allow it: {how} Accept here once you have, and ssoxy goes on with                      the same request (it waits up to {} minutes); decline to leave it. Only you                      can allow a site: ssoxy never does.",
+                    ANSWER_WITHIN.as_secs() / 60
+                );
+                let what = format!("Waiting for the user to allow {host} in the ssoxy extension");
+                // The host's own question has this limit too; `Ask` promises none.
+                let asking = tokio::time::timeout(ANSWER_WITHIN, ask.ask(&text));
+                match reporting(&what, Duration::ZERO, asking).await {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(format!(
+                        "The user chose not to allow {host} in the extension, or didn't answer."
+                    )),
+                    Err(_) => Err(format!(
+                        "The user didn't allow {host} in the extension within {} minutes.",
+                        ANSWER_WITHIN.as_secs() / 60
+                    )),
+                }
+            })
+            .await
+            .clone();
+        if answer.is_ok() {
+            lock(&self.extension_asks).remove(host);
         }
-        let how = refused.user.as_deref().unwrap_or_default();
-        let text = format!(
-            "{host} needs the ssoxy extension to be allowed in your browser, and it isn't. To \
-             allow it: {how} Accept here once you have, and ssoxy goes on with the same request \
-             (it waits up to {} minutes); decline to leave it. Only you can allow a site: ssoxy \
-             never does.",
-            ANSWER_WITHIN.as_secs() / 60
-        );
-        let what = format!("Waiting for the user to allow {host} in the ssoxy extension");
-        let asking = tokio::time::timeout(ANSWER_WITHIN, ask.ask(&text));
-        match reporting(&what, Duration::ZERO, asking).await {
-            Ok(true) => {
-                // Said yes: asked again only if the extension still says no.
-                lock(&self.not_allowed).remove(host);
-                Ok(())
-            }
-            Ok(false) => Err(format!(
-                "The user chose not to allow {host} in the extension, or didn't answer."
-            )),
-            Err(_) => Err(format!(
-                "The user didn't allow {host} in the extension within {} minutes.",
-                ANSWER_WITHIN.as_secs() / 60
-            )),
-        }
+        answer
     }
 
     /// The error for the refusal `e` at `host`: what happened, and what the agent and the user
@@ -3507,6 +3517,8 @@ pub(crate) mod tests {
                 let Some(yes) = self.says else {
                     return std::future::pending().await;
                 };
+                // The question stays open while another load of the host comes by.
+                tokio::task::yield_now().await;
                 if yes {
                     self.flag.store(true, Ordering::Relaxed);
                 }
@@ -4048,6 +4060,59 @@ pub(crate) mod tests {
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert!(asked[0].contains("Allow gated.example"), "{}", asked[0]);
         assert_eq!(lock(&w.browser.loads).len(), 2);
+    }
+
+    /// Two loads of one host while the question is open share it: one question, one answer for
+    /// both, and neither is told the user said no.
+    #[tokio::test]
+    async fn a_load_meanwhile_waits_for_the_question_already_open() {
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(allowed.clone());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag: allowed,
+            asked: Mutex::default(),
+        });
+        let both = async {
+            tokio::join!(
+                w.fetch("https://gated.example/", Extract::Auto, 0, 100),
+                w.fetch("https://gated.example/other", Extract::Auto, 0, 100),
+            )
+        };
+        let (a, b) = ASK.scope(user.clone() as Arc<dyn Ask>, both).await;
+        assert!(a.is_ok() && b.is_ok(), "{:?} {:?}", a.err(), b.err());
+        assert_eq!(lock(&user.asked).len(), 1);
+        // A yes leaves nothing behind: the next refusal asks anew.
+        assert!(lock(&w.extension_asks).is_empty());
+    }
+
+    /// A no to the extension's question is not a no to `allow`'s, and the other way round.
+    #[tokio::test]
+    async fn the_extension_question_and_the_allow_question_do_not_silence_each_other() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone());
+        let user = Arc::new(Clicks {
+            says: Some(false),
+            flag,
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let _ = ASK.scope(user as Arc<dyn Ask>, fetch).await;
+        assert!(lock(&w.not_allowed).is_empty());
+        // And a no to `allow`'s question leaves the extension's to be asked.
+        lock(&w.not_allowed).insert("gated.example".into());
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w2 = web_until_allowed(allowed.clone());
+        lock(&w2.not_allowed).insert("gated.example".into());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag: allowed,
+            asked: Mutex::default(),
+        });
+        let fetch = w2.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let got = ASK.scope(user.clone() as Arc<dyn Ask>, fetch).await;
+        assert!(got.is_ok(), "{:?}", got.err());
+        assert_eq!(lock(&user.asked).len(), 1);
     }
 
     #[tokio::test]

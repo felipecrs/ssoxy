@@ -223,11 +223,12 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     )
 }
 
-/// `cause` as a failure when the extension's answer to a request was lost (ADR 0043): what was
-/// asked may have been done. An action's run it started has been told to end.
+/// `cause` as a failure when the extension's answer to an action's step was lost (ADR 0043): what
+/// was asked may have been done, and the run it started has been told to end. A page read that
+/// got no answer in time is left as it is.
 fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     let lost = cause.downcast_ref::<ssoxy_extension::ExtensionFailed>()?;
-    (lost.code == ssoxy_extension::code::NO_ANSWER).then(|| {
+    (lost.code == ssoxy_extension::code::NO_ANSWER && lost.what == "act").then(|| {
         Failure::new(
             Code::ExtensionNotConnected,
             format!(

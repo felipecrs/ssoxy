@@ -44,7 +44,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `unfinished` | The page didn't finish loading what ssoxy waits for. | Try again in a moment. |
 | `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
 | `site_not_allowed` | The user hasn't allowed the site: in the ssoxy extension, so the browser won't let ssoxy read it (`message` names the host, and `user` the click), or in `allow` in ssoxy's config file, which `run`, `mcp`, `request` and `cookies` check for every method (`message` says which, `host` the host, and `user` the command to fix it). A command exits `1` for it, as for `needs_user`: it is the user's to fix. When the host can ask, ssoxy already asked about the extension (see below); this is what is left when they said no, or didn't answer. | Ask the user to click the extension's icon on that site and "Allow", or to run `ssoxy allow add <host>`, then call again. |
-| `extension_not_connected` | ssoxy can't reach the extension in the user's browser. `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
+| `extension_not_connected` | ssoxy can't reach the extension in the user's browser, or an action's step got no answer from it (then `message` says so). `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
 | `extension_required` | The site loads only in the user's own browser, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`). | Use another source, or ask the user to switch `method` to `extension`. |
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
 | `invalid_input` | An argument is wrong, or the URL isn't http or https; `message` says which. | Fix it and call again. |
@@ -151,10 +151,10 @@ call ends with `site_not_allowed`, and ssoxy doesn't ask about that site again i
 that can't ask gets `site_not_allowed` at once, with the click in `user`; nothing is loaded again
 by ssoxy. If you said you had allowed it and the extension still refuses, the call says so.
 
-A server started by `ssoxy run --mcp` or `ssoxy mcp` doesn't exit for it: your host sees it running,
-and each request answers with the extension's words (the click to make) until you have made it. The
-next request then works. A plain `ssoxy run` in a terminal stops with `site_not_allowed` and exit
-code 1.
+A server started by `ssoxy run --mcp` doesn't exit for it: your host sees it running, and each
+request answers with the extension's words (the click to make) until you have made it. The next
+request then works. A plain `ssoxy run` in a terminal, and `ssoxy mcp`, stop with
+`site_not_allowed` and exit code 1.
 
 ### What ssoxy writes
 

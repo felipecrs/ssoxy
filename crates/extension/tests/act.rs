@@ -991,6 +991,8 @@ async fn a_run_has_the_id_the_host_chose_and_a_held_tab_is_guarded_again_by_the_
   out.front = await readPage("BASE/page", { tab, op: "front" });
   await act({ op: "goto", run, tab, url: "BASE/page", challenge: "" });
   out.guardedAgain = (await rules()).length - guarded;
+  // The hold's alarm must not close the run's tab six minutes after the hold.
+  out.keptAgain = { alarm: !!(await chrome.alarms.get(`keep:${tab}`)), entry: `keep:${tab}` in (await chrome.storage.session.get(`keep:${tab}`)) };
   await act({ op: "close", run });
   out.afterClose = { tab: await exists(tab), rules: await rules() };
 
@@ -1019,6 +1021,11 @@ async fn a_run_has_the_id_the_host_chose_and_a_held_tab_is_guarded_again_by_the_
     assert_eq!(out["freed"], 1, "{out:#}");
     assert_eq!(out["front"], json!({ "page": {} }), "{out:#}");
     assert_eq!(out["guardedAgain"], 0, "{out:#}");
+    assert_eq!(
+        out["keptAgain"],
+        json!({ "alarm": false, "entry": false }),
+        "{out:#}"
+    );
     assert_eq!(
         out["afterClose"],
         json!({ "tab": false, "rules": [] }),

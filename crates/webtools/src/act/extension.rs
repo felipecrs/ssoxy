@@ -282,11 +282,7 @@ impl ExtTab {
         tokio::spawn(async move {
             let op = wire::Op::Open { run, scope: &scope };
             let opened = send::<wire::Opened>(&*host, &op).await;
-            // The answer may have been lost after the extension opened the run: end it by the id
-            // ssoxy chose. An extension that never opened one has nothing to end.
-            if opened.is_err() {
-                end(&*host, run).await;
-            }
+            let (failed, closer) = (opened.is_err(), host.clone());
             let _ = tx.send(opened.map(|o| ExtTab {
                 host,
                 run: o.run,
@@ -297,6 +293,12 @@ impl ExtTab {
                 handed: false,
                 closed: false,
             }));
+            // The answer may have been lost after the extension opened the run: end it by the id
+            // ssoxy chose, after the error has gone to the caller. An extension that never opened
+            // one has nothing to end.
+            if failed {
+                end(&*closer, run).await;
+            }
         });
         rx.await.context("the ssoxy extension's answer was lost")?
     }

@@ -328,7 +328,11 @@ async fn an_open_whose_answer_was_lost_ends_the_run_it_named() {
         .await
         .err()
         .expect("no run came");
-    // The run the extension may have opened is ended by the id ssoxy gave it.
+    // The run the extension may have opened is ended by the id ssoxy gave it, once the error
+    // has gone to the caller.
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(host.ops(), ["open", "close"]);
     let named = host.sent("open")["run"].clone();
     assert!(named.as_u64().is_some(), "{named}");
@@ -337,6 +341,23 @@ async fn an_open_whose_answer_was_lost_ends_the_run_it_named() {
     let f = crate::failure::Failure::of(&e);
     assert_eq!(f.code, ssoxy_core::code::Code::ExtensionNotConnected, "{f}");
     assert!(f.message.contains("did not answer"), "{f}");
+}
+
+/// Only an action's step that got no answer is the extension being out of reach: a page read
+/// that hit the host's timeout keeps the extension's own words.
+#[test]
+fn a_lost_answer_is_not_a_missing_extension_unless_it_was_an_action() {
+    let lost = |what: &str| {
+        anyhow::Error::from(ssoxy_extension::ExtensionFailed {
+            code: "no_answer".to_owned(),
+            message: "the browser extension did not answer in time".to_owned(),
+            what: what.to_owned(),
+        })
+    };
+    let f = crate::failure::Failure::of(&lost("act"));
+    assert_eq!(f.code, ssoxy_core::code::Code::ExtensionNotConnected);
+    let f = crate::failure::Failure::of(&lost("read the page"));
+    assert_eq!(f.code, ssoxy_core::code::Code::Other, "{f}");
 }
 
 #[tokio::test]
@@ -355,6 +376,9 @@ async fn an_open_the_extension_refused_is_ended_too_and_says_why() {
         format!("{e:#}").contains("an action needs the sites"),
         "{e:#}"
     );
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(host.ops(), ["open", "close"]);
 }
 

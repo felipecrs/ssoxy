@@ -60,14 +60,21 @@ A site that is not in ssoxy's own `allow` list is a different question, with a d
 unchanged. It is asked only in ssoxy's own browser. Under the extension the extension's
 permission is the gate (ADR 0040, "Accepted").
 
-### An MCP server whose site the extension isn't allowed on (`run --mcp`, `mcp`)
+### A local MCP server whose site the extension isn't allowed on (`run --mcp`)
 
 The command starts anyway, as it does when signed out, and answers each request with the
-extension's own words (which name the click) until a later read works. `ssoxy_extension::UntilAllowed`
-turns `NotAllowed` into `NotReady`, which `run_with_cookie_source` already treats this way
-(ADR 0014). The user clicks Allow and the next request works, with no restart. The MCP host sees a
-running server, not a failed one. A plain `ssoxy run` in a terminal still stops with
+extension's own words (which name the click) until a later read works. `ssoxy run --mcp` calls
+`ssoxy_extension::start_unallowed()` (a per-process switch, as `use_browser` is), which makes
+`ExtensionSource` turn `NotAllowed` into `NotReady`, which `run_with_cookie_source` already treats
+this way (ADR 0014). The user clicks Allow and the next request works, with no restart. The MCP
+host sees a running server, not a failed one. A plain `ssoxy run` in a terminal still stops with
 `site_not_allowed` and exit 1, which is the better answer to a person who typed it.
+
+`ssoxy mcp` (the bridge to a remote server) is **not** changed: it still stops with
+`site_not_allowed`. The bridge treats the 401 that `NotReady` gives as a signed-out session, and
+would send the host a URL elicitation "Sign in to <origin>" that opens the site's login page, when
+the user's step is the extension's Allow. Asking the right thing there needs the sign-in page and
+the elicitation to take their words from the source; that is a change to the bridge, left out.
 
 ### A run's tab stopped at a check (`ssoxy web mcp` actions, the extension)
 
@@ -101,12 +108,14 @@ is `None`, and the item stops at `needs_user`, as before.
   extension opened the run, it ends (its tab closes, its rules go); if not, `close` of an unknown
   run is `{}`, as it always was.
 - **An answer that never comes is `no_answer`**, whether the host timed out (45 s, ADR 0036) or
-  the connection ended first: `ssoxy_extension` used to give a plain error for the second. The
-  tools answer it as `extension_not_connected`, with the extension's words in `message`. Nothing
-  waits longer than the host's 45 s plus the client's 60 s.
+  the connection ended first: `ssoxy_extension` used to give a plain error for the second. For an
+  action's step the tools answer it as `extension_not_connected`, with the extension's words in
+  `message`; any other request (a page read that hit the host's 45 s) keeps the extension's own
+  error as it was. The error goes to the caller as soon as the answer is known: the host's 45 s, or
+  the client's 60 s read, at most. The `close` follows it in the background.
 
-A lost answer to any other op (`goto`, `read`, ...) ends the action with the same error, and the
-tab's `Drop` ends the run (ADR 0022), as before.
+A lost answer to any other op of a run (`goto`, `read`, ...) ends the action with the same error,
+and the tab's `Drop` ends the run (ADR 0022), as before.
 
 ### Versions
 
@@ -116,7 +125,8 @@ extension that doesn't know an op answers `unsupported`.
 
 | Extension | What it gets with this ssoxy |
 |---|---|
-| 0.4.0 to 0.10.0 | Refused as before (`protocol_mismatch`, ADR 0036): nothing here changes it. |
+| 0.4.0 | Refused as before (`protocol_mismatch`, ADR 0036): nothing here changes it. |
+| 0.5.0 to 0.10.0 | Refused too, except behind a native host that started before ssoxy was updated (the TODO of #217 in `said()`). That is protocol 1: it has no `run`, no `hold` and no `no_answer`, and gets nothing of this ADR. |
 | A protocol-2 build from before this ADR (never in a store) | Everything works as before. `open` ignores `run`, names the run itself, and ssoxy follows the run it names. A lost `open` answer ends at the idle timeout, as before. `hold` answers `unsupported`: the item stops at `needs_user`. |
 | The extension in the 0.11.0 release | The whole of this ADR, if it was tagged after this change merged. |
 
@@ -125,6 +135,9 @@ waits for review; nothing here changes what 0.4.0 gets.
 
 ### What this ADR doesn't do
 
+- **`ssoxy mcp` and an extension that isn't allowed on the site**: see above, still exits.
+- **A dialog or a notification when the host can't elicit**, for a site to allow, is not built:
+  the page checks have it (`attended`), this question doesn't. The failure's `user` says the click.
 - **A site not in `allow`, for `run` and `mcp`**, is still `site_not_allowed` at once, before
   anything starts (ADR 0040). Asking for it through the host would need the bridge to start before
   the check, and a way for the answer to write `allow` that no tool call can reach. It is the
@@ -148,6 +161,9 @@ All of it headless: no MCP host and no browser were available.
   after 300 s of paused time).
 - `tools.rs` tests: the same four, and a user who says yes but whom the extension still refuses
   (two loads, one question), and a user who said no is not asked again in the run.
+- `tools.rs` tests also: two loads of one host while the question is open share one question and
+  both go on; a no to the extension's question leaves `allow`'s question unsilenced, and the other
+  way round (the two use separate state).
 - `act/extension/tests.rs`: `open` sends a run id in range; a lost `open` answer is followed by a
   `close` with the same id and a typed `extension_not_connected` failure; a refused `open` is
   closed the same way; `hold` answers (held, `unsupported`, and no `held`) and what `unhold` and
@@ -157,7 +173,8 @@ All of it headless: no MCP host and no browser were available.
   `site_not_allowed`, and its request gets a 401 with the extension's words.
 - `crates/extension/tests/act.rs` (needs Chrome, CI only, **not run here**): the id the host
   chooses, a `close` that arrives while the run opens, `hold` freeing the rule and the next `goto`
-  guarding it again, and a hand-over clearing the hold's alarm.
+  guarding it again, the hold's alarm and session entry gone once the tab is guarded again (or it
+  would close the run's tab six minutes after the hold), and a hand-over clearing the alarm.
 
 Not measured: a real MCP host showing the form (Claude Code, Claude Desktop), whether a form with
 no field shows an Accept button in each of them, and the whole path in a real browser.
