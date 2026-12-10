@@ -814,15 +814,17 @@ impl<B: Acts + 'static> Server<B> {
         let log = self.acting.log.path().to_owned();
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let got = self.tool_router.call(call).await;
-        // A call that became a task is still running: its end is no line of ours.
+        // A call that only asks the host for the user's answer (`input_required`) has not ended:
+        // its retry will, and writes the line.
         let error = match &got {
             Ok(rmcp::model::CallToolResponse::Complete(r)) if r.is_error == Some(true) => Some(
                 (r.structured_content.as_ref())
                     .and_then(|v| v.pointer("/error/code")?.as_str().map(str::to_owned))
                     .unwrap_or_else(|| "other".into()),
             ),
+            Ok(rmcp::model::CallToolResponse::Complete(_)) => None,
             Err(_) => Some("other".into()),
-            _ => None,
+            Ok(_) => return got,
         };
         let exit = u8::from(error.is_some());
         let outcome = ssoxy_core::log::Outcome::of(exit, error.as_deref());
