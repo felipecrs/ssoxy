@@ -68,6 +68,9 @@ impl Pick {
 pub enum Confirm {
     /// Take this pattern out of the allow list.
     RemoveHost(String),
+    /// Allow this host, the one a catalog entry loads (`entry` says which, and it may be a file the
+    /// person wrote or got from someone).
+    AllowHost { host: String, entry: String },
     /// Register the native messaging host for this browser (`ssoxy setup --browser`).
     Setup(String),
     /// Remove it (`ssoxy uninstall --browser`).
@@ -79,6 +82,9 @@ impl Confirm {
     pub fn question(&self) -> String {
         match self {
             Confirm::RemoveHost(host) => format!("Take {host} out of `allow`? "),
+            Confirm::AllowHost { host, entry } => format!(
+                "Allow {host}, the host of catalog entry {entry}? Commands may then use your session there. "
+            ),
             Confirm::Setup(id) => format!(
                 "Register ssoxy's native messaging host for {id} (ssoxy setup --browser {id})? "
             ),

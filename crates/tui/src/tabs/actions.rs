@@ -85,16 +85,53 @@ pub fn key(app: &mut App, k: KeyEvent) {
 /// The command that runs `row` in a shell, with a placeholder for each param it takes. The shell is
 /// where ssoxy asks for the confirmation.
 pub fn command(row: &Row<'_>) -> String {
-    let mut c = format!("ssoxy web actions run {} {}", row.entry.id, row.action.id);
+    command_for(row, cfg!(windows))
+}
+
+fn command_for(row: &Row<'_>, windows: bool) -> String {
+    let q = |s: &str| quote(s, windows);
+    let mut c = format!(
+        "ssoxy web actions run {} {}",
+        q(&row.entry.id),
+        q(&row.action.id)
+    );
     for (name, _) in &row.action.params {
-        c.push_str(&format!(" --param {name}=…"));
+        c.push_str(&format!(" --param {}", q(&format!("{name}=<VALUE>"))));
     }
     c
 }
 
+/// `text` as one argument of a shell, so that what a catalog file holds in an id or a param name
+/// (which may be a file the person did not write) is never more than that argument: single quotes
+/// in PowerShell on Windows and in a POSIX shell elsewhere, around anything but plain characters.
+/// Control characters are escaped first, as everywhere on the screen.
+fn quote(text: &str, windows: bool) -> String {
+    let text = clean(text);
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+,".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text;
+    }
+    let mut out = String::from("'");
+    for c in text.chars() {
+        match (windows, c) {
+            // PowerShell also reads the curly single quotes as quotes; a doubled one is a literal.
+            (true, '\'' | '\u{2018}'..='\u{201b}') => out.extend([c, c]),
+            (false, '\'') => out.push_str(r"'\''"),
+            (_, c) => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
 /// The command that lists what `row` could be done to now. It loads the site's page.
 pub fn list_command(row: &Row<'_>) -> String {
-    format!("ssoxy web actions list {} {}", row.entry.id, row.action.id)
+    let q = |s: &str| quote(s, cfg!(windows));
+    format!(
+        "ssoxy web actions list {} {}",
+        q(&row.entry.id),
+        q(&row.action.id)
+    )
 }
 
 /// The newest `n` lines of the log about `row`'s action: `done`, `failed`, `needs_user` and the like.
@@ -249,6 +286,58 @@ mod tests {
         let (d, mut a) = app();
         a.tab = Tab::Actions;
         (d, a)
+    }
+
+    /// An id or a param name comes from a catalog file, possibly one the person did not write: in
+    /// the command to copy it is one quoted argument whatever it holds, for either shell.
+    #[test]
+    fn a_hostile_id_or_param_is_one_quoted_argument() {
+        let entry = |id: &str| EntryRow {
+            id: id.to_owned(),
+            name: String::new(),
+            kind: String::new(),
+            host: None,
+            session: Vec::new(),
+            source: None,
+            replaces_built_in: false,
+            sign_in: false,
+            actions: Vec::new(),
+        };
+        let action = |id: &str, param: &str| ActionRow {
+            id: id.to_owned(),
+            title: String::new(),
+            effect: String::new(),
+            params: vec![(param.to_owned(), String::new())],
+            origins: Vec::new(),
+            per_day: None,
+            lists: false,
+        };
+        let (e, a) = (entry("x; rm -rf ~ #"), action("$(calc)", "a b`c'd"));
+        let row = Row {
+            entry: &e,
+            action: &a,
+        };
+        assert_eq!(
+            command_for(&row, false),
+            r#"ssoxy web actions run 'x; rm -rf ~ #' '$(calc)' --param 'a b`c'\''d=<VALUE>'"#
+        );
+        assert_eq!(
+            command_for(&row, true),
+            r#"ssoxy web actions run 'x; rm -rf ~ #' '$(calc)' --param 'a b`c''d=<VALUE>'"#
+        );
+        // PowerShell reads curly single quotes as quotes; a control character is escaped, not run.
+        assert_eq!(quote("a\u{2019}; calc", true), "'a\u{2019}\u{2019}; calc'");
+        assert!(!quote("a\u{1b}[31m\nb", false).contains(['\u{1b}', '\n']));
+        // Plain ids stay plain, so the usual case reads as a command.
+        let (e, a) = (entry("gog"), action("claim_free_games", "n"));
+        let row = Row {
+            entry: &e,
+            action: &a,
+        };
+        assert_eq!(
+            command_for(&row, false),
+            "ssoxy web actions run gog claim_free_games --param 'n=<VALUE>'"
+        );
     }
 
     #[test]

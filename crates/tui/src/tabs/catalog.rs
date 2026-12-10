@@ -294,15 +294,24 @@ pub fn key(app: &mut App, k: KeyEvent) {
             if let Some(by) = &d.allowed_by[at] {
                 return app.say(format!("{host} is allowed already (by {by})"), false);
             }
-            match edit::allow_add(&app.env, &host) {
-                Ok((pattern, _)) => {
-                    app.say(format!("Allowed {pattern}"), false);
-                    app.reload();
-                }
-                Err(e) => app.say(clean(&format!("{e:#}")), true),
-            }
+            // The host comes from a catalog file, which may be one the person did not write.
+            app.confirm = Some(crate::state::Confirm::AllowHost {
+                host: clean(&host),
+                entry: clean(&entry.id),
+            });
         }
         _ => {}
+    }
+}
+
+/// `y` to the question of `a`: the host goes into `allow` through the code of `ssoxy allow add`.
+pub fn allow_host(app: &mut App, host: &str) {
+    match edit::allow_add(&app.env, host) {
+        Ok((pattern, _)) => {
+            app.say(format!("Allowed {pattern}"), false);
+            app.reload();
+        }
+        Err(e) => app.say(clean(&format!("{e:#}")), true),
     }
 }
 
@@ -537,6 +546,16 @@ mod tests {
         typed(&mut a, "gog");
         a.key(press(KeyCode::Enter));
         a.key(press(KeyCode::Char('a')));
+        // The host is from a catalog file: a question first, and any key but `y` is no.
+        assert!(matches!(
+            a.confirm,
+            Some(crate::state::Confirm::AllowHost { .. })
+        ));
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        a.key(press(KeyCode::Char('n')));
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        a.key(press(KeyCode::Char('a')));
+        a.key(press(KeyCode::Char('y')));
         assert_eq!(a.toast().unwrap().text, "Allowed www.gog.com");
         assert!(
             std::fs::read_to_string(&a.env.config)
@@ -545,6 +564,7 @@ mod tests {
         );
         assert!(a.snap.catalog.allowed_by[at(&a, "gog")].is_some());
         a.key(press(KeyCode::Char('a')));
+        assert!(a.confirm.is_none());
         assert!(
             a.toast().unwrap().text.contains("allowed already"),
             "{}",
