@@ -957,14 +957,20 @@ impl<B: Browse> Web<B> {
         *session = Scope::new(patterns.chain([host.to_owned()]));
     }
 
-    /// Loads `url` for `site` and reads its results, its page fields, and where it ended up; a
-    /// page that turned the browser away is an error that says so.
-    async fn read(&self, site: &Site, url: &Url, query: &str) -> Result<(Vec<Item>, Item, Url)> {
-        let ((items, about), page) = self
+    /// Loads `url` for `site` and reads its results, its page fields, where it ended up, and
+    /// whether the results come from the page's own request ([`Site::style_for`]); a page that
+    /// turned the browser away is an error that says so.
+    async fn read(
+        &self,
+        site: &Site,
+        url: &Url,
+        query: &str,
+    ) -> Result<(Vec<Item>, Item, Url, bool)> {
+        let (got, page) = self
             .visit(url, site.load(), site.browser, |p| {
-                match site.read(p, query) {
+                match site.read_page(p, query) {
                     Ok(got) => {
-                        let found = !got.0.is_empty();
+                        let found = !got.items.is_empty();
                         (got, Ok(found))
                     }
                     Err(why) => (Default::default(), Err(crate::page::unread(p, why))),
@@ -972,16 +978,30 @@ impl<B: Browse> Web<B> {
             })
             .await?;
         // A site that failed to serve the page shows no results: that failure is the answer.
-        if items.is_empty()
+        if got.items.is_empty()
             && let Some(f) = server_error(&page, url)
         {
             return Err(self.loaded_failure(f).await.into());
         }
         // The page's own request is the full list; its HTML often holds a few results only.
-        if let Some(why) = site.page_request.as_ref().and_then(|r| r.problem(&page)) {
-            note(why);
+        if site.page_request.is_some() && !got.requested {
+            note(got.problem.unwrap_or_else(|| self.no_request(site)));
         }
-        Ok((items, about, page.url))
+        Ok((got.items, got.about, page.url, got.requested))
+    }
+
+    /// Why a browser returned none of the page's own request, as a note: it was not asked or did
+    /// not answer (an older extension, or ssoxy's own browser, which doesn't read it).
+    fn no_request(&self, site: &Site) -> String {
+        let path = site.page_request.as_ref().map_or("", |r| r.path.as_str());
+        let why = match self.browser.via() {
+            Via::Own => "ssoxy's own browser doesn't read it",
+            Via::User => "the ssoxy extension in the browser is too old for that step: update it",
+        };
+        format!(
+            "the browser did not return the page's own request to `{path}` ({why}), so ssoxy read \
+             the page's HTML, which may hold only some of the results"
+        )
     }
 
     /// Loads `url` in the browser the config picked and reads it with `read`, which also says
@@ -1892,7 +1912,7 @@ impl<B: Browse> Web<B> {
         self.page(
             key,
             Box::pin(async {
-                let (items, _, at) = self.read(site, url, query).await?;
+                let (items, _, at, _) = self.read(site, url, query).await?;
                 Ok(Rendered {
                     url: at,
                     content_type: String::new(),
@@ -2141,7 +2161,9 @@ impl<B: Browse> Web<B> {
                 anyhow::Ok((
                     *s,
                     url,
-                    got.map(|(items, ..)| items::products(items, &s.id, s.style())),
+                    got.map(|(items, _, _, requested)| {
+                        items::products(items, &s.id, s.style_for(requested))
+                    }),
                 ))
             }))
             .await;
@@ -2257,7 +2279,7 @@ impl<B: Browse> Web<B> {
             let shop = self.sites.get(Kind::Shop, &id).ok().map(|s| &s.name);
             let store = (source.stores.get(&id).or(shop)).map_or(store, String::as_str);
             let mut url = source.url(store, 1)?;
-            let (items, mut about, at) = self.read(source, &url, store).await?;
+            let (items, mut about, at, _) = self.read(source, &url, store).await?;
             let mut offers = items::offers(items);
             if offers.is_empty() {
                 // The store may be named otherwise there: as its list of stores writes it, with
@@ -2278,7 +2300,7 @@ impl<B: Browse> Web<B> {
                     }
                     tried.push(other.clone());
                     match self.read(source, &other, store).await {
-                        Ok((items, found, _)) => {
+                        Ok((items, found, ..)) => {
                             offers = items::offers(items);
                             if !offers.is_empty() {
                                 (url, about) = (other, found);

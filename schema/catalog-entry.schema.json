@@ -779,7 +779,7 @@
           ]
         },
         "divide": {
-          "description": "JSON items: the value is a number written in small units, so divide it by this: a price of `7836000` in hundred-thousandths is `78.36` with `100000`. Written with the site's `decimal`.",
+          "description": "JSON items: the value is a number written in small units, so divide it by this and round it to two decimals: a price of `7836000` in hundred-thousandths is `78.36` with `100000`.",
           "format": "double",
           "type": [
             "number",

@@ -1042,9 +1042,7 @@ mod tests {
 
     /// A saved page of Shopee, as the extension read it, with `request` as what replaying the
     /// page's own request gave.
-    fn shopee_page(
-        request: Option<Result<String, String>>,
-    ) -> (Page, Vec<Product>, Option<String>) {
+    fn shopee_page(request: Option<Result<String, String>>) -> (Vec<Product>, crate::sites::Read) {
         let file = |name: &str| {
             std::fs::read_to_string(format!(
                 "{}/tests/fixtures/{name}",
@@ -1059,16 +1057,17 @@ mod tests {
             file("shopee-lazy.html"),
         );
         page.request = request.map(|r| r.map(|_| file("shopee-search-items.json")));
-        let (items, _) = site.read(&page, "mouse").unwrap();
-        let problem = site.page_request.as_ref().unwrap().problem(&page);
-        (page, products(items, "shopee", site.style()).0, problem)
+        let mut read = site.read_page(&page, "mouse").unwrap();
+        let items = std::mem::take(&mut read.items);
+        let got = products(items, "shopee", site.style_for(read.requested)).0;
+        (got, read)
     }
 
     #[test]
     fn shopee_reads_the_pages_own_request_not_its_cards() {
         // The saved page draws 10 cards; its request lists 5 items, one with no id (no link).
-        let (_, got, problem) = shopee_page(Some(Ok(String::new())));
-        assert_eq!(problem, None);
+        let (got, read) = shopee_page(Some(Ok(String::new())));
+        assert!(read.requested && read.problem.is_none());
         assert_eq!(got.len(), 4, "{got:#?}");
         let mouse = &got[0];
         assert_eq!(mouse.title, "Mouse Sem Fio Exemplo 2.4G Recarregável");
@@ -1082,6 +1081,8 @@ mod tests {
         assert_eq!(mouse.sold, Some(1200));
         assert_eq!(mouse.rating, Some(4.88));
         assert_eq!(mouse.seller.as_deref(), Some("Loja Exemplo"));
+        // No ad flag is read: none was verified against the page's own labels (2026-12-10).
+        assert!(got.iter().all(|p| !p.sponsored));
         // `7836000` is R$ 78,36; no discount, no price before it; "10250 vendidos".
         assert_eq!(got[1].price, Some(78.36));
         assert_eq!(got[1].was_price, None);
@@ -1096,21 +1097,18 @@ mod tests {
     }
 
     #[test]
-    fn shopee_without_the_pages_request_reads_the_cards_and_says_so() {
-        // An extension that doesn't know the step answers no `data` at all.
-        let (_, got, problem) = shopee_page(None);
+    fn shopee_without_the_pages_request_reads_the_cards() {
+        // A browser that answered no `data` at all: the cards, and no problem of the entry's own
+        // to report (the call says the browser didn't return it).
+        let (got, read) = shopee_page(None);
         assert_eq!(got.len(), 10, "{got:#?}");
-        assert!(
-            problem
-                .as_deref()
-                .unwrap()
-                .contains("older ssoxy extension")
-        );
-        // One that does, but found no such request or was refused.
-        let (_, got, problem) = shopee_page(Some(Err("the page made no request".into())));
+        assert!(!read.requested && read.problem.is_none());
+        // One that did, but found no such request or was refused.
+        let (got, read) = shopee_page(Some(Err("the page made no request".into())));
         assert_eq!(got.len(), 10);
+        assert!(!read.requested);
         assert!(
-            problem
+            read.problem
                 .unwrap()
                 .contains("could not be read (the page made no request)")
         );
@@ -1130,14 +1128,43 @@ mod tests {
                 "<html></html>",
             );
             page.request = Some(Ok(body.into()));
-            let (items, _) = site.read(&page, "mouse").unwrap();
-            assert!(items.is_empty(), "{body}");
-            let problem = site.page_request.as_ref().unwrap().problem(&page);
+            let read = site.read_page(&page, "mouse").unwrap();
+            assert!(read.items.is_empty() && !read.requested, "{body}");
             assert!(
-                problem.unwrap().contains("no list of results at `/items`"),
+                (read.problem.unwrap()).contains("no list of results at `/items`"),
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn a_requests_numbers_are_json_numbers_whatever_the_entry_writes() {
+        // A site that writes `1.099,00` on its pages: its JSON price `261.81` is 261,81, not 26181.
+        let sites = Sites::parse(
+            r#"{"entries": [{"id": "x", "name": "X", "kind": "shop", "currency": "BRL",
+                "decimal": ",", "url": "https://x.test/?q={query}", "each": "li",
+                "fields": {"title": "a", "url": "a"},
+                "page_request": {"path": "/api/s", "each": "/items", "fields": {
+                    "title": "/n", "url": "/u", "price": "/p", "sold": "/s",
+                    "was_price": {"pointer": "/w", "divide": 100000}}}}]}"#,
+        )
+        .unwrap();
+        let site = sites.get(Kind::Shop, "x").unwrap();
+        let mut page = Page::from_html("https://x.test/?q=a", "<ul></ul>");
+        page.request = Some(Ok(r#"{"items": [
+            {"n": "A", "u": "/a", "p": 261.81, "s": 1500, "w": 33333},
+            {"n": "B", "u": "/b", "p": 1099, "s": 2, "w": 7836000}]}"#
+            .into()));
+        let read = site.read_page(&page, "a").unwrap();
+        assert!(read.requested);
+        // `divide` rounds to cents: a sub-cent quotient doesn't print all its digits.
+        assert_eq!(read.items[0]["was_price"], "0.33");
+        assert_eq!(read.items[1]["was_price"], "78.36");
+        let got = products(read.items, "x", site.style_for(read.requested)).0;
+        assert_eq!((got[0].price, got[0].sold), (Some(261.81), Some(1500)));
+        assert_eq!(got[1].price, Some(1099.0));
+        // Read as HTML, the same entry writes `261,81`: the page style stays the entry's.
+        assert_ne!(site.style().decimal, site.style_for(true).decimal);
     }
 
     #[test]

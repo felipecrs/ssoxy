@@ -59,6 +59,8 @@
           "sold": "/item_basic/historical_sold",
           "rating": "/item_basic/item_rating/rating_star",
           "seller": "/item_basic/shop_name"
+          // No `sponsored`: `adsid`, `display_ad_tag` and the other ad fields did not match the
+          // page's own "Anúncio" labels when checked (2026-12-10), so none is a verified ad flag.
         }
       },
       // What follows reads the page's HTML, for a browser that can't replay the request. The first

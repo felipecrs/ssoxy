@@ -212,6 +212,8 @@ const SCROLLS = 10;
 // is idle, so a page still loading answers as it is, and only a frozen or busy tab runs out of
 // time.
 const RUN_MS = 10000;
+// How long a read waits for the request it replays to show in the page's timing list.
+const REQUEST_WAIT_MS = 5000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // `target` is a tab id, or a scripting target; `world` the world it runs in.
 function run(target, func, args = [], ms = RUN_MS, world = "ISOLATED") {
@@ -501,9 +503,10 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
   // 45 s wait.
   const end = since + (wait ? LOAD_MS : 0) + RUN_MS;
   const left = () => Math.max(end - Date.now(), 1000);
+  let stopped = false;
   try {
     if (wait) {
-      await settle(tabId, read.ready ?? null, read.stop ?? [], watch, end - RUN_MS);
+      stopped = await settle(tabId, read.ready ?? null, read.stop ?? [], watch, end - RUN_MS);
       const scrolls = Math.min(Number(read.scroll) || 0, SCROLLS);
       for (let i = 0; i < scrolls && !watch.escaped && Date.now() < end - 1000; i++) {
         // A frozen tab never runs the scroll: stop here and fail on `frozen` below.
@@ -523,10 +526,14 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
     // A frozen tab would only fail the snapshot when the time runs out.
     if (tab.frozen) throw new Error("the tab is frozen (in a collapsed group, or by Energy Saver)");
     // The page's own data request, replayed in the page (docs/adr/0048-replay-the-pages-own-request.md).
-    let replayed = null;
-    if (typeof read.request === "string") {
+    // Not on a captcha or sign-in page, which never makes it: the user is needed at once. The page
+    // makes it as it loads, so it is in the timing list once the content is in: wait for it at most
+    // REQUEST_WAIT_MS.
+    let replayed;
+    if (typeof read.request === "string" && !stopped) {
       const budget = left();
-      replayed = await run(tabId, replay, [read.request, budget / 2], budget, "MAIN").catch((e) => ({ error: e.message }));
+      const wait = Math.min(REQUEST_WAIT_MS, budget / 2);
+      replayed = (await run(tabId, replay, [read.request, wait, budget - wait], budget, "MAIN").catch((e) => ({ error: e.message }))) ?? {};
     }
     const ms = left();
     const page = await run(tabId, snapshot, [read.linked ?? null, ms / 2], ms);
@@ -576,14 +583,14 @@ function atStop(stop, path) {
 
 // Waits until `ready` matches, or the loaded page's text stops changing, as `ssoxy web` does,
 // until `deadline`. A page at one of the `stop` paths (a captcha, a sign-in) never shows the
-// content: read it at once.
+// content: read it at once, and say it stopped (true).
 async function settle(tabId, ready, stop, watch, deadline) {
   let last = null;
   let stable = 0;
   while (Date.now() < deadline) {
     await sleep(400);
     await watch.look(await chrome.tabs.get(tabId));
-    if (watch.escaped) return;
+    if (watch.escaped) return false;
     let p;
     try {
       // At least a second, so a live page near the deadline still answers.
@@ -593,13 +600,14 @@ async function settle(tabId, ready, stop, watch, deadline) {
       if (e.late && (await chrome.tabs.get(tabId)).frozen) throw e;
       continue; // a navigation in flight, or a busy page
     }
-    if (!p || p.ready || p.stopped || !p.html) return;
+    if (!p || p.ready || p.stopped || !p.html) return !!p?.stopped;
     // Text stands still while the server holds the rest of the HTML back (a shell flushed before
     // its results): it counts once all of it is in, as in `ssoxy web`.
     stable = p.arrived && p.len > 0 && p.len === last ? stable + 1 : 0;
     last = p.len;
-    if (stable >= (p.complete ? (ready ? 8 : 1) : 8)) return;
+    if (stable >= (p.complete ? (ready ? 8 : 1) : 8)) return false;
   }
+  return false;
 }
 
 // Runs in the page. `stopped`: the path holds one of the `stop` paths as whole segments in a
@@ -642,16 +650,16 @@ function check(marks) {
 
 // Runs in the page's own world ("MAIN"), where `fetch` is the page's: a site that signs its
 // requests signs this one too, as it does its own. Calls again, with GET, the latest request the
-// page made with `fetch` or XHR to a path ending with `path` on the page's own origin (a request
-// to another origin, or an image or script of the page, is never replayed), waiting up to `ms` for
-// the page to make it, and hands over the body as text: {text}, or {error}. The extension never
-// reads it: ssoxy does.
-async function replay(path, ms) {
+// page made with `fetch` or XHR to a path ending with `path`, among the entries of its timing list
+// on the page's own origin (an image or a script of the page is never one), waiting up to `wait` ms
+// for the page to make it, and hands over the body as text, up to MAX characters, if the answer
+// came from the page's origin too: {text}, or {error}. The extension never reads it: ssoxy does.
+async function replay(path, wait, fetchMs) {
   const MAX = 4 << 20;
   if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
     return { error: "the path must start with a single /" };
   }
-  const end = Date.now() + ms;
+  const end = Date.now() + wait;
   const find = () => {
     for (const e of performance.getEntriesByType("resource").reverse()) {
       if (e.initiatorType !== "fetch" && e.initiatorType !== "xmlhttprequest") continue;
@@ -671,10 +679,12 @@ async function replay(path, ms) {
     await new Promise((r) => setTimeout(r, 250));
   }
   try {
-    const r = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(Math.max(end - Date.now(), 1000)) });
+    const r = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(fetchMs) });
+    // A redirect may have led away from the page's origin: that answer is not the page's own.
+    if (r.url && new URL(r.url).origin !== location.origin) return { error: "the request was answered from another origin" };
     if (!r.ok) return { error: `the request answered HTTP ${r.status}` };
     const text = await r.text();
-    return text.length > MAX ? { error: `the answer is over ${MAX >> 20} MiB` } : { text };
+    return text.length > MAX ? { error: `the answer is over ${MAX} characters` } : { text };
   } catch (e) {
     return { error: `the request failed: ${e?.message ?? e}` };
   }

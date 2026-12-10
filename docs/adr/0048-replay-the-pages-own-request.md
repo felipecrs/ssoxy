@@ -25,21 +25,31 @@ from the page's own world uses the page's patched `fetch`, which signs it.
 world (`chrome.scripting.executeScript` with `world: "MAIN"`), which
 
 1. finds the latest resource-timing entry whose `initiatorType` is `fetch` or `xmlhttprequest`, whose
-   URL has the page's own origin and a path that ends with `path`;
+   URL has the page's own origin and a path that ends with `path`, waiting at most 5 seconds for
+   the page to make it (it is there once the content is, so this only covers a slow start);
 2. calls that URL again with `fetch(url, { credentials: "include" })`, a `GET`;
-3. returns the body as text, at most 4 MiB, or the reason it could not (`{error}`).
+3. returns the body as text, at most 4,194,304 characters, or the reason it could not (`{error}`),
+   and drops an answer whose `url` is of another origin (a redirect led away).
+
+A page that stops the read (a captcha, a sign-in path) is not replayed: it never makes the
+request, and the user is needed at once.
 
 The answer is `page.data` (the text) or `page.data_error` beside the page's HTML. The extension
 parses nothing: the entry's rules read the JSON in the binary, `each` being a JSON Pointer to the
 list and `fields` the `pointer` and `template` rules that a JSON `each` already has, plus one
-rule key, `divide`, for a price written in small units (`7836000` is R$ 78,36). Shopee's file has
-no Rust behind it.
+rule key, `divide`, for a price written in small units (`7836000` is R$ 78,36, rounded to two
+decimals). The results are JSON numbers, read with the JSON number style whatever `decimal` the
+entry says of its pages (a `261.81` stays 261,81), and the entry's `page` fields don't apply to
+them. Shopee's file has no Rust behind it. It reads no `sponsored`: Shopee's ad fields (`adsid` on
+45 of 60 items, `display_ad_tag`, `campaignid`, `ads_keyword`) did not match the page's own
+"Anúncio" labels when checked, 2026-12-10, so none is a verified ad flag.
 
 **The extension stays small and keeps its permissions.** It is one function and a few lines in
 `read_`. It needs no content script and no `debugger`, and the `scripting` and host permissions it
-has already cover the sites the user allowed. `replay` never calls another origin or a request that
-was not a `fetch` or an XHR of the page (an image or a script is not data the page asked for), never
-reads the answer, and refuses a path that doesn't start with a single `/`. A node test runs it
+has already cover the sites the user allowed. `replay` only picks entries of the page's own origin that were a `fetch` or an XHR (an image or a
+script is not data the page asked for), drops an answer that came from another origin, never reads
+the answer, and refuses a path that doesn't start with a single `/`. A same-origin URL that
+redirects elsewhere is still called once before its answer is dropped. A node test runs it
 against a page of fakes for each of these (`crates/extension/tests/replay.rs`).
 
 **The binary and the extension update apart (ADR 0029).** `request` is a new field of the `read`

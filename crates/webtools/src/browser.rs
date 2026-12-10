@@ -1546,6 +1546,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn the_extension_is_asked_for_the_pages_own_request() {
+        let load = Load {
+            page_request: Some("/api/v4/search".into()),
+            ..Load::default()
+        };
+        assert_eq!(read_args(&load, json!({}))["request"], "/api/v4/search");
+        assert!(read_args(&Load::default(), json!({}))["request"].is_null());
+    }
+
+    #[test]
+    fn the_extensions_answer_to_it_is_the_pages_request() {
+        let asked = Url::parse("https://shop.test/search").unwrap();
+        let page = |v: Value| page_from(&v, &asked).request;
+        assert_eq!(
+            page(json!({"html": "", "data": "{\"items\": []}"})),
+            Some(Ok("{\"items\": []}".to_owned()))
+        );
+        assert_eq!(
+            page(json!({"html": "", "data_error": "the page made no request"})),
+            Some(Err("the page made no request".to_owned()))
+        );
+        // An extension that doesn't know the step answers neither.
+        assert_eq!(page(json!({"html": ""})), None);
+    }
+
     use super::*;
 
     #[test]

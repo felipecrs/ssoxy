@@ -13,7 +13,7 @@ const source = code.slice(from, code.indexOf("\n}\n", from) + 2);
 
 // A page at `origin` whose resource timing holds `entries` ({name, initiatorType}); `answer` is what
 // its fetch says. `calls` holds every URL fetched, with its options.
-function run(origin, entries, path, { answer = { ok: true, status: 200, text: '{"items":[1]}' }, ms = 50, later } = {}) {
+function run(origin, entries, path, { answer = { ok: true, status: 200, text: '{"items":[1]}' }, wait = 50, later } = {}) {
   const calls = [];
   const list = [...entries];
   const page = {
@@ -22,7 +22,7 @@ function run(origin, entries, path, { answer = { ok: true, status: 200, text: '{
     fetch: async (url, init) => {
       calls.push([url, init]);
       if (answer instanceof Error) throw answer;
-      return { ok: answer.ok, status: answer.status, text: async () => answer.text };
+      return { ok: answer.ok, status: answer.status, url: answer.url ?? url, text: async () => answer.text };
     },
     AbortSignal,
     URL,
@@ -31,7 +31,7 @@ function run(origin, entries, path, { answer = { ok: true, status: 200, text: '{
   // The request the page makes while `replay` waits for it.
   if (later) setTimeout(() => list.push(later), 20);
   const f = new Function(...Object.keys(page), `return (${source})`)(...Object.values(page));
-  return f(path, ms).then((got) => ({ got, calls }));
+  return f(path, wait, 1000).then((got) => ({ got, calls }));
 }
 
 const SITE = "https://shop.example";
@@ -77,10 +77,26 @@ for (const bad of ["api/search", "//evil.example/api", "", null, undefined, 5]) 
 }
 
 // A request the page makes after the call starts is waited for, up to `ms`.
-r = await run(SITE, [], "/api/search", { later: api("/api/search?q=x"), ms: 1000 });
+r = await run(SITE, [], "/api/search", { later: api("/api/search?q=x"), wait: 1000 });
 assert.equal(r.got.text, '{"items":[1]}');
-r = await run(SITE, [], "/api/search", { ms: 10 });
+r = await run(SITE, [], "/api/search", { wait: 10 });
 assert.match(r.got.error, /no request to \/api\/search/);
+
+// The wait is the one asked for, never more: nothing to find ends at it, and the answer is quick.
+{
+  const t = Date.now();
+  r = await run(SITE, [], "/api/search", { wait: 300 });
+  assert.match(r.got.error, /no request/);
+  assert.ok(Date.now() - t < 1500, `waited ${Date.now() - t} ms`);
+}
+
+// An answer that came from another origin (a redirect led away) is not the page's own.
+r = await run(SITE, [api("/api/search")], "/api/search", { answer: { ok: true, status: 200, text: "{}", url: "https://evil.example/x" } });
+assert.match(r.got.error, /another origin/);
+assert.equal(r.got.text, undefined);
+// One with no address (a cached or synthetic response) is taken as it is.
+r = await run(SITE, [api("/api/search")], "/api/search", { answer: { ok: true, status: 200, text: "{}", url: "" } });
+assert.equal(r.got.text, "{}");
 
 // What goes wrong is said, never thrown: a refusal, a failure, a body past the cap.
 r = await run(SITE, [api("/api/search")], "/api/search", { answer: { ok: false, status: 403, text: "" } });
@@ -88,7 +104,7 @@ assert.match(r.got.error, /HTTP 403/);
 r = await run(SITE, [api("/api/search")], "/api/search", { answer: new TypeError("Failed to fetch") });
 assert.match(r.got.error, /Failed to fetch/);
 r = await run(SITE, [api("/api/search")], "/api/search", { answer: { ok: true, status: 200, text: "x".repeat((4 << 20) + 1) } });
-assert.match(r.got.error, /over 4 MiB/);
+assert.match(r.got.error, /over 4194304 characters/);
 r = await run(SITE, [api("/api/search")], "/api/search", { answer: { ok: true, status: 200, text: "x".repeat(4 << 20) } });
 assert.equal(r.got.text.length, 4 << 20);
 

@@ -364,7 +364,9 @@ impl<B: Browse + 'static> Web<B> {
                 anyhow::Ok((
                     *s,
                     url,
-                    got.map(|(items, about, _)| (items::stays(items, &s.id, s.style()), about)),
+                    got.map(|(items, about, _, requested)| {
+                        (items::stays(items, &s.id, s.style_for(requested)), about)
+                    }),
                 ))
             }))
             .await;

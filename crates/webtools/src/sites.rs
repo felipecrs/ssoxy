@@ -353,35 +353,42 @@ pub struct PageRequest {
 }
 
 impl PageRequest {
-    /// The results the body holds; `None` when it is no JSON, or has no array at `each`.
-    fn list(&self, body: &str) -> Option<Vec<Value>> {
-        let v: Value = serde_json::from_str(body).ok()?;
-        Some(lookup(&v, &self.each)?.as_array()?.clone())
-    }
-
-    /// Why `page` can't be read through this request, for the note that goes with the HTML read
-    /// that stands in; `None` when it can.
-    pub fn problem(&self, page: &Page) -> Option<String> {
+    /// The results the browser returned for this request: `None` when it returned none (it was not
+    /// asked, or doesn't know the step), else the list in the body, or why there is none, as the
+    /// note that goes with the HTML read that stands in. The body is parsed once.
+    fn list(&self, page: &Page) -> Result<Option<Vec<Value>>, String> {
         let what = format!("the page's own request to `{}`", self.path);
+        let instead = "so ssoxy read the page's HTML, which may hold only some of the results";
         match &page.request {
-            Some(Ok(body)) => self.list(body).is_none().then(|| {
-                format!(
-                    "{what} gave no list of results at `{}`, so ssoxy read the page's HTML, which \
-                     may hold only some of the results",
-                    self.each
-                )
-            }),
-            Some(Err(why)) => Some(format!(
-                "{what} could not be read ({why}), so ssoxy read the page's HTML, which may hold \
-                 only some of the results"
-            )),
-            None => Some(format!(
-                "this browser did not return {what} (an older ssoxy extension does not know \
-                 the step: update it), so ssoxy read the page's HTML, which may hold only some \
-                 of the results"
-            )),
+            None => Ok(None),
+            Some(Err(why)) => Err(format!("{what} could not be read ({why}), {instead}")),
+            Some(Ok(body)) => serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| Some(lookup(&v, &self.each)?.as_array()?.clone()))
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "{what} gave no list of results at `{}`, {instead}",
+                        self.each
+                    )
+                }),
         }
     }
+}
+
+/// What reading a page gave.
+#[derive(Debug, Default)]
+pub struct Read {
+    /// The results.
+    pub items: Vec<Item>,
+    /// The page's own fields.
+    pub about: Item,
+    /// The results come from the page's own request: JSON numbers, written as JSON writes them,
+    /// whatever the entry's `decimal` says of its pages (see [`Site::style_for`]).
+    pub requested: bool,
+    /// Why the page's own request could not be read, when the entry has one and the browser
+    /// returned something that is no list: the HTML was read instead.
+    pub problem: Option<String>,
 }
 
 /// The most adults a trip takes.
@@ -664,9 +671,8 @@ pub struct Rule {
     /// The link has a protobuf message in a query parameter: read a field of it, such as the
     /// dates Google's link says it priced.
     protobuf: Option<proto::Read>,
-    /// JSON items: the value is a number written in small units, so divide it by this: a price of
-    /// `7836000` in hundred-thousandths is `78.36` with `100000`. Written with the site's
-    /// `decimal`.
+    /// JSON items: the value is a number written in small units, so divide it by this and round it
+    /// to two decimals: a price of `7836000` in hundred-thousandths is `78.36` with `100000`.
     divide: Option<f64>,
     /// Text to put before the value, once `matches` has cut it: a site's address before an id.
     prefix: Option<String>,
@@ -1762,7 +1768,13 @@ impl Site {
     /// How this site writes its prices and counts. Results read from JSON write numbers as
     /// JSON does, whatever the site shows: `261.81`.
     pub fn style(&self) -> dom::Style<'_> {
-        self.style_of(self.each.as_ref().is_some_and(Items::json))
+        self.style_for(false)
+    }
+
+    /// [`Site::style`] for results that `requested` says come from the page's own request
+    /// ([`Read::requested`]): JSON too, whatever the entry's `each` reads.
+    pub fn style_for(&self, requested: bool) -> dom::Style<'_> {
+        self.style_of(requested || self.each.as_ref().is_some_and(Items::json))
     }
 
     /// How its pages write money: results read from JSON write numbers as JSON does.
@@ -1867,19 +1879,15 @@ impl Site {
         }
     }
 
-    /// The results the page's own request gave, when the site has one and the browser returned
-    /// it: its body is the data, so the page's HTML isn't read.
-    fn read_request(&self, page: &Page, query: &str) -> Option<Vec<Item>> {
-        let req = self.page_request.as_ref()?;
-        let list = req.list(page.request.as_ref()?.as_ref().ok()?)?;
+    /// The results the page's own request gave, read with its `fields`.
+    fn read_list(&self, req: &PageRequest, list: &[Value], page: &Page, query: &str) -> Vec<Item> {
         let ctx = Ctx {
             query,
-            decimal: self.decimal,
             caches: Default::default(),
         };
         let mut items = vec![Item::new(); list.len()];
         for (k, r) in &req.fields {
-            for (item, v) in items.iter_mut().zip(&list) {
+            for (item, v) in items.iter_mut().zip(list) {
                 if let Some(t) = r.on_json(v, &ctx) {
                     item.insert(k.clone(), t);
                 }
@@ -1890,19 +1898,43 @@ impl Site {
                 *u = link(u, &page.url, req.fields.get("url"));
             }
         }
-        Some(items)
+        items
     }
 
-    /// The results on `page`, and the page's own fields. An error when an `each` `script` gives
-    /// no list, which is not an empty result.
-    pub fn read(&self, page: &Page, query: &str) -> Result<(Vec<Item>, Item), embedded::Unread> {
-        if let Some(items) = self.read_request(page, query) {
-            return Ok((items, Item::new()));
+    /// The results on `page` and its own fields, from the page's own request when the site has
+    /// one and the browser returned it, else from its HTML; and why it was not the request, when
+    /// it returned something unusable. The page's `page` fields read the HTML only.
+    pub fn read_page(&self, page: &Page, query: &str) -> Result<Read, embedded::Unread> {
+        let mut problem = None;
+        if let Some(req) = &self.page_request {
+            match req.list(page) {
+                Ok(Some(list)) => {
+                    return Ok(Read {
+                        items: self.read_list(req, &list, page, query),
+                        about: Item::new(),
+                        requested: true,
+                        problem: None,
+                    });
+                }
+                Ok(None) => {}
+                Err(why) => problem = Some(why),
+            }
         }
+        let (items, about) = self.read(page, query)?;
+        Ok(Read {
+            items,
+            about,
+            requested: false,
+            problem,
+        })
+    }
+
+    /// The results on `page`'s HTML, and the page's own fields. An error when an `each` `script`
+    /// gives no list, which is not an empty result.
+    pub fn read(&self, page: &Page, query: &str) -> Result<(Vec<Item>, Item), embedded::Unread> {
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
             query,
-            decimal: None,
             caches: Default::default(),
         };
         let root = doc.root();
@@ -1999,7 +2031,6 @@ impl Site {
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
             query: "",
-            decimal: None,
             caches: Default::default(),
         };
         let root = doc.root();
@@ -2024,7 +2055,6 @@ impl Site {
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
             query: "",
-            decimal: None,
             caches: Default::default(),
         };
         let root = doc.root();
@@ -2108,8 +2138,6 @@ pub(crate) const ARTICLE: &[(&str, &[&str])] = &[
 
 struct Ctx<'a> {
     query: &'a str,
-    /// The separator the site writes prices with, for a value `divide` makes.
-    decimal: Option<char>,
     /// The search caches of the last [`CACHES`] `matches` this read used, by the rule's address:
     /// made on first use and dropped with the read, so nothing is kept per thread (see
     /// [`compile`]).
@@ -2168,11 +2196,7 @@ impl Rule {
         match self.divide {
             Some(by) => {
                 let n = (raw.trim().parse::<f64>().ok()).filter(|n| n.is_finite())?;
-                let out = (n / by).to_string();
-                match ctx.decimal {
-                    Some(d) if d != '.' => self.finish(&out.replace('.', &d.to_string()), ctx),
-                    _ => self.finish(&out, ctx),
-                }
+                self.finish(&format!("{:.2}", n / by), ctx)
             }
             None => self.finish(&raw, ctx),
         }
