@@ -24,7 +24,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 # The JSON Schema of what `install` and `uninstall` print, for `ssoxy schema`; already in the
 # binary through ssoxy-webtools.
 schemars = "1.2.3"
-serde_json = "1.0.154"
+serde_json = "1.0.156"
 # Locating the host endpoint and the native messaging manifest directories.
 dirs = "7.0.0"
 
@@ -48,7 +48,7 @@ ssoxy-extension = { path = ".", features = ["test-hooks"] }
 # Loads the extension into a real browser for the end-to-end test.
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 tempfile = "3.27.0"
-serde_json = "1.0.154"
+serde_json = "1.0.156"
 # The oracle for scopes.js's public suffixes: the list the binary itself uses.
 # Exact, with the same version in every crate: see ssoxy-core.
 psl = "=2.1.273"

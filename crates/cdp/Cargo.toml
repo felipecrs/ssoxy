@@ -13,7 +13,7 @@ path = "src/lib.rs"
 [dependencies]
 ssoxy-core = { path = "../core" }
 anyhow = "1.0.105"
-serde_json = "1.0.154"
+serde_json = "1.0.156"
 # A private, uniquely named throwaway profile for the policy check.
 tempfile = "3.27.0"
 # `mux`: the async client that carries many commands over one connection (`ssoxy web`).

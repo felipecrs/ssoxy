@@ -15,8 +15,9 @@ Argo CD's session cookie does across a browser restart, or how Grafana rotates i
 [Argo CD](/recipes/mcp-servers/argocd/), [Grafana](/recipes/mcp-servers/grafana/) and
 [Vault](/recipes/mcp-servers/vault/) were verified in the
 [SSO lab](https://github.com/felipecrs/ssoxy/blob/master/docs/e2e-tests.md#the-sso-lab).
-[Notion](/recipes/mcp-servers/notion/) is for a guest, whom Notion's own MCP server and tokens
-refuse: it has not run against a signed-in account yet, and the page has a live check for one.
+[Notion](/recipes/mcp-servers/notion/) starts with Notion's own MCP server and CLI, which suit a
+member, and adds an unofficial server on your browser's session for a guest, whom Notion's routes
+refuse, or for no token. It read and wrote pages through ssoxy on 2026-12-10.
 
 To run one under MCPProxy, see [Run ssoxy under MCPProxy](/guides/mcpproxy/) for the settings it
 needs there.

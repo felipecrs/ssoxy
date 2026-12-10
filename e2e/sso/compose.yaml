@@ -76,7 +76,7 @@ services:
     cpus: 0.1
 
   valkey:
-    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     mem_limit: 32m
     cpus: 0.1
 
@@ -88,7 +88,7 @@ services:
 
   # Grafana (a): behind the IAP stand-in, taking the user from x-goog-iap-jwt-assertion.
   grafana-iap:
-    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     environment:
       GF_SERVER_ROOT_URL: https://grafana-iap.lab.test/
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
@@ -147,7 +147,7 @@ services:
   # Grafana (b): its own SSO login (generic OAuth against Dex), so the session is grafana_session,
   # under a sub path, so ssoxy must find its token rotation there.
   grafana:
-    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     environment:
       GF_SERVER_ROOT_URL: https://grafana.lab.test/grafana/
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
