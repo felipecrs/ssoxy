@@ -1,6 +1,7 @@
 # ADR 0051: A terminal dashboard on `ssoxy` with no command
 
-Status: accepted (2026-12-10). Follows the dashboard of `mmate`
+Status: accepted (2026-12-10); [ADR 0052](0052-dashboard-configures-everything.md) adds the
+Settings, Extension, Catalog and Actions tabs and makes the crate depend on `ssoxy-webtools`. Follows the dashboard of `mmate`
 ([ADR 0019 there](https://github.com/felipecrs/mmate/blob/master/docs/adr/0019-terminal-dashboard.md)).
 Builds on [ADR 0038](0038-one-output-contract.md) (the output contract),
 [ADR 0042](0042-local-log.md) and [ADR 0044](0044-rotation-reader-and-events.md) (the log; this ADR
