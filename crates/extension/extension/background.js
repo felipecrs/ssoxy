@@ -18,7 +18,7 @@
 // called again in the page once it has loaded, and its body comes back as `page.data`, or the reason
 // it could not as `page.data_error`. With `read.probe`, what the page does and holds comes back as
 // `page.probe`, as structure only: its own requests, the shape of its JSON data and the names of
-// its cookies, never a value (`inspect`, docs/adr/0052-probe-a-page-by-structure.md); with
+// its cookies, never a value (`summarize`, docs/adr/0052-probe-a-page-by-structure.md); with
 // `read.probe_request` (a URL path) also the shape of what that request answers, called again as
 // `read.request` is. With `act`, a host request is a step of an action: act.js.
 
@@ -547,16 +547,7 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
     // What the page does and holds, as structure. Not on a captcha or sign-in page: it shows none.
     let probed;
     if (read.probe === true && !stopped) {
-      // The request's answer goes into the page's world again, which made it, and comes back only
-      // as the shape `inspect` writes of it.
-      let body = null;
-      const path = typeof read.probe_request === "string" ? read.probe_request : null;
-      if (path) {
-        const budget = left();
-        const wait = Math.min(REQUEST_WAIT_MS, budget / 2);
-        body = (await run(tabId, replay, [path, wait, budget - wait], budget, "MAIN").catch((e) => ({ error: e.message }))) ?? { error: "no answer" };
-      }
-      probed = (await run(tabId, inspect, [path, body], left(), "MAIN").catch((e) => ({ error: e.message }))) ?? { error: "no answer" };
+      probed = await probeOf(tabId, typeof read.probe_request === "string" ? read.probe_request : null, left);
     }
     const ms = left();
     const page = await run(tabId, snapshot, [read.linked ?? null, ms / 2], ms);
@@ -705,151 +696,248 @@ async function replay(path, wait, fetchMs) {
   try {
     const r = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(fetchMs) });
     // A redirect may have led away from the page's origin: that answer is not the page's own.
-    if (r.url && new URL(r.url).origin !== location.origin) return { error: "the request was answered from another origin" };
-    if (!r.ok) return { error: `the request answered HTTP ${r.status}` };
+    if (r.url && new URL(r.url).origin !== location.origin) return { error: "the request was answered from another origin", url };
+    if (!r.ok) return { error: `the request answered HTTP ${r.status}`, url };
     const text = await r.text();
-    return text.length > MAX ? { error: `the answer is over ${MAX} characters` } : { text };
+    return text.length > MAX ? { error: `the answer is over ${MAX} characters`, url } : { text, url };
   } catch (e) {
-    return { error: `the request failed: ${e?.message ?? e}` };
+    return { error: `the request failed: ${e?.message ?? e}`, url };
   }
 }
 
-// Runs in the page's own world ("MAIN"), where the page's globals are: what the page does and
-// holds, as structure only, for `ssoxy web probe` (docs/adr/0052-probe-a-page-by-structure.md). It
-// takes nothing from the caller and runs nothing the caller sends: a fixed set of reads.
-//  - `resources`: the requests the page made with `fetch` or XHR, from its timing list, each with
-//    its path and the NAMES of its query, never their values, and `other`, how many files of each
-//    other kind it loaded;
-//  - `data`: each `<script type="...json">` and each global named `__*` that holds an object, as
-//    `shape`: one line a path and its type, never a value (a string says only its length);
-//  - `cookies`: the names the page can see (`document.cookie`), never a value.
-// With `path` and `body` (what `replay` answered for it: {text} or {error}), `data` also has the
-// shape of that answer, as `source: "request"`.
-// The page's own world can lie about all of it, as any script of the page can: ssoxy takes it as
-// data, bounds it again, and never acts on it.
-function inspect(path, body) {
-  const MAX = { resources: 60, data: 20, lines: 120, depth: 6, keys: 40, names: 40, text: 8 << 20, name: 60, query: 20, path: 160 };
+// `ssoxy web probe` (docs/adr/0052-probe-a-page-by-structure.md) tells how a page can be read, by
+// structure only. The page's own world can lie to anything that runs in it (a page can replace
+// `JSON`, `Object` or `performance` before this runs), so what runs there only COLLECTS, and
+// everything is made into structure here, in the service worker, which no page can reach:
+//  - `collect`, in the extension's isolated world, where the page can't replace `performance` or
+//    the DOM's methods: the timing list, the text of the JSON scripts, the cookie string;
+//  - `collectGlobals`, in the page's own world ("MAIN"), the one thing only it can see: the
+//    `__…` globals, each as JSON text;
+//  - `summarize` writes the answer: the requests by path and the NAMES of their query, the shape
+//    of each JSON (a path and a type for each value, never the value: a string is its length),
+//    the cookies' names. Nothing the page says is run or believed: it is bounded data.
+// Neither collector takes a path or a script from the caller: they are a fixed set of reads.
+function collect() {
+  const TEXT = 8 << 20;
+  let sent = 0;
+  const scripts = [];
+  for (const s of document.querySelectorAll('script[type$="json" i]')) {
+    if (scripts.length >= 40) break;
+    const text = s.textContent ?? "";
+    const send = text.length <= TEXT && sent + text.length <= 4 * TEXT;
+    if (send) sent += text.length;
+    scripts.push({ id: s.id, type: s.type, length: text.length, text: send ? text : null });
+  }
+  const all = performance.getEntriesByType("resource");
+  return {
+    origin: location.origin,
+    total: all.length,
+    // The latest 300: the list holds 250 by default.
+    entries: all.slice(-300).map((e) => ({
+      name: e.name,
+      initiatorType: e.initiatorType,
+      duration: e.duration,
+      responseStatus: e.responseStatus,
+      decodedBodySize: e.decodedBodySize,
+      encodedBodySize: e.encodedBodySize,
+    })),
+    scripts,
+    cookie: document.cookie,
+  };
+}
+
+// Runs in the page's own world ("MAIN"): each global named `__…` that holds an object, as the JSON
+// text `JSON.stringify` makes of it (its getters and `toJSON` are the page's own code, running in
+// its own world), at most 8 MiB of it. A global that can't be written as JSON comes with `error`.
+function collectGlobals() {
+  const MAX = 8 << 20;
+  const NOISE = /^__(REACT_DEVTOOLS|REDUX_DEVTOOLS|VUE_DEVTOOLS|SENTRY|core-js|zone_symbol|ngDevMode|tcfapi|uspapi)/i;
+  const out = [];
+  let names = [];
+  try {
+    names = Object.getOwnPropertyNames(window);
+  } catch {
+    return out;
+  }
+  for (const k of names) {
+    if (out.length >= 20) break;
+    if (!/^__\w/.test(k) || NOISE.test(k)) continue;
+    try {
+      const d = Object.getOwnPropertyDescriptor(window, k);
+      if (!d || !("value" in d) || d.value === null || typeof d.value !== "object") continue;
+      const text = JSON.stringify(d.value);
+      if (typeof text !== "string") continue;
+      out.push({ name: String(k).slice(0, 60), length: text.length, text: text.length <= MAX ? text : null });
+    } catch {
+      out.push({ name: String(k).slice(0, 60), error: "can't be written as JSON" });
+    }
+  }
+  return out;
+}
+
+// The lines of `root`'s shape, level by level, so a deep branch never hides its siblings: one for
+// each value, its path as a JSON Pointer and its type. An array shows its length and its first
+// element, an object each key up to 40, nothing past 6 levels, at most 120 lines and `room`
+// characters: a last line "…" says it was cut. Never a value.
+function shapeOf(root, room) {
+  const key = (k) => (k.length > 60 ? `${k.slice(0, 60)}…` : k).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/~/g, "~0").replace(/\//g, "~1");
+  const lines = [];
+  let used = 0;
+  let cut = false;
+  const add = (line) => {
+    if (lines.length >= 120 || used + line.length > room) return (cut = true), false;
+    lines.push(line);
+    used += line.length;
+    return true;
+  };
+  const queue = [[root, "", 0]];
+  for (let i = 0; i < queue.length; i++) {
+    const [v, path, depth] = queue[i];
+    const at = path || "/";
+    let ok;
+    if (v === null) ok = add(`${at} null`);
+    else if (typeof v === "string") ok = add(`${at} string(${v.length})`);
+    else if (typeof v !== "object") ok = add(`${at} ${typeof v}`);
+    else if (Array.isArray(v)) {
+      ok = add(`${at} array(${v.length})`);
+      if (v.length && depth < 6) queue.push([v[0], `${path}/0`, depth + 1]);
+    } else {
+      const keys = Object.keys(v);
+      ok = add(`${at} object(${keys.length})`);
+      if (depth < 6) {
+        for (const k of keys.slice(0, 40)) queue.push([v[k], `${path}/${key(k)}`, depth + 1]);
+        if (keys.length > 40) cut = true;
+      }
+    }
+    if (!ok) break;
+  }
+  if (cut) lines.push("…");
+  return { lines, used, cut };
+}
+
+// The answer of a probe, as structure, from what `collect` and `collectGlobals` gathered; `path`
+// and `body` ({text, url} or {error, url}) are the request `replay` called again, when one was
+// asked for. Everything is bounded again, whatever the page said.
+function summarize(raw, globals, path, body) {
+  const ROOM = 40000;
   const clip = (s, n) => {
     s = String(s).replace(/[\u0000-\u001f\u007f]/g, " ");
     return s.length > n ? `${s.slice(0, n)}…` : s;
   };
-  const key = (k) => clip(k, MAX.name).replace(/~/g, "~0").replace(/\//g, "~1");
-  // Every line of a value's shape: its path as a JSON Pointer, and its type. An array shows its
-  // length and its first element, an object each key up to MAX.keys, deeper than MAX.depth nothing.
-  const shape = (root) => {
-    const lines = [];
-    let more = false;
-    const seen = new Set();
-    const walk = (v, path, depth) => {
-      const at = path || "/";
-      if (lines.length >= MAX.lines) {
-        more = true;
-        return;
-      }
-      if (v === null) return void lines.push(`${at} null`);
-      if (typeof v === "string") return void lines.push(`${at} string(${v.length})`);
-      if (typeof v !== "object") return void lines.push(`${at} ${typeof v}`);
-      const tag = Object.prototype.toString.call(v).slice(8, -1);
-      if (Array.isArray(v)) {
-        lines.push(`${at} array(${v.length})`);
-        if (v.length && depth < MAX.depth) walk(v[0], `${path}/0`, depth + 1);
-      } else if (tag !== "Object") {
-        lines.push(`${at} ${clip(tag, 20).toLowerCase()}`);
-      } else if (seen.has(v)) {
-        lines.push(`${at} cycle`);
-      } else {
-        const keys = Object.keys(v);
-        lines.push(`${at} object(${keys.length})`);
-        if (depth >= MAX.depth) return;
-        seen.add(v);
-        for (const k of keys.slice(0, MAX.keys)) {
-          // A getter would run the page's code: its name is all that is read of it.
-          const d = Object.getOwnPropertyDescriptor(v, k);
-          if (d && !("value" in d)) lines.push(`${path}/${key(k)} getter`);
-          else walk(v[k], `${path}/${key(k)}`, depth + 1);
-        }
-        if (keys.length > MAX.keys) more = true;
-        seen.delete(v);
-      }
-    };
-    walk(root, "", 0);
-    return more ? [...lines, "…"] : lines;
-  };
-  const same = location.origin;
+  const same = String(raw.origin);
   const API = /\/(api|graphql|gql|rest|trpc|rpc|v\d+|_next\/data)(\/|$)|\.json$/i;
-  // A request as the list shows it: its path, and its query's names with `…` for the values.
-  const shown = (name) => {
-    let u;
-    try {
-      u = new URL(name);
-    } catch {
-      return null;
+  let cut = false;
+  // The request that `replay` made itself is in the list too, as its latest entry: not the page's.
+  let entries = Array.isArray(raw.entries) ? raw.entries.slice() : [];
+  let total = Number(raw.total) || entries.length;
+  if (body?.url) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i].name === body.url && ["fetch", "xmlhttprequest"].includes(entries[i].initiatorType)) {
+        entries.splice(i, 1);
+        total--;
+        break;
+      }
     }
-    const names = [...new Set(u.searchParams.keys())].slice(0, MAX.query).map((k) => `${encodeURIComponent(clip(k, 40))}=…`);
-    const where = u.origin === same ? "" : `${u.protocol}//${u.host}`;
-    return { path: `${where}${clip(u.pathname, MAX.path)}${names.length ? `?${names.join("&")}` : ""}`, own: u.pathname };
-  };
-  const entries = performance.getEntriesByType("resource");
+  }
   const resources = [];
   const other = {};
   for (const e of entries) {
     const kind = e.initiatorType === "fetch" ? "fetch" : e.initiatorType === "xmlhttprequest" ? "xhr" : null;
     if (!kind) {
       const t = clip(e.initiatorType || "other", 20);
-      other[t] = (other[t] ?? 0) + 1;
+      if (Object.keys(other).length < 20 || t in other) other[t] = (other[t] ?? 0) + 1;
       continue;
     }
-    const u = shown(e.name);
-    if (!u || resources.length >= MAX.resources) continue;
-    const r = { url: u.path, kind, ms: Math.round(e.duration) };
-    // Cross-origin timing hides what the page isn't allowed to see: 0, left out.
+    let u;
+    try {
+      u = new URL(e.name);
+    } catch {
+      continue;
+    }
+    if (resources.length >= 60) {
+      cut = true;
+      continue;
+    }
+    const names = [...new Set(u.searchParams.keys())].slice(0, 20).map((k) => `${encodeURIComponent(clip(k, 40))}=…`);
+    const where = u.origin === same ? "" : `${u.protocol}//${u.host}`;
+    const r = {
+      url: `${where}${clip(u.pathname, 160)}${names.length ? `?${names.join("&")}` : ""}`,
+      kind,
+      ms: Math.round(Number(e.duration) || 0),
+    };
     if (e.responseStatus) r.status = e.responseStatus;
     const bytes = e.decodedBodySize || e.encodedBodySize;
     if (bytes) r.bytes = bytes;
-    if (API.test(u.own)) r.api = true;
+    if (API.test(u.pathname)) r.api = true;
     resources.push(r);
   }
+  let room = ROOM;
   const data = [];
+  const add = (d, parsed) => {
+    if (data.length >= 20) return void (cut = true);
+    if (parsed !== undefined) {
+      const s = shapeOf(parsed, room);
+      room -= s.used;
+      d.shape = s.lines;
+      cut ||= s.cut;
+    }
+    data.push(d);
+  };
+  const parse = (d, text, extra) => {
+    try {
+      add(d, JSON.parse(text));
+    } catch {
+      add({ ...d, error: "not JSON", ...extra });
+    }
+  };
+  if (path && body) {
+    const d = { source: "request", name: clip(path, 60) };
+    if (body.text === undefined) add({ ...d, error: clip(body.error ?? "no answer", 160) });
+    else parse({ ...d, bytes: body.text.length }, body.text);
+  }
   const named = new Set();
-  [...document.querySelectorAll('script[type$="json" i]')].forEach((s, i) => {
-    if (data.length >= MAX.data) return;
-    const text = s.textContent ?? "";
-    const name = clip(s.id || `${s.type} #${i + 1}`, MAX.name);
+  for (const s of raw.scripts ?? []) {
     if (s.id) named.add(s.id);
-    const d = { source: "script", name, bytes: text.length };
-    if (text.length > MAX.text) d.error = `over ${MAX.text} characters`;
-    else {
-      try {
-        d.shape = shape(JSON.parse(text));
-      } catch {
-        d.error = "not JSON";
-      }
-    }
-    data.push(d);
-  });
-  if (body && typeof path === "string") {
-    const d = { source: "request", name: clip(path, MAX.name) };
-    if (body.text === undefined) d.error = clip(body.error ?? "no answer", 160);
-    else {
-      d.bytes = body.text.length;
-      try {
-        d.shape = shape(JSON.parse(body.text));
-      } catch {
-        d.error = "not JSON";
-      }
-    }
-    data.push(d);
+    const d = { source: "script", name: clip(s.id || `${s.type} #${(raw.scripts.indexOf(s) + 1)}`, 60), bytes: s.length };
+    if (s.text === null) add({ ...d, error: `over the ${8 << 20} characters read` });
+    else parse(d, s.text);
   }
-  const NOISE = /^__(REACT_DEVTOOLS|REDUX_DEVTOOLS|VUE_DEVTOOLS|SENTRY|core-js|zone_symbol|ngDevMode|tcfapi|uspapi)/i;
-  for (const k of Object.getOwnPropertyNames(window)) {
-    if (data.length >= MAX.data) break;
-    if (!/^__\w/.test(k) || NOISE.test(k) || named.has(k)) continue;
-    const d = Object.getOwnPropertyDescriptor(window, k);
-    if (!d || !("value" in d) || d.value === null || typeof d.value !== "object") continue;
-    data.push({ source: "global", name: clip(k, MAX.name), shape: shape(d.value) });
+  for (const g of globals ?? []) {
+    if (named.has(g.name)) continue;
+    const d = { source: "global", name: clip(g.name, 60) };
+    if (g.error) add({ ...d, error: clip(g.error, 60) });
+    else if (g.text === null) add({ ...d, bytes: g.length, error: `over the ${8 << 20} characters read` });
+    else parse({ ...d, bytes: g.length }, g.text);
   }
-  const cookies = [...new Set(document.cookie.split(";").map((c) => c.split("=")[0].trim()).filter(Boolean))].slice(0, MAX.names).map((c) => clip(c, MAX.name));
-  return { resources, resources_total: entries.length, other, data, cookies };
+  const names = [...new Set(String(raw.cookie ?? "").split(";").map((c) => c.trim()).filter((c) => c.includes("=")).map((c) => c.split("=")[0]))];
+  if (names.length > 40) cut = true;
+  return {
+    resources,
+    resources_total: total,
+    other,
+    data,
+    cookies: names.slice(0, 40).map((c) => clip(c, 60)),
+    cut,
+  };
+}
+
+// The probe of a page (`read.probe`): with `path`, the request of that path called again in the
+// page first, as `read.request` is (`replay`), for the shape of its answer.
+async function probeOf(tabId, path, left) {
+  try {
+    let body = null;
+    if (path) {
+      const budget = left();
+      const wait = Math.min(REQUEST_WAIT_MS, budget / 2);
+      body = (await run(tabId, replay, [path, wait, budget - wait], budget, "MAIN").catch((e) => ({ error: e.message }))) ?? { error: "no answer" };
+    }
+    const raw = await run(tabId, collect, [], left());
+    if (!raw) return { error: "no answer" };
+    const globals = (await run(tabId, collectGlobals, [], left(), "MAIN").catch(() => [])) ?? [];
+    return summarize(raw, globals, path, body);
+  } catch (e) {
+    return { error: String(e?.message ?? e) };
+  }
 }
 
 async function snapshot(linked, ms) {

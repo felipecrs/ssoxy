@@ -575,10 +575,10 @@ Arguments:
 
 Options:
       --select <SELECTS>
-          A CSS selector to try on the page's HTML: how many elements match, and the tag and attribute names of the first. Repeatable, at most 10
+          A CSS selector to try on the page's HTML: how many elements match, and the tag and attribute names of the first. Repeatable, at most 10. Structural only (tags, #ids, .classes, `[attr]` being there, combinators, :not() :is() :where() :has(), :nth-child()): one that tests a text or a value would tell it, a guess at a time
 
       --request <REQUEST>
-          A URL path, such as `/api/v4/search`: the shape of what the page's own request to a path ending with it answers, as JSON, never a value. ssoxy calls that request again in the page, once, with your session, like a `page_request` of a catalog entry
+          A URL path, such as `/api/v4/search`: the shape of what the page's own request to a path ending with it answers, as JSON, never a value. ssoxy calls that request again in the page, once, with your session, as a `page_request` of a catalog entry does: a `GET`, which a page that changes something on a `GET` would do again
 
       --method <METHOD>
           How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`

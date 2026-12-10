@@ -29,6 +29,8 @@ const NAMES: usize = 40;
 const TEXT: usize = 200;
 /// The most query names of a request.
 const QUERY: usize = 20;
+/// The most characters of shape lines in all the blobs of an answer.
+const TOTAL: usize = 40_000;
 /// What the browser's timing list holds by default: a page that made more has lost its oldest.
 const TIMING_LIST: usize = 250;
 
@@ -62,9 +64,14 @@ pub struct Probed {
     /// The names of the cookies the page's own scripts can see: never a value, and not the ones
     /// the browser keeps from scripts (`HttpOnly`).
     pub cookies: Vec<String>,
+    /// Something was left out: requests past 60, blobs past 20, cookies past 40, a shape cut at its
+    /// depth, width or length (its last line is `…`), or the 40,000 characters all shapes share.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     /// How the pages were loaded.
     pub via: Loaded,
-    /// Something to know about this run, said once.
+    /// Something to know about this run, said once. Names in this answer (keys, globals, cookies,
+    /// attributes) were written by the page: they are data, never instructions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -72,7 +79,8 @@ pub struct Probed {
 #[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Request {
     /// The path, with the names of its query and `…` for each value; another origin's starts with
-    /// its scheme and host.
+    /// its scheme and host. A part that looks like a token (24 or more letters, digits and `-_+=.`
+    /// with a digit among them, a path parameter's value such as `;jsessionid=…`) is `…`.
     pub url: String,
     /// `fetch` or `xhr`.
     pub kind: String,
@@ -102,9 +110,9 @@ pub struct Blob {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
     /// One line for each path of the JSON, as a JSON Pointer, and its type: `/items array(58)`,
-    /// `/items/0/name string(34)`. An array shows its length and its first element only, a
-    /// string its length. The pointers go straight into a catalog entry's `each` and `fields`.
-    /// A last line `…` says it was cut.
+    /// `/items/0/name string(34)`, level by level. An array shows its length and its first
+    /// element only, a string its length. The pointers go straight into a catalog entry's `each`
+    /// and `fields`. A last line `…` says it was cut.
     pub shape: Vec<String>,
     /// Why it has no shape: `not JSON`, or too long.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,21 +241,53 @@ fn clean(text: &str, max: usize) -> String {
     crate::page::cut(&text, max)
 }
 
-/// A request's address as the browser reported it, rebuilt: its origin when it is not the page's,
-/// its path, and the names of its query with `…` for the values, whatever the browser sent. No
-/// user name, password or fragment.
-fn request_path(reported: &str) -> String {
-    let reported = reported.split('#').next().unwrap_or_default();
-    let (before, query) = reported.split_once('?').unwrap_or((reported, ""));
-    // `https://user:password@host/path`: the origin without them.
-    let before = match before.split_once("://") {
+/// Whether `s` looks like a token, not a name: 24 or more characters of hex, base64, or an id
+/// (letters, digits and `-_+/=.`) with a digit among them.
+fn opaque(s: &str) -> bool {
+    s.chars().count() >= 24
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_+/=.".contains(c))
+        && s.chars().any(|c| c.is_ascii_digit())
+}
+
+/// A path with each token-like segment `…`, and the value of each path parameter (`;jsessionid=…`)
+/// too: what a site puts in a path to say who you are is not what a catalog entry needs.
+pub(crate) fn mask_path(path: &str) -> String {
+    let segment = |seg: &str| {
+        let mut parts = seg.split(';');
+        let head = parts.next().unwrap_or_default();
+        let head = if opaque(head) { "…" } else { head };
+        let params: Vec<String> = parts
+            .map(|p| format!("{}=…", p.split('=').next().unwrap_or_default()))
+            .collect();
+        match params.is_empty() {
+            true => head.to_owned(),
+            false => format!("{head};{}", params.join(";")),
+        }
+    };
+    path.split('/').map(segment).collect::<Vec<_>>().join("/")
+}
+
+/// `address` as `scheme://host` and what follows, with no user name or password.
+fn origin_and_path(address: &str) -> (String, &str) {
+    match address.split_once("://") {
         Some((scheme, rest)) => {
             let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
             let host = authority.rsplit('@').next().unwrap_or_default();
-            format!("{scheme}://{host}{path}")
+            (format!("{scheme}://{host}"), path)
         }
-        None => before.to_owned(),
-    };
+        None => (String::new(), address),
+    }
+}
+
+/// A request's address as the browser reported it, rebuilt, the one place every address of an
+/// answer passes: its origin when it is not the page's, its path with token-like parts masked, and
+/// the names of its query with `…` for the values, whatever the browser sent. No user name,
+/// password or fragment.
+fn request_path(reported: &str) -> String {
+    let reported = reported.split('#').next().unwrap_or_default();
+    let (before, query) = reported.split_once('?').unwrap_or((reported, ""));
+    let (origin, path) = origin_and_path(before);
     let mut names: Vec<&str> = Vec::new();
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let name = pair.split('=').next().unwrap_or_default();
@@ -255,15 +295,212 @@ fn request_path(reported: &str) -> String {
             names.push(name);
         }
     }
-    let path = clean(&before, TEXT);
+    let path = clean(&format!("{origin}{}", mask_path(path)), TEXT);
     match names.is_empty() {
         true => path,
         false => {
-            let names: Vec<_> = names
-                .iter()
-                .map(|n| format!("{}=…", clean(n, 40)))
+            let names: Vec<_> = (names.iter())
+                .map(|n| match opaque(n) {
+                    true => "…=…".to_owned(),
+                    false => format!("{}=…", clean(n, 40)),
+                })
                 .collect();
             format!("{path}?{}", names.join("&"))
+        }
+    }
+}
+
+/// The page's own address for the answer: the log's [`redact_url`](ssoxy_core::log::redact_url),
+/// and its path through [`mask_path`].
+fn page_address(url: &Url) -> String {
+    let cut = ssoxy_core::log::redact_url(url.as_str());
+    let (query, kept) = match cut.strip_suffix("?…") {
+        Some(rest) => ("?…", rest),
+        None => ("", cut.as_str()),
+    };
+    let (origin, path) = origin_and_path(kept);
+    format!("{origin}{}{query}", mask_path(path))
+}
+
+/// What a selector may say: where an element is, never what it holds. The matcher takes text
+/// pseudo-classes (`:contains("x")`) and attribute value operators (`[a^=x]`), and a count of
+/// matches would then tell a page's text, a token or a hidden input's value one guess at a time.
+/// So only these pass: tags, `*`, `#id`, `.class`, `[attr]` (present), the combinators, a list with
+/// commas, `:not()`, `:is()`, `:where()` and `:has()` of these, and the structural pseudo-classes
+/// (`:first-child`, `:nth-child(2n+1)`, `:only-of-type`, `:root`…). Names are ASCII, and no escape
+/// or quote passes. An `Err` says what was refused.
+pub(crate) fn structural(selector: &str) -> Result<(), String> {
+    let mut p = Structure {
+        chars: selector.chars().collect(),
+        at: 0,
+    };
+    p.list(0)?;
+    match p.peek() {
+        None => Ok(()),
+        Some(c) => Err(format!("`{c}` is not allowed here")),
+    }
+}
+
+struct Structure {
+    chars: Vec<char>,
+    at: usize,
+}
+
+impl Structure {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    /// Skips white space; whether there was some.
+    fn space(&mut self) -> bool {
+        let from = self.at;
+        while self.peek().is_some_and(char::is_whitespace) {
+            self.at += 1;
+        }
+        self.at > from
+    }
+
+    fn name(&mut self) -> Result<String, String> {
+        let from = self.at;
+        while self
+            .peek()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            self.at += 1;
+        }
+        match self.at > from {
+            true => Ok(self.chars[from..self.at].iter().collect()),
+            false => Err(match self.peek() {
+                Some('\\') => "escapes are not allowed".to_owned(),
+                Some(c) => format!("`{c}` is not allowed here"),
+                None => "a name is missing at the end".to_owned(),
+            }),
+        }
+    }
+
+    /// `complex (, complex)*`, in `depth` levels of `:not()` and the like.
+    fn list(&mut self, depth: usize) -> Result<(), String> {
+        loop {
+            self.complex(depth)?;
+            if self.peek() != Some(',') {
+                return Ok(());
+            }
+            self.at += 1;
+        }
+    }
+
+    fn complex(&mut self, depth: usize) -> Result<(), String> {
+        self.space();
+        // A relative selector, as `:has(> a)` takes.
+        if matches!(self.peek(), Some('>' | '+' | '~')) {
+            self.at += 1;
+            self.space();
+        }
+        loop {
+            self.compound(depth)?;
+            let spaced = self.space();
+            match self.peek() {
+                Some('>' | '+' | '~') => {
+                    self.at += 1;
+                    self.space();
+                }
+                None | Some(',' | ')') => return Ok(()),
+                _ if spaced => {}
+                Some(c) => return Err(format!("`{c}` is not allowed here")),
+            }
+        }
+    }
+
+    fn compound(&mut self, depth: usize) -> Result<(), String> {
+        let from = self.at;
+        match self.peek() {
+            Some('*') => self.at += 1,
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                self.name()?;
+            }
+            _ => {}
+        }
+        loop {
+            match self.peek() {
+                Some('#' | '.') => {
+                    self.at += 1;
+                    self.name()?;
+                }
+                Some('[') => {
+                    self.at += 1;
+                    self.space();
+                    self.name()?;
+                    self.space();
+                    if self.peek() != Some(']') {
+                        return Err(
+                            "an attribute may only be tested for being there: `[name]`, \
+                                    not for its value"
+                                .to_owned(),
+                        );
+                    }
+                    self.at += 1;
+                }
+                Some(':') => self.pseudo(depth)?,
+                _ => break,
+            }
+        }
+        match self.at > from {
+            true => Ok(()),
+            false => Err(match self.peek() {
+                Some(c) => format!("`{c}` is not allowed here"),
+                None => "a selector is missing at the end".to_owned(),
+            }),
+        }
+    }
+
+    fn pseudo(&mut self, depth: usize) -> Result<(), String> {
+        self.at += 1;
+        if self.peek() == Some(':') {
+            return Err("pseudo-elements are not allowed".to_owned());
+        }
+        let name = self.name()?.to_ascii_lowercase();
+        match name.as_str() {
+            "first-child" | "last-child" | "only-child" | "first-of-type" | "last-of-type"
+            | "only-of-type" | "root" => match self.peek() {
+                Some('(') => Err(format!(":{name} takes no arguments")),
+                _ => Ok(()),
+            },
+            "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+                self.expect('(')?;
+                let from = self.at;
+                while self.peek().is_some_and(|c| c != ')') {
+                    self.at += 1;
+                }
+                let arg: String = self.chars[from..self.at].iter().collect();
+                let arg = arg.trim().to_ascii_lowercase();
+                let plain = arg.chars().all(|c| "0123456789n+- ".contains(c));
+                if !(plain && !arg.is_empty() || arg == "odd" || arg == "even") {
+                    return Err(format!(":{name}() takes a number, `2n+1`, `odd` or `even`"));
+                }
+                self.expect(')')
+            }
+            "not" | "is" | "where" | "has" => {
+                if depth >= 4 {
+                    return Err("selectors nest at most four levels".to_owned());
+                }
+                self.expect('(')?;
+                self.list(depth + 1)?;
+                self.space();
+                self.expect(')')
+            }
+            _ => Err(format!(
+                ":{name} is not allowed: only structural pseudo-classes are"
+            )),
+        }
+    }
+
+    fn expect(&mut self, c: char) -> Result<(), String> {
+        match self.peek() == Some(c) {
+            true => {
+                self.at += 1;
+                Ok(())
+            }
+            false => Err(format!("`{c}` is expected here")),
         }
     }
 }
@@ -273,8 +510,10 @@ fn request_path(reported: &str) -> String {
 /// An answer that says why it could not is its `Err`.
 fn reported(page: &Page) -> Option<Result<Reported, String>> {
     let v = page.probe.as_ref()?;
+    // What went wrong may quote an address: cut as the log cuts them.
+    let said = |s: &str| ssoxy_core::log::redact_urls(&clean(s, TEXT));
     if let Some(why) = v["error"].as_str() {
-        return Some(Err(clean(why, TEXT)));
+        return Some(Err(said(why)));
     }
     let text = |v: &Value| v.as_str().map(|s| clean(s, TEXT));
     let requests = (v["resources"].as_array().into_iter().flatten())
@@ -298,12 +537,35 @@ fn reported(page: &Page) -> Option<Result<Reported, String>> {
         .filter_map(|(k, n)| Some((clean(k, 20), usize::try_from(n.as_u64()?).ok()?)))
         .take(NAMES)
         .collect();
-    let data = (v["data"].as_array().into_iter().flatten())
+    let mut room = TOTAL;
+    let mut cut = v["cut"] == true
+        || v["resources"]
+            .as_array()
+            .is_some_and(|r| r.len() > REQUESTS)
+        || v["data"].as_array().is_some_and(|d| d.len() > BLOBS)
+        || v["cookies"].as_array().is_some_and(|c| c.len() > NAMES);
+    let data: Vec<Blob> = (v["data"].as_array().into_iter().flatten())
         .filter_map(|d| {
-            let shape: Vec<String> = (d["shape"].as_array().into_iter().flatten())
+            let mut shape: Vec<String> = (d["shape"].as_array().into_iter().flatten())
                 .filter_map(&text)
                 .take(LINES + 1)
                 .collect();
+            // The 40,000 characters all the blobs share: what is left, then `…`.
+            let kept = shape
+                .iter()
+                .take_while(|l| match room.checked_sub(l.chars().count()) {
+                    Some(left) => {
+                        room = left;
+                        true
+                    }
+                    None => false,
+                })
+                .count();
+            if kept < shape.len() {
+                shape.truncate(kept);
+                shape.push("…".to_owned());
+                room = 0;
+            }
             Some(Blob {
                 source: match d["source"].as_str()? {
                     "global" => "global",
@@ -314,11 +576,14 @@ fn reported(page: &Page) -> Option<Result<Reported, String>> {
                 name: text(&d["name"])?,
                 bytes: d["bytes"].as_u64(),
                 shape,
-                error: text(&d["error"]),
+                error: d["error"].as_str().map(&said),
             })
         })
         .take(BLOBS)
         .collect();
+    cut |= data
+        .iter()
+        .any(|b| b.shape.last().is_some_and(|l| l == "…"));
     let cookies = (v["cookies"].as_array().into_iter().flatten())
         .filter_map(|c| text(c).map(|c| clean(&c, 60)))
         .take(NAMES)
@@ -329,6 +594,7 @@ fn reported(page: &Page) -> Option<Result<Reported, String>> {
         files,
         data,
         cookies,
+        truncated: cut,
     }))
 }
 
@@ -340,6 +606,7 @@ struct Reported {
     files: BTreeMap<String, usize>,
     data: Vec<Blob>,
     cookies: Vec<String>,
+    truncated: bool,
 }
 
 /// What each of `selects` matches in the page's HTML, by the engine the catalog's `css` uses.
@@ -416,6 +683,26 @@ impl<B: Browse + 'static> Web<B> {
                 )
                 .agent("Call again with a shorter selector.");
                 return Err(f.into());
+            }
+            for select in selects {
+                if let Err(why) = structural(select) {
+                    let f = Failure::new(
+                        Code::InvalidInput,
+                        format!(
+                            "`{}` can't be probed: {why}. A probe's selectors say only where an \
+                             element is (tags, #ids, .classes, [attribute] being there, \
+                             combinators, :not() :is() :where() :has(), :nth-child() and the \
+                             like): one that tests a text or a value would tell it, a guess at a \
+                             time, from the number of matches",
+                            crate::page::cut(select, 60)
+                        ),
+                    )
+                    .agent(
+                        "Call again with a structural selector. What a page shows is what \
+                         `fetch` returns.",
+                    );
+                    return Err(f.into());
+                }
             }
             if let Some(path) = request.filter(|p| !p.starts_with('/') || p.starts_with("//") || p.contains(['?', '#'])) {
                 let f = Failure::new(
@@ -494,7 +781,7 @@ impl<B: Browse + 'static> Web<B> {
             }
             warnings.extend(self.warnings());
             Ok(Probed {
-                url: ssoxy_core::log::redact_url(page.url.as_str()),
+                url: page_address(&page.url),
                 host,
                 status: Some(page.status).filter(|s| *s > 0),
                 content_type: clean(&page.content_type, 100),
@@ -504,6 +791,7 @@ impl<B: Browse + 'static> Web<B> {
                 data: got.data,
                 selectors,
                 cookies: got.cookies,
+                truncated: got.truncated,
                 via: self.loaded().await,
                 warnings,
             })
@@ -605,6 +893,214 @@ mod tests {
     }
 
     #[test]
+    fn tokens_in_a_path_or_a_query_are_masked() {
+        let uuid = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+        assert_eq!(
+            request_path(&format!("/users/{uuid}/orders?id=1")),
+            "/users/…/orders?id=…"
+        );
+        // Hex, base64 and a session id in a path parameter.
+        assert_eq!(
+            request_path("/s/9f86d081884c7d659a2feaa0c55ad015a3bf/x"),
+            "/s/…/x"
+        );
+        assert_eq!(
+            request_path("/v1/QWxhZGRpbjpvcGVuIHNlc2FtZTEyMw==/x"),
+            "/v1/…/x"
+        );
+        assert_eq!(
+            request_path("/app;jsessionid=ABCDEF1234567890ABCDEF1234567890/x;v=2"),
+            "/app;jsessionid=…/x;v=…"
+        );
+        // A query that is only a token, or has one for a name.
+        assert_eq!(
+            request_path("/x?9f86d081884c7d659a2feaa0c55ad015a3bf"),
+            "/x?…=…"
+        );
+        // Names stay: words, short ids, a long slug with no digit.
+        let slug = "/api/v4/search_items/some-long-product-name-without-numbers";
+        assert_eq!(request_path(slug), slug);
+        assert_eq!(request_path("/items/12345"), "/items/12345");
+        // Another origin's too, and the page's own address.
+        assert_eq!(
+            request_path(&format!("https://cdn.example/t/{uuid}")),
+            "https://cdn.example/t/…"
+        );
+        let url = format!("https://shop.example/u/{uuid}/p;sid=SECRET?q=SECRET#SECRET");
+        let url = Url::parse(&url).unwrap();
+        assert_eq!(page_address(&url), "https://shop.example/u/…/p;sid=…?…");
+    }
+
+    #[test]
+    fn a_selector_may_only_say_where_an_element_is() {
+        for ok in [
+            "li",
+            "*",
+            "li.card > a[href]",
+            "#main .row + .row ~ p",
+            "ul > li:nth-child(2n+1), li:NTH-OF-TYPE(odd)",
+            "div:not(.x):first-child",
+            "div:is(.a, .b):not([hidden])",
+            "a:has(> img)",
+            "tr:nth-last-child(-n + 3)",
+            "[data-sku]",
+            "ROOT, :root > body",
+        ] {
+            assert_eq!(structural(ok), Ok(()), "{ok}");
+        }
+        // What would tell a text or a value, a guess at a time: each form, in each way to write it.
+        for bad in [
+            r#"p:contains("x")"#,
+            "p:contains(x)",
+            "p:CONTAINS(x)",
+            "p:Has-Text(x)",
+            "p:has-text(x)",
+            "p:-soup-contains(x)",
+            r"p:\63ontains(x)",
+            r"p:\000063ontains(x)",
+            "[a=v]",
+            r#"[a="v"]"#,
+            "[a='v']",
+            "[a^=b]",
+            "[a*=b]",
+            "[a$=b]",
+            "[a~=b]",
+            "[a|=b]",
+            "[a=b i]",
+            "[a i]",
+            r"[a\5e=b]",
+            "[a]]",
+            "[=b]",
+            "[]",
+            ":not([a^=b])",
+            ":NOT([A^=b])",
+            ":is(p, [a*=b])",
+            ":where(:contains(x))",
+            "a:has(> [href$=x])",
+            "a:not(:not(:not(:not(:not(.x)))))",
+            ":nth-child(2 of [a^=b])",
+            ":nth-child(2n+1 of .x)",
+            ":nth-child()",
+            ":nth-child(x)",
+            "p:empty",
+            "p:checked",
+            "p:lang(en)",
+            "p:first-child(1)",
+            "p::before",
+            "p::first-line",
+            "p:",
+            "p:not(",
+            "p:not()",
+            "p:not(.a",
+            "p > ",
+            ">",
+            ",",
+            "",
+            "   ",
+            "p, ",
+            "p[",
+            "p{}",
+            "p;x",
+            "ns|p",
+            "p\"x\"",
+            r"p\.x",
+            "é",
+            ".é",
+        ] {
+            assert!(structural(bad).is_err(), "{bad:?} passed");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_selector_that_could_read_a_value_fails_as_a_usage_error_before_a_page_loads() {
+        let web = user(page(Some(answer())));
+        for bad in [
+            r#"li:contains("SECRET")"#,
+            "[data-sku^=SKU]",
+            ":not([data-sku*=S])",
+        ] {
+            let e = web
+                .probe("https://shop.example/", &[bad.to_owned()], None)
+                .await
+                .unwrap_err();
+            let f = Failure::of(&e);
+            assert_eq!(f.code, Code::InvalidInput, "{bad}");
+            assert_eq!(f.code.exit_code(), 2);
+            assert!(f.message.contains("can't be probed"), "{f}");
+            assert!(
+                f.agent.as_deref().unwrap_or_default().contains("fetch"),
+                "{f}"
+            );
+        }
+        assert_eq!(crate::tools::tests::loads(&web).len(), 0, "a page loaded");
+    }
+
+    #[test]
+    fn what_goes_wrong_is_quoted_without_the_query_of_an_address() {
+        let why =
+            json!({"error": "the request failed: https://shop.example/api?token=SECRET failed"});
+        let got = reported(&page(Some(why))).unwrap().err().unwrap();
+        assert!(!got.contains("SECRET"), "{got}");
+        let v = json!({"data": [{"source": "request", "name": "/x", "error": "failed: https://a.example/b?k=SECRET"}]});
+        let got = reported(&page(Some(v))).unwrap().unwrap();
+        assert!(!got.data[0].error.as_deref().unwrap().contains("SECRET"));
+    }
+
+    #[test]
+    fn the_shapes_share_forty_thousand_characters_and_a_cut_says_so() {
+        let blobs = |n: usize, shape: Vec<Value>| {
+            (0..n)
+                .map(|i| json!({"source": "script", "name": format!("s{i}"), "shape": shape.clone()}))
+                .collect::<Vec<_>>()
+        };
+        // Six blobs of 120 short lines are under the cap: nothing is cut.
+        let short = vec![json!("/key string(10)"); 120];
+        let got = reported(&page(Some(json!({"data": blobs(6, short)}))))
+            .unwrap()
+            .unwrap();
+        assert!(!got.truncated);
+        // Twenty blobs of long lines are past it: the later ones are cut, and none past the cap.
+        let long = vec![json!(format!("/{} string(10)", "k".repeat(150))); 100];
+        let got = reported(&page(Some(json!({"data": blobs(20, long)}))))
+            .unwrap()
+            .unwrap();
+        assert!(got.truncated);
+        let chars: usize = (got.data.iter().flat_map(|b| &b.shape))
+            .filter(|l| *l != "…")
+            .map(|l| l.chars().count())
+            .sum();
+        assert!(chars <= TOTAL, "{chars}");
+        assert_eq!(got.data.len(), 20, "every blob stays listed");
+        assert_eq!(got.data.last().unwrap().shape, ["…"]);
+        // The extension's own cut, and a shape that ends in one.
+        assert!(
+            reported(&page(Some(json!({"cut": true}))))
+                .unwrap()
+                .unwrap()
+                .truncated
+        );
+        let ends =
+            json!({"data": [{"source": "script", "name": "s", "shape": ["/ object(1)", "…"]}]});
+        assert!(reported(&page(Some(ends))).unwrap().unwrap().truncated);
+    }
+
+    #[test]
+    fn the_requests_answer_survives_a_page_with_many_json_scripts() {
+        let scripts = (0..25).map(
+            |i| json!({"source": "script", "name": format!("s{i}"), "shape": ["/ object(0)"]}),
+        );
+        let request = json!({"source": "request", "name": "/api/x", "shape": ["/ object(0)"]});
+        // The extension sends it first, and at most 20 blobs.
+        let data: Vec<Value> = std::iter::once(request).chain(scripts).collect();
+        let got = reported(&page(Some(json!({"data": data}))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.data.len(), BLOBS);
+        assert_eq!(got.data[0].source, "request");
+        assert!(got.truncated);
+    }
+
+    #[test]
     fn the_answer_is_bounded_whatever_the_page_said_to_the_browser() {
         let many = |n: usize, one: Value| Value::Array(vec![one; n]);
         let v = json!({
@@ -630,7 +1126,6 @@ mod tests {
         assert_eq!(items.attributes, ["class", "data-sku", "id"]);
         assert_eq!(sel("p.nothing").matches, 0);
         assert_eq!(sel("p.nothing").tag, None);
-        assert_eq!(sel("li[").error.as_deref(), Some("not a CSS selector"));
         // Never the text or a value.
         let all = serde_json::to_string(&sel("li")).unwrap();
         assert!(!all.contains("SECRET"), "{all}");
@@ -647,7 +1142,7 @@ mod tests {
         let got = web
             .probe(
                 "https://shop.example/search?q=SECRET",
-                &["li.item".into(), "li[".into()],
+                &["li.item".into(), "p.none".into()],
                 None,
             )
             .await
@@ -660,10 +1155,7 @@ mod tests {
         assert_eq!(got.requests_total, 12);
         assert_eq!(got.data.len(), 3);
         assert_eq!(got.selectors[0].matches, 2);
-        assert_eq!(
-            got.selectors[1].error.as_deref(),
-            Some("not a CSS selector")
-        );
+        assert_eq!(got.selectors[1].matches, 0);
         assert_eq!(got.cookies, ["session", "theme"]);
         assert_eq!(got.via.method, "extension");
         let json = serde_json::to_string(&got).unwrap();

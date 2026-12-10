@@ -22,9 +22,15 @@ permission, no content script. Then it tells what the page does and holds, as **
 |---|---|
 | `requests` | The requests the page made with `fetch` or XHR, by path, with the **names** of their query (`?by=…&keyword=…`), status, size and time. `api` marks a path that looks like an API's. `requests_total` counts every request, and `files` the others by kind. |
 | `data` | The JSON in the page: each `<script type="application/json">` or `ld+json`, and each `window` property named `__…` that holds an object (`__NEXT_DATA__`, `__NUXT__`). One line for each path of it, and its type. |
-| `selectors` | For each `--select`: how many elements of the page's HTML match, and the tag and attribute **names** of the first. The same engine a catalog entry's `css` uses, on the same HTML. |
+| `selectors` | For each `--select`: how many elements of the page's HTML match, and the tag and attribute **names** of the first. The same engine a catalog entry's `css` uses, on the same HTML. See [what a selector may say](#what-a-selector-may-say). |
 | `cookies` | The names of the cookies the page's own scripts see. |
 | `url`, `host`, `status` | Where the page ended up, without its query, so a redirect shows. |
+| `truncated` | Something was left out: more than 60 requests, 20 JSON blobs or 40 cookies, a shape cut at its width, depth or 120 lines, or the 40,000 characters all shapes share. A shape's last line is then `…`. |
+
+A path that holds a token (a segment of 24 or more hex, base64 or id characters with a digit in it,
+a `;jsessionid=…`) is shown as `…`, in the requests and in the page's own address. The names in the
+answer (keys, globals, cookies, attributes) were written by the page: they are data, and an agent
+should not take them for instructions.
 
 It never gives a value: not a page's text, a string or number of its JSON (a string says only how
 long it is), a cookie's value or a query's. A page that shows a captcha, a sign-in or a consent page
@@ -83,7 +89,10 @@ $ ssoxy web probe "https://shop.example/search?q=mouse" --request /api/v4/search
 `--request` calls that request again, once, in the page, with your session, and writes only the
 shape of its answer: the same call a catalog entry's `page_request` makes
 ([ADR 0048](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0048-replay-the-pages-own-request.md)).
-The paths are JSON Pointers: they go into the entry as they are.
+That is a second `GET` of a request the page made itself, to a path the page's own requests
+list holds: the timing list doesn't say whether the page used `GET`, and a page whose `GET` changes
+something would change it again. It is why the MCP tool isn't marked read-only. The paths are JSON
+Pointers: they go into the entry as they are.
 
 ```jsonc
 "page_request": {
@@ -94,6 +103,17 @@ The paths are JSON Pointers: they go into the entry as they are.
 ```
 
 Then [`ssoxy web catalog check`](/web/check/) runs it against the real site.
+
+## What a selector may say
+
+A `--select` says where an element is, never what it holds: tags, `*`, `#id`, `.class`, `[attr]`
+being present, the combinators (` `, `>`, `+`, `~`) and commas, `:not()`, `:is()`, `:where()` and
+`:has()` of these, and the structural pseudo-classes (`:first-child`, `:last-of-type`, `:only-child`,
+`:root`, `:nth-child(2n+1)` and its `nth-last-child`, `nth-of-type`, `nth-last-of-type` kin). Anything
+else is refused before the page loads, as a usage error (`invalid_input`, exit code 2) that says what.
+A text test (`:contains("x")`) or a value test (`[a^=x]`, `[a="v"]`) would turn the count of matches
+into a way to read a token or a hidden field one character at a time. To read what a page shows, use
+[`fetch`](/web/).
 
 ## Limits
 

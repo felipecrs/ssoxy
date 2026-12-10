@@ -65,12 +65,15 @@ pub enum Command {
     Probe {
         url: String,
         /// A CSS selector to try on the page's HTML: how many elements match, and the tag and
-        /// attribute names of the first. Repeatable, at most 10.
+        /// attribute names of the first. Repeatable, at most 10. Structural only (tags, #ids,
+        /// .classes, `[attr]` being there, combinators, :not() :is() :where() :has(),
+        /// :nth-child()): one that tests a text or a value would tell it, a guess at a time.
         #[arg(long = "select")]
         selects: Vec<String>,
         /// A URL path, such as `/api/v4/search`: the shape of what the page's own request to a
         /// path ending with it answers, as JSON, never a value. ssoxy calls that request again
-        /// in the page, once, with your session, like a `page_request` of a catalog entry.
+        /// in the page, once, with your session, as a `page_request` of a catalog entry does: a
+        /// `GET`, which a page that changes something on a `GET` would do again.
         #[arg(long)]
         request: Option<String>,
         #[command(flatten)]
@@ -416,28 +419,16 @@ pub fn run(command: Command) -> Result<u8> {
     dispatch(command)
 }
 
-/// The stack of the thread a command runs on, which the OS only reserves and pages in as used.
-const STACK: usize = 16 << 20;
-
 fn dispatch(command: Command) -> Result<u8> {
-    // On a thread of its own: `block_on` polls the whole command on its caller's stack, and in a
-    // debug build each command's future adds a frame the size of its state to it. The main thread
-    // has 1 MB on Windows, and `web mcp` overflowed it twice, as one more command, then one more
-    // tool, was added.
-    let ran = std::thread::Builder::new()
-        .name("ssoxy".into())
-        .stack_size(STACK)
-        .spawn(move || {
-            let rt = ssoxy_core::run::runtime()?;
-            let done = rt.block_on(Box::pin(async_dispatch(command)));
-            // The MCP server's read of stdin holds a thread until the host writes or closes it:
-            // waiting for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
-            rt.shutdown_background();
-            done
-        })
-        .context("starting the command's thread")?;
-    ran.join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    let rt = ssoxy_core::run::runtime()?;
+    // On the heap: `block_on` keeps its future on the main thread's stack, and every command's
+    // future is in this one. At 1 MB on Windows, a debug build overflowed it as the results grew
+    // by a field.
+    let done = rt.block_on(Box::pin(async_dispatch(command)));
+    // The MCP server's read of stdin holds a thread until the host writes or closes it: waiting
+    // for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
+    rt.shutdown_background();
+    done
 }
 
 /// Adds `host` to `allow` in the config file, which keeps its comments and layout.
