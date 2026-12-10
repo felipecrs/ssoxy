@@ -1207,7 +1207,7 @@ impl<B: Browse> Web<B> {
                 ),
                 format!(
                     "to let ssoxy load {host}, install the ssoxy extension (`ssoxy setup`) \
-                     and set `method` to `extension` in ssoxy's config file."
+                     and pass `--method extension`, or set `web.method` (or `method`) to `extension` in ssoxy's config file."
                 ),
             );
         }
@@ -6116,7 +6116,11 @@ pub(crate) mod tests {
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!(e.code, Code::ExtensionRequired);
-        assert!(e.user.unwrap().contains("set `method` to `extension`"));
+        assert!(
+            e.user
+                .unwrap()
+                .contains("set `web.method` (or `method`) to `extension`")
+        );
         // The other stores loaded; Google Shopping never did.
         assert!(loads(&w).iter().all(|(host, _)| host != "www.google.com"));
     }

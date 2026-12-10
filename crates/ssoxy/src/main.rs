@@ -431,8 +431,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Allow(cmd) => ssoxy_core::allow::command(cmd),
         Command::Hook(cmd) => ssoxy_webtools::hook::run(cmd),
         Command::Setup(SetupCmd { setup: args }) => {
-            let (sites, wanted) = configured_sites();
-            setup(args, &sites, wanted)
+            let (sites, wanted, web) = configured_sites();
+            setup(args, &sites, wanted, web)
         }
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
         Command::Tui => ssoxy_tui::run(),
@@ -505,16 +505,31 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
     Ok(0)
 }
 
-/// What `setup` checks of the config file: the sites that use the extension, by name and URL, and
-/// whether the config uses the extension at all. A file that can't be read is the check of ssoxy
-/// alone, with the extension wanted.
-fn configured_sites() -> (Vec<(String, Url)>, bool) {
+/// What `setup` checks of the config file: the sites that use the extension, by name and URL,
+/// whether the config uses the extension at all, and whether `ssoxy web` does, with the browser the
+/// config names for it. A file that can't be read is the check of ssoxy alone, with the extension
+/// wanted.
+fn configured_sites() -> (Vec<(String, Url)>, bool, Option<Option<HostBrowser>>) {
     let config = ssoxy_core::settings::Paths::get()
         .and_then(|paths| ssoxy_core::settings::Config::load(&paths.config));
     match config {
-        Ok(config) => (config.extension_sites(), config.uses_extension()),
-        Err(_) => (Vec::new(), true),
+        Ok(config) => (
+            config.extension_sites(),
+            config.uses_extension(),
+            web_on_the_extension(&config),
+        ),
+        Err(_) => (Vec::new(), true, None),
     }
+}
+
+/// `Some` when `ssoxy web` loads pages through the extension, with the browser the config names for
+/// it, if the extension runs in it.
+fn web_on_the_extension(config: &ssoxy_core::settings::Config) -> Option<Option<HostBrowser>> {
+    (config.web_method() == Method::Extension).then(|| {
+        ssoxy_webtools::cli::extension_browser(None, config)
+            .ok()
+            .flatten()
+    })
 }
 
 /// The source `run` and `mcp` read the session with, the capture method's included: for `target`,

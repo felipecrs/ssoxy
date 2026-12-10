@@ -74,9 +74,9 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
 ([Install the tools ssoxy runs](/guides/install-tools/)). By default the pages load in your running
 browser through the ssoxy extension, so set that up once with `ssoxy setup --browser <name>`, as
 in [Set up the extension](/getting-started/extension/). `--browser` picks one browser when the
-extension runs in several. With `"method": "cookies"` or `"capture"` in
-[ssoxy's config file](/reference/configuration/), ssoxy starts its own browser instead: the
-config's `browser` when that is Chromium-based, else the first of Chrome, Edge, Brave, Chromium and
+extension runs in several. With `"method": "cookies"` or `"capture"` (`--method`, or `method` in
+the `web` object or at the top of [ssoxy's config file](/reference/configuration/)), ssoxy starts its
+own browser instead: the config's `web.browser` or `browser` when that is Chromium-based, else the first of Chrome, Edge, Brave, Chromium and
 Vivaldi that is installed. Add `"--browser", "edge"` to pick one.
 
 The server tells the host which tool to use when in its `instructions`, and again in each tool's

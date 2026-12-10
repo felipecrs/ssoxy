@@ -16,7 +16,8 @@ flowchart LR
 ```
 
 `--method` picks one, and so does `method` in the [config file](/reference/configuration/), at the
-top or for one site.
+top or for one site. `ssoxy web` has its own `web.method` there, so the pages an agent reads can
+load another way than the sites you run.
 
 | | `extension` (default) | `cookies` | `capture` (experimental) |
 |-|-----------------------|-----------|--------------------------|

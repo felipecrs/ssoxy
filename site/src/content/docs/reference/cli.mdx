@@ -390,8 +390,16 @@ Serve the tools on stdio, for any MCP host
 Usage: ssoxy web mcp [OPTIONS]
 
 Options:
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -441,8 +449,16 @@ Options:
           
           [default: 1]
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -503,8 +519,16 @@ Options:
           
           [default: 5000]
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -578,8 +602,16 @@ Options:
       --cashback
           Price each result after the best cashback or points program pays back at its store, from the cashback site: one more page load per seller, at most 6. `--sort price` then sorts by that price
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -658,8 +690,16 @@ Options:
       --cashback
           Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read, from the cashback site: one more page load per seller, at most 6. The places keep their order
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -736,8 +776,16 @@ Options:
       --cashback
           Price each result after the best cashback or points program pays back at who sells it (the airline when the site names no one else), from the cashback site: one more page load per seller, at most 6. `--sort price` then sorts by that price
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -785,8 +833,16 @@ Options:
       --source <SOURCES>
           A promotions page to read, by its id in the catalog. Repeatable. Without it, the default ones
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -831,8 +887,16 @@ Arguments:
           
 
 Options:
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -885,8 +949,16 @@ Options:
           
           [default: 1]
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -995,8 +1067,16 @@ Options:
       --write-status <FILE>
           Record the entries that work and the ones that are broken, with today's date, in this JSON file, keeping what it holds of the others. The docs' catalog page is made from it
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1065,8 +1145,16 @@ Options:
       --param <PARAMS>
           A value for one of the action's params, as NAME=VALUE. Repeatable
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1107,8 +1195,16 @@ Read every action that needs no params, and notify about what is new since the l
 Usage: ssoxy web actions notify [OPTIONS]
 
 Options:
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1162,8 +1258,16 @@ Options:
       --item <ITEMS>
           The id of an item to act on, from `actions list`. Repeatable. Without it, every item that is open now
 
+      --method <METHOD>
+          How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
       --browser <BROWSER>
-          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
+          ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods. Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based, else the first of these that is installed. Under the `extension` method, pages load in the browser that runs the extension: this one, or the config file's, when it runs in more than one
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
