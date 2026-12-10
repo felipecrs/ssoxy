@@ -23,6 +23,15 @@ const WAIT: Duration = Duration::from_secs(90);
 /// browser takes this long, and the job's own limit is 30 minutes.
 const SCENARIO: Duration = Duration::from_secs(300);
 
+/// How many browsers run at once. Each test starts its own, and a dozen headless Chromes on a
+/// hosted macOS runner (three cores) starved each other: `tabs.create` took 2 s, a script in a
+/// frame ran out its 10 s (`a_click_lands_in_a_frame_from_another_site`), and a scenario ran out
+/// 90 s, all in this file and only there (#213). One browser a core takes the same CPU time in all,
+/// with none of them waiting on the others.
+static BROWSERS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| {
+    tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()))
+});
+
 /// Every request the lab answered, as `host path`.
 type Hits = Arc<Mutex<Vec<String>>>;
 
@@ -167,6 +176,8 @@ struct Lab {
     port: u16,
     hits: Hits,
     _home: tempfile::TempDir,
+    // Last, so the browser is gone before the next test's starts.
+    _slot: tokio::sync::SemaphorePermit<'static>,
 }
 
 /// The browser with the extension loaded and a session on its service worker, with no welcome
@@ -186,6 +197,7 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
         return None;
     }
     let exe = cdp::executable(BrowserKind::Chrome).unwrap_or_else(|e| panic!("{e:#}"));
+    let slot = BROWSERS.acquire().await.unwrap();
     let home = tempfile::tempdir().unwrap();
     let extension = home.path().join("extension");
     std::fs::create_dir(&extension).unwrap();
@@ -281,6 +293,7 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
         port,
         hits,
         _home: home,
+        _slot: slot,
     })
 }
 
@@ -331,6 +344,14 @@ const COMMON: &str = r#"
       if (Date.now() >= end) return false;
     }
   };
+  // The read of a tab that was sent off the run's sites, once the guard has stopped it: that comes
+  // after the page's own script or form ran, and a fixed wait for it failed on a slow runner (a
+  // form still on the page a second after its click, #213). A read doesn't change the tab.
+  const stopped = async (run, tab) => {
+    let got;
+    await until(async () => (got = await act({ op: "read", run, tab, challenge: "" })).page?.blocked);
+    return got.page ?? got;
+  };
 "#;
 
 #[tokio::test]
@@ -348,12 +369,10 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
   out.page = html(await at("BASE/page")).includes("<main>page</main>");
   out.redirect = (await at("BASE/away")).page;
   await at("BASE/jump");
-  await pause(1500);
-  out.jump = (await act({ op: "read", run, tab, challenge: "" })).page;
+  out.jump = await stopped(run, tab);
   await at("BASE/form");
   await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#go", text: null }, text: "Go", leaves: false });
-  await pause(1000);
-  out.post = (await act({ op: "read", run, tab, challenge: "" })).page;
+  out.post = await stopped(run, tab);
   out.notAllowed = await at("OTHER/page");
   out.offScope = await at("BTEST/page");
   out.afterErrors = await rules();
@@ -504,8 +523,7 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   out.coveredLeaves = await click("#b", "Add", tab, true);
   out.coveredGuarded = (await rules()).includes(tab + 1000);
   await at("BASE/jump");
-  await pause(1500);
-  out.afterRefused = (await act({ op: "read", run, tab, challenge: "" })).page;
+  out.afterRefused = await stopped(run, tab);
   // The user's own tab moves to another site while a click waits: it isn't blocked.
   await at("BASE/hang");
   const user = await chrome.tabs.create({ url: "BASE/userjump", active: false });
@@ -696,8 +714,7 @@ async fn a_worker_passes_no_form_on_but_its_own_posts_go() {
   const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
   await act({ op: "goto", run, tab, url: "BASE/form", challenge: "" });
   await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#go", text: null }, text: "Go", leaves: false });
-  await pause(1500);
-  out.post = (await act({ op: "read", run, tab, challenge: "" })).page.blocked ?? false;
+  out.post = (await stopped(run, tab)).blocked ?? false;
   // The user's own tab on that site, while the run is open: its worker's POST goes through.
   const user = await chrome.tabs.create({ url: "OTHER/swgo?m=user", active: false });
   out.user = await seen("user");
