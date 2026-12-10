@@ -171,7 +171,10 @@ impl Failure {
                     .or_else(|| {
                         cause
                             .downcast_ref::<crate::browser::Hop>()
-                            .map(|h| h.0.clone())
+                            .map(|h| Failure {
+                                hop: true,
+                                ..h.0.clone()
+                            })
                     })
                     .or_else(|| cause.downcast_ref::<Refusal>().map(Failure::from))
                     .or_else(|| {

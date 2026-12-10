@@ -1242,11 +1242,7 @@ impl<B: Browse> Web<B> {
                     // The extension isn't allowed on the site yet: tell the user, and wait for them
                     // to allow it, looking again every POLL, then go on with this call (ADR 0049).
                     // Not for a redirect to a site the browser doesn't name: nothing to allow.
-                    if via == Via::User
-                        && f.code == Code::SiteNotAllowed
-                        && !asked
-                        && !e.is::<crate::browser::Hop>()
-                    {
+                    if via == Via::User && f.code == Code::SiteNotAllowed && !asked && !f.hop {
                         match self.wait_to_allow(host, &f, &mut waiting).await {
                             Wait::Again => continue,
                             Wait::Said => {
@@ -1258,7 +1254,7 @@ impl<B: Browse> Web<B> {
                                 f.message = format!("{}. {said}", f.message.trim_end_matches('.'))
                             }
                         }
-                    } else if asked && f.code == Code::SiteNotAllowed {
+                    } else if asked && f.code == Code::SiteNotAllowed && !f.hop {
                         f.message = format!(
                             "{}. The user said they had allowed it, but the extension still refuses it.",
                             f.message.trim_end_matches('.')
@@ -4630,6 +4626,35 @@ pub(crate) mod tests {
         assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
         assert_eq!(started.elapsed(), Duration::ZERO);
         assert_eq!(lock(&w.browser.loads).len(), 1);
+        // The answer's `error` says it was for a hop, whoever built the failure.
+        assert!(f.hop);
+        assert_eq!(netted(&f).unwrap()["hop"], true);
+    }
+
+    /// The user allowed the site the call started on, and it sent the browser on to another one:
+    /// the failure is for that hop, and doesn't claim the allowed site is still refused.
+    #[tokio::test(start_paused = true)]
+    async fn a_hop_after_a_yes_does_not_say_the_allowed_site_is_refused() {
+        let flag = Arc::<std::sync::atomic::AtomicBool>::default();
+        let page = Page::from_html("https://gated.example/", "<p>x</p>");
+        let fake = Fake {
+            pages: [("gated.example", page)].into(),
+            until_allowed: Some(flag.clone()),
+            hop: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag,
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let e = ASK.scope(user as Arc<dyn Ask>, fetch).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert!(f.hop, "{f}");
+        assert!(!f.message.contains("still refuses"), "{f}");
     }
 
     /// An MCP host whose user says no after `after`, while the call waits.
@@ -4953,6 +4978,16 @@ pub(crate) mod tests {
             .collect();
         let c = stores[2].error.as_ref().unwrap();
         assert_eq!(c.host.as_deref(), Some("c.test"));
+        // A refused hop keeps saying so when it is collapsed.
+        let hopped = |store: &str| StoreAnswer {
+            error: Some(Failure::new(Code::SiteNotAllowed, "hop").host(store).hop()),
+            ..answer(store, None)
+        };
+        let mut hops = vec![hopped("e.test"), hopped("f.test")];
+        said_once(&mut hops);
+        let f = hops[1].error.as_ref().unwrap();
+        assert_eq!(f.message, "the same as e.test");
+        assert!((f.hop, f.host.as_deref()) == (true, Some("f.test")));
         assert_eq!(
             errors,
             [
