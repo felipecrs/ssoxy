@@ -621,7 +621,8 @@ async fn check(
     let chosen = chosen(web.sites(), ids)?;
     if report && let Some(own) = chosen.iter().find(|s| s.source.is_some()) {
         ssoxy_core::bail_usage!(
-            "`{}` is defined in your own catalog folder: a report is for the built-in entries.              Fix your file, or remove it to check the built-in one",
+            "`{}` is defined in your own catalog folder: a report is for the built-in entries. \
+             Fix your file, or remove it to check the built-in one",
             own.id
         );
     }

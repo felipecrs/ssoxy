@@ -68,8 +68,7 @@ none is removed, renamed or given another meaning within a version. `ssoxy schem
 | `70` | ssoxy itself failed. |
 
 `run` and the shims pass the child's own code through. `web catalog check` (ADR 0034) keeps the
-codes it
-had, which say which sites work, and adds nothing else: `0` every site works, `1` one is broken, `3`
+codes it had, which say which sites work, and adds nothing else: `0` every site works, `1` one is broken, `3`
 none is but some need the user, `4` with `--report` the site works; `ok` is still `true` only for
 `0`. A `web` command stopped by Ctrl-C or a signal exits with the shell's code (130, 143, 129) and
 prints its envelope first under `--json`. A partial answer (a store or site failed or was left out)
