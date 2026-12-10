@@ -21,6 +21,29 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search_promos` | Points promotions that still run, from CompareMania (signed in): a bonus for moving points from a bank to an airline program, points sold with a bonus or a discount, club sign-ups and upgrades. Each gives its `title`, `kind`, `from` and `to` programs, the most it pays as `bonus` (in percent: the program's rules may pay less), its last day `until`, and its page. Those past their last day are left out; `program` keeps only those that name it. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for you](/web/actions/). |
 
+## Prices after cashback
+
+`search_products`, `search_stays` and `search_flights` take `cashback: true` (`--cashback` on
+`ssoxy web products`, `stays` and `flights`). Each result then gets the best program that pays
+back at its seller, as `cashback` reads it, and what it costs after that:
+
+- `cashback`: the `program`, its `kind` (`cashback` or `points`), its `rate` as the cashback site
+  words it, and the `amount` it pays back on this price.
+- `effective_price`: the price less that `amount`. With `sort: price`, products and flights sort
+  by it.
+
+The seller is a product's store, a flight's `provider` or else its airline, and each offer a stay's
+place page lists (`offers`) by its provider; a stay's own price keeps no seller, so it gets none.
+Each seller costs a page load or a few on the cashback site, one seller at a time, and a call looks
+up at most six; the answer's `warnings` names the sellers left out. A seller the site has no page
+for gets nothing. A lookup that meets a check, a sign-in or an error stops the rest, and the
+answer says so in `warnings` instead of failing.
+
+A points offer counts only for a program whose point has a value in the config's
+[`points-value`](/reference/configuration/): `{"Livelo": 0.035}` makes "3 pt(s)" per real pay back
+10.5%. Cashback sites quote the most a program pays ("até 8%"), and shipping is not in the price,
+so `effective_price` is the lowest it may come to, not a quote.
+
 Every answer says how its pages loaded, in `via` (`method` and `browser`), and a failure has a stable `code`: [the list](/web/errors/#error-codes).
 
 A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_website`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_website` lists 10 results or products per `page`. It finds the site's results page that holds them by what each page before it held, which it remembers until ten minutes pass without a call using it (for up to 500 pages), and says where they stand (`Results 11–20 of 48 or more`). So a later `page` usually loads only its own site page, or none when it is among the 16 pages ssoxy keeps whole for ten minutes after reading them. A page that came back empty is read again next time. Calls that need the same page at once share one load and its result, even an error, and each waiting call tells the MCP host every ten seconds that it waits. One call reads at most five site pages it knows nothing of yet; past them it asks for the same `page` again, and the next call reads on. Results past the 100 it keeps of a site page aren't counted, and the answer says how many there were. When a site has no `paging`, or its OpenSearch template no `{startPage}`, ssoxy can't turn its pages: the tools say so, and say there are no more results past its first page instead of showing it again.

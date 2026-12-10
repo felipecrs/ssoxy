@@ -97,7 +97,8 @@ impl Flown {
                 n => format!("{n} stops"),
             }));
             if let Some(p) = f.price {
-                facts.push(format!("{cur} {p:.2}").trim().to_owned());
+                let after = super::after_cashback(&f.cashback, f.effective_price);
+                facts.push(format!("{cur} {p:.2}{after}").trim().to_owned());
             }
             if let Some(n) = f.points {
                 let program = f.program.as_deref().map(net).unwrap_or_default();

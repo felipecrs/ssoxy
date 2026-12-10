@@ -153,6 +153,7 @@ impl Stayed {
                 let offers: Vec<String> = (s.offers.iter())
                     .map(|o| {
                         let mut t = format!("{} {cur} {:.2}", net(&o.provider), o.price);
+                        t += &super::after_cashback(&o.cashback, o.effective_price);
                         let more = [
                             o.guests.map(|g| format!("{g} guest{}", plural(g))),
                             o.cancellation.as_deref().map(net),
@@ -712,6 +713,8 @@ mod tests {
     #[test]
     fn a_price_far_below_the_other_offers_is_flagged() {
         let offer = |provider: &str, price: f64, guests: Option<u8>| StayOffer {
+            cashback: None,
+            effective_price: None,
             provider: provider.into(),
             price,
             cancellation: None,
@@ -768,12 +771,16 @@ mod tests {
             neighborhood: Some("Savassi".into()),
             offers: vec![
                 StayOffer {
+                    cashback: None,
+                    effective_price: None,
                     provider: "Booking.com".into(),
                     price: 343.0,
                     cancellation: Some("Cancelamento gratuito até 12 de dez.".into()),
                     guests: Some(2),
                 },
                 StayOffer {
+                    cashback: None,
+                    effective_price: None,
                     provider: "Agoda".into(),
                     price: 350.0,
                     cancellation: None,

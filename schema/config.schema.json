@@ -268,6 +268,14 @@
         "null"
       ]
     },
+    "points-value": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "description": "What a point or mile of each program is worth in reais, by the program's name as the cashback site writes it: `{\"Livelo\": 0.035, \"Smiles\": 0.018}`. `ssoxy web` counts a points offer at this value when it prices results with `cashback`; a program not listed here counts for nothing.",
+      "type": "object"
+    },
     "quiet": {
       "description": "Print only errors and what needs you. Shims are quiet unless this or `SSOXY_QUIET` says otherwise.",
       "type": [

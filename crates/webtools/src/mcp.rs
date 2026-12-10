@@ -99,6 +99,11 @@ pub struct ProductArgs {
     /// sold, shipping and installments.
     #[serde(default)]
     pub detail: Detail,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// its store, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. `sort: price` then sorts by `effective_price`.
+    #[serde(default)]
+    pub cashback: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -129,6 +134,11 @@ pub struct StayArgs {
     /// provider's offer, which checks the price: one more page load each. 0 for none.
     #[serde(default = "offers")]
     pub offers: usize,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// the provider of each of `offers`' offers, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. The places keep their order.
+    #[serde(default)]
+    pub cashback: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -160,6 +170,11 @@ pub struct FlightArgs {
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
     pub per_source: usize,
+    /// `true` to price each result after the best cashback or points program pays back at
+    /// who sells it (its airline when the site names no one else), as `cashback` reads it: `cashback` and `effective_price` on each, one more page
+    /// load per seller, at most 6. `sort: price` then sorts by `effective_price`.
+    #[serde(default)]
+    pub cashback: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -613,11 +628,15 @@ impl<B: Acts + 'static> Server<B> {
         Parameters(a): Parameters<ProductArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = async {
-            let shopped = self
+            let mut shopped = self
                 .web
                 .shop(&a.query, &a.sources, a.sort, a.per_source)
-                .await?;
-            Ok(shopped.at(a.detail))
+                .await?
+                .at(a.detail);
+            if a.cashback {
+                self.web.shop_cashback(&mut shopped, a.sort).await;
+            }
+            Ok(shopped)
         };
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
@@ -645,7 +664,7 @@ impl<B: Acts + 'static> Server<B> {
         let call = async {
             let trip = crate::tools::trip(&a.checkin, &a.checkout, a.adults.unwrap_or(ADULTS))?;
             let named = a.adults.is_some();
-            (self.web)
+            let mut got = (self.web)
                 .stays(
                     &a.place,
                     &trip,
@@ -655,7 +674,11 @@ impl<B: Acts + 'static> Server<B> {
                     a.per_source,
                     a.offers,
                 )
-                .await
+                .await?;
+            if a.cashback {
+                self.web.stays_cashback(&mut got).await;
+            }
+            Ok(got)
         };
         // Every site failed: still their answers, flagged as an error, as `search_products` does.
         run(cx, call, Stayed::failed).await
@@ -687,7 +710,7 @@ impl<B: Acts + 'static> Server<B> {
                 a.ret.as_deref(),
                 a.adults.unwrap_or(1),
             )?;
-            (self.web)
+            let mut got = (self.web)
                 .flights(
                     &journey,
                     a.adults.is_some(),
@@ -695,7 +718,11 @@ impl<B: Acts + 'static> Server<B> {
                     a.sort,
                     a.per_source,
                 )
-                .await
+                .await?;
+            if a.cashback {
+                self.web.flights_cashback(&mut got, a.sort).await;
+            }
+            Ok(got)
         };
         // Every site failed: still their answers, flagged as an error, as `search_products` does.
         run(cx, call, Flown::failed).await

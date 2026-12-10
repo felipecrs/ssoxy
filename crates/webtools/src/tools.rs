@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
 use ssoxy_core::cookie::{CookieSource, NoCookies};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +21,7 @@ pub mod actions;
 mod check;
 mod flights;
 mod promos;
+mod rewards;
 
 /// Why a wait for the user ended without them.
 pub(crate) fn late() -> Option<String> {
@@ -431,6 +432,9 @@ pub struct Web<B> {
     /// How long a bot check gets to pass by itself in the user's browser: see
     /// [`PASS_BY_ITSELF`].
     grace: Duration,
+    /// What a point of each program is worth in the prices' currency, from the config's
+    /// `points-value`: how a points offer counts in a cashback-aware price.
+    points_value: BTreeMap<String, f64>,
 }
 
 /// How a tool's pages were loaded, on every answer: so an agent can say which browser read them.
@@ -710,7 +714,15 @@ impl<B: Browse> Web<B> {
                 Via::Own => "cookies",
             },
             grace: PASS_BY_ITSELF,
+            points_value: BTreeMap::new(),
         }
+    }
+
+    /// Says what a point of each program is worth, by the program's name as the cashback site
+    /// writes it: the config's `points-value`.
+    pub fn with_points_value(mut self, points_value: BTreeMap<String, f64>) -> Self {
+        self.points_value = points_value;
+        self
     }
 
     /// Gives a bot check in the user's browser `grace` to pass by itself before the user is
@@ -2113,6 +2125,23 @@ impl<B: Browse> Web<B> {
     /// What each cashback site and points program pays at `store`.
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
         self.in_call(async {
+            let (store, url, offers) = self.offers_at(store).await?;
+            Ok(Cashback {
+                store,
+                url: url.into(),
+                offers,
+                via: self.loaded().await,
+                warnings: self.warnings(),
+            })
+        })
+        .await
+    }
+
+    /// The store as the cashback site names it, its page there, and what each program pays at
+    /// it, best first within each kind: [`Web::cashback`] without the answer around it, so a
+    /// search can price its results with it inside its own call.
+    pub(crate) async fn offers_at(&self, store: &str) -> Result<(String, Url, Vec<Offer>)> {
+        {
             let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
             let Some(source) = sites.first().copied() else {
                 let none = "no cashback site is defined";
@@ -2215,18 +2244,10 @@ impl<B: Browse> Web<B> {
                     return Err(f.into());
                 }
             }
-            Ok(Cashback {
-                store: (about
-                    .remove("store")
-                    .map(|s| crate::page::line(&s, TITLE_MAX)))
-                .unwrap_or_else(|| store.to_owned()),
-                url: url.into(),
-                offers,
-                via: self.loaded().await,
-                warnings: self.warnings(),
-            })
-        })
-        .await
+            let named = about.remove("store");
+            let named = named.map(|s| crate::page::line(&s, TITLE_MAX));
+            Ok((named.unwrap_or_else(|| store.to_owned()), url, offers))
+        }
     }
 }
 
@@ -2650,6 +2671,17 @@ impl Shopped {
     }
 }
 
+/// What a price comes to after a program pays back, as a list line says it after the price:
+/// " (95.00 after Méliuz, 5% de Cashback)". Empty without one.
+pub(crate) fn after_cashback(reward: &Option<items::Reward>, after: Option<f64>) -> String {
+    match (reward, after) {
+        (Some(r), Some(after)) => {
+            format!(" ({after:.2} after {}, {})", net(&r.program), net(&r.rate))
+        }
+        _ => String::new(),
+    }
+}
+
 /// Products as a numbered list, one line each.
 fn products_markdown(products: &[Product], from: usize) -> String {
     let mut out = String::new();
@@ -2665,6 +2697,7 @@ fn products_markdown(products: &[Product], from: usize) -> String {
             if let Some(was) = p.was_price {
                 f += &format!(" (was {was:.2})");
             }
+            f += &after_cashback(&p.cashback, p.effective_price);
             facts.insert(0, f.trim().to_owned());
         }
         facts.extend(p.no_price.map(|n| format!("no price: {n}")));
@@ -3371,7 +3404,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn fixture(name: &str, url: &str) -> Page {
+    pub(crate) fn fixture(name: &str, url: &str) -> Page {
         let html = std::fs::read_to_string(format!(
             "{}/tests/fixtures/{name}",
             env!("CARGO_MANIFEST_DIR")
@@ -3497,6 +3530,20 @@ pub(crate) mod tests {
         let w = web(vec![(url, fixture("comparemania.html", url))]);
         let got = w.cashback("mercadolivre").await.unwrap();
         golden_answer("web_cashback", &got);
+
+        // `cashback`: each product priced after its store's best program.
+        let w = web(vec![
+            (
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            ),
+            (url, fixture("comparemania.html", url)),
+        ])
+        .with_points_value([("Livelo".to_owned(), 0.035)].into());
+        let one = ["mercadolivre".to_owned()];
+        let mut got = w.shop("ssd", &one, Sort::Price, 2).await.unwrap();
+        w.shop_cashback(&mut got, Sort::Price).await;
+        golden_answer("web_products_cashback", &got);
 
         // A failure: `error` instead of `data`, with the user to ask and why.
         let w = web_with(

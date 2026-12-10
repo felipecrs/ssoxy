@@ -93,6 +93,16 @@ pub struct Config {
     /// `en-US,en`. Default: the browser's own, from the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// What a point or mile of each program is worth in reais, by the program's name as the
+    /// cashback site writes it: `{"Livelo": 0.035, "Smiles": 0.018}`. `ssoxy web` counts a points
+    /// offer at this value when it prices results with `cashback`; a program not listed here
+    /// counts for nothing.
+    #[serde(
+        default,
+        rename = "points-value",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub points_value: BTreeMap<String, f64>,
     /// Sites by name. The name stands in for the URL: `ssoxy mcp atlassian`,
     /// `ssoxy run grafana -- grafanactl ...`. A site with `"shim": true` is also a command of
     /// that name.

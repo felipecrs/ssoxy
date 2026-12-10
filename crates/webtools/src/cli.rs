@@ -74,6 +74,11 @@ pub enum Command {
         /// How much of each product to print.
         #[arg(long, value_enum, default_value_t)]
         detail: Detail,
+        /// Price each result after the best cashback or points program pays back at its store,
+        /// from the cashback site: one more page load per seller, at most 6. `--sort price` then
+        /// sorts by that price.
+        #[arg(long)]
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -105,6 +110,11 @@ pub enum Command {
         /// every provider's offer: one more page load each. 0 for none.
         #[arg(long, default_value_t = mcp::OFFERS)]
         offers: usize,
+        /// Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read,
+        /// from the cashback site: one more page load per seller, at most 6. The places keep
+        /// their order.
+        #[arg(long)]
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -134,6 +144,11 @@ pub enum Command {
         /// The most flights from each source.
         #[arg(long, default_value_t = mcp::PER_SITE)]
         per_source: usize,
+        /// Price each result after the best cashback or points program pays back at who sells it (the airline when the site names no one else),
+        /// from the cashback site: one more page load per seller, at most 6. `--sort price` then
+        /// sorts by that price.
+        #[arg(long)]
+        cashback: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -488,12 +503,16 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             sort,
             per_source,
             detail,
+            cashback,
             out,
         } => {
-            let got = web
+            let mut got = web
                 .shop(&query, &sources, sort, per_source.max(1))
                 .await?
                 .at(detail);
+            if cashback {
+                web.shop_cashback(&mut got, sort).await;
+            }
             answer(&out, &got)
         }
         Command::Stays {
@@ -505,10 +524,11 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             sort,
             per_source,
             offers,
+            cashback,
             out,
         } => {
             let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
-            let got = web
+            let mut got = web
                 .stays(
                     &place,
                     &trip,
@@ -519,6 +539,9 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     offers,
                 )
                 .await?;
+            if cashback {
+                web.stays_cashback(&mut got).await;
+            }
             answer(&out, &got)
         }
         Command::Flights {
@@ -530,11 +553,12 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             sources,
             sort,
             per_source,
+            cashback,
             out,
         } => {
             let journey =
                 crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
-            let got = (web.flights(
+            let mut got = (web.flights(
                 &journey,
                 adults.is_some(),
                 &sources,
@@ -542,6 +566,9 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 per_source.max(1),
             ))
             .await?;
+            if cashback {
+                web.flights_cashback(&mut got, sort).await;
+            }
             answer(&out, &got)
         }
         Command::Promos {
@@ -1074,7 +1101,8 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         &config.allow,
     )
     .attended(attended)
-    .saving_allow(Arc::new(save_allow));
+    .saving_allow(Arc::new(save_allow))
+    .with_points_value(config.points_value.clone());
     let web = match cookies {
         Some(source) => web.with_cookies(source),
         None => web,
