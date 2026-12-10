@@ -2,7 +2,7 @@
 //! could be done to now, the plan the user confirms, and the confirmed run in a browser tab. The
 //! recipes, guards, confirmation text and audit log are in [`crate::actions`]; this is where they
 //! meet the site catalog and the browser.
-use super::Web;
+use super::{Web, lock, note};
 use crate::act::Acts;
 use crate::actions::confirm::{Plan, Plans};
 use crate::actions::guard::{self, Halt, Snapshot};
@@ -28,6 +28,28 @@ fn scope(action: &Action) -> Scope {
             .iter()
             .filter_map(|o| o.host_str().map(str::to_owned)),
     )
+}
+
+impl<B: crate::browser::Browse> Web<B> {
+    /// The origins of `action` whose pages may carry the user's session when nobody confirmed the
+    /// read, as a list and a plan are: in the user's own browser all of them (the extension's
+    /// permission for each site decides), in ssoxy's own the ones in `allow`, whatever the
+    /// recipe's catalog entry claims (ADR 0040). The run the user confirmed is not a read of
+    /// this kind: it names the sites to them first.
+    fn unconfirmed_scope(&self, action: &Action) -> Scope {
+        match self.browser.via() {
+            Via::User => scope(action),
+            Via::Own => {
+                let session = lock(&self.session);
+                Scope::new(
+                    (action.origins.iter())
+                        .filter_map(|o| o.host_str())
+                        .filter(|h| session.allows(h))
+                        .map(str::to_owned),
+                )
+            }
+        }
+    }
 }
 
 /// What one process keeps for actions: plans waiting for the user's answer, and the audit log.
@@ -304,7 +326,7 @@ impl<B: Acts> Web<B> {
         if via == Via::Own
             && let Some(i) = results.iter().position(needs_you)
             && signed_out(&mut tab, recipe).await
-            && self.seed_origins(recipe).await
+            && self.seed_origins(recipe, true).await
         {
             let rest = crate::actions::act(&job, &plan.items[i..], &mut tab, log, stop, true).await;
             results.splice(i.., rest);
@@ -541,10 +563,20 @@ impl<B: Acts> Web<B> {
     }
 
     /// Copies the user's session on `action`'s origins from their browser into ssoxy's own.
-    /// Whether any came.
-    async fn seed_origins(&self, action: &Action) -> bool {
+    /// Whether any came. Only the origins in `allow`, unless the user `confirmed` the run, whose
+    /// plan lists the sites it acts on: a yes counts as allowing them for that run, as **Allow
+    /// once** does for a page. A list or a plan reads before any yes, so it needs `allow`.
+    async fn seed_origins(&self, action: &Action, confirmed: bool) -> bool {
         let mut seeded = false;
         for o in &action.origins {
+            let host = o.host_str().unwrap_or_default();
+            if !confirmed && !lock(&self.session).allows(host) {
+                note(format!(
+                    "ssoxy did not copy your session for {host}: it is not in `allow`. If you \
+                     trust it, `ssoxy allow add {host}` lets ssoxy's own browser use it."
+                ));
+                continue;
+            }
             seeded |= matches!(self.seed(o).await, Ok(true));
         }
         seeded
@@ -590,7 +622,7 @@ impl<B: Acts> Web<B> {
                     let found = !got.items.is_empty() || got.signed_in.is_some();
                     (got, Ok(found))
                 };
-                let own = Some(scope(action));
+                let own = Some(self.unconfirmed_scope(action));
                 // A store's own sign-in page, off the action's origins (a store that sends
                 // signed-out visitors to its www host's /login), as a run's guard judges it.
                 let sign_in_page = |page: &Page| {
@@ -638,7 +670,7 @@ impl<B: Acts> Web<B> {
                 // browser, as a sign-in wall does for any page, and read once more.
                 if self.browser.via() == Via::Own
                     && (first.0.signed_in == Some(false) || sign_in_page(&first.1))
-                    && self.seed_origins(action).await
+                    && self.seed_origins(action, false).await
                 {
                     return on_origins(self.visit_on(&url, load, backend, &read, own).await?);
                 }
@@ -1502,7 +1534,9 @@ pub(crate) mod tests {
     }
 
     /// In ssoxy's own browser, a sign-in copies the user's session on the action's origins from
-    /// their browser, and the item runs once more, without waiting for the user.
+    /// their browser, and the item runs once more, without waiting for the user. The user's yes to
+    /// the plan, which names the sites, is what lets it: the host is not in `allow`, and isn't
+    /// afterwards either.
     #[tokio::test(start_paused = true)]
     async fn in_ssoxys_own_browser_a_sign_in_copies_the_session_and_runs_again() {
         let sites = Sites::parse(
@@ -1542,6 +1576,7 @@ pub(crate) mod tests {
             ran.results
         );
         assert_eq!(*w.browser.held.lock().unwrap(), ["seed", "close"]);
+        assert!(!w.session.lock().unwrap().allows("shop.test"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2066,8 +2101,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn action_origins_get_the_session_only_inside_an_action() {
-        // An action's list loads in the profile, with the user's session.
+    async fn under_the_extension_an_actions_origins_load_in_the_users_browser() {
+        // An action's list loads in the user's browser, which holds their session, behind the
+        // extension's permission for the site (ADR 0040, "Accepted"). In ssoxy's own browser the
+        // list needs `allow` first: `an_actions_list_and_plan_copy_the_session_only_for_a_host_in_allow`.
         let w = web("meliuz-magazine-luiza.html", Via::User);
         let got = w
             .list_actions("meliuz", None, &store("cupom-magazine-luiza"))

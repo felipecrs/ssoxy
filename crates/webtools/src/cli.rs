@@ -860,9 +860,11 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
             };
             eprintln!(
                 "{whose} act for you on these hosts, with your session, each run once you \
-                 confirm it. Their lists load them without asking you, and what a list picks \
-                 from a page goes back to your agent; in ssoxy's own browser profile, your \
-                 cookies for them are copied there first. The actions aren't built in to ssoxy, \
+                 confirm it. Their lists load them without asking you, in your browser if you \
+                 allowed the site in the extension, and in ssoxy's own browser with your \
+                 cookies only for a host in your `allow` list; what a list picks from a page \
+                 goes back to your agent. A run you confirm copies your cookies for them into \
+                 ssoxy's own browser when it meets a sign-in. The actions aren't built in to ssoxy, \
                  so nobody reviewed them: one can click any button on these hosts, including \
                  ones that pay with a saved card:\n  {}",
                 acts.join("\n  ")

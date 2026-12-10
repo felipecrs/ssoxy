@@ -44,8 +44,15 @@ that is not in it fails with `site_not_allowed`, whose hint says what is missing
   writes `allow`) is the only other way in. `run`, `serve` and `cookies` read only `allow`, because
   they have no catalog entry: a site in the config's `sites` needs its host in `allow` too.
 - Seeded cookies (`--seed-cookie`) read no session, so they need no entry.
-- An action's own origins load with the session while the action runs, as before: the user
-  confirmed that action, with its sites listed, in their MCP host (ADR 0019).
+- An action's `origins` are a recipe's claim, like an entry's `session`: they say where the
+  action acts, not whose session ssoxy may read. In ssoxy's own browser, an action's list
+  (`list_actions`, `actions check`, a plan) reads before the user has said anything, so it copies
+  the session only for an origin in `allow`; otherwise the list loads in a private context, and the
+  answer says `ssoxy allow add <host>` lets it. The run is the exception, as ADR 0019 already has
+  it: the plan the user confirms names the sites the action acts on, so their yes counts as
+  allowing them for that run, as **Allow once** does for a page. At a sign-in the run copies the
+  session for its origins, and the host isn't added to `allow`. Under the extension the
+  extension's permission decides, for lists and runs alike.
 - `allow` is read when a command starts. A running `run` or `serve` keeps the session it was
   started with until it restarts, and `ssoxy web mcp` reads it at start and adds what the user
   answers **Always allow** to.
@@ -59,7 +66,8 @@ agent-proofness holds there without `allow`, and requiring `allow` as well would
 answer for the same site twice (and break the flow of ADR 0033). We accept that this one path
 has the extension's permission as its only check, and the docs say so. If it changes, the way is
 to let the extension's sync (`site:<origin>` keys, which are the extension's) write into `allow`
-when the user clicks "Allow", which needs an extension change.
+when the user clicks "Allow", which needs an extension change. Whether to require `allow` there
+too is open as [#225](https://github.com/felipecrs/ssoxy/issues/225).
 
 ### What an agent can do to `allow`
 

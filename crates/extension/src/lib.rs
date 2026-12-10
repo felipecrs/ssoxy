@@ -141,6 +141,9 @@ struct PartitionKey {
 pub fn load_for(target: &Url) -> Result<Found> {
     let host = target.host_str().context("target URL has no host")?;
     let reply = ask(target)?;
+    // TODO: once https://github.com/felipecrs/ssoxy/pull/218 (stable extension error codes) is on
+    // master, map the permission-refusal code to `site_not_allowed` here, with the "grant the site
+    // in the extension" hint, as `ask_extension` does for a page (ADR 0040).
     if let Some(e) = reply.error {
         match policy_blocks(host) {
             Some(Blocked {

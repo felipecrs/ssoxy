@@ -684,7 +684,8 @@ browser context with no cookies in ssoxy's own browser, or, under the extension,
 tab of the user's browser, which holds whatever session the browser has for that host. Under the
 extension, `allow` is not read: the extension reads only a site the user allowed in it, a gate
 only the user can open, from a click in the extension's popup, and a tab there stays on its own
-site: a redirect to another one ends the load (ADR 0030, ADR 0040). When the user
+site: a redirect to another one ends the load (ADR 0030, ADR 0040;
+[#225](https://github.com/felipecrs/ssoxy/issues/225) asks whether `allow` should gate it too). When the user
 answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
 `allow`. Only the MCP host's form answers it: no tool argument can add a host.
 
@@ -697,6 +698,9 @@ before ssoxy reads a cookie. A site's own catalog entry or config entry can't pu
 
 What stops an agent from widening it, and what doesn't:
 
+- An action's `origins`, like a catalog entry's `session`, don't give ssoxy your session: an
+  action's list copies it in ssoxy's own browser only for a host in `allow`, and a run copies it
+  only after you confirmed the run, whose plan names the sites.
 - The MCP tools never write `allow`, and no tool argument can. Only the user's answer to the
   question `ssoxy web` asks in their MCP host does ("Always allow").
 - An agent with a shell can run `ssoxy allow add <host>`, or edit `config.jsonc`, as it can edit

@@ -92,11 +92,14 @@ own browser, so a site works the same everywhere or fails the same way:
 - `ssoxy web` with the extension loads every page in your browser behind the extension's own
   permission for the site ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)),
   so `allow` doesn't gate it: that permission is a gate only you can open, so it is the one check
-  there ([ADR 0040](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0040-one-allow-list.md)).
+  there ([ADR 0040](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0040-one-allow-list.md);
+  whether it should also require `allow` is open as [#225](https://github.com/felipecrs/ssoxy/issues/225)).
 - In ssoxy's own browser, a [catalog](/web/sites/) entry's `session` names the hosts the entry
   uses, by default the host of its `url`, and `session_paths` limits them to some paths. That never
   gives it your session: ssoxy copies your cookies for a host only when it is in `allow`, however an
-  entry, built-in or yours, names it. Until you allow it, its pages load without your session.
+  entry, built-in or yours, names it. Until you allow it, its pages load without your session. An
+  [action](/web/actions/)'s `origins` are the same kind of claim: its list reads your session only
+  for a host in `allow`, and the run you confirm copies it for its own sites, for that run.
 - `allow` is read when a command starts: a running `run` or `serve` keeps the session it began with
   until it restarts.
 

@@ -218,6 +218,11 @@ fn allow_add_remove_and_list_keep_the_file_as_the_user_wrote_it() {
     );
     let o = home.ssoxy(&["allow", "remove", "*"]);
     assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        out(&home.ssoxy(&["allow", "list"])).trim(),
+        "",
+        "`*` is gone"
+    );
     // What matches nothing, or too much, is refused with the form that works.
     for (bad, says) in [
         ("*.com", "public suffix"),

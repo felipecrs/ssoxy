@@ -5128,6 +5128,66 @@ pub(crate) mod tests {
         assert!(loads(&w).is_empty());
     }
 
+    /// An action's list and plan read before the user says yes: in ssoxy's own browser they copy
+    /// the user's session for a host only when `allow` names it, whatever the recipe's catalog
+    /// entry claims (ADR 0040). The confirmed run is the user's yes for its own sites, as
+    /// `in_ssoxys_own_browser_a_sign_in_copies_the_session_and_runs_again` has it.
+    #[tokio::test]
+    async fn an_actions_list_and_plan_copy_the_session_only_for_a_host_in_allow() {
+        let entry = r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://free.shop.test"],
+            "signed_out": "a.login",
+            "list": {"page": {"url": "https://free.shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
+            "steps": [{"goto": "https://free.shop.test/{id}"}, {"expect": {"shown": "p"}}]}}}]}"##;
+        let page = |html: &str| Page::from_html("https://free.shop.test/", html);
+        let new = |via, allow: &[String]| {
+            let fake = Fake {
+                pages: [("free.shop.test", page(r#"<a class="login">Sign in</a>"#))].into(),
+                seeded: [(
+                    "free.shop.test",
+                    page(r#"<ul><li><a href="/free-game">Free game</a></li></ul>"#),
+                )]
+                .into(),
+                ..Fake::default()
+            };
+            let sites = Sites::parse(entry).unwrap();
+            web_allowing(via, fake, sites, allow).with_cookies(Arc::new(Session))
+        };
+        let none = std::collections::BTreeMap::new();
+
+        // `allow` empty, ssoxy's own browser: the list loads in a private context, signed out,
+        // and the user's cookies are not read; the answer says what lets it.
+        let w = new(Via::Own, &[]);
+        let got = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(got.actions[0].signed_in, Some(false));
+        assert!(got.actions[0].items.as_ref().unwrap().is_empty());
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert_eq!(*lock(&w.browser.isolated), ["free.shop.test"]);
+        let notice = got.notice.unwrap_or_default();
+        assert!(
+            notice.contains("ssoxy allow add free.shop.test"),
+            "{notice}"
+        );
+        // The plan reads the list too, before any yes: nothing copied either.
+        let w = new(Via::Own, &[]);
+        let _ = w.plan_action("shop", "claim", &none, &[]).await;
+        assert_eq!(*lock(&w.browser.cookies), 0);
+
+        // In `allow`: the list loads with the session, copied at the sign-in page.
+        let w = new(Via::Own, &["free.shop.test".to_owned()]);
+        let got = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(got.actions[0].items.as_ref().unwrap().len(), 1);
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        assert!(lock(&w.browser.isolated).is_empty());
+
+        // The user's own browser: the extension's permission for the site decides, not `allow`.
+        let w = new(Via::User, &[]);
+        let _ = w.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(*lock(&w.browser.cookies), 0);
+        assert!(lock(&w.browser.isolated).is_empty());
+    }
+
     /// A catalog entry says which hosts it uses; only the user's `allow` says whose session ssoxy
     /// copies (ADR 0040), so an entry, built-in or one an agent added, can't widen it.
     #[tokio::test]

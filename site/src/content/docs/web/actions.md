@@ -35,7 +35,10 @@ button on its sites, including one that pays with a saved card. The confirmation
 so.
 
 With the `cookies` or `capture` method, actions run in ssoxy's own browser, with your session
-copied in from your browser at a sign-in, as for any page; on a site that loads only in your own
+copied in from your browser at a sign-in once you confirm the run; an action's list, which loads
+before you confirm anything, gets your session only for a host in your
+[`allow` list](/reference/configuration/#allowed-sites), so `ssoxy allow add` the sites you want
+listed signed in. On a site that loads only in your own
 browser (Epic, Méliuz), an action fails with `extension_required`. With the `extension` method
 (the default), they run in your browser through the extension, on the sites you allowed in its
 popup, and fail with `extension_not_connected` when ssoxy can't reach it, as a page load does (see
