@@ -977,6 +977,10 @@ impl<B: Browse> Web<B> {
         {
             return Err(self.loaded_failure(f).await.into());
         }
+        // The page's own request is the full list; its HTML often holds a few results only.
+        if let Some(why) = site.page_request.as_ref().and_then(|r| r.problem(&page)) {
+            note(why);
+        }
         Ok((items, about, page.url))
     }
 
@@ -3829,6 +3833,44 @@ pub(crate) mod tests {
         assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
         assert!(!got.products[0].related);
         assert!(got.products[1..].iter().all(|p| p.related));
+    }
+
+    #[tokio::test]
+    async fn a_search_reads_the_pages_own_request_and_warns_when_the_browser_cannot() {
+        let json = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/shopee-search-items.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let url = "https://shopee.com.br/search?keyword=mouse";
+        let search = |request: Option<Result<String, String>>| async move {
+            let mut page = fixture("shopee-lazy.html", url);
+            page.request = request;
+            let w = web_with(
+                Via::User,
+                Fake {
+                    pages: [("shopee.com.br", page)].into(),
+                    ..Fake::default()
+                },
+            );
+            let stores = ["shopee".to_owned()];
+            w.shop("mouse", &stores, Sort::Relevance, 20).await.unwrap()
+        };
+        // The browser gave the page's own request: its results, not the 10 cards, and no warning.
+        let got = search(Some(Ok(json))).await;
+        assert_eq!(got.products.len(), 4, "{:#?}", got.products);
+        assert_eq!(got.products[1].price, Some(78.36));
+        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+        // An extension that doesn't know the step: the cards, and a warning that says why.
+        let got = search(None).await;
+        assert_eq!(got.products.len(), 10);
+        let notice = got.warnings.join(" ");
+        assert!(notice.contains("`/api/v4/search/search_items`"), "{notice}");
+        assert!(notice.contains("update it"), "{notice}");
+        // One that does but found no such request: the same, with its reason.
+        let got = search(Some(Err("the page made no request to /api".into()))).await;
+        assert_eq!(got.products.len(), 10);
+        assert!(got.warnings.join(" ").contains("the page made no request"));
     }
 
     #[tokio::test]

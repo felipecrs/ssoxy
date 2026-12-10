@@ -14,7 +14,9 @@
 // outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
 // an "ssoxy" tab group at the end of their window's tab strip, apart from the user's tabs and
 // groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
-// group. With `act`, a host request is a step of an action: act.js.
+// group. With `read.request` (a URL path), the page's own request to a path ending with it is
+// called again in the page once it has loaded, and its body comes back as `page.data`, or the reason
+// it could not as `page.data_error`. With `act`, a host request is a step of an action: act.js.
 
 // Which patterns a site may be allowed by: scopes.js, with the public suffix list.
 importScripts("suffixes.js", "scopes.js");
@@ -520,8 +522,15 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
     if (watch.escaped) return escaped();
     // A frozen tab would only fail the snapshot when the time runs out.
     if (tab.frozen) throw new Error("the tab is frozen (in a collapsed group, or by Energy Saver)");
+    // The page's own data request, replayed in the page (docs/adr/0048-replay-the-pages-own-request.md).
+    let replayed = null;
+    if (typeof read.request === "string") {
+      const budget = left();
+      replayed = await run(tabId, replay, [read.request, budget / 2], budget, "MAIN").catch((e) => ({ error: e.message }));
+    }
     const ms = left();
     const page = await run(tabId, snapshot, [read.linked ?? null, ms / 2], ms);
+    if (replayed) Object.assign(page, replayed.text === undefined ? { data_error: replayed.error ?? "no answer" } : { data: replayed.text });
     // The tab may have left the scope while the snapshot ran: the guard closed it then, and the
     // snapshot shows the page from before.
     await watch.look(await chrome.tabs.get(tabId));
@@ -629,6 +638,46 @@ function check(marks) {
     state: `${document.readyState} ${document.body?.innerText.length ?? 0}`,
     html: marks.filter((m) => h.includes(m)).join("\n"),
   };
+}
+
+// Runs in the page's own world ("MAIN"), where `fetch` is the page's: a site that signs its
+// requests signs this one too, as it does its own. Calls again, with GET, the latest request the
+// page made with `fetch` or XHR to a path ending with `path` on the page's own origin (a request
+// to another origin, or an image or script of the page, is never replayed), waiting up to `ms` for
+// the page to make it, and hands over the body as text: {text}, or {error}. The extension never
+// reads it: ssoxy does.
+async function replay(path, ms) {
+  const MAX = 4 << 20;
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
+    return { error: "the path must start with a single /" };
+  }
+  const end = Date.now() + ms;
+  const find = () => {
+    for (const e of performance.getEntriesByType("resource").reverse()) {
+      if (e.initiatorType !== "fetch" && e.initiatorType !== "xmlhttprequest") continue;
+      let u;
+      try {
+        u = new URL(e.name);
+      } catch {
+        continue;
+      }
+      if (u.origin === location.origin && u.pathname.endsWith(path)) return u.href;
+    }
+    return null;
+  };
+  let url;
+  while (!(url = find())) {
+    if (Date.now() >= end) return { error: `the page made no request to ${path}` };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  try {
+    const r = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(Math.max(end - Date.now(), 1000)) });
+    if (!r.ok) return { error: `the request answered HTTP ${r.status}` };
+    const text = await r.text();
+    return text.length > MAX ? { error: `the answer is over ${MAX >> 20} MiB` } : { text };
+  } catch (e) {
+    return { error: `the request failed: ${e?.message ?? e}` };
+  }
 }
 
 async function snapshot(linked, ms) {

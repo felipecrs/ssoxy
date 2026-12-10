@@ -1040,6 +1040,106 @@ mod tests {
         );
     }
 
+    /// A saved page of Shopee, as the extension read it, with `request` as what replaying the
+    /// page's own request gave.
+    fn shopee_page(
+        request: Option<Result<String, String>>,
+    ) -> (Page, Vec<Product>, Option<String>) {
+        let file = |name: &str| {
+            std::fs::read_to_string(format!(
+                "{}/tests/fixtures/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        let sites = Sites::built_in().unwrap();
+        let site = sites.get(Kind::Shop, "shopee").unwrap();
+        let mut page = Page::from_html(
+            "https://shopee.com.br/search?keyword=mouse",
+            file("shopee-lazy.html"),
+        );
+        page.request = request.map(|r| r.map(|_| file("shopee-search-items.json")));
+        let (items, _) = site.read(&page, "mouse").unwrap();
+        let problem = site.page_request.as_ref().unwrap().problem(&page);
+        (page, products(items, "shopee", site.style()).0, problem)
+    }
+
+    #[test]
+    fn shopee_reads_the_pages_own_request_not_its_cards() {
+        // The saved page draws 10 cards; its request lists 5 items, one with no id (no link).
+        let (_, got, problem) = shopee_page(Some(Ok(String::new())));
+        assert_eq!(problem, None);
+        assert_eq!(got.len(), 4, "{got:#?}");
+        let mouse = &got[0];
+        assert_eq!(mouse.title, "Mouse Sem Fio Exemplo 2.4G Recarregável");
+        assert_eq!(
+            mouse.url,
+            "https://shopee.com.br/product/100200300/4000500600"
+        );
+        assert_eq!(mouse.price, Some(29.9));
+        assert_eq!(mouse.was_price, Some(59.9));
+        assert_eq!(mouse.currency.as_deref(), Some("BRL"));
+        assert_eq!(mouse.sold, Some(1200));
+        assert_eq!(mouse.rating, Some(4.88));
+        assert_eq!(mouse.seller.as_deref(), Some("Loja Exemplo"));
+        // `7836000` is R$ 78,36; no discount, no price before it; "10250 vendidos".
+        assert_eq!(got[1].price, Some(78.36));
+        assert_eq!(got[1].was_price, None);
+        assert_eq!(got[1].sold, Some(10_250));
+        // A rating of 0 and a sale count of 0 are none, as on a card without them.
+        assert_eq!((got[2].rating, got[2].sold), (None, Some(0)));
+        // An item with no price is listed without one, and one with no link is no result.
+        assert_eq!(
+            (got[3].title.as_str(), got[3].price),
+            ("Mouse Esgotado Exemplo", None)
+        );
+    }
+
+    #[test]
+    fn shopee_without_the_pages_request_reads_the_cards_and_says_so() {
+        // An extension that doesn't know the step answers no `data` at all.
+        let (_, got, problem) = shopee_page(None);
+        assert_eq!(got.len(), 10, "{got:#?}");
+        assert!(
+            problem
+                .as_deref()
+                .unwrap()
+                .contains("older ssoxy extension")
+        );
+        // One that does, but found no such request or was refused.
+        let (_, got, problem) = shopee_page(Some(Err("the page made no request".into())));
+        assert_eq!(got.len(), 10);
+        assert!(
+            problem
+                .unwrap()
+                .contains("could not be read (the page made no request)")
+        );
+    }
+
+    #[test]
+    fn shopee_with_an_unusable_answer_says_so() {
+        let sites = Sites::built_in().unwrap();
+        let site = sites.get(Kind::Shop, "shopee").unwrap();
+        for body in [
+            "<html>blocked</html>",
+            r#"{"error": 90309999}"#,
+            r#"{"items": {}}"#,
+        ] {
+            let mut page = Page::from_html(
+                "https://shopee.com.br/search?keyword=mouse",
+                "<html></html>",
+            );
+            page.request = Some(Ok(body.into()));
+            let (items, _) = site.read(&page, "mouse").unwrap();
+            assert!(items.is_empty(), "{body}");
+            let problem = site.page_request.as_ref().unwrap().problem(&page);
+            assert!(
+                problem.unwrap().contains("no list of results at `/items`"),
+                "{body}"
+            );
+        }
+    }
+
     #[test]
     fn booking() {
         // Hand-written from the markup Booking.com documents, not saved from the site.
