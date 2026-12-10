@@ -57,17 +57,17 @@ browser).
 ### Where it lives
 
 A crate of its own, `ssoxy-tui`, called from `crates/ssoxy` (one binary). It depends on `ssoxy-core`
-and `ssoxy-extension` only. The reasons: its dependency tree (ratatui and crossterm) is not the
-webtools', so `cargo test -p ssoxy-tui` builds neither webtools nor the browser methods; the crate
-boundary keeps it to the public API of core, so a write can only go through the functions the
-commands use; and `main.rs` (about 1,000 lines) does not grow by 3,000.
+and `ssoxy-extension` ([ADR 0052](0052-dashboard-configures-everything.md) adds `ssoxy-webtools`).
+The crate boundary keeps it to the public API of the other crates, so a write can only go through
+the functions the commands use, and `main.rs` (about 1,000 lines) does not grow by 3,000.
 
 ### Split
 
 As in the dashboard of mmate and the application pattern of ratatui: `data.rs` builds a `Snapshot`
 from files once a second on a worker thread, `state.rs` turns keys into changes, `view.rs` draws and
 changes nothing, and `tabs/` has one module per tab with those three parts. `edit.rs` is the only
-place that writes.
+place that writes the config file and the allow list (ADR 0052 adds the two hidden children that
+write a browser's registration).
 
 ### What it writes, and how
 
@@ -123,7 +123,8 @@ is gone, so it is not listed.
 `ssoxy setup --json` (the check, without `--browser`) asks each browser's host and the extension, so
 the dashboard runs it in a hidden child, once when the Health tab first opens and again on `r`,
 reading its envelope (`data.missing`, `data.report`), as `mmate`'s dashboard does with its own
-commands. It never registers a browser: that stays `ssoxy setup --browser`. The child writes the
+commands. It registers no browser by itself (0052 adds `i` and `u` for that, through `ssoxy setup --browser`
+and `ssoxy uninstall --browser`, after a question). The child writes the
 `setup` line of the log like any other run.
 
 ### The terminal

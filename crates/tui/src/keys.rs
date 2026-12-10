@@ -51,9 +51,9 @@ pub fn of(tab: Tab) -> Vec<Row> {
             ),
             row(
                 "`m`",
-                "Set the site's `method`: `cookies`, `extension`, `capture`, and then not set (the site follows the defaults).",
+                "List the values of the site's `method` (`cookies`, `extension`, `capture`, and not set, where the site follows the defaults): `↑` `↓` choose, `Enter` writes the one under the cursor, `Esc` cancels. A value the config refuses says why and writes nothing.",
             ),
-            row("`b`", "Set the site's `browser` the same way."),
+            row("`b`", "List the values of the site's `browser` the same way."),
         ],
         Tab::Log => vec![
             row("`Enter`", "Show or hide the line."),
@@ -81,7 +81,7 @@ pub fn of(tab: Tab) -> Vec<Row> {
         Tab::Settings => vec![
             row(
                 "`Enter`, `→`, `Space`",
-                "Change the key under the cursor: the next value of a choice, a switch (true, false, not set), or a prompt for text and numbers, which says why a value is refused. Nothing typed changes nothing.",
+                "Change the key under the cursor: a list of its values (a choice, or true, false and not set; `↑` `↓` choose, `Enter` writes the one under the cursor, `Esc` cancels), or a prompt for text and numbers, which says why a value is refused. Nothing typed changes nothing.",
             ),
             row(
                 "`d`, `Delete`, `Backspace`",
@@ -95,16 +95,16 @@ pub fn of(tab: Tab) -> Vec<Row> {
         Tab::Extension => vec![
             row(
                 "`i`",
-                "Register ssoxy's native messaging host for the browser under the cursor, after a `y`: it runs `ssoxy setup --browser`.",
+                "Register ssoxy's native messaging host for the browser under the cursor, after a `y`: it runs `ssoxy setup --browser`, which writes a manifest outside ssoxy's folders (the question names the browsers that read the same file), and the Health report runs again.",
             ),
             row(
                 "`u`",
-                "Remove that registration, after a `y`: it runs `ssoxy uninstall --browser`.",
+                "Remove that registration, after a `y`: it runs `ssoxy uninstall --browser`, and the Health report runs again.",
             ),
         ],
         Tab::Catalog => vec![row(
             "`a`",
-            "Allow the host of the entry under the cursor, as `ssoxy allow add` does.",
+            "Allow the host of the entry under the cursor, after a `y` (a catalog file may be one you did not write), as `ssoxy allow add` does.",
         )],
         Tab::Actions => vec![],
     }

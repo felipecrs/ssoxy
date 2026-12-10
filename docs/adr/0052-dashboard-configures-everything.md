@@ -50,6 +50,26 @@ nothing typed changes nothing (`d` unsets). The first version of the `d` key too
 of the file in a test: a key that cannot be shown must also be refused a delete, and `d` on a list,
 a map or a hidden key says so instead.
 
+#### Checked as the commands check, written once, shown as the file has it
+
+The first version of the check was a list of three combinations of its own, and it missed what
+`settings::expand` also refuses: the extension with Vivaldi, capture with a Firefox a site gets from
+the top level, and the same for `web`'s keys. The write now calls `settings::check`, which runs
+`expand` for the site (or for every site) with each subcommand that takes a site's name, plus the
+browser rule for `ssoxy web`, with the commands' own parser handed to the crate (`Env::cli`, from
+`main`). Because `check` and `expand` share `Method::refused_browsers`, there is one list. A file
+that already breaks a rule blocks a change at the top (it is checked as a whole), and says which
+site and line. `Config::raw()` gives the file as written, so a `false` (which the structs leave out
+when written back) shows as `false`, and the list of a switch can take it out.
+
+A key's values are listed, and the one under the cursor is written on Enter (`Pick`), for choices,
+switches and the Sites tab's `m` and `b`: walking a key with Enter had written each value on the
+way, so a shim that started in between could read `ask: always` on its way to `never`. The
+environment variable of a key is read from the commands' parser (the flag of `run` with that name),
+not a list, and an empty variable counts as set, as `expand` has it (`settings::env_value`). The
+source of `web.method` and `web.browser` is `Config::web_method_from` and `web_browser_from`, the
+functions that pick the value.
+
 ### Extension
 
 `ssoxy-extension` gains `browsers()`, which returns for each browser whether it is installed, which
@@ -61,8 +81,12 @@ version still come from the host's `status` answer, as in 0051. The Brave-on-mac
 host is read from Chrome's folder, shows as "also read by Brave" and the reason.
 
 `i` and `u` run `ssoxy setup --browser` and `ssoxy uninstall --browser` in the hidden child of
-the Health tab (`child.rs`, shared now: 30 s limit, killed on quit, no window, `SSOXY_NO_OPEN=1`),
-after a `y`. They write files and, on Windows, the registry, which is why they are keys with a
+the Health tab (`child.rs`, shared now: 30 s limit, no window, `SSOXY_NO_OPEN=1`), after a `y`. The
+question is a box that wraps at any width and says what is written outside ssoxy's folders and
+which other browsers read the same manifest. `Job::stop` kills the child from the thread that calls
+it, which the quit path does, not at the next turn of a poll; tests with the test binary as the
+child show a timeout, a stop and a stop before the start. The Health report runs again afterwards.
+A catalog entry's `a` asks the same way, since the host is in a file that may not be yours. They write files and, on Windows, the registry, which is why they are keys with a
 question and not part of a walk. What the extension has been allowed per site (the "Requested by
 ssoxy" list of the extension itself) is kept in the extension and nothing hands it to the binary; no
 channel was added. The tab shows ssoxy's `allow` list and the hosts turned away lately.

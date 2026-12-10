@@ -124,8 +124,8 @@ with `site_not_allowed`.
 |-----|--------------|
 | `a` | Allow a host. A prompt takes a host, a `*.domain`, a URL or a site's name, as `ssoxy allow add` does; `Enter` allows it. On a host turned away, the prompt has it typed in. `*` is never added: write it in the file yourself. |
 | `x` | Take the host under the cursor out of `allow`, after a `y` (`Enter` also confirms; any other key cancels). |
-| `m` | Set the site's `method`: `cookies`, `extension`, `capture`, and then not set (the site follows the defaults). |
-| `b` | Set the site's `browser` the same way. |
+| `m` | List the values of the site's `method` (`cookies`, `extension`, `capture`, and not set, where the site follows the defaults): `↑` `↓` choose, `Enter` writes the one under the cursor, `Esc` cancels. A value the config refuses says why and writes nothing. |
+| `b` | List the values of the site's `browser` the same way. |
 <!-- /keys -->
 
 The config file keeps its comments and layout. A value it would refuse, such as a `profile` on a site
@@ -201,9 +201,13 @@ in turn.
  Enter change  d unset  s scope  / filter  Tab next  ? help  q quit
 ```
 
-A change is written the way editing the file would, with its comments and layout kept, and is
-checked first on a copy: a value the config would refuse (a `profile` on a site that no longer reads
-cookies, a port out of range) is refused with the reason and the file is not touched. Each change
+A value is written when you press `Enter` on it in the list of values or in the prompt, and not
+before: a command that starts while you choose never sees a value you walked past. The write keeps
+the file's comments and layout, and is checked first on a copy with the code the commands run when
+they read the file (`ssoxy run`, `mcp`, `request`, `cookies` for each site, and `ssoxy web`): what
+they would refuse, such as a `profile` on a site that no longer reads cookies, Firefox with the
+extension or Vivaldi with it, or a port out of range, is refused with the reason and the file is
+not touched. A key set to `false` in the file shows as `false`, not as unset. Each change
 is a `tui set <key>` or `tui site set <key>` line in the log, with the key and never the value. A
 list (`allow`, edited in the Sites tab) or a map (`points-value`) is read only here, a site's `env`
 and `command` are never shown, and a key this version skips reading the file is listed at the bottom
@@ -212,7 +216,7 @@ with where it is.
 <!-- keys: Settings -->
 | Key | What it does |
 |-----|--------------|
-| `Enter`, `→`, `Space` | Change the key under the cursor: the next value of a choice, a switch (true, false, not set), or a prompt for text and numbers, which says why a value is refused. Nothing typed changes nothing. |
+| `Enter`, `→`, `Space` | Change the key under the cursor: a list of its values (a choice, or true, false and not set; `↑` `↓` choose, `Enter` writes the one under the cursor, `Esc` cancels), or a prompt for text and numbers, which says why a value is refused. Nothing typed changes nothing. |
 | `d`, `Delete`, `Backspace` | Take the key out of the file, so the default or the top-level value applies again. |
 | `s`, `S` | Switch between the top of the file and each site. |
 <!-- /keys -->
@@ -254,7 +258,9 @@ and the tab says so.
  i set up  u uninstall  / filter  r reload  Tab next  ? help  q quit
 ```
 
-`i` and `u` register and remove the host after a `y`, by running `ssoxy setup --browser` and
+`i` and `u` register and remove the host after a `y`. The question says what the command writes (a
+manifest outside ssoxy's folders, and a registry key on Windows) and which other browsers read the
+same file, then the Health report runs again. They run `ssoxy setup --browser` and
 `ssoxy uninstall --browser` in a hidden child: the same code as the commands, with a 30 second limit.
 Which sites the extension itself allows is kept inside the extension and nothing hands it to ssoxy,
 so the tab shows what ssoxy can see: the `allow` list and the hosts turned away lately.
@@ -262,8 +268,8 @@ so the tab shows what ssoxy can see: the `allow` list and the hosts turned away 
 <!-- keys: Extension -->
 | Key | What it does |
 |-----|--------------|
-| `i` | Register ssoxy's native messaging host for the browser under the cursor, after a `y`: it runs `ssoxy setup --browser`. |
-| `u` | Remove that registration, after a `y`: it runs `ssoxy uninstall --browser`. |
+| `i` | Register ssoxy's native messaging host for the browser under the cursor, after a `y`: it runs `ssoxy setup --browser`, which writes a manifest outside ssoxy's folders (the question names the browsers that read the same file), and the Health report runs again. |
+| `u` | Remove that registration, after a `y`: it runs `ssoxy uninstall --browser`, and the Health report runs again. |
 <!-- /keys -->
 
 ## Catalog
@@ -303,13 +309,14 @@ whether it needs you signed in.
  a allow host  / filter  r reload  Tab next  ? help  q quit
 ```
 
-It changes one thing: `a` allows the host of the entry, as `ssoxy allow add` does. A catalog file
+It changes one thing: `a` allows the host of the entry after a `y`, as `ssoxy allow add` does, since
+a catalog file may be one you did not write. A catalog file
 is never edited here.
 
 <!-- keys: Catalog -->
 | Key | What it does |
 |-----|--------------|
-| `a` | Allow the host of the entry under the cursor, as `ssoxy allow add` does. |
+| `a` | Allow the host of the entry under the cursor, after a `y` (a catalog file may be one you did not write), as `ssoxy allow add` does. |
 <!-- /keys -->
 
 ## Actions
