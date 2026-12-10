@@ -224,6 +224,10 @@ pub struct Browser {
     /// ssoxy's own browser, once started, and what it tells sites it is ([`disguise`]). Held
     /// while it starts, and while its profile goes.
     own: tokio::sync::Mutex<Option<(Arc<Mux>, Arc<Value>)>>,
+    /// Set once ssoxy's own browser said a policy disallows remote debugging, which can reach a
+    /// new profile seconds after the browser started, past the policy check: every start after
+    /// it fails at once, with that reason.
+    blocked: AtomicBool,
     /// Set by [`Browser::shutdown`]: a call still running, which nothing cancels, starts no
     /// browser on a new profile that nothing would delete.
     closed: AtomicBool,
@@ -348,6 +352,7 @@ impl Browser {
             via,
             lang,
             own: Default::default(),
+            blocked: Default::default(),
             closed: Default::default(),
             profile: Default::default(),
             kept: Default::default(),
@@ -481,6 +486,17 @@ impl Browser {
         if let Some(m) = own.as_ref().filter(|(m, _)| !m.is_closed()) {
             return Ok(m.clone());
         }
+        // Its connection ended, but the process may still run on the profile, and a second
+        // browser there would exit with "profile in use": kill it first.
+        if let Some((m, _)) = own.take() {
+            m.kill();
+            if m.is_blocked() {
+                self.blocked.store(true, Ordering::Relaxed);
+            }
+        }
+        if self.blocked.load(Ordering::Relaxed) {
+            return Err(cdp::policy_blocked(self.kind));
+        }
         let kind = self.kind;
         static PASSED: AtomicBool = AtomicBool::new(false);
         tokio::task::spawn_blocking(move || {
@@ -498,8 +514,8 @@ impl Browser {
                 .map(|p| p.dir.path().to_owned())
                 .unwrap_or_default()
         };
-        let m = Arc::new(self.launch(&dir).await?);
-        let d = Arc::new(disguise(&m).await?);
+        let m = Arc::new(self.launch(&dir).await.map_err(|e| self.verdict(e))?);
+        let d = Arc::new(disguise(&m).await.map_err(|e| self.verdict(e))?);
         // Taken out first: a batch the browser refuses is dropped, not tried at every start.
         let kept = std::mem::take(&mut *lock(&self.kept));
         let kept: Vec<Value> = (kept.iter())
@@ -549,11 +565,17 @@ impl Browser {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Err(anyhow!(
-            "{name} exited at once{} when started on {}.",
-            code.map(|c| format!(" (code {c})")).unwrap_or_default(),
-            dir.display()
-        ))
+        Err(anyhow!(exited_at_once(name, code, dir)))
+    }
+
+    /// `e`, a failure of ssoxy's own browser, as the policy's error when the browser said a
+    /// policy disallows remote debugging: remembered, so no start tries again.
+    fn verdict(&self, e: anyhow::Error) -> anyhow::Error {
+        if e.downcast_ref::<cdp::Stop>() != Some(&cdp::Stop::PolicyBlocked) {
+            return e;
+        }
+        self.blocked.store(true, Ordering::Relaxed);
+        cdp::policy_blocked(self.kind)
     }
 
     /// Waits until `host` has had [`PACE`] since its last page load, and books the next one.
@@ -608,10 +630,15 @@ impl Browser {
             }
             Via::Own => {
                 let (mux, disguise) = self.own().await?;
-                let tab = Tab::open(mux, load.isolated, Some(disguise)).await?;
-                let page = tab.load(url, load).await;
-                tab.close().await;
-                page
+                let page = match Tab::open(mux, load.isolated, Some(disguise)).await {
+                    Ok(tab) => {
+                        let page = tab.load(url, load).await;
+                        tab.close().await;
+                        page
+                    }
+                    Err(e) => Err(e),
+                };
+                page.map_err(|e| self.verdict(e))
             }
         };
         *lock(&self.last_use) = Instant::now();
@@ -832,6 +859,25 @@ impl Browse for Browser {
         if let Some(held) = lock(&self.held).remove(&id) {
             drop_held(held);
         }
+    }
+}
+
+/// Why ssoxy's own browser quit at once, by its exit `code`. Code 21 is Chrome's
+/// `RESULT_CODE_PROFILE_IN_USE`: another browser holds the profile `dir`.
+fn exited_at_once(name: &str, code: Option<i32>, dir: &Path) -> String {
+    const PROFILE_IN_USE: i32 = 21;
+    match code {
+        Some(PROFILE_IN_USE) => format!(
+            "{name} could not start on {}: another browser process holds that profile (exit code \
+             {PROFILE_IN_USE}), either one ssoxy started earlier that has not quit, or another \
+             program's.",
+            dir.display()
+        ),
+        _ => format!(
+            "{name} exited at once{} when started on {}.",
+            code.map(|c| format!(" (code {c})")).unwrap_or_default(),
+            dir.display()
+        ),
     }
 }
 
@@ -1895,6 +1941,16 @@ pub(crate) mod tests {
         let f = Failure::of(&e);
         assert_eq!(f.code, Code::Other, "{f:?}");
         assert!(!format!("{e:#}").contains("Allow"), "{e:#}");
+    }
+
+    #[test]
+    fn a_browser_that_finds_its_profile_in_use_says_so() {
+        let dir = Path::new("/tmp/ssoxy-webtools-x");
+        let in_use = exited_at_once("Chrome", Some(21), dir);
+        assert!(in_use.contains("holds that profile"), "{in_use}");
+        assert!(!in_use.contains("exited at once"), "{in_use}");
+        let other = exited_at_once("Chrome", Some(1), dir);
+        assert!(other.starts_with("Chrome exited at once (code 1) when started on"));
     }
 
     #[test]

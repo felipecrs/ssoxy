@@ -48,8 +48,24 @@ pub struct Mux {
     closed: Arc<AtomicBool>,
     /// Set when the browser said a policy disallows remote debugging.
     blocked: Arc<AtomicBool>,
-    /// The browser ssoxy started, killed on drop if [`Mux::close`] did not end it.
-    child: Option<Mutex<Child>>,
+    /// The browser ssoxy started, killed on drop if [`Mux::close`] did not end it. Empty in a
+    /// `Mux` that started none, and until `launch` has the browser's handle.
+    child: Proc,
+}
+
+/// A browser process, shared with the watcher of its stderr, which kills it when a policy turns
+/// remote debugging off.
+type Proc = Arc<Mutex<Option<Child>>>;
+
+/// Kills the browser unless it has exited, and reaps it, so it holds no profile and leaves no
+/// zombie. Safe to repeat.
+fn kill(child: &Mutex<Option<Child>>) {
+    if let Some(c) = lock(child).as_mut()
+        && matches!(c.try_wait(), Ok(None))
+    {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
 }
 
 impl Mux {
@@ -60,16 +76,27 @@ impl Mux {
         let pending: Pending = Arc::default();
         let listeners: Listeners = Arc::default();
         let closed: Arc<AtomicBool> = Arc::default();
-        let (p, l, c, b) = (
+        let child = Proc::default();
+        let (p, l, c, b, k) = (
             pending.clone(),
             listeners.clone(),
             closed.clone(),
             blocked.clone(),
+            child.clone(),
         );
         let started = start(exe, dir, extra, move || {
             b.store(true, Ordering::Relaxed);
             end(&p, &l, &c);
+            // The browser prints this and stops serving the pipe, but stays alive on its profile
+            // (a policy can reach a new profile seconds after the start): kill it, so a start on
+            // the same profile does not find it in use.
+            kill(&k);
         })?;
+        *lock(&child) = Some(started.child);
+        // The line may have come before the handle was here.
+        if blocked.load(Ordering::Relaxed) {
+            kill(&child);
+        }
         let mut to = started.to;
         let (out, mut queue) = mpsc::unbounded_channel::<String>();
         std::thread::spawn(move || {
@@ -83,7 +110,7 @@ impl Mux {
                 }
             }
         });
-        let mut mux = Mux::new(out, Some(Mutex::new(started.child)));
+        let mut mux = Mux::new(out, child);
         (mux.pending, mux.listeners, mux.closed, mux.blocked) =
             (pending, listeners, closed, blocked);
         let (pending, listeners, closed) = (
@@ -104,7 +131,7 @@ impl Mux {
         Ok(mux)
     }
 
-    fn new(out: mpsc::UnboundedSender<String>, child: Option<Mutex<Child>>) -> Mux {
+    fn new(out: mpsc::UnboundedSender<String>, child: Proc) -> Mux {
         Mux {
             out,
             pending: Arc::default(),
@@ -126,7 +153,31 @@ impl Mux {
 
     /// The exit code of a browser ssoxy started, once it has exited.
     pub fn exit_code(&self) -> Option<i32> {
-        lock(self.child.as_ref()?).try_wait().ok().flatten()?.code()
+        lock(&self.child)
+            .as_mut()?
+            .try_wait()
+            .ok()
+            .flatten()?
+            .code()
+    }
+
+    /// Whether the browser ssoxy started is still running.
+    pub fn is_running(&self) -> bool {
+        lock(&self.child)
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
+    /// Whether the browser said a policy disallows remote debugging. Its process is killed.
+    pub fn is_blocked(&self) -> bool {
+        self.blocked.load(Ordering::Relaxed)
+    }
+
+    /// Kills the browser, if it still runs, and reaps it: it no longer holds its profile. For a
+    /// connection that ended with the process alive, which a start on the same profile would
+    /// find in use.
+    pub fn kill(&self) {
+        kill(&self.child);
     }
 
     /// Whether the connection has ended: the browser quit or closed it.
@@ -210,10 +261,12 @@ impl Mux {
     /// Asks the browser to quit and waits up to `within` for it. Dropping the `Mux` kills one
     /// still running.
     pub async fn close(&self, within: Duration) {
-        let Some(child) = &self.child else { return };
+        if lock(&self.child).is_none() {
+            return;
+        }
         let _ = self.call("Browser.close", json!({}), None, within).await;
         for _ in 0..within.as_millis() / 100 {
-            if !matches!(lock(child).try_wait(), Ok(None)) {
+            if !self.is_running() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -223,13 +276,7 @@ impl Mux {
 
 impl Drop for Mux {
     fn drop(&mut self) {
-        if let Some(child) = &self.child {
-            let mut child = lock(child);
-            if matches!(child.try_wait(), Ok(None)) {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
+        kill(&self.child);
     }
 }
 
@@ -277,7 +324,7 @@ mod tests {
     #[tokio::test]
     async fn replies_reach_their_callers_and_a_closed_connection_fails_fast() {
         let (out, mut sent) = mpsc::unbounded_channel();
-        let mux = Arc::new(Mux::new(out, None));
+        let mux = Arc::new(Mux::new(out, Proc::default()));
         let (a, b) = (mux.clone(), mux.clone());
         let first =
             tokio::spawn(async move { a.call("A", json!({}), None, Duration::from_secs(5)).await });
