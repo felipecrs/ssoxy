@@ -1,4 +1,4 @@
-# ADR 0051: Probe a page by its structure
+# ADR 0052: Probe a page by its structure
 
 Status: accepted (2026-12-10). Adds a field to the page read of [ADR 0036](0036-extension-protocol-v2.md)
 and a command to the tree of [ADR 0037](0037-the-command-tree.md). Follows from

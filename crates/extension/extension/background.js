@@ -18,7 +18,7 @@
 // called again in the page once it has loaded, and its body comes back as `page.data`, or the reason
 // it could not as `page.data_error`. With `read.probe`, what the page does and holds comes back as
 // `page.probe`, as structure only: its own requests, the shape of its JSON data and the names of
-// its cookies, never a value (`inspect`, docs/adr/0051-probe-a-page-by-structure.md); with
+// its cookies, never a value (`inspect`, docs/adr/0052-probe-a-page-by-structure.md); with
 // `read.probe_request` (a URL path) also the shape of what that request answers, called again as
 // `read.request` is. With `act`, a host request is a step of an action: act.js.
 
@@ -715,7 +715,7 @@ async function replay(path, wait, fetchMs) {
 }
 
 // Runs in the page's own world ("MAIN"), where the page's globals are: what the page does and
-// holds, as structure only, for `ssoxy web probe` (docs/adr/0051-probe-a-page-by-structure.md). It
+// holds, as structure only, for `ssoxy web probe` (docs/adr/0052-probe-a-page-by-structure.md). It
 // takes nothing from the caller and runs nothing the caller sends: a fixed set of reads.
 //  - `resources`: the requests the page made with `fetch` or XHR, from its timing list, each with
 //    its path and the NAMES of its query, never their values, and `other`, how many files of each

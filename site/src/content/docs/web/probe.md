@@ -108,7 +108,7 @@ Then [`ssoxy web catalog check`](/web/check/) runs it against the real site.
   extension.
 - **There is no way to print one value.** A page's state holds what it shows and what it doesn't: an
   e-mail, a token. The shape says what a catalog entry needs. Why:
-  [ADR 0051](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0051-probe-a-page-by-structure.md).
+  [ADR 0052](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0052-probe-a-page-by-structure.md).
 
 An agent connected to `ssoxy web mcp` has the same as the tool `probe` (`url`, `selects`, `request`),
 and the answer is the same JSON as `--json`. It is allowed only for the sites you allowed: the

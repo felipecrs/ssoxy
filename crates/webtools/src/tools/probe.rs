@@ -1,4 +1,4 @@
-//! `probe`: how a page can be read, as structure only (ADR 0051). The page loads as `fetch`'s does,
+//! `probe`: how a page can be read, as structure only (ADR 0052). The page loads as `fetch`'s does,
 //! in the user's browser through the extension, under the same permission and the same checks for
 //! a captcha, a sign-in or a consent page, and answers what it does and holds: the requests it
 //! made, the shape of the JSON it carries, the names of its cookies, and what each CSS selector

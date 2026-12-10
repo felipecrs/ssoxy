@@ -120,10 +120,10 @@ pub struct Load {
     pub page_request: Option<String>,
     /// Ask the extension for what the page does and holds, as structure only: its requests, the
     /// shape of its JSON data and the names of its cookies, which come back as [`Page::probe`]
-    /// (ADR 0051). The extension only.
+    /// (ADR 0052). The extension only.
     pub probe: bool,
     /// With [`Load::probe`]: a URL path, whose request the page made is called again in the page
-    /// and comes back as the shape of its answer, as [`Load::page_request`] is called (ADR 0051).
+    /// and comes back as the shape of its answer, as [`Load::page_request`] is called (ADR 0052).
     pub probe_request: Option<String>,
     /// In the user's browser, leave the tab open when the page needs them (as `marks` tell): the
     /// page comes back with [`Page::held`] set, for [`Browse::front`] and [`Browse::peek`].

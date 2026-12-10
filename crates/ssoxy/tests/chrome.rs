@@ -367,7 +367,7 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let from = |path: &str| url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
     let scope = json!(["127.0.0.1"]);
 
-    // A probe (ADR 0051) tells the page's structure and no value of it: its fetch with the query's
+    // A probe (ADR 0052) tells the page's structure and no value of it: its fetch with the query's
     // names, its JSON by shape, the global's, the cookie's name, and the shape of what the request
     // answered. The page holds a secret of each kind; none comes back.
     let read =

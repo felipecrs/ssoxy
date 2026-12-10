@@ -1,4 +1,4 @@
-//! The extension's `inspect()` (docs/adr/0051-probe-a-page-by-structure.md): the step that tells
+//! The extension's `inspect()` (docs/adr/0052-probe-a-page-by-structure.md): the step that tells
 //! `ssoxy web probe` what a page does and holds, as structure only. It runs the real function from
 //! `background.js` under `node` against a page of fakes (`tests/inspect.mjs`) and holds it to
 //! never giving a value: not a request's query, a JSON blob's strings or a cookie's. Skipped on a

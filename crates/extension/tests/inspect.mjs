@@ -1,4 +1,4 @@
-// Runs `inspect()` of the extension's background.js (docs/adr/0051-probe-a-page-by-structure.md)
+// Runs `inspect()` of the extension's background.js (docs/adr/0052-probe-a-page-by-structure.md)
 // against a page that is a few fakes, and asserts what it reports and, above all, what it never
 // does: no value of the page, a request's query, a JSON blob, a global or a cookie leaves it. For
 // tests/inspect.rs. `inspect` runs in the page, so it uses nothing but the page's globals, and
