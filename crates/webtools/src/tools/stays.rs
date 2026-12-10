@@ -301,6 +301,10 @@ fn warnings(offers: &[StayOffer], currency: &str, adults: u8) -> Vec<String> {
     let (Some(cheapest), others) = (offers.first(), offers.get(1..).unwrap_or_default()) else {
         return out;
     };
+    // Offers priced for other guests than asked say nothing about this one's price.
+    let others: Vec<&StayOffer> = (others.iter())
+        .filter(|o| o.guests.is_none_or(|g| g == adults))
+        .collect();
     if others.len() >= 2 {
         let mid = others.len() / 2;
         let median = match others.len() % 2 {
@@ -369,7 +373,7 @@ impl<B: Browse + 'static> Web<B> {
                 let (s, url, got) = answer?;
                 let mut caveats = Vec::new();
                 let mut seen = None;
-                let (found, total, error) = match got {
+                let (mut found, total, error) = match got {
                     Ok(((mut found, total), about)) => {
                         let off: Vec<u32> = (found.iter())
                             .filter_map(|s| s.nights)
@@ -398,6 +402,15 @@ impl<B: Browse + 'static> Web<B> {
                 // Prices for other guests than asked: only a site that can't be told says so,
                 // unless it prices for as many as asked.
                 caveats.extend(s.adults_caveat(trip.adults, adults_named, "guests"));
+                // The site's caveats are said once, but an agent may read only `stays`.
+                if !caveats.is_empty() {
+                    for stay in &mut found {
+                        stay.warnings.push(
+                            "its site's prices may not be for the trip asked: see its caveats"
+                                .into(),
+                        );
+                    }
+                }
                 answered.push(SiteAnswer {
                     site: s.id.clone(),
                     url: url.into(),
@@ -586,6 +599,14 @@ mod tests {
         );
         // Google takes the adults, so its address has nothing to say about them.
         assert_eq!(said[2], "its page priced 2 adults, not the 3 adults asked");
+        // A reader of `stays` alone sees it on each place too.
+        for s in &got.stays {
+            assert!(
+                s.warnings.iter().any(|w| w.contains("see its caveats")),
+                "{:?}",
+                s.warnings
+            );
+        }
     }
 
     #[tokio::test]
@@ -740,6 +761,17 @@ mod tests {
             ["its cheapest offer is priced for 1 guest, not the 3 adults asked"]
         );
         assert!(warnings(&[], "BRL", 2).is_empty());
+        // Offers for one guest don't set the median for two.
+        let mixed = [
+            offer("Agoda", 337.0, Some(2)),
+            offer("a", 340.0, Some(1)),
+            offer("b", 345.0, Some(1)),
+            offer("c", 350.0, Some(1)),
+            offer("trivago", 816.0, Some(2)),
+            offer("the hotel", 841.0, Some(2)),
+        ];
+        let got = warnings(&mixed, "BRL", 2);
+        assert!(got[0].contains("BRL 828 of the other 2 offers"), "{got:?}");
     }
 
     fn stay(title: &str) -> Stay {
