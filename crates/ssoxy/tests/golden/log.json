@@ -1,0 +1,23 @@
+{
+  "ok": true,
+  "data": {
+    "file": "/home/user/.local/share/ssoxy/log.jsonl",
+    "entries": [
+      {
+        "event": "tool",
+        "at": "2026-12-09T10:05:00Z",
+        "tool": "fetch",
+        "client": "claude-code",
+        "host": "www.example.com",
+        "outcome": "needs_user",
+        "error": "needs_user",
+        "duration_ms": 420
+      }
+    ],
+    "entries_total": 2,
+    "entries_first": 2,
+    "more": true,
+    "unreadable": 0
+  },
+  "warnings": []
+}

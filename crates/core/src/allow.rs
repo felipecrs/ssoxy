@@ -213,6 +213,25 @@ pub struct Allowed {
     pub allow: Vec<String>,
 }
 
+/// The hosts `add` or `remove` took, once `allow` accepted them: what the local log says, and not
+/// what was typed, which may hold a query or a password.
+static ACCEPTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn accepted(hosts: Vec<String>) {
+    *ACCEPTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = hosts;
+}
+
+/// The hosts the command that just ran added to or took from `allow`, taken.
+pub fn take_accepted() -> Vec<String> {
+    std::mem::take(
+        &mut *ACCEPTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
 /// Runs `cmd` and returns the exit code.
 pub fn command(cmd: Cmd) -> Result<u8> {
     let paths = Paths::get()?;
@@ -253,6 +272,8 @@ pub fn command(cmd: Cmd) -> Result<u8> {
                 .iter()
                 .map(|h| written(h, &config))
                 .collect::<Result<Vec<_>>>()?;
+            // What `allow` accepted, for the local log: never the argument as it was typed.
+            accepted(hosts.clone());
             let _lock = paths.lock()?;
             let saved = save(&hosts, &[])?;
             for host in &hosts {
@@ -267,6 +288,13 @@ pub fn command(cmd: Cmd) -> Result<u8> {
             let before = Config::load(&paths.config)?;
             let hosts: Vec<String> = hosts.iter().map(|h| named(h, &before)).collect();
             let saved = save(&[], &hosts)?;
+            accepted(
+                hosts
+                    .iter()
+                    .filter(|h| before.allow.contains(h))
+                    .cloned()
+                    .collect(),
+            );
             let mut missing = false;
             for host in &hosts {
                 match before.allow.contains(host) && !saved.allow.contains(host) {
@@ -301,18 +329,18 @@ fn named(arg: &str, config: &Config) -> String {
 /// The pattern to add for `arg`: it must pass [`check_pattern`], and is never `*`, which the user
 /// writes into the file themselves.
 fn written(arg: &str, config: &Config) -> Result<String> {
+    // A host that can't be added is a wrong argument: exit code 2 (ADR 0038).
     if arg.contains("://") {
-        Url::parse(arg).with_context(|| format!("{arg:?} is not a URL"))?;
+        Url::parse(arg).map_err(|e| output::usage(format!("{arg:?} is not a URL: {e}")))?;
     }
     let host = resolved(arg, config).unwrap_or_else(|| arg.to_owned());
     if host == "*" {
-        bail!(
-            "`*` allows every host, so no command adds it: if you mean it, write \
-             `\"allow\": [\"*\"]` in {} yourself",
+        crate::bail_usage!(
+            "`*` allows every host, so no command adds it: if you mean it, write              `\"allow\": [\"*\"]` in {} yourself",
             Paths::get()?.config.display()
         );
     }
-    check_pattern(&host).with_context(|| format!("{arg:?}"))?;
+    check_pattern(&host).map_err(|e| output::usage(format!("{arg:?}: {e}")))?;
     Ok(host)
 }
 
