@@ -4,9 +4,17 @@
 // (`/verify/traffic/error`) or a sign-in page. Both come back as the user-needed flow: the tool
 // says the page needs the user, and ssoxy never solves the check or hides that its browser is
 // automated. Measured 2026-12-05: two searches in the owner's own browser, signed out of
-// Shopee, both ended on the bot check. The selectors below follow the markup Shopee's search
-// page is documented to use (`data-sqe` attributes, `-i.<shop>.<item>` product links); they are
-// untested on a live results page.
+// Shopee, both ended on the bot check.
+//
+// Measured 2026-12-10 in a browser signed in to Shopee, with the extension: a search returns only
+// the first few results (3 to 4). The extension reads in a background tab. Shopee draws the first
+// ~10 of 59 result cards at load (3 to 4 of them with a product link `-i.<shop>.<item>` when the
+// page is read), and the rest only when they scroll into view, which a hidden tab never does.
+// Waiting for 20 drawn cards (a `ready` chain) only added ~15 s, and scrolling can't draw them.
+// The cards read at load have no sold count: no `vendidos` text. A card drawn after a scroll
+// reads like "-52% Title R$ 23,99 8mil+ vendidos" (seen on the visible page; whether the count
+// only appears after the scroll is not known). Title and price read right live.
+// Fixing the count needs a read in a visible tab (an issue of its own).
 {
   "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
   "entries": [
@@ -29,10 +37,8 @@
       "url": "https://shopee.com.br/search?keyword={query}",
       // Zero-based: `page=1` is the second page.
       "paging": { "param": "page", "first": 0, "step": 1 },
-      // A product link, which the scripts draw once the results are in, and a few screens of
-      // scrolling for the cards below the first rows.
+      // The first product link: all a hidden tab ever draws (see the top).
       "ready": "a[href*='-i.']",
-      "scroll": 3,
       // The card, or its link when the card is only that. The outer one comes first, and a
       // product both match is one.
       "each": ".shopee-search-item-result__item, [data-sqe='item'], a[href*='-i.']",
