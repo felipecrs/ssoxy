@@ -59,6 +59,30 @@
       },
       "type": "object"
     },
+    "LogSettings": {
+      "additionalProperties": false,
+      "description": "The local log's settings: `ssoxy log` shows it.",
+      "properties": {
+        "enabled": {
+          "description": "Whether ssoxy writes to its local log. Default: `true`. `false` stops every line but an action's, which the daily limit of an action counts; lines already written stay until you delete them or `keep-days` ages them out. `ssoxy log` and the dashboard's \"In use now\" have nothing new to show while it is off.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "keep-days": {
+          "description": "How many days a line is kept at least, from 1 to 3650. A line goes within twice that, as the log is set aside whole once its first line is older and the file set aside is deleted once its last is. Without it the log keeps its newest 4 to 8 MiB, however old.",
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Site": {
       "additionalProperties": false,
       "description": "A site: what `run`, `mcp`, `request`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
@@ -316,6 +340,17 @@
         "string",
         "null"
       ]
+    },
+    "log": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/LogSettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What ssoxy keeps in its local log, `log.jsonl` in its data folder (ADR 0042, ADR 0044)."
     },
     "method": {
       "description": "How ssoxy reads your session for the sites without a `method` of their own, and for `ssoxy web` unless `web` names another: `extension` when not set.",

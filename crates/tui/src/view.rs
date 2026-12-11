@@ -312,6 +312,14 @@ mod tests {
     }
 
     #[test]
+    fn in_use_now_says_when_the_log_is_off() {
+        let (_d, a) = app_with(r#"{"log": {"enabled": false}}"#, crate::data::tests::LOG);
+        let services = screen(&a, 120, 40, &theme());
+        assert!(services.contains("The log is off"), "{services}");
+        assert!(!services.contains("pid 4242"), "{services}");
+    }
+
+    #[test]
     fn every_tab_draws_what_the_snapshot_holds() {
         let (_d, mut a) = app();
         let services = screen(&a, 120, 40, &theme());

@@ -30,12 +30,28 @@ the same thing as the file does. See [its flags](/reference/cli/).
   site that puts a secret in a path puts it in the log.
 - **How long:** past 4 MiB the file is set aside as `log.jsonl.1`, which replaces the one before.
   The log holds at most about 8 MiB, always the newest lines, and no line is lost to a rotation.
-  Delete the files whenever you like. An action's daily limit counts only today's lines of both
-  files: deleting them gives it back.
+  Set [`log.keep-days`](#settings) to also age lines out. Delete the files whenever you like. An
+  action's daily limit counts only today's lines of both files: deleting them gives it back.
 - **Not as root:** on Linux and macOS a command run as root (`sudo ssoxy setup --system`) writes no line: it is the machine's, not yours, and a file it made in your data folder would belong to root.
 - **When:** a command writes its one line when it ends, with the time it began. A command that is
   killed (`kill -9`, a host that stops a stdio server) writes none; its `tool` and `action` lines
   were written as each call ended or before each click.
+
+## Settings
+
+In [the config file](/reference/configuration/):
+
+```jsonc
+{ "log": { "enabled": true, "keep-days": 30 } }
+```
+
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `log.enabled` | `true` | `false` stops ssoxy writing to the log: no `run`, `mcp`, `tool`, `running` or other line. Lines already there stay (`ssoxy log` still shows them) until you delete them or `keep-days` ages them out. [The dashboard's](/reference/cli/) "In use now" says the log is off, because it can only tell what is running from the log. **Not turned off:** the `action` lines. An action's daily limit counts them, and without them a loop could claim past it. |
+| `log.keep-days` | not set | How many days a line is kept, from 1 to 3650. A line is kept **at least** that long and goes within **twice** that: once the first line of `log.jsonl` is older than the retention the file is set aside whole, and the file set aside is deleted once its last line is older. Nothing is rewritten, so a line written meanwhile is never lost. It is checked once, as a command starts. Without it, only the size limit applies. |
+
+A value out of range is refused, naming the key. The log is read as `log.enabled` was when the
+command started: a long-running `mcp` or the dashboard keeps what it read.
 
 ## Lines
 

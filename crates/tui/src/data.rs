@@ -314,10 +314,16 @@ impl Loader {
             .unwrap_or_default();
         let config = ssoxy_core::settings::Config::load(&env.config);
         let sites = sites::load(env, now, &self.events, &config);
+        let mut services = services::load(env, now, &self.events, &sites, &self.ext);
+        // With the log off the lines of what is running are old: don't show them as current.
+        services.log_off = config.as_ref().is_ok_and(|c| !c.log_enabled());
+        if services.log_off {
+            services.running.clear();
+        }
         Snapshot {
             at: Some(now),
             unreadable: self.unreadable,
-            services: services::load(env, now, &self.events, &sites, &self.ext),
+            services,
             checks: health::quick(env, &sites, &self.events, self.unreadable),
             settings: settings::load(env, &config),
             extension: extension::load(env),
@@ -473,6 +479,22 @@ pub mod tests {
         assert_eq!(action.host, "www.gog.com");
         assert!(action.text.is_empty());
         assert!(!Event::of(&lines[4], false).is_problem());
+    }
+
+    #[test]
+    fn with_the_log_off_nothing_is_said_to_be_running() {
+        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
+        let running = |config: &str| {
+            let (dir, env) = env_in(config);
+            std::fs::write(dir.path().join("log.jsonl"), LOG).unwrap();
+            let snap = Loader::quiet().load(&env, now);
+            (snap.services.log_off, snap.services.running.len())
+        };
+        // On by default: the fixture's one command that has not ended is running.
+        assert_eq!(running("{}"), (false, 1));
+        assert_eq!(running(r#"{"log": {"enabled": true}}"#), (false, 1));
+        // Off: their lines are not news, and the tab says the log is off.
+        assert_eq!(running(r#"{"log": {"enabled": false}}"#), (true, 0));
     }
 
     #[test]

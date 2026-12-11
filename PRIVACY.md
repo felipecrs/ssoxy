@@ -106,7 +106,7 @@ program installed on the same computer. That program:
 - keeps a local log, `log.jsonl` in its data folder, of what it did for you: the commands it ran,
   the tools and actions agents used, the host of each site and how each ended, with no cookie, no
   query string, no search text and no page content. It never leaves your machine, is readable only
-  by you on Linux and macOS, holds at most about 8 MiB, and `ssoxy log` shows it. See
+  by you on Linux and macOS, holds at most about 8 MiB, and `ssoxy log` shows it. `"log": {"enabled": false}` in the config file turns it off (an action's lines stay, as its daily limit counts them), and `"keep-days"` deletes lines older than that many days. See
   [the local log](https://ssoxy.felipecrs.com/reference/log/).
 
 Nothing is sold, shared with third parties, or used for advertising, analytics or any purpose but

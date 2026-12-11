@@ -315,6 +315,8 @@ fn main() -> std::process::ExitCode {
     let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
     // After the shim's name is resolved: `tool probe ...` is `ssoxy run tool -- ... probe ...`.
     ssoxy_core::probe_if_asked(&args);
+    // The log's switch and retention, from the config file, before anything is written to it.
+    ssoxy_core::log::start();
     // No command, at a terminal: the dashboard. In a pipe or a script, the help as ever.
     if args.len() == 1 && ssoxy_tui::interactive() {
         match ssoxy_tui::run(Cli::command) {
