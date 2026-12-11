@@ -1,0 +1,247 @@
+# ADR 0057: An overlay card tells the user what ssoxy waits for
+
+Status: proposed (2026-12-11), phase 1: the stack, the crate and the design. The integration (phase 2)
+replaces the desktop toast and the sign-in dialog and is not in this change. Builds on
+[ADR 0008](0008-notifications.md) and [ADR 0011](0011-dialogs.md) (what it replaces),
+[ADR 0049](0049-wait-for-the-allow.md) (the wait for the extension's allow),
+[ADR 0053](0053-say-when-no-cookie-looks-like-a-login.md) (the "no cookie looks like a login" hint),
+[ADR 0051](0051-terminal-dashboard.md) (an agent gets no screen to drive) and
+[ADR 0029](0029-cheap-to-maintain.md).
+
+## Context
+
+When ssoxy needs the user (sign in, a captcha, allow a site in the extension) it shows an OS toast
+(`notify.rs`: WinRT, `osascript`, D-Bus) or an OS dialog (`ask.rs`: TaskDialog, `osascript display
+alert`, `zenity`/`kdialog`). The owner's words: they "look really bad", and they want "a persistent
+notification/overlay, animated, following the extension design" that says "opening browser", keeps
+waiting for the cookie, says "no cookie detected after whatever", lets the user open the sign-in
+page from the same card, and ends in "a satisfying green animation". It may replace `notify`.
+
+What there is today (read at `a0284a7c`):
+
+| Where | What it says | Through |
+|---|---|---|
+| `expiry/login.rs` `renew` | "ssoxy opened {host} in {browser} to renew the session" | `notify::tell` |
+| `expiry/login.rs` `guide` | "Sign in to {host}", Continue / Cancel, re-asked with "Still not signed in" | `ask::question` |
+| `proxy/mod.rs`, `run.rs` | "needs you to log in", "failed", "got a {status}" | `notify::tell`/`desktop` |
+| `webtools/src/tools.rs`, `tools/actions.rs`, `cli.rs` | "needs you" (a check in a page, a site to allow, ADR 0049) | `notify::tell` |
+| `takeover.rs` | "Use the screen" / "Not now"; "Try again" (the capture method takes the keyboard) | `ask::question`, `notify::heads_up` |
+| `webtools/src/tools/actions.rs` `ask_in_dialog` | "Go ahead" / "Not now" for an agent's action | `ask::question` |
+| `capture/src/lib.rs` | "is done", what it copied | `notify::desktop` |
+
+`--notify` and `--ask` (`auto`/`always`/`never`, `SSOXY_NOTIFY`, `SSOXY_ASK`), the top-level and
+per-site `notify` and `ask` settings, the dashboard's Settings tab (`tabs/settings.rs`) and
+`site/.../reference/dialogs-and-notifications.md` describe them. `crates/ui` is the capture method's
+keyboard helpers and draws nothing; the extension's popup (ADR 0049) lists requests and is not touched.
+
+## Decision
+
+### 1. A software-drawn card, in a window we make ourselves per OS
+
+A small always-on-top card at a screen corner, drawn by us into a pixel buffer with `tiny-skia` and
+`fontdue` (an embedded Inter subset, 22 KB a weight), and put on screen by one small native file per
+OS: a layered window on Windows (`UpdateLayeredWindow`), an ARGB window over `x11rb` on Linux (which
+also reaches GNOME and KDE Wayland through XWayland), an `NSPanel` over `objc2` on macOS. No GPU, GTK,
+WebKit or windowing framework is needed at run time.
+
+`crates/overlay` (this change) is the part that decides and draws: the cards ([`Phase`], closed list of
+[`ButtonKind`]), a `Scene` with its timing, the renderer, the JSON-lines protocol, and the golden
+images. It opens no window. The window backends and the process come in phase 2.
+
+### 2. Measured candidates
+
+Everything below was built on this machine (Windows 11, Ryzen 7 5800X, Rust 1.100.1) and, for Linux,
+in WSL (Ubuntu, Rust 1.99.1), with the repo's release profile (`opt-level = "z"`, fat LTO, `strip`,
+`panic = "abort"`), a window that never ran: no window opened for this work, so first-frame time and the
+idle CPU of a live window were **not measured** (the render cost was, below). ssoxy's own release
+`ssoxy.exe` is 13.8 MB today, so "size" is the whole binary of a program that does only the overlay's
+job: an upper bound on the delta, since ssoxy already holds `windows`, `serde` and the rest.
+
+| Candidate | Size Win / Linux | Cold build Win / Linux | Crates | Needs at run time | Per-pixel alpha, topmost, no focus steal | Licence | Verdict |
+|---|---|---|---|---|---|---|---|
+| **A** `winit` 0.30 + `softbuffer` 0.4.8 + tiny-skia + fontdue | 798 KB / 1.85 MB | 26 s / 44 s | 30 | libc, libm, libgcc_s (X11 and Wayland are `dlopen`ed) | **No alpha on Windows and macOS**: `softbuffer` presents with `BitBlt` (`backends/win32.rs:189`) and `CGImageAlphaInfo::NoneSkipFirst` (`cg.rs:328`). winit has no layer-shell and no work area | MIT/Apache | Rejected: we would write the per-OS present anyway |
+| **B** `egui`/`eframe` 0.38, glow | 3.82 MB / not built | 98 s / – | 134 | OpenGL (a GPU or Mesa) | needs a GL context; `epaint_default_fonts` is OFL + Ubuntu font licence, not in `deny.toml` | | Rejected: GL is a hard requirement |
+| **C** `iced` 0.14, tiny-skia renderer | 2.38 MB / not built | 75 s / – | 98 | none | software, but its compositor is `softbuffer` (`iced_tiny_skia` `Cargo.toml`): the alpha limit of A | MIT | Rejected: 3x A, same limit |
+| **D** `slint` 1.19 | not built | – | – | – | – | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | **Dropped on licence**: GPL would make the binary GPL, and the royalty-free terms are not an OSI licence and ask for attribution, which an MIT project cannot pass on to its users. Not built |
+| **E** `wry` 0.58 + `tao` 0.38 (webview) | 570 KB / not built | 63 s / – | 79 | WebView2 on Windows (preinstalled on 11, not on every 10); **GTK 3 + WebKitGTK on Linux** (`tao`) | transparent possible | MIT/Apache | Rejected: GTK and WebKit are required on Linux, and a missing WebView2 would fail the overlay itself |
+| **F1** Win32 layered window + tiny-skia + fontdue | **621 KB** / – | 31 s / – | 29 | none (`windows` is already in the tree) | yes: `WS_EX_LAYERED`, `UpdateLayeredWindow` with premultiplied BGRA, `WS_EX_TOPMOST`, `WS_EX_TOOLWINDOW` (no taskbar), `SW_SHOWNOACTIVATE` | MIT/Apache | **Chosen for Windows** |
+| **F2** X11 over `x11rb` (pure-Rust protocol) + tiny-skia + fontdue | – / **819 KB** | – / 12 s | 20 | **nothing but libc, libm, libgcc_s** (no libX11, no libxcb) | yes under a compositing manager: a depth-32 visual, `_NET_WM_WINDOW_TYPE_NOTIFICATION`, `_NET_WM_STATE_ABOVE`, input hint off | MIT/Apache | **Chosen for Linux** |
+| **F3** Wayland layer-shell over `smithay-client-toolkit` 0.19 | – / 900 KB | – / 27 s | 42 | same three libs (`wayland-backend` is pure Rust) | yes on wlroots and KDE; **GNOME has no layer-shell** | MIT | Not in v1: XWayland covers the same compositors. sctk 0.21 changed its API; I built 0.19 |
+| macOS: `NSPanel` over `objc2` | not measured (no Mac) | – | – | AppKit | `NSWindowStyleMask.nonactivatingPanel`, `setOpaque(false)`, a `CGImage` with premultiplied alpha as the layer's contents | MIT/Apache | **Chosen for macOS**, to be built and checked in CI |
+
+Dismissed without a build: `tao`-only and anything GTK (GTK is the thing to avoid), `fltk`, `sdl2`
+(a C library to build), `minifb` (no alpha, no always-on-top), `pixels`, `floem`, `xilem` and
+`makepad` (GPU), `native-windows-gui` (Windows only).
+
+The renderer's own cost, measured with the real `Scene` (a waiting card, a 380 x 138 logical pixel window) on
+this machine:
+
+| Build | 1x | 2x | Binary |
+|---|---|---|---|
+| repo profile, `opt-level = "z"` | 3.0 ms/frame | 9.6 ms | 656 KB |
+| `z`, and tiny-skia, fontdue and the overlay at `opt-level = 3` (**chosen**, in the root `Cargo.toml`) | **0.86 ms** | 2.8 ms | 788 KB |
+| everything at 3 | 1.2 ms (before the body cache) | – | 712 KB |
+
+Two things came out of measuring. `opt-level = "z"` runs a pixel loop about four times slower (the
+first version of the card took 8.4 ms a frame and kept a core at 25% while it spun), so the pixel
+crates are raised to 3 for 130 KB. And a card's shadow, words and buttons do not move, so they are
+drawn once and kept until a word, a hover or the scale changes (`render::Body`): a spinner costs the
+icon and one copy. At 30 frames a second the spinner is about 3% of a core at 1x, 8% at 2x; a still
+card asks for no frame at all (`Scene::next_frame_in` returns `None`), so it costs nothing. The
+process's peak working set rendering both scales was 10.4 MB. Layering the window on screen (the
+`UpdateLayeredWindow` call) is not in these numbers.
+
+#### Dependencies
+
+`cargo deny check licenses sources` passes with the new crate (tiny-skia BSD-3-Clause, fontdue
+MIT/Apache/Zlib, `png` and the rest MIT/Apache, for the tests only). Every version is at least three
+days old: `.cargo/config.toml`'s `global-min-publish-age` made cargo pick them. The font is Inter
+(SIL OFL 1.1, no reserved font name, so a subset may keep the name); its licence is in
+`crates/overlay/assets/Inter-LICENSE.txt`, and the release archives must carry it (phase 2).
+
+### 3. One overlay process for the user, spawned on demand
+
+Alternatives: a window per `ssoxy` process (no IPC; five agents waiting on five sites show five
+unrelated windows that cover each other and cannot stack) or one per-user process (IPC; one stack; one
+place for the reduced-motion and theme lookups). **One per user.**
+
+- It is `ssoxy overlay` (a hidden subcommand of the same binary, so nothing new to install or update).
+  A process that wants a card connects; if nobody listens it starts `current_exe() overlay`, with its
+  own absolute path and never a `PATH` lookup, detached and without a console
+  (`DETACHED_PROCESS | CREATE_NO_WINDOW`, `setsid`, `NSApplicationActivationPolicyAccessory`, so no Dock
+  icon), and connects again for up to a second.
+- The endpoint is built as the extension's native-host endpoint is (ADR 0036): a named pipe whose ACL
+  names only the current user, `reject_remote_clients`, `first_pipe_instance` (so two overlays cannot
+  both run) and the client's `check_owner` of the pipe on Windows; a socket in a `0700` directory,
+  `0600`, with the peer's uid checked (`peer_cred`) elsewhere. The code moves from `crates/extension`
+  (`win.rs`, `lib.rs`) to where both can reach it in phase 2.
+- It exits when it has had no card and no connection for 10 seconds, so a quiet machine has no
+  process and the next wait does not pay the start-up twice in a row.
+- It owns the window, the stack, the animation clock, the theme (Windows `AppsUseLightTheme`, macOS
+  `AppleInterfaceStyle`, Linux the `color-scheme` portal setting) and reduced motion (Windows
+  `SPI_GETCLIENTAREAANIMATION`, macOS `accessibilityDisplayShouldReduceMotion`, GNOME
+  `enable-animations`, and `SSOXY_REDUCE_MOTION=1` anywhere). The place is a corner: bottom right on
+  Windows and Linux, top right on macOS, inside the work area (`SPI_GETWORKAREA`, `NSScreen.visibleFrame`,
+  `_NET_WORKAREA`).
+- It draws only when something moves or changes (`Scene::next_frame_in`), so an idle overlay sleeps.
+
+#### The protocol
+
+`crates/overlay/src/protocol.rs`. One JSON object per line, at most 4 KiB, in each direction. `ssoxy`
+sends `hello {v}`, then `show {card}` (a card with the id of one on screen replaces it: a wait moves
+from phase to phase this way) and `close {id}`. The overlay sends `hello {v}`, `click {id, button}`,
+`dismissed {id}` and `gone {id}` (a finished card left by itself). A message it does not know is
+ignored, so a newer ssoxy can talk to an older overlay. A card is a host, a browser name, a phase
+(`opening`, `waiting_sign_in`, `no_cookie`, `needs_you`, `allow_in_extension`, `done`, `failed`,
+`timed_out`, each with at most one short line of words) and buttons chosen from a closed list:
+`open_sign_in`, `open_browser`, `open_page`, `stop_waiting`. **The label of a button is fixed in the
+overlay**, so no sender can write one that says something else. Cards are namespaced by connection;
+a connection may have 8 and the screen shows 4, with a "+N more waiting" pill for the rest. When a
+connection ends, its cards fade out.
+
+**Who acts on a click:** the `ssoxy` process that showed the card, never the overlay. The overlay
+reports `click` and the process, which knows the login URL from its own state, opens the page, stops
+its wait or whatever the button means. The overlay never opens a page, runs a command or reads a file.
+
+#### When the overlay is missing
+
+No display (a service session, `DISPLAY` and `WAYLAND_DISPLAY` unset, an SSH shell, `CI`), a refused
+connection, a dead overlay, a display that went away: **the wait goes on**, and what is on stderr
+today stays on stderr (every message is still a line there, as in ADR 0008). A write error marks the
+overlay down for 30 seconds, says so on stderr once, and the next state change tries again.
+
+#### GNOME on Wayland
+
+GNOME's compositor has no always-on-top for a normal Wayland window and no layer-shell. The X11
+backend through XWayland is a normal X11 client to mutter, which honours `_NET_WM_STATE_ABOVE` and the
+window's position for it; XWayland is installed with GNOME on Ubuntu and Fedora. KDE and wlroots
+compositors take the same path. If there is no XWayland the overlay says there is no display, and
+stderr has the line. This is **unverified** until the `e2e:wayland` containers (GNOME and KDE)
+run it in phase 2; a layer-shell backend (F3) is the step after if XWayland falls short.
+
+### 4. The card: states, motion, look
+
+The look is the extension's (`ssoxy.css`: the same surface, border, accent, ok, warn and bad colors, light
+and dark; a test reads the stylesheet and fails when the two differ), 12 px corners, a soft shadow, Inter,
+ease-out motion and the extension's `--ok` green for success. Words are plain:
+
+| Phase | Says | Moves |
+|---|---|---|
+| `opening` | "Opening Brave…" | spinner |
+| `waiting_sign_in` | "Waiting for you to sign in to {host}", "0:42 · watching Brave for your sign-in", [Open sign-in page] [Stop waiting] | spinner whose arc breathes, a ring that spreads and fades every 1.6 s, the clock |
+| `no_cookie` (ADR 0053) | "No sign-in cookie yet for {host}", "0:46 · ssoxy checked the cookies of {host} in Brave: no cookie looks like a login yet. Keep signing in there." | the same, amber |
+| `needs_you` | "{host} needs you", the reason (a captcha, a consent page), [Open page] | pulse |
+| `allow_in_extension` (ADR 0049) | "Allow {host} in the ssoxy extension", "Click the ssoxy icon in Brave, then Allow.", [Open browser] | pulse |
+| `done` | "Signed in to {host}", "Cookies found. Carrying on." | the disc pops (ease-out-back), the check draws itself (ease-out), a soft ring leaves; the card leaves after 2 s |
+| `failed` | "Could not read your session for {host}", the first line of ssoxy's error | the card shakes once, red |
+| `timed_out` | "Stopped waiting for {host}", "Run the command again to retry." | amber |
+
+Cards enter with a slide and a fade (220 ms) and leave with a fade (180 ms). With reduced motion on there
+is no slide, spin, pulse, shake or ring: the spinner stands still, the check is there at once, and only
+the clock changes. At most 4 cards show; the rest are a pill. Esc dismisses the front card.
+
+**Keyboard and focus.** A card never takes the focus by itself: it is shown without activation
+(`SW_SHOWNOACTIVATE`, an X11 input hint of false, a non-activating panel), so typing elsewhere goes
+on. A click on a card does give it the focus, and then Esc closes it and Tab and Enter reach the
+buttons (phase 2). Nothing else can reach them, and a card that cannot take the focus cannot hear Esc:
+that is the cost of not stealing it, and the reason `WS_EX_NOACTIVATE` is left off.
+
+The golden images (`crates/overlay/tests/golden/`, 380 px wide at 1x) are the design as drawn:
+`opening_dark`, `waiting_dark`, `no_cookie_dark`, `needs_you_dark`, `allow_in_extension_dark`,
+`done_dark`, `failed_dark`, `timed_out_dark` and, in light, `waiting_light`, `needs_you_light`,
+`done_light`, `failed_light`; `stack_dark`, `overflow_dark`, `waiting_dark_2x`, `waiting_dark_calm`
+(reduced motion), `hostile_dark` (text from outside), and four filmstrips: `anim_success_dark`,
+`anim_waiting_dark`, `anim_failed_dark`, `anim_enter_dark`.
+
+### 5. Threat model: the overlay never approves
+
+Today's `ask` dialogs are OS-owned: an agent that runs `ssoxy` cannot answer one, because it is a
+window of the OS it cannot reach (ADR 0051 keeps a pseudo-terminal from becoming a screen it can
+drive). The overlay is a window of ssoxy's own, in a process of the user's, over a socket that any
+process of the user can open. So:
+
+| Who or what | Can it do harm? |
+|---|---|
+| Another user | No: the pipe's ACL and the socket's directory name only the user, and the client checks who owns the endpoint before it talks (as the extension's does). |
+| Any process of the same user, including an agent | It can connect and show a card, as it can show a toast or any window today. A card carries no URL, no command and no free label: only a host, one line of words and buttons from the closed list. A click is delivered to the connection that sent the card, so one process cannot receive another's click and cannot answer another's question. What the agent could show it can already do: open a page itself. It cannot make the overlay open anything, because the overlay opens nothing. This is the same trust as an agent writing a message on the terminal; it is not a boundary, and is not claimed as one. |
+| A process that starts a fake overlay first | It gets the cards the real one would, which hold a host name and a phase. The client's owner check stops another user; a process of the same user could read ssoxy's log and the files in its folder just as well. The overlay is started from `current_exe()`, never `PATH`, and the endpoint comes from `SSOXY_HOME`, the variable that already redirects ssoxy's own state, so there is no new variable for a spoof to ride on. |
+| Synthetic input (`SendInput`, `PostMessage`, an accessibility API) or a pseudo-terminal | It can press a button on a card. Every button navigates or stops waiting, and does what the sender already decided: the process that showed `open_sign_in` opens the login URL from its own state. There is no button that approves. |
+| A flood | One connection: 8 cards and 4 KiB a line (both in the protocol already); a rate cap and a cap of sixteen connections come in phase 2. The overlay's cost is bounded, and when it fails the wait goes on. |
+| A card that lies about itself | The words are cleaned (`text::clean`: control characters, bidirectional overrides and zero-width characters become visible `\u{..}` escapes, one line, at most 400 characters; a glyph the font lacks is a `?`), and a test draws a hostile string. No cookie value, query or page text is ever sent (ADR 0044): a card's words are ssoxy's own. |
+
+**The decision rule.** Progress, tracking and "open this page" move to the overlay. **Anything that
+approves stays where it is**, an OS dialog or the extension's popup:
+
+- the action-confirmation gate (`ask_in_dialog`, "Go ahead"), the allow list, and the question before
+  the capture method takes the keyboard (`takeover.rs`, "Use the screen" and "Try again"). The overlay
+  is no stronger than the OS here: an agent could click it, and the OS dialog it cannot;
+- the sign-in guide's Continue for a method that takes the screen (`SignIn::takes_screen`), where
+  Continue is the user's consent. For the others there is no Continue: ssoxy reads the session again
+  by itself and the card turns green when it is there.
+
+`--ask never` keeps its meaning and is not weakened: it still means ssoxy shows no question and never
+waits on one. `--notify` stays the name of the switch for the card (`never` shows nothing but the stderr
+line; `auto` turns it off on `CI`), because the card is what a notification now is and a rename would
+break every script and config for no gain; its help and the docs change in phase 2.
+
+## Consequences
+
+- A user sees one card that follows the wait, rather than a toast and then a dialog. The card can say
+  "still waiting" and "no cookie yet" because the wait loop in `expiry/` has those facts.
+- About 0.65 to 0.8 MB more in the binary at most (the measured stand-alone programs), 130 KB of it
+  for the pixel crates' speed, plus three small window files. Real delta measured in phase 2.
+- Phase 2 removes the toast backends (WinRT, `osascript` notifications, notify-send, `notify-rust`), and with them
+  `windows`' `Data_Xml_Dom` and `UI_Notifications` features; the OS dialogs stay for approvals.
+- The overlay's window code can only be shown to work on a screen, which this work could not use: the
+  Windows and X11 backends compile (as stand-alone programs) and have not run; macOS has not been
+  written. Phase 2 runs them in the Windows VM, the macOS runner and the two Wayland containers,
+  the only places a window may open.
+
+## What was not checked
+
+- Any window on a real screen: first-frame time, the cost of presenting, idle CPU of a live window,
+  per-pixel alpha, always-on-top and focus on each OS and compositor.
+- macOS size and code, and Windows ARM.
+- `softbuffer` or `winit` versions newer than 0.4.8 and 0.30, if they have changed alpha handling since.
+- Whether GNOME on Wayland honours `_NET_WM_STATE_ABOVE` and a requested position for an XWayland window.
+- The `smithay-client-toolkit` 0.21 layer-shell API (0.19 was built).
