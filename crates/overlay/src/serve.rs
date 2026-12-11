@@ -10,11 +10,11 @@ use crate::{
     window::{self, Input, Surface},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io::{self, BufReader, Write},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -28,11 +28,19 @@ const MAX_CONNECTIONS: usize = 16;
 const MAX_RATE: usize = 50;
 /// How often a loop with no waker looks at its input when nothing moves.
 const POLL: Duration = Duration::from_millis(50);
+/// How long the overlay waits for a client to take a message before it hangs up on it, and how many
+/// messages may wait for a client that is slow.
+const CLIENT_TAKES_WITHIN: Duration = Duration::from_secs(2);
+const CLIENT_QUEUE: usize = 64;
+/// Accept errors in a row after which the overlay gives up and exits, to be started again.
+const ACCEPT_ERRORS: u32 = 20;
 
 enum Event {
     New(u64, Conn),
     Message(u64, ToOverlay),
     Gone(u64),
+    /// The endpoint stopped accepting: this overlay is of no use.
+    Deaf,
 }
 
 /// Runs the overlay until it is idle. `Ok` also when another overlay is already running.
@@ -58,32 +66,56 @@ pub fn serve(
     let (tx, rx) = mpsc::channel::<Event>();
     let wake = Arc::new(surface.waker());
     let live = Arc::new(AtomicUsize::new(0));
+    // The socket is taken away when this returns, whichever way.
+    let _cleanup = listener.cleanup();
+    let stop = Arc::new(AtomicBool::new(false));
     {
-        let (tx, wake, live) = (tx.clone(), wake.clone(), live.clone());
+        let (tx, wake, live, stop) = (tx.clone(), wake.clone(), live.clone(), stop.clone());
         std::thread::spawn(move || {
-            let mut next = 0u64;
-            while let Ok(conn) = listener.accept() {
+            let (mut next, mut errors) = (0u64, 0u32);
+            loop {
+                let conn = match listener.accept() {
+                    Ok(_) if stop.load(Ordering::Relaxed) => return,
+                    Ok(conn) => conn,
+                    Err(_) => {
+                        // A failed accept is no reason to stop listening, unless it is all that happens.
+                        errors += 1;
+                        if errors > ACCEPT_ERRORS {
+                            let _ = tx.send(Event::Deaf);
+                            wake();
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50 * u64::from(errors.min(10))));
+                        continue;
+                    }
+                };
+                errors = 0;
                 if live.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
                     continue;
                 }
-                next += 1;
-                live.fetch_add(1, Ordering::Relaxed);
-                let id = next;
                 let Ok(reader) = conn.try_clone() else {
                     continue;
                 };
+                next += 1;
+                live.fetch_add(1, Ordering::Relaxed);
+                let id = next;
                 let _ = tx.send(Event::New(id, conn));
                 let (tx, wake, live) = (tx.clone(), wake.clone(), live.clone());
                 std::thread::spawn(move || {
                     read_messages(id, reader, &tx, &wake);
-                    live.fetch_sub(1, Ordering::Relaxed);
                     let _ = tx.send(Event::Gone(id));
+                    live.fetch_sub(1, Ordering::Relaxed);
                     wake();
                 });
             }
         });
     }
-    main_loop(surface.as_mut(), &rx, idle)
+    let result = main_loop(surface.as_mut(), &rx, &live, idle);
+    // The accept thread waits for a client: one more lets it see that it is over and let go of the
+    // endpoint (a process that exits would not need it; a test that serves twice does).
+    stop.store(true, Ordering::Relaxed);
+    let _ = crate::ipc::connect();
+    result
 }
 
 /// One client's messages, until it hangs up, sends nonsense, or sends too many.
@@ -114,33 +146,82 @@ fn read_messages(id: u64, conn: Conn, tx: &mpsc::Sender<Event>, wake: &Arc<windo
     }
 }
 
-fn send(conn: &mut Conn, message: &FromOverlay) -> bool {
-    let mut line = protocol::encode(message);
-    line.push('\n');
-    conn.write_all(line.as_bytes())
-        .and_then(|()| conn.flush())
-        .is_ok()
+/// What a client is told, through a thread of its own that writes it: a client that does not read
+/// never holds the overlay's window. When it takes nothing for [`CLIENT_TAKES_WITHIN`], or its
+/// queue is full, it is hung up on.
+fn writer(mut conn: Conn) -> mpsc::SyncSender<FromOverlay> {
+    let (tx, rx) = mpsc::sync_channel::<FromOverlay>(CLIENT_QUEUE);
+    let _ = conn.set_write_timeout(Some(CLIENT_TAKES_WITHIN));
+    std::thread::spawn(move || {
+        for message in rx {
+            let mut line = protocol::encode(&message);
+            line.push('\n');
+            if conn.write_all(line.as_bytes()).is_err() {
+                break;
+            }
+        }
+        // Whoever stops here ends the connection, which ends its reader too.
+        conn.shutdown();
+    });
+    tx
 }
 
-/// A card's id on the screen: the connection's number and the client's own id.
-fn namespaced(conn: u64, id: &str) -> String {
-    format!("{conn}:{}", id.chars().take(48).collect::<String>())
+/// The cards on the screen, with the client and the name each one has.
+#[derive(Default)]
+struct Cards {
+    /// (connection, the client's id) -> the id on the screen.
+    by_client: HashMap<(u64, String), String>,
+    /// The id on the screen -> (connection, the client's id): what a click is reported as.
+    on_screen: HashMap<String, (u64, String)>,
+    next: u64,
 }
 
-fn split(id: &str) -> Option<(u64, &str)> {
-    let (conn, rest) = id.split_once(':')?;
-    Some((conn.parse().ok()?, rest))
+impl Cards {
+    fn count(&self, conn: u64) -> usize {
+        self.on_screen.values().filter(|(c, _)| *c == conn).count()
+    }
+
+    /// The id a client's card has on the screen, a new one when it has none yet. The client's own id
+    /// is kept whole and given back as it came, so it may be any length: the screen's is short.
+    fn screen_id(&mut self, conn: u64, id: &str) -> Option<String> {
+        if let Some(s) = self.by_client.get(&(conn, id.to_owned())) {
+            return Some(s.clone());
+        }
+        if self.count(conn) >= MAX_CARDS_PER_CONNECTION {
+            return None;
+        }
+        self.next += 1;
+        let screen = format!("{conn}:{}", self.next);
+        self.by_client.insert((conn, id.to_owned()), screen.clone());
+        self.on_screen.insert(screen.clone(), (conn, id.to_owned()));
+        Some(screen)
+    }
+
+    fn remove(&mut self, screen: &str) -> Option<(u64, String)> {
+        let (conn, id) = self.on_screen.remove(screen)?;
+        self.by_client.remove(&(conn, id.clone()));
+        Some((conn, id))
+    }
+
+    fn of_connection(&self, conn: u64) -> Vec<String> {
+        self.on_screen
+            .iter()
+            .filter(|(_, (c, _))| *c == conn)
+            .map(|(s, _)| s.clone())
+            .collect()
+    }
 }
 
 fn main_loop(
     surface: &mut dyn Surface,
     rx: &mpsc::Receiver<Event>,
+    live: &AtomicUsize,
     idle_exit: Duration,
 ) -> io::Result<()> {
     let start = Instant::now();
     let mut scene = Scene::new();
-    let mut conns: HashMap<u64, Conn> = HashMap::new();
-    let mut cards: HashMap<u64, HashSet<String>> = HashMap::new();
+    let mut conns: HashMap<u64, mpsc::SyncSender<FromOverlay>> = HashMap::new();
+    let mut cards = Cards::default();
     let mut quiet_since = Instant::now();
     let mut shown = false;
     loop {
@@ -163,32 +244,35 @@ fn main_loop(
         let mut actions: Vec<Action> = Vec::new();
         while let Ok(event) = rx.try_recv() {
             match event {
-                Event::New(id, mut conn) => {
-                    if send(&mut conn, &FromOverlay::Hello { v: VERSION }) {
-                        conns.insert(id, conn);
+                Event::New(id, conn) => {
+                    let out = writer(conn);
+                    if out.try_send(FromOverlay::Hello { v: VERSION }).is_ok() {
+                        conns.insert(id, out);
                     }
                 }
                 Event::Message(id, ToOverlay::Show { mut card }) => {
-                    let own = cards.entry(id).or_default();
-                    card.id = namespaced(id, &card.id);
-                    if own.contains(&card.id) || own.len() < MAX_CARDS_PER_CONNECTION {
-                        own.insert(card.id.clone());
+                    // Over its share, a card is not shown (the client keeps to it).
+                    if let Some(screen) = cards.screen_id(id, &card.id) {
+                        card.id = screen;
                         scene.show(card, now);
                     }
                 }
                 Event::Message(id, ToOverlay::Close { id: card }) => {
-                    let name = namespaced(id, &card);
-                    if let Some(own) = cards.get_mut(&id) {
-                        own.remove(&name);
+                    if let Some(screen) = cards.by_client.get(&(id, card)).cloned() {
+                        cards.remove(&screen);
+                        scene.close(&screen, now);
                     }
-                    scene.close(&name, now);
                 }
                 Event::Message(..) => {}
                 Event::Gone(id) => {
                     conns.remove(&id);
-                    for card in cards.remove(&id).unwrap_or_default() {
-                        scene.sender_gone(&card, now);
+                    for screen in cards.of_connection(id) {
+                        cards.remove(&screen);
+                        scene.sender_gone(&screen, now);
                     }
+                }
+                Event::Deaf => {
+                    return Err(io::Error::other("the overlay's endpoint stopped accepting"));
                 }
             }
         }
@@ -213,30 +297,31 @@ fn main_loop(
             shown = true;
         }
         for action in actions {
-            let (id, event) = match action {
-                Action::Click { id, button } => (id.clone(), FromOverlay::Click { id, button }),
-                Action::Dismissed { id } => (id.clone(), FromOverlay::Dismissed { id }),
-                Action::Gone { id } => (id.clone(), FromOverlay::Gone { id }),
+            let screen = match &action {
+                Action::Click { id, .. } | Action::Dismissed { id } | Action::Gone { id } => {
+                    id.clone()
+                }
             };
-            let Some((conn, own)) = split(&id) else {
+            let Some((conn, own)) = cards.on_screen.get(&screen).cloned() else {
                 continue;
             };
-            let event = match event {
-                FromOverlay::Click { button, .. } => FromOverlay::Click {
-                    id: own.to_owned(),
-                    button,
-                },
-                FromOverlay::Dismissed { .. } => FromOverlay::Dismissed { id: own.to_owned() },
-                FromOverlay::Gone { .. } => FromOverlay::Gone { id: own.to_owned() },
-                other => other,
+            let event = match action {
+                Action::Click { button, .. } => FromOverlay::Click { id: own, button },
+                Action::Dismissed { .. } => FromOverlay::Dismissed { id: own },
+                // The card left by itself: its id is free again.
+                Action::Gone { .. } => FromOverlay::Gone { id: own },
             };
-            if let Some(c) = conns.get_mut(&conn)
-                && !send(c, &event)
+            if !matches!(event, FromOverlay::Click { .. }) {
+                cards.remove(&screen);
+            }
+            if let Some(c) = conns.get(&conn)
+                && c.try_send(event).is_err()
             {
+                // It reads nothing, or its queue is full: it is hung up on, and its cards go.
                 conns.remove(&conn);
             }
         }
-        if !scene.is_empty() || !conns.is_empty() {
+        if !scene.is_empty() || !conns.is_empty() || live.load(Ordering::Relaxed) > 0 {
             quiet_since = Instant::now();
         } else if quiet_since.elapsed() >= idle_exit {
             return Ok(());

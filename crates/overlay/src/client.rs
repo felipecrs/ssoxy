@@ -5,12 +5,15 @@
 use crate::{
     Card,
     ipc::{self, Conn},
-    protocol::{self, FromOverlay, ToOverlay, VERSION},
+    protocol::{self, FromOverlay, MAX_CARDS_PER_CONNECTION, MAX_LINE, ToOverlay, VERSION},
 };
 use std::{
     io::{self, BufReader, Write},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -21,18 +24,33 @@ pub const PROCESS_ENV: &str = "SSOXY_OVERLAY_PROCESS";
 /// How long a client waits for an overlay it started to listen.
 const START_WITHIN: Duration = Duration::from_millis(1500);
 
+/// How long a client waits for the overlay to answer or to take a message. An overlay that does not
+/// is as good as gone: the wait goes on without a card.
+pub const IO_WITHIN: Duration = Duration::from_secs(2);
+
 pub type Handler = Arc<dyn Fn(FromOverlay) + Send + Sync>;
 
 /// A connection to the overlay.
 pub struct Client {
     writer: Mutex<Conn>,
-    alive: Arc<std::sync::atomic::AtomicBool>,
+    alive: Arc<AtomicBool>,
+    /// The cards this client has on screen, oldest first, and whether each says how a wait ended.
+    /// The overlay shows [`MAX_CARDS_PER_CONNECTION`] of them.
+    open: Arc<Mutex<Vec<(String, bool)>>>,
 }
 
 impl Client {
     /// Connects to the overlay, starting `exe overlay` first if none listens. `handler` is called on
-    /// another thread with each report.
+    /// another thread with each report. An overlay that closed on the way (it was about to exit) is
+    /// tried once more.
     pub fn connect(exe: &Path, handler: Handler) -> io::Result<Self> {
+        match Self::connect_once(exe, handler.clone()) {
+            Ok(c) => Ok(c),
+            Err(_) => Self::connect_once(exe, handler),
+        }
+    }
+
+    fn connect_once(exe: &Path, handler: Handler) -> io::Result<Self> {
         let conn = match ipc::connect() {
             Ok(c) => c,
             Err(_) => {
@@ -48,50 +66,111 @@ impl Client {
             }
         };
         let mut writer = conn.try_clone()?;
+        writer.set_write_timeout(Some(IO_WITHIN))?;
         let mut reader = BufReader::new(conn);
+        // The greeting is waited for a while, and the events after it for as long as it takes.
+        reader.get_mut().set_read_timeout(Some(IO_WITHIN))?;
         write_line(&mut writer, &ToOverlay::Hello { v: VERSION })?;
         match protocol::read_line(&mut reader)?.map(|l| protocol::decode::<FromOverlay>(&l)) {
             Some(Ok(FromOverlay::Hello { v })) if v == VERSION => {}
             _ => return Err(io::Error::other("the overlay speaks another protocol")),
         }
-        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let flag = alive.clone();
+        reader.get_mut().set_read_timeout(None)?;
+        let alive = Arc::new(AtomicBool::new(true));
+        let open: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let (flag, mine) = (alive.clone(), open.clone());
         std::thread::spawn(move || {
             while let Ok(Some(line)) = protocol::read_line(&mut reader) {
                 if let Ok(event) = protocol::decode::<FromOverlay>(&line) {
+                    // A card that left, or that the user sent away, is no longer one of the screen's.
+                    if let FromOverlay::Gone { id } | FromOverlay::Dismissed { id } = &event {
+                        mine.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .retain(|(open, _)| open != id);
+                    }
                     handler(event);
                 }
             }
-            flag.store(false, std::sync::atomic::Ordering::Relaxed);
+            flag.store(false, Ordering::Relaxed);
         });
         Ok(Self {
             writer: Mutex::new(writer),
             alive,
+            open,
         })
     }
 
     pub fn is_alive(&self) -> bool {
-        self.alive.load(std::sync::atomic::Ordering::Relaxed)
+        self.alive.load(Ordering::Relaxed)
     }
 
-    /// Shows `card`, or replaces the card with its id.
+    /// Shows `card`, or replaces the card with its id. False when the overlay did not take it: it
+    /// is gone, it did not answer in time, the card has too many companions or an id the overlay
+    /// would not know again.
     pub fn show(&self, card: &Card) -> bool {
-        self.send(&ToOverlay::Show { card: card.clone() })
+        if !plain_id(&card.id) {
+            return false;
+        }
+        let card = card.clone().fitted(MAX_LINE);
+        let evict = {
+            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            let is_final = card.phase.is_final();
+            match open.iter().position(|(id, _)| *id == card.id) {
+                Some(at) => {
+                    open[at].1 = is_final;
+                    None
+                }
+                None => {
+                    let evict = if open.len() >= MAX_CARDS_PER_CONNECTION {
+                        // A card that says how a wait ended makes room: the oldest of them goes.
+                        let Some(old) = open.iter().position(|(_, done)| *done) else {
+                            return false;
+                        };
+                        Some(open.remove(old).0)
+                    } else {
+                        None
+                    };
+                    open.push((card.id.clone(), is_final));
+                    evict
+                }
+            }
+        };
+        if let Some(old) = evict {
+            self.send(&ToOverlay::Close { id: old });
+        }
+        self.send(&ToOverlay::Show { card })
     }
 
     pub fn close(&self, id: &str) -> bool {
+        self.open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(open, _)| open != id);
         self.send(&ToOverlay::Close { id: id.to_owned() })
     }
 
     fn send(&self, message: &ToOverlay) -> bool {
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.is_alive() {
+            return false;
+        }
         let ok = write_line(&mut w, message).is_ok();
         if !ok {
-            self.alive
-                .store(false, std::sync::atomic::Ordering::Relaxed);
+            // A write that did not finish leaves half a line behind: the connection is over.
+            self.alive.store(false, Ordering::Relaxed);
+            w.shutdown();
         }
         ok
     }
+}
+
+/// An id the overlay hands back unchanged: short, and nothing that is cleaned away.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
 fn write_line(w: &mut Conn, message: &ToOverlay) -> io::Result<()> {

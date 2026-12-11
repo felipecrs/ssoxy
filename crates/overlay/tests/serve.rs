@@ -12,9 +12,22 @@ use ssoxy_overlay::{
 };
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, MutexGuard, mpsc},
     time::{Duration, Instant},
 };
+
+/// The tests of this file share one endpoint (one `SSOXY_HOME`), so they take turns.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    static HOME: std::sync::Once = std::sync::Once::new();
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    HOME.call_once(|| {
+        let home = std::env::temp_dir().join(format!("ssoxy-overlay-serve-{}", std::process::id()));
+        // SAFETY: before any test of this file starts a thread, and the others wait on `TURN`.
+        unsafe { std::env::set_var("SSOXY_HOME", &home) };
+    });
+    turn
+}
 
 #[derive(Default)]
 struct Shared {
@@ -77,9 +90,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 #[test]
 fn two_clients_share_the_overlay_and_each_gets_its_own_click() {
-    let home = std::env::temp_dir().join(format!("ssoxy-overlay-serve-{}", std::process::id()));
-    // SAFETY: the only test of this binary, so nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("SSOXY_HOME", &home) };
+    let _turn = one_at_a_time();
     let shared = Arc::new(Mutex::new(Shared::default()));
     let listener = Listener::bind().expect("bind");
     let surface = Fake(shared.clone());
@@ -142,4 +153,127 @@ fn two_clients_share_the_overlay_and_each_gets_its_own_click() {
     // No card and nobody connected: the overlay leaves, and the last frame it drew was the empty one.
     overlay.join().unwrap().unwrap();
     assert_eq!(shared.lock().unwrap().frames.last(), Some(&(1, 1)));
+}
+
+/// Starts an overlay on a surface that opens no window, which ends when it has been idle for a bit.
+fn overlay() -> (
+    Arc<Mutex<Shared>>,
+    std::thread::JoinHandle<std::io::Result<()>>,
+) {
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let listener = Listener::bind().expect("bind");
+    let surface = Fake(shared.clone());
+    let join =
+        std::thread::spawn(move || serve(Box::new(surface), listener, Duration::from_millis(600)));
+    (shared, join)
+}
+
+#[test]
+fn a_long_lived_client_can_show_many_notices_and_its_cards_come_back_by_their_own_id() {
+    let _turn = one_at_a_time();
+    let (shared, overlay) = overlay();
+    let (tx, rx) = mpsc::channel();
+    let c = client(move |e| {
+        let _ = tx.send(e);
+    });
+    // Twenty notices one after the other: a notice that says how something ended makes room for the
+    // next, so none is refused, and the stderr fallback is only for a card that cannot be shown.
+    for n in 0..20 {
+        let notice = Card::new(
+            &format!("notice-{n}"),
+            "",
+            "",
+            Phase::Notice {
+                title: format!("ssoxy {n}"),
+                text: "A notice".into(),
+            },
+        );
+        assert!(c.show(&notice), "notice {n}");
+        // Not faster than the overlay allows a client (50 messages a second).
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    // Waits are not made room for: the ninth is refused, and the caller says so on stderr.
+    for n in 0..8 {
+        let wait = Card::new(
+            &format!("wait-{n}"),
+            "a.example.com",
+            "Brave",
+            Phase::WaitingSignIn,
+        );
+        assert!(c.show(&wait), "wait {n}");
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    assert!(!c.show(&Card::new(
+        "wait-8",
+        "a.example.com",
+        "Brave",
+        Phase::WaitingSignIn
+    )));
+    // The same id replaces its card.
+    assert!(c.show(&Card::new(
+        "wait-0",
+        "a.example.com",
+        "Brave",
+        Phase::NoCookie {
+            looked_for: "x".into()
+        }
+    )));
+    // An id that would not come back as it went is refused.
+    assert!(!c.show(&Card::new(
+        &"x".repeat(65),
+        "a.example.com",
+        "Brave",
+        Phase::WaitingSignIn
+    )));
+    for n in 0..8 {
+        c.close(&format!("wait-{n}"));
+    }
+    // An id as long as ids go comes back whole, however long the host it is for.
+    let long_id = format!("signin-{}", "a1".repeat(28));
+    let host = "grafana-prod.monitoring.eu.corp.example.com".repeat(2);
+    assert!(c.show(&Card::new(&long_id, &host, "Brave", Phase::WaitingSignIn)));
+    until("the card to be drawn", || {
+        shared.lock().unwrap().frames.iter().any(|f| f.0 > 1)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    shared.lock().unwrap().script.push_back(vec![Input::Escape]);
+    let said = rx.recv_timeout(Duration::from_secs(5)).expect("a report");
+    assert_eq!(said, FromOverlay::Dismissed { id: long_id });
+    drop(c);
+    overlay.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_client_whose_overlay_does_not_answer_or_closes_does_not_hang() {
+    let _turn = one_at_a_time();
+    // One that takes the connection and says nothing.
+    let mut listener = Listener::bind().expect("bind");
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = held.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    let server = std::thread::spawn(move || {
+        while let Ok(conn) = listener.accept() {
+            keep.lock().unwrap().push(conn);
+            if stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+        }
+    });
+    let started = Instant::now();
+    let silent = Client::connect(
+        std::path::Path::new("ssoxy-does-not-exist"),
+        Arc::new(|_| {}),
+    );
+    assert!(silent.is_err(), "no greeting, no client");
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "it gave up in {:?}",
+        started.elapsed()
+    );
+    assert!(!held.lock().unwrap().is_empty(), "it did connect");
+    // Let the server go, so the next test can listen on the endpoint.
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _wake = ssoxy_overlay::ipc::connect();
+    server.join().unwrap();
 }

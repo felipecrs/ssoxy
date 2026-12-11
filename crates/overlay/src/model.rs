@@ -131,10 +131,32 @@ impl Card {
 
     /// The card with its words cleaned and cut ([`crate::text::clean`]), which is how one that came
     /// over the wire is made safe to draw.
-    pub fn sanitized(mut self) -> Self {
+    pub fn sanitized(self) -> Self {
+        self.cut(1, true)
+    }
+
+    /// The card as a client sends it: words cleaned and cut, then cut again until its line is no
+    /// longer than `max_line` (the overlay hangs up on a longer one). The id stays as it is, since the
+    /// sender knows the card by it.
+    pub fn fitted(self, max_line: usize) -> Self {
+        let mut div = 1;
+        loop {
+            let card = self.clone().cut(div, false);
+            let long = serde_json::to_string(&card).map_or(0, |l| l.len());
+            if long + 64 <= max_line || div >= 64 {
+                return card;
+            }
+            div *= 2;
+        }
+    }
+
+    fn cut(mut self, div: usize, id_too: bool) -> Self {
         use crate::text::clean;
-        let one = |s: &mut String, max: usize| *s = clean(s).chars().take(max).collect();
-        one(&mut self.id, 64);
+        let one =
+            |s: &mut String, max: usize| *s = clean(s).chars().take((max / div).max(1)).collect();
+        if id_too {
+            one(&mut self.id, 64);
+        }
         one(&mut self.host, 253);
         one(&mut self.browser, 40);
         match &mut self.phase {

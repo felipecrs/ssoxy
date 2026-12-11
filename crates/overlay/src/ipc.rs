@@ -5,7 +5,10 @@
 //!
 //! The name follows `SSOXY_HOME` when it is set (a test's own home gets its own overlay), and is the
 //! user's otherwise.
-use std::io::{self, Read, Write};
+use std::{
+    io::{self, Read, Write},
+    time::Duration,
+};
 
 /// A connection, either way round: lines of JSON in each direction ([`crate::protocol`]).
 pub struct Conn {
@@ -13,14 +16,61 @@ pub struct Conn {
     inner: std::os::unix::net::UnixStream,
     #[cfg(windows)]
     inner: std::fs::File,
+    /// How long a read or a write may wait (Windows; a socket has its own, set on it).
+    #[cfg(windows)]
+    read_timeout: Option<Duration>,
+    #[cfg(windows)]
+    write_timeout: Option<Duration>,
 }
 
 impl Conn {
+    #[cfg(unix)]
+    fn new(inner: std::os::unix::net::UnixStream) -> Self {
+        Self { inner }
+    }
+
+    #[cfg(windows)]
+    fn new(inner: std::fs::File) -> Self {
+        Self {
+            inner,
+            read_timeout: None,
+            write_timeout: None,
+        }
+    }
+
     /// A second handle to the same connection, for a reader and a writer on two threads.
     pub fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
+        #[cfg(unix)]
+        return Ok(Self::new(self.inner.try_clone()?));
+        #[cfg(windows)]
+        return Ok(Self {
             inner: self.inner.try_clone()?,
-        })
+            read_timeout: self.read_timeout,
+            write_timeout: self.write_timeout,
+        });
+    }
+
+    /// How long a read waits before it fails with `TimedOut`; `None` is for ever. On a socket the
+    /// timeout belongs to the socket, and so to every handle to it.
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        #[cfg(unix)]
+        return self.inner.set_read_timeout(timeout);
+        #[cfg(windows)]
+        {
+            self.read_timeout = timeout;
+            Ok(())
+        }
+    }
+
+    /// How long a write waits before it fails with `TimedOut`; `None` is for ever.
+    pub fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        #[cfg(unix)]
+        return self.inner.set_write_timeout(timeout);
+        #[cfg(windows)]
+        {
+            self.write_timeout = timeout;
+            Ok(())
+        }
     }
 
     /// Ends the connection for both directions, which wakes a reader blocked on it.
@@ -36,7 +86,7 @@ impl Conn {
 impl Read for Conn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         #[cfg(windows)]
-        return windows::read(&self.inner, buf);
+        return windows::read(&self.inner, buf, self.read_timeout);
         #[cfg(unix)]
         return (&self.inner).read(buf);
     }
@@ -45,7 +95,7 @@ impl Read for Conn {
 impl Write for Conn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         #[cfg(windows)]
-        return windows::write(&self.inner, buf);
+        return windows::write(&self.inner, buf, self.write_timeout);
         #[cfg(unix)]
         return (&self.inner).write(buf);
     }
@@ -69,9 +119,9 @@ fn home_tag() -> String {
 }
 
 #[cfg(unix)]
-pub use unix::{Listener, connect, endpoint_dir};
+pub use unix::{Cleanup, Listener, connect, endpoint_dir};
 #[cfg(windows)]
-pub use windows::{Listener, connect};
+pub use windows::{Cleanup, Listener, connect};
 
 #[cfg(unix)]
 mod unix {
@@ -126,7 +176,23 @@ mod unix {
         }
     }
 
-    pub struct Listener(UnixListener);
+    pub struct Listener {
+        listener: UnixListener,
+        /// Held, with its lock, for as long as this overlay runs: of two that start at once, one
+        /// takes the lock and the other finds the endpoint taken.
+        _lock: std::fs::File,
+    }
+
+    /// Takes the socket's file away when it is dropped, so an overlay that exits leaves none behind.
+    pub struct Cleanup(Option<PathBuf>);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
 
     impl Listener {
         /// Starts listening. `AddrInUse` when another overlay of this user is already listening.
@@ -149,6 +215,25 @@ mod unix {
                 )?;
             }
             let path = socket_path()?;
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .mode(0o600)
+                .open(path.with_extension("lock"))?;
+            // SAFETY: flock on a file descriptor this process owns.
+            if unsafe {
+                libc::flock(
+                    std::os::fd::AsRawFd::as_raw_fd(&lock),
+                    libc::LOCK_EX | libc::LOCK_NB,
+                )
+            } != 0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "an overlay is starting or running",
+                ));
+            }
             match UnixStream::connect(&path) {
                 Ok(_) => {
                     return Err(io::Error::new(
@@ -164,24 +249,24 @@ mod unix {
             }
             let listener = UnixListener::bind(&path)?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-            Ok(Self(listener))
+            Ok(Self {
+                listener,
+                _lock: lock,
+            })
+        }
+
+        /// What takes the socket away when it is dropped.
+        pub fn cleanup(&self) -> Cleanup {
+            Cleanup(socket_path().ok())
         }
 
         /// The next client of this user. One of another user is dropped, and the next waited for.
         pub fn accept(&mut self) -> io::Result<Conn> {
             loop {
-                let (stream, _) = self.0.accept()?;
+                let (stream, _) = self.listener.accept()?;
                 if same_user(&stream).is_ok() {
-                    return Ok(Conn { inner: stream });
+                    return Ok(Conn::new(stream));
                 }
-            }
-        }
-    }
-
-    impl Drop for Listener {
-        fn drop(&mut self) {
-            if let Ok(p) = socket_path() {
-                let _ = std::fs::remove_file(p);
             }
         }
     }
@@ -191,7 +276,7 @@ mod unix {
         let stream = UnixStream::connect(socket_path()?)?;
         // Another user who can write to the directory could have put their own socket there.
         same_user(&stream)?;
-        Ok(Conn { inner: stream })
+        Ok(Conn::new(stream))
     }
 }
 
@@ -210,7 +295,7 @@ mod windows {
         Foundation::{
             CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
             ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-            ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+            ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
         },
         Storage::FileSystem::{
             FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -222,7 +307,7 @@ mod windows {
                 ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
             },
-            Threading::CreateEventW,
+            Threading::{CreateEventW, WaitForSingleObject},
         },
     };
 
@@ -231,6 +316,7 @@ mod windows {
     /// for the read, which waits for the peer.
     fn overlapped(
         pipe: &std::fs::File,
+        timeout: Option<Duration>,
         start: impl FnOnce(*mut OVERLAPPED) -> i32,
     ) -> io::Result<usize> {
         // SAFETY: `event` and `ov` live until the operation is over, which `GetOverlappedResult` waits for.
@@ -243,11 +329,23 @@ mod windows {
             ov.hEvent = event;
             let mut n = 0u32;
             let started = start(&mut ov) != 0 || GetLastError() == ERROR_IO_PENDING;
+            // Past the timeout the operation is cancelled, and then waited for: it is over, one way
+            // or the other, before `ov` and the buffer go.
+            let mut timed_out = false;
+            if started
+                && let Some(t) = timeout
+                && WaitForSingleObject(event, t.as_millis().min(u128::from(u32::MAX - 1)) as u32)
+                    == WAIT_TIMEOUT
+            {
+                timed_out = true;
+                CancelIoEx(pipe.as_raw_handle(), &ov);
+            }
             let ok = started && GetOverlappedResult(pipe.as_raw_handle(), &ov, &mut n, 1) != 0;
             let code = if ok { 0 } else { GetLastError() };
             CloseHandle(event);
             match code {
                 0 => Ok(n as usize),
+                ERROR_OPERATION_ABORTED if timed_out => Err(io::ErrorKind::TimedOut.into()),
                 // The other end hung up: the end of the stream.
                 ERROR_BROKEN_PIPE
                 | ERROR_PIPE_NOT_CONNECTED
@@ -294,10 +392,14 @@ mod windows {
         unsafe { CancelIoEx(pipe.as_raw_handle(), ptr::null()) };
     }
 
-    pub(super) fn read(pipe: &std::fs::File, buf: &mut [u8]) -> io::Result<usize> {
+    pub(super) fn read(
+        pipe: &std::fs::File,
+        buf: &mut [u8],
+        timeout: Option<Duration>,
+    ) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
         // SAFETY: `buf` outlives the call, which waits for the read.
-        overlapped(pipe, |ov| unsafe {
+        overlapped(pipe, timeout, |ov| unsafe {
             ReadFile(
                 pipe.as_raw_handle(),
                 buf.as_mut_ptr().cast(),
@@ -308,10 +410,14 @@ mod windows {
         })
     }
 
-    pub(super) fn write(pipe: &std::fs::File, buf: &[u8]) -> io::Result<usize> {
+    pub(super) fn write(
+        pipe: &std::fs::File,
+        buf: &[u8],
+        timeout: Option<Duration>,
+    ) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
         // SAFETY: `buf` outlives the call, which waits for the write.
-        overlapped(pipe, |ov| unsafe {
+        overlapped(pipe, timeout, |ov| unsafe {
             WriteFile(
                 pipe.as_raw_handle(),
                 buf.as_ptr().cast(),
@@ -330,6 +436,8 @@ mod windows {
             home_tag()
         ))
     }
+
+    pub struct Cleanup;
 
     pub struct Listener {
         name: Vec<u16>,
@@ -388,6 +496,11 @@ mod windows {
             }
         }
 
+        /// A pipe goes away with its last handle: nothing to take away.
+        pub fn cleanup(&self) -> Cleanup {
+            Cleanup
+        }
+
         /// Waits for the next client. Another instance is made first, so a client never finds none.
         pub fn accept(&mut self) -> io::Result<Conn> {
             let h = match self.next.take() {
@@ -399,7 +512,16 @@ mod windows {
             // A client that connected before this call is not an error.
             connect_instance(&pipe)?;
             self.next = Self::create(&self.name, &self.security, false).ok();
-            Ok(Conn { inner: pipe })
+            Ok(Conn::new(pipe))
+        }
+    }
+
+    impl Drop for Listener {
+        fn drop(&mut self) {
+            if let Some(h) = self.next.take() {
+                // SAFETY: the pipe instance made for the next client, which nothing else owns.
+                unsafe { CloseHandle(h) };
+            }
         }
     }
 
@@ -423,6 +545,6 @@ mod windows {
             std::thread::sleep(std::time::Duration::from_millis(25));
         };
         check_owner(&pipe)?;
-        Ok(Conn { inner: pipe })
+        Ok(Conn::new(pipe))
     }
 }
