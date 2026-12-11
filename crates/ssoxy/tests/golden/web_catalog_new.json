@@ -19,7 +19,13 @@
     "via": {
       "method": "extension",
       "browser": "chrome"
-    }
+    },
+    "warnings": [
+      "the saved page keeps the first ten results as the page showed them, cut to what the draft reads: a result can show your name or place. Read it before you share it"
+    ],
+    "saved_page": "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><ul class=\"results\"><li class=\"card\"><a href=\"/p/1\"><h3>Mouse number 1</h3></a><span class=\"price\">$ 19.90</span></li><li class=\"card\"><a href=\"/p/2\"><h3>Mouse number 2</h3></a><span class=\"price\">$ 29.90</span></li><li class=\"card\"><a href=\"/p/3\"><h3>Mouse number 3</h3></a><span class=\"price\">$ 39.90</span></li><li class=\"card\"><a href=\"/p/4\"><h3>Mouse number 4</h3></a><span class=\"price\">$ 49.90</span></li><li class=\"card\"><a href=\"/p/5\"><h3>Mouse number 5</h3></a><span class=\"price\">$ 59.90</span></li><li class=\"card\"><a href=\"/p/6\"><h3>Mouse number 6</h3></a><span class=\"price\">$ 69.90</span></li><li class=\"card\"><a href=\"/p/7\"><h3>Mouse number 7</h3></a><span class=\"price\">$ 79.90</span></li><li class=\"card\"><a href=\"/p/8\"><h3>Mouse number 8</h3></a><span class=\"price\">$ 89.90</span></li><li class=\"card\"><a href=\"/p/9\"><h3>Mouse number 9</h3></a><span class=\"price\">$ 99.90</span></li><li class=\"card\"><a href=\"/p/10\"><h3>Mouse number 10</h3></a><span class=\"price\">$ 109.90</span></li></ul></body></html>\n"
   },
-  "warnings": []
+  "warnings": [
+    "the saved page keeps the first ten results as the page showed them, cut to what the draft reads: a result can show your name or place. Read it before you share it"
+  ]
 }

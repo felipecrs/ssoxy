@@ -1,4 +1,4 @@
-//! `ssoxy web catalog new`: a first draft of a catalog entry from a results page (ADR 0054). All of
+//! `ssoxy web catalog new`: a first draft of a catalog entry from a results page (ADR 0055). All of
 //! it is generic: where the results are, found from what the page says about itself (schema.org
 //! items, the elements a page repeats, the JSON in its scripts, the request it makes for them),
 //! never from who the site is. Each draft is read back with the same code that reads the entry
@@ -111,10 +111,42 @@ pub fn names(host: &str) -> Names {
     Names { id, name }
 }
 
+/// Whether `id` is a name Windows reserves for a device: no file can have it.
+pub fn reserved(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    matches!(id.as_str(), "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|p| {
+            id.strip_prefix(p)
+                .is_some_and(|n| matches!(n.len(), 1) && n != "0")
+        })
+}
+
+/// The entry's `url`, and what was left out of it and what was kept.
+pub struct Template {
+    pub url: String,
+    /// The names of the parameters left out.
+    pub dropped: Vec<String>,
+    /// The parameters kept, as `name=value`: for the person to read for anything that is theirs.
+    pub kept: Vec<String>,
+}
+
+/// A parameter whose name says it is a person's or a session's: its value is never kept.
+fn personal(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n == "id"
+        || n.ends_with("id")
+        || [
+            "user", "mail", "token", "session", "sess", "key", "auth", "pass", "secret", "sig",
+            "login", "account", "phone", "name",
+        ]
+        .iter()
+        .any(|w| n.contains(w))
+}
+
 /// The entry's `url` from the address of a results page: the text searched for becomes `{query}`
 /// (or `{query:slug}`), a parameter with a short value stays, any other is left out, and so is
 /// the fragment. The names of what was left out are the second part.
-pub fn template(url: &Url, query: &str) -> Result<(String, Vec<String>), String> {
+pub fn template(url: &Url, query: &str) -> Result<Template, String> {
     let host = url.host_str().ok_or("the address has no host")?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("the address is not http or https".into());
@@ -144,7 +176,7 @@ pub fn template(url: &Url, query: &str) -> Result<(String, Vec<String>), String>
             path.push_str(seg);
         }
     }
-    let (mut pairs, mut dropped) = (Vec::new(), Vec::new());
+    let (mut pairs, mut dropped, mut kept) = (Vec::new(), Vec::new(), Vec::new());
     for (k, v) in url.query_pairs() {
         let name = url::form_urlencoded::byte_serialize(k.as_bytes()).collect::<String>();
         if v.trim().to_lowercase() == wanted {
@@ -154,9 +186,11 @@ pub fn template(url: &Url, query: &str) -> Result<(String, Vec<String>), String>
             && v.chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             && !crate::tools::probe_opaque(&v)
+            && !personal(&k)
         {
             let value: String = url::form_urlencoded::byte_serialize(v.as_bytes()).collect();
             pairs.push(format!("{name}={value}"));
+            kept.push(format!("{k}={v}"));
         } else {
             dropped.push(k.into_owned());
         }
@@ -172,10 +206,11 @@ pub fn template(url: &Url, query: &str) -> Result<(String, Vec<String>), String>
         true => String::new(),
         false => format!("?{}", pairs.join("&")),
     };
-    Ok((
-        format!("{}://{host}{port}{path}{query}", url.scheme()),
+    Ok(Template {
+        url: format!("{}://{host}{port}{path}{query}", url.scheme()),
         dropped,
-    ))
+        kept,
+    })
 }
 
 fn percent_decode(s: &str) -> String {
@@ -279,27 +314,57 @@ fn schema(page: &Page) -> Option<Candidate> {
     None
 }
 
-/// An item with only the keys of the fields schema.org items give a kind of entry.
+/// An item with only the leaves the fields of a kind of entry read, at the paths they read them
+/// (`/name`, `/offers/price`), and each address of them without its query or fragment: not the
+/// objects around them (a seller, reviews, a description).
 fn usual(o: &Value, kind: Kind) -> Value {
     let table = match kind {
         Kind::Shop => crate::sites::PRODUCT,
         _ => crate::sites::ARTICLE,
     };
-    let tops: HashSet<&str> = table
-        .iter()
-        .flat_map(|(_, paths)| paths.iter())
-        .filter_map(|p| p.trim_start_matches('/').split('/').next())
-        .collect();
-    let Some(map) = o.as_object() else {
-        return Value::Null;
-    };
-    let mut out = Map::new();
-    for (k, v) in map {
-        if k == "@type" || k == "@context" || tops.contains(k.as_str()) {
-            out.insert(k.clone(), v.clone());
+    let mut out = Value::Object(Map::new());
+    match o.get("@type") {
+        Some(Value::String(t)) => {
+            insert(&mut out, "/@type", Value::String(t.clone()));
+        }
+        Some(Value::Array(all)) => {
+            let types: Vec<Value> = all.iter().filter(|t| t.is_string()).cloned().collect();
+            insert(&mut out, "/@type", Value::Array(types));
+        }
+        _ => {}
+    }
+    for (_, paths) in table {
+        for p in *paths {
+            if let Some(v) = crate::sites::lookup(o, p).and_then(leaf) {
+                insert(&mut out, p, v);
+            }
         }
     }
-    Value::Object(out)
+    out
+}
+
+/// A value a field reads, as a saved page may keep it: text, a number or a flag (the first of a
+/// list), an address with no query or fragment. An object is not one.
+fn leaf(v: &Value) -> Option<Value> {
+    match v {
+        Value::String(s) => Some(Value::String(scrub(s))),
+        Value::Number(_) | Value::Bool(_) => Some(v.clone()),
+        Value::Array(all) => all.iter().find_map(leaf),
+        _ => None,
+    }
+}
+
+/// `s`, when it is an address (a scheme, `//` or `/` and no space), without its query, fragment
+/// and token-like parts of its path.
+fn scrub(s: &str) -> String {
+    let address = !s.contains(char::is_whitespace)
+        && ["http://", "https://", "//", "/"]
+            .iter()
+            .any(|p| s.starts_with(p));
+    match address {
+        true => safe_url(s),
+        false => s.to_owned(),
+    }
 }
 
 /// JSON that can sit in a script element: no `</` inside.
@@ -1102,8 +1167,9 @@ fn saved_script(
         .map(|item| {
             let mut out = Value::Object(Map::new());
             for (_, p) in fields {
-                if let Some(v) = p.as_str().and_then(|p| crate::sites::lookup(item, p)) {
-                    insert(&mut out, p.as_str()?, v.clone());
+                let v = p.as_str().and_then(|p| crate::sites::lookup(item, p));
+                if let Some(v) = v.and_then(leaf) {
+                    insert(&mut out, p.as_str()?, v);
                 }
             }
             Some(out)
@@ -1113,7 +1179,8 @@ fn saved_script(
     insert(&mut root, pointer, Value::Array(kept));
     let json = script_safe(&serde_json::to_string(&root).ok()?);
     Some(match source {
-        "script" => format!("<script id=\"{name}\" type=\"application/json\">{json}</script>"),
+        // No `id`: the page's own is not ours to write into a file, and the pattern doesn't read it.
+        "script" => format!("<script type=\"application/json\">{json}</script>"),
         _ => format!("<script>window.{name} = {json};</script>"),
     })
 }
@@ -1301,6 +1368,8 @@ pub struct Inputs<'a> {
     /// The path of the request whose answer `blobs` holds as `request`, if one was asked for.
     pub requested: Option<&'a str>,
     pub dropped: &'a [String],
+    /// The parameters of the address that `url` keeps, as `name=value`.
+    pub kept: &'a [String],
 }
 
 /// The draft of an entry for the page, from the best way found to read its results. `None` when
@@ -1376,11 +1445,42 @@ pub fn draft(i: &Inputs) -> Option<Draft> {
     }
     let mut could_not = std::mem::take(&mut could_not);
     could_not.append(&mut c.notes);
+    if let Some((_, complete)) = read
+        && complete < MIN_ITEMS
+    {
+        could_not.push(format!(
+            "the draft reads {complete} complete result{} from this page, and a list has {MIN_ITEMS} or more: \
+             check it by hand, and try a search with more results",
+            if complete == 1 { "" } else { "s" }
+        ));
+    }
     if !i.dropped.is_empty() {
         could_not.push(format!(
-            "left out of `url` for their long values: {}. If the search needs one, put it back",
+            "left out of `url`, for a name or a value that may be yours or is long: {}. If the \
+             search needs one, put it back",
             i.dropped.join(", ")
         ));
+    }
+    if !i.kept.is_empty() {
+        could_not.push(format!(
+            "`url` keeps these parameters: {}. Read them: remove any that is yours",
+            i.kept.join(", ")
+        ));
+    }
+    let extra = i
+        .url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .split('/')
+        .skip(3)
+        .filter(|s| !s.is_empty() && !s.starts_with('{'))
+        .count();
+    if extra > 1 {
+        could_not.push(
+            "`url` keeps the path of the address as it was: read it, and remove anything that is yours"
+                .to_owned(),
+        );
     }
     could_not
         .push("paging: the draft reads the first page only; add `paging` for the rest".to_owned());
@@ -1537,17 +1637,22 @@ mod tests {
             blobs,
             requested: None,
             dropped: &[],
+            kept: &[],
         }
     }
 
     #[test]
     fn an_address_becomes_a_template() {
         let u = |s: &str| Url::parse(s).unwrap();
-        let (t, dropped) = template(&u("https://shop.example/search?q=Mouse+pad&page=2&sid=abcdefghijklmnopqrstuvwxyz1234&me=a%40b.example#top"), "mouse pad").unwrap();
-        assert_eq!(t, "https://shop.example/search?q={query}&page=2");
-        assert_eq!(dropped, ["sid", "me"]);
-        let (t, _) = template(&u("https://shop.example/s/mouse-pad/p"), "Mouse Pad").unwrap();
-        assert_eq!(t, "https://shop.example/s/{query:slug}/p");
+        let t = template(&u("https://shop.example/search?q=Mouse+pad&page=2&sid=abcdefghijklmnopqrstuvwxyz1234&me=a%40b.example&uid=10293847&user=felipe&sort=price#top"), "mouse pad").unwrap();
+        assert_eq!(
+            t.url,
+            "https://shop.example/search?q={query}&page=2&sort=price"
+        );
+        assert_eq!(t.dropped, ["sid", "me", "uid", "user"]);
+        assert_eq!(t.kept, ["page=2", "sort=price"]);
+        let t = template(&u("https://shop.example/s/mouse-pad/p"), "Mouse Pad").unwrap();
+        assert_eq!(t.url, "https://shop.example/s/{query:slug}/p");
         assert!(template(&u("https://shop.example/search?q=keyboard"), "mouse").is_err());
         assert!(template(&u("ftp://shop.example/?q=mouse"), "mouse").is_err());
         let token = "https://shop.example/u/3f2504e04f8941d39a0c0305e82c3301/search?q=mouse";
@@ -1735,6 +1840,120 @@ mod tests {
         ];
         assert_eq!(guess_request(&calls), Some("/api/list"));
         assert_eq!(guess_request(&[]), None);
+    }
+
+    /// What none of the saved pages may hold, whichever source they were drafted from.
+    const PLANTED: [&str; 7] = [
+        "SECRETTOKEN",
+        "ref=sr_1",
+        "#frag",
+        "SELLERSECRET",
+        "DESCSECRET",
+        "REVIEWSECRET",
+        "sid=",
+    ];
+
+    fn no_planted(saved: &str) {
+        for p in PLANTED {
+            assert!(!saved.contains(p), "{p} in {saved}");
+        }
+    }
+
+    #[test]
+    fn a_schema_item_keeps_its_leaves_and_no_query_or_subtree() {
+        let items: Vec<String> = (1..=4)
+            .map(|n| format!(r#"{{"@type":"Product","@id":"/p/{n}?sid=SECRETTOKEN#frag","name":"Kettle {n}","url":"/p/{n}?ref=sr_1&sid=SECRETTOKEN#frag","description":"DESCSECRET","image":{{"url":"/i.png?sid=SECRETTOKEN"}},"review":[{{"author":"REVIEWSECRET"}}],"offers":{{"@type":"Offer","price":"{n}9.90","priceCurrency":"USD","url":"https://x.example/o/{n}?sid=SECRETTOKEN#frag","seller":{{"name":"Shop Name","email":"SELLERSECRET"}}}}}}"#))
+            .collect();
+        let page = Page::from_html(
+            "https://store.example/s?q=kettle",
+            format!(
+                "<html><body><script type=\"application/ld+json\">[{}]</script></body></html>",
+                items.join(",")
+            ),
+        );
+        let mut i = inputs(&page, &[]);
+        i.query = "kettle";
+        i.url = "https://store.example/s?q={query}";
+        let d = draft(&i).expect("a draft");
+        assert_eq!(d.source, Source::Schema);
+        let saved = d.saved.unwrap();
+        no_planted(&saved);
+        // What the fields read is there: the name, the price, the address without its query.
+        assert!(
+            saved.contains("Kettle 1") && saved.contains("9.90"),
+            "{saved}"
+        );
+        // The seller's name is a field the kind reads; what else the object had is not kept.
+        assert!(saved.contains("Shop Name"), "{saved}");
+        assert!(saved.contains("\"/p/1\""), "{saved}");
+        assert_eq!(d.results.map(|(_, c)| c), Some(4));
+    }
+
+    #[test]
+    fn a_script_list_keeps_the_fields_and_an_address_without_its_query() {
+        let items: Vec<String> = (1..=5)
+            .map(|n| format!(r#"{{"name":"Thing {n}","link":"https://app.example/t/{n}?ref=sr_1&sid=SECRETTOKEN#frag","seller":{{"name":"SELLERSECRET"}},"description":"DESCSECRET","price":{n}.5}}"#))
+            .collect();
+        let html = format!(
+            "<html><body><script id=\"SECRETTOKEN\" type=\"application/json\">{{\"items\":[{}]}}</script></body></html>",
+            items.join(",")
+        );
+        let page = Page::from_html("https://app.example/search?q=thing", html);
+        let mut i = inputs(&page, &[]);
+        i.query = "thing";
+        i.url = "https://app.example/search?q={query}";
+        let d = draft(&i).expect("a draft");
+        assert_eq!(d.source, Source::Script, "{}", d.text);
+        let saved = d.saved.unwrap();
+        no_planted(&saved);
+        assert!(
+            saved.contains("Thing 1") && saved.contains("https://app.example/t/1"),
+            "{saved}"
+        );
+        assert_eq!(d.results.map(|(_, c)| c), Some(5));
+    }
+
+    #[test]
+    fn markup_keeps_no_query_in_an_address_or_text_it_doesnt_read() {
+        let page = shop_page(true);
+        let d = draft(&inputs(&page, &[])).expect("a draft");
+        no_planted(&d.saved.unwrap());
+    }
+
+    #[test]
+    fn device_names_are_no_ids() {
+        for id in ["con", "NUL", "aux", "prn", "com1", "lpt9"] {
+            assert!(reserved(id), "{id}");
+        }
+        for id in ["shop", "com", "com0", "com10", "console", "lpt"] {
+            assert!(!reserved(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_draft_that_reads_one_result_says_so() {
+        let item =
+            |n: usize| format!("<li class=\"card\"><a href=\"/p/{n}\"><h3>Mouse {n}</h3></a></li>");
+        let page = Page::from_html(
+            "https://shop.example/s?q=mouse",
+            format!(
+                "<html><body><ul>{}{}</ul></body></html>",
+                item(1),
+                "<li class=\"card\">no link</li><li class=\"card\">no link</li>"
+            ),
+        );
+        // Fewer than three results with a link: no list.
+        assert!(draft(&inputs(&page, &[])).is_none());
+        let schema_one = Page::from_html(
+            "https://shop.example/s?q=mouse",
+            r#"<html><body><script type="application/ld+json">[{"@type":"Product","name":"A","url":"/a"},{"@type":"Product","name":"B","url":"/b"},{"@type":"Product","name":"C"}]</script></body></html>"#,
+        );
+        let d = draft(&inputs(&schema_one, &[])).expect("a draft");
+        assert!(
+            d.could_not.iter().any(|l| l.contains("complete result")),
+            "{:?}",
+            d.could_not
+        );
     }
 
     #[test]

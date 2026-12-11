@@ -1,4 +1,4 @@
-//! `ssoxy web catalog new`: a first draft of a catalog entry for a results page (ADR 0054).
+//! `ssoxy web catalog new`: a first draft of a catalog entry for a results page (ADR 0055).
 use super::probe::{Reported, reported};
 use super::{Loaded, Web};
 use crate::browser::{Browse, Load, Via};
@@ -52,8 +52,9 @@ pub struct Drafted {
     pub via: Loaded,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// The saved page itself, for the command to write.
-    #[serde(skip)]
+    /// The saved page itself, for a person to review with `--dry-run`: it is left out of the
+    /// answer once it is written.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_page: Option<String>,
 }
 
@@ -91,6 +92,17 @@ impl super::Answer for Drafted {
     }
 }
 
+/// What a draft is made for: the sample query, the names, and the address's template.
+struct Plan<'a> {
+    query: &'a str,
+    id: &'a str,
+    name: &'a str,
+    template: draft::Template,
+}
+
+/// A page's shapes, owned: `(source, name, lines)`.
+type Blobs = Vec<(String, String, Vec<String>)>;
+
 impl<B: Browse + 'static> Web<B> {
     /// Loads `url`, the address of a results page for `query`, in the user's browser, and drafts
     /// the catalog entry that would read its results: where they are, the fields of each, a case
@@ -99,19 +111,30 @@ impl<B: Browse + 'static> Web<B> {
     /// any page, and stops at a captcha, a sign-in or a consent page as `fetch` does.
     pub async fn draft(&self, url: &str, query: &str, id: Option<&str>) -> Result<Drafted> {
         self.in_call(async {
-            let invalid = |why: String| -> anyhow::Error { Failure::new(Code::InvalidInput, why).into() };
+            let invalid = |why: String| -> anyhow::Error {
+                Failure::new(Code::InvalidInput, why).into()
+            };
             let query = query.trim();
-            if query.is_empty() || query.chars().count() > QUERY_MAX || query.chars().any(char::is_control) {
+            if query.is_empty()
+                || query.chars().count() > QUERY_MAX
+                || query.chars().any(char::is_control)
+            {
                 return Err(invalid(format!(
                     "`--query` is the text you searched for on the site: 1 to {QUERY_MAX} characters"
                 )));
             }
-            let parsed = Url::parse(url).map_err(|e| invalid(format!("`{url}` is not a URL: {e}")))?;
-            let (template, dropped) = draft::template(&parsed, query).map_err(invalid)?;
+            let parsed =
+                Url::parse(url).map_err(|e| invalid(format!("`{url}` is not a URL: {e}")))?;
+            let template = draft::template(&parsed, query).map_err(invalid)?;
             let host = parsed.host_str().unwrap_or_default().to_owned();
             let named = draft::names(&host);
             let id = id.map_or(named.id, str::to_owned);
             ssoxy_core::settings::check_id(&id).map_err(|e| invalid(format!("{e:#}")))?;
+            if draft::reserved(&id) {
+                return Err(invalid(format!(
+                    "`{id}` is a name Windows keeps for a device: pick another id with `--id`"
+                )));
+            }
             if self.sites.iter().any(|s| s.id == id) {
                 return Err(invalid(format!(
                     "the catalog has an entry `{id}` already: pick another id with `--id`"
@@ -130,25 +153,46 @@ impl<B: Browse + 'static> Web<B> {
             let backend = self.sites.backend(&host);
             let mut warnings = Vec::new();
             let (seen, page) = self.look(&parsed, None, backend).await?;
+            // The site sent the browser elsewhere: the entry is for where the page is, if that
+            // address still holds the query.
+            let mut template = template;
+            let mut notes = Vec::new();
+            if page.host() != host {
+                template = draft::template(&page.url, query).map_err(|why| {
+                    invalid(format!(
+                        "the site sent the browser from {host} to {}, and that address is not a results \
+                         page for the query: {why}",
+                        page.host()
+                    ))
+                })?;
+                notes.push(format!(
+                    "the address you gave went to {}: the entry is for that site, with its address",
+                    page.host()
+                ));
+            }
+            let plan = Plan { query, id: &id, name: &named.name, template };
             let Some(first) = seen else {
                 warnings.push(
                     "the ssoxy extension in your browser is too old to see the page's requests \
                      and the data in its scripts (update it): the draft reads the page's HTML only"
                         .to_owned(),
                 );
-                return self.finish(&page, query, &id, &named.name, &template, &dropped, &[], None, warnings).await;
+                return match self.try_finish(&page, &plan, &Vec::new(), None, &warnings, &notes).await {
+                    Some(got) => got,
+                    None => Err(none(page.host())),
+                };
             };
             let first = first.unwrap_or_else(|why| {
                 warnings.push(format!("the browser could not look at the page's requests and data ({why}): the draft reads its HTML only"));
                 Reported::default()
             });
-            let shapes = |r: &Reported| -> Vec<(String, String, Vec<String>)> {
+            let shapes = |r: &Reported| -> Blobs {
                 (r.data.iter())
                     .map(|b| (b.source.clone(), b.name.clone(), b.shape.clone()))
                     .collect()
             };
-            let blobs = shapes(&first);
-            if let Some(got) = self.try_finish(&page, query, &id, &named.name, &template, &dropped, &blobs, None, &warnings).await {
+            let mut blobs = shapes(&first);
+            if let Some(got) = self.try_finish(&page, &plan, &blobs, None, &warnings, &notes).await {
                 return got;
             }
             // Nothing in the page: the request it makes for its results, if it made one, gives the
@@ -162,11 +206,10 @@ impl<B: Browse + 'static> Web<B> {
                 return Err(none(&host));
             };
             let (seen, again) = self.look(&parsed, Some(&path), backend).await?;
-            let mut blobs = blobs;
             if let Some(Ok(second)) = seen {
                 blobs.extend(shapes(&second).into_iter().filter(|(s, _, _)| s == "request"));
             }
-            match self.try_finish(&again, query, &id, &named.name, &template, &dropped, &blobs, Some(&path), &warnings).await {
+            match self.try_finish(&again, &plan, &blobs, Some(&path), &warnings, &notes).await {
                 Some(got) => got,
                 None => Err(none(&host)),
             }
@@ -196,18 +239,14 @@ impl<B: Browse + 'static> Web<B> {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn try_finish(
         &self,
         page: &Page,
-        query: &str,
-        id: &str,
-        name: &str,
-        template: &str,
-        dropped: &[String],
+        plan: &Plan<'_>,
         blobs: &[(String, String, Vec<String>)],
         requested: Option<&str>,
         warnings: &[String],
+        notes: &[String],
     ) -> Option<Result<Drafted>> {
         let shapes: Vec<Shape> = blobs
             .iter()
@@ -219,40 +258,18 @@ impl<B: Browse + 'static> Web<B> {
             .collect();
         let inputs = Inputs {
             page,
-            query,
-            url: template,
-            id,
-            name,
+            query: plan.query,
+            url: &plan.template.url,
+            id: plan.id,
+            name: plan.name,
             blobs: &shapes,
             requested,
-            dropped,
+            dropped: &plan.template.dropped,
+            kept: &plan.template.kept,
         };
-        let d = draft::draft(&inputs)?;
+        let mut d = draft::draft(&inputs)?;
+        d.could_not.splice(0..0, notes.iter().cloned());
         Some(self.drafted(page, d, warnings.to_vec()).await)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn finish(
-        &self,
-        page: &Page,
-        query: &str,
-        id: &str,
-        name: &str,
-        template: &str,
-        dropped: &[String],
-        blobs: &[(String, String, Vec<String>)],
-        requested: Option<&str>,
-        warnings: Vec<String>,
-    ) -> Result<Drafted> {
-        match self
-            .try_finish(
-                page, query, id, name, template, dropped, blobs, requested, &warnings,
-            )
-            .await
-        {
-            Some(got) => got,
-            None => Err(none(page.host())),
-        }
     }
 
     async fn drafted(
@@ -270,6 +287,13 @@ impl<B: Browse + 'static> Web<B> {
         if let Some(why) = why {
             could_not.retain(|l| !l.starts_with("a saved page for"));
             could_not.push(format!("a saved page to check it by offline: {why}"));
+        }
+        if saved_page.is_some() {
+            warnings.push(
+                "the saved page keeps the first ten results as the page showed them, cut to what the \
+                 draft reads: a result can show your name or place. Read it before you share it"
+                    .to_owned(),
+            );
         }
         Ok(Drafted {
             id: d.id,
@@ -382,6 +406,81 @@ mod tests {
             .await
             .unwrap();
         super::super::tests::golden_answer("web_catalog_new", &got);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_host_makes_the_entry_for_that_host() {
+        let page = Page::from_html(
+            "https://www.shop-two.example/find?q=mouse",
+            format!(
+                "<html><body><ul class=\"results\">{}</ul></body></html>",
+                results(12)
+            ),
+        );
+        let web = user(Page {
+            probe: Some(
+                json!({"resources": [], "resources_total": 0, "other": {}, "data": [], "cookies": []}),
+            ),
+            ..page
+        });
+        let got = web
+            .draft("https://shop.example/search?q=mouse", "mouse", None)
+            .await
+            .unwrap();
+        assert_eq!(got.host, "www.shop-two.example");
+        assert_eq!(got.url, "https://www.shop-two.example/find?q={query}");
+        assert!(
+            got.could_not[0].contains("went to www.shop-two.example"),
+            "{:?}",
+            got.could_not
+        );
+        // Sent somewhere that doesn't hold the query: no draft, and it says where.
+        let away = Page::from_html("https://other.example/home", "<html><body>hi</body></html>");
+        let e = user(away)
+            .draft("https://shop.example/search?q=mouse", "mouse", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            crate::failure::Failure::of(&e).code,
+            crate::failure::Code::InvalidInput
+        );
+        assert!(format!("{e:#}").contains("other.example"), "{e:#}");
+    }
+
+    #[tokio::test]
+    async fn the_review_of_the_saved_page_is_a_warning_and_a_device_name_is_no_id() {
+        let page = Page::from_html(
+            "https://shop.example/search?q=mouse",
+            format!(
+                "<html><body><ul class=\"results\">{}</ul></body></html>",
+                results(12)
+            ),
+        );
+        let web = user(Page {
+            probe: Some(
+                json!({"resources": [], "resources_total": 0, "other": {}, "data": [], "cookies": []}),
+            ),
+            ..page
+        });
+        let got = web
+            .draft("https://shop.example/search?q=mouse", "mouse", None)
+            .await
+            .unwrap();
+        assert!(
+            got.warnings
+                .iter()
+                .any(|w| w.contains("Read it before you share it")),
+            "{:?}",
+            got.warnings
+        );
+        let e = web
+            .draft("https://shop.example/search?q=mouse", "mouse", Some("nul"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            crate::failure::Failure::of(&e).code,
+            crate::failure::Code::InvalidInput
+        );
     }
 
     #[tokio::test]

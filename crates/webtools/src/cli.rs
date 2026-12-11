@@ -271,8 +271,8 @@ pub enum CatalogCommand {
     /// ssoxy loads it in your browser, finds where the results are (schema.org data, the elements
     /// the page repeats, the JSON in its scripts, or the request it makes), writes an entry that
     /// reads them with a test case, and a saved page to check it by with `catalog check --saved`.
-    /// It saves nothing before you say yes, never overwrites a file, and says what it could not
-    /// draft. The saved page keeps only the first ten results, cut to what the draft reads: read
+    /// It saves nothing before you say yes, asks again before it replaces a file (`--yes` never
+    /// does), and says what it could not draft. The saved page keeps only the first ten results, cut to what the draft reads: read
     /// it before sharing it. See https://ssoxy.felipecrs.com/web/new/.
     New {
         /// The address of a results page of the site, for the text you searched for.
@@ -900,8 +900,8 @@ fn check_saved(ids: &[String], out: &Out) -> Result<u8> {
 }
 
 /// `ssoxy web catalog new`: the draft of an entry, shown, and saved in the user's catalog once
-/// they say yes (or `yes`). A file that is there is never replaced without asking, and `yes`
-/// never asks.
+/// they say yes (or `yes`). A file that is there is replaced only when the user says so at a
+/// terminal: `yes` never replaces one.
 async fn new_entry(
     web: &Web<Browser>,
     url: &str,
@@ -911,47 +911,47 @@ async fn new_entry(
     yes: bool,
     out: &Out,
 ) -> Result<u8> {
+    use std::io::IsTerminal as _;
+    let tty = std::io::stdin().is_terminal();
+    let dir = catalog(&Paths::get()?);
+    // What can stop the save is known before a page loads.
+    if !dry_run
+        && let Some(host) = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+    {
+        let id = id.map_or_else(|| draft::names(&host).id, str::to_owned);
+        ready(&dir, &id, yes, tty)?;
+    }
     let mut got = web.draft(url, query, id).await?;
     if dry_run {
-        let text = format!("{}{}", got.draft, todo_lines(&got.could_not));
+        let page = match &got.saved_page {
+            Some(html) => {
+                let lines: Vec<&str> = html.lines().collect();
+                let more = lines.len().saturating_sub(DRY_RUN_LINES);
+                let tail = if more > 0 {
+                    format!("\n… {more} more lines")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "\nThe saved page ({} bytes):\n{}{tail}\n",
+                    html.len(),
+                    lines[..lines.len().min(DRY_RUN_LINES)].join("\n")
+                )
+            }
+            None => String::new(),
+        };
+        let text = format!("{}{}{}", got.draft, todo_lines(&got.could_not), page);
         show(out, true, &got, &text, &got.warnings);
         return Ok(0);
     }
-    let dir = catalog(&Paths::get()?);
-    let entry = dir.join(format!("{}.jsonc", got.id));
-    let saved = got
-        .saved_page
-        .as_ref()
-        .map(|_| dir.join("fixtures").join(format!("{}.html", got.id)));
-    let there: Vec<&std::path::PathBuf> = [Some(&entry), saved.as_ref()]
-        .into_iter()
-        .flatten()
-        .filter(|p| p.exists())
-        .collect();
-    if yes && let Some(p) = there.first() {
-        let f = Failure::new(
-            Code::InvalidInput,
-            format!(
-                "{} is there already: --yes doesn't replace a file",
-                p.display()
-            ),
-        )
-        .agent("Remove the file, or pick another id with `--id`.");
-        return Err(f.into());
-    }
     if !yes {
-        use std::io::IsTerminal as _;
-        let declined = |why: &str| -> Result<u8> { Err(Failure::new(Code::Declined, why).into()) };
-        if !std::io::stdin().is_terminal() {
-            return declined(
-                "not saved: pass --yes to save it without a terminal to ask in, or --dry-run to print it",
-            );
-        }
         eprintln!("{}", printable(&got.draft));
         for line in todo_lines(&got.could_not).lines() {
             eprintln!("{}", printable(line));
         }
-        match &saved {
+        match &got.saved_page {
             Some(_) => eprintln!(
                 "\nThe saved page ({} bytes) keeps the first {} results, cut to what the draft reads. \
                  Read it before you share it: a page can show your name or your location.",
@@ -960,44 +960,27 @@ async fn new_entry(
             ),
             None => eprintln!("\nThere is no saved page for it."),
         }
-        let ask = |question: String| -> Result<bool> {
-            eprint!("{question} [y/N] ");
-            let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer)?;
-            Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
-        };
-        let all: Vec<String> = std::iter::once(&entry)
-            .chain(saved.iter())
-            .map(|p| p.display().to_string())
-            .collect();
-        if !ask(format!("Save {}?", all.join(" and ")))? {
-            return declined("not saved: you didn't say yes");
-        }
-        if let Some(p) = there.first()
-            && !ask(format!("{} is there already. Replace it?", p.display()))?
-        {
-            return declined("not saved: you didn't say replace");
-        }
     }
-    std::fs::create_dir_all(dir.join("fixtures"))
-        .with_context(|| format!("creating {}", dir.display()))?;
-    std::fs::write(&entry, &got.draft).with_context(|| format!("writing {}", entry.display()))?;
-    if let (Some(path), Some(html)) = (&saved, &got.saved_page) {
-        std::fs::write(path, html).with_context(|| format!("writing {}", path.display()))?;
-    }
-    got.written = Some(crate::tools::Written {
-        entry: entry.display().to_string(),
-        saved_page: saved.as_ref().map(|p| p.display().to_string()),
-    });
+    let mut ask = |question: &str| -> Result<bool> {
+        eprint!("{question} [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+    };
+    save(&dir, &mut got, yes, tty, &mut ask)?;
+    // The saved page is on disk now: the answer says where, not what is in it.
+    got.saved_page = None;
+    let written = got.written.as_ref().expect("saved");
     let text = format!(
         "Saved {}{}\n{}Next: `ssoxy web catalog check {}`{}",
-        entry.display(),
-        saved
+        written.entry,
+        written
+            .saved_page
             .as_ref()
-            .map_or(String::new(), |p| format!(" and {}", p.display())),
+            .map_or(String::new(), |p| format!(" and {p}")),
         todo_lines(&got.could_not),
         got.id,
-        match saved {
+        match &written.saved_page {
             Some(_) => format!(
                 ", or `ssoxy web catalog check {} --saved` with no browser",
                 got.id
@@ -1007,6 +990,113 @@ async fn new_entry(
     );
     show(out, true, &got, &text, &got.warnings);
     Ok(0)
+}
+
+/// How many lines of the saved page `--dry-run` prints.
+const DRY_RUN_LINES: usize = 60;
+
+/// Whether the entry `id` can be saved in `dir`: with `yes`, none of its files may be there (it
+/// never replaces one), and without it there must be a terminal to ask at.
+fn ready(dir: &std::path::Path, id: &str, yes: bool, tty: bool) -> Result<()> {
+    if yes {
+        let files = [
+            dir.join(format!("{id}.jsonc")),
+            dir.join("fixtures").join(format!("{id}.html")),
+        ];
+        if let Some(p) = files.iter().find(|p| p.exists()) {
+            let f = Failure::new(
+                Code::InvalidInput,
+                format!(
+                    "{} is there already: --yes doesn't replace a file",
+                    p.display()
+                ),
+            )
+            .agent("Remove the file, or pick another id with `--id`.");
+            return Err(f.into());
+        }
+    } else if !tty {
+        return Err(Failure::new(
+            Code::Declined,
+            "not saved: pass --yes to save it without a terminal to ask in, or --dry-run to print it",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Writes the draft's saved page and then its entry in `dir`, after `ask` says yes to saving
+/// them, and to replacing a file that is there (`yes` skips the first question and never
+/// replaces). A file is created, never opened over one that appeared meanwhile, and a saved page
+/// made here goes again when the entry can't be written: no entry is left whose case has no page.
+pub(crate) fn save(
+    dir: &std::path::Path,
+    got: &mut crate::tools::Drafted,
+    yes: bool,
+    tty: bool,
+    ask: &mut dyn FnMut(&str) -> Result<bool>,
+) -> Result<()> {
+    ready(dir, &got.id, yes, tty)?;
+    let entry = dir.join(format!("{}.jsonc", got.id));
+    let fixture = got
+        .saved_page
+        .as_ref()
+        .map(|_| dir.join("fixtures").join(format!("{}.html", got.id)));
+    let files: Vec<&std::path::PathBuf> = [Some(&entry), fixture.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let there: Vec<&std::path::PathBuf> = files.iter().copied().filter(|p| p.exists()).collect();
+    let declined = |why: &str| -> anyhow::Error { Failure::new(Code::Declined, why).into() };
+    if !yes {
+        let names: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+        if !ask(&format!("Save {}?", names.join(" and ")))? {
+            return Err(declined("not saved: you didn't say yes"));
+        }
+        if !there.is_empty() {
+            let names: Vec<String> = there.iter().map(|p| p.display().to_string()).collect();
+            if !ask(&format!(
+                "{} is there already. Replace it?",
+                names.join(" and ")
+            ))? {
+                return Err(declined("not saved: you didn't say replace"));
+            }
+        }
+    }
+    std::fs::create_dir_all(dir.join("fixtures"))
+        .with_context(|| format!("creating {}", dir.display()))?;
+    let write = |path: &std::path::Path, text: &str| -> Result<()> {
+        use std::io::Write as _;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        match path.exists() {
+            true => options.truncate(true),
+            false => options.create_new(true),
+        };
+        let mut file = options
+            .open(path)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.write_all(text.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
+    };
+    let mut made: Vec<&std::path::PathBuf> = Vec::new();
+    if let (Some(path), Some(html)) = (&fixture, &got.saved_page) {
+        let new = !path.exists();
+        write(path, html)?;
+        if new {
+            made.push(path);
+        }
+    }
+    if let Err(e) = write(&entry, &got.draft) {
+        for path in made {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(e);
+    }
+    got.written = Some(crate::tools::Written {
+        entry: entry.display().to_string(),
+        saved_page: fixture.as_ref().map(|p| p.display().to_string()),
+    });
+    Ok(())
 }
 
 /// What the draft could not do, as lines to finish.
@@ -1599,6 +1689,165 @@ mod tests {
         assert_eq!(exit_of(&got), 0);
         w.shop_cashback(&mut got, Sort::Price).await;
         assert_eq!(exit_of(&got), 1);
+    }
+
+    fn drafted(id: &str, saved_page: bool) -> crate::tools::Drafted {
+        crate::tools::Drafted {
+            id: id.into(),
+            name: "Shop".into(),
+            host: "shop.example".into(),
+            kind: "shop".into(),
+            source: draft::Source::Markup,
+            url: "https://shop.example/s?q={query}".into(),
+            draft: "{ \"entries\": [] }\n".into(),
+            results: Some(5),
+            complete: Some(5),
+            min: 2,
+            saved_page_bytes: saved_page.then_some(5),
+            could_not: Vec::new(),
+            written: None,
+            via: Default::default(),
+            warnings: Vec::new(),
+            saved_page: saved_page.then(|| "<html></html>".to_owned()),
+        }
+    }
+
+    fn code(e: &anyhow::Error) -> Code {
+        Failure::of(e).code
+    }
+
+    #[test]
+    fn a_draft_is_saved_with_its_page_after_two_yeses_for_a_file_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (entry, page) = (
+            dir.path().join("shop.jsonc"),
+            dir.path().join("fixtures/shop.html"),
+        );
+        let mut asked = Vec::new();
+        let mut yes = |q: &str| {
+            asked.push(q.to_owned());
+            Ok(true)
+        };
+        let mut got = drafted("shop", true);
+        save(dir.path(), &mut got, false, true, &mut yes).unwrap();
+        assert_eq!(std::fs::read_to_string(&entry).unwrap(), got.draft);
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), "<html></html>");
+        assert_eq!(
+            got.written.as_ref().unwrap().entry,
+            entry.display().to_string()
+        );
+        // One question when nothing is there; a second to replace.
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        let mut again = drafted("shop", true);
+        again.draft = "new\n".into();
+        asked.clear();
+        let mut yes = |q: &str| {
+            asked.push(q.to_owned());
+            Ok(true)
+        };
+        save(dir.path(), &mut again, false, true, &mut yes).unwrap();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[1].contains("Replace"), "{asked:?}");
+        assert_eq!(std::fs::read_to_string(&entry).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn yes_never_replaces_a_file_and_a_script_without_a_terminal_is_declined() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut never = |_: &str| -> Result<bool> { panic!("asked") };
+        // No terminal and no --yes: nothing is saved.
+        let e = save(
+            dir.path(),
+            &mut drafted("shop", true),
+            false,
+            false,
+            &mut never,
+        )
+        .unwrap_err();
+        assert_eq!(code(&e), Code::Declined);
+        assert!(!dir.path().join("shop.jsonc").exists());
+        // --yes saves what is not there, with no question.
+        save(
+            dir.path(),
+            &mut drafted("shop", true),
+            true,
+            false,
+            &mut never,
+        )
+        .unwrap();
+        // And is invalid_input for the entry that is there, and for a saved page alone.
+        let mut other = drafted("shop", true);
+        other.draft = "other\n".into();
+        let e = save(dir.path(), &mut other, true, false, &mut never).unwrap_err();
+        assert_eq!(code(&e), Code::InvalidInput);
+        assert_eq!(Failure::of(&e).code.exit_code(), 2);
+        std::fs::remove_file(dir.path().join("shop.jsonc")).unwrap();
+        let e = save(dir.path(), &mut other, true, false, &mut never).unwrap_err();
+        assert_eq!(code(&e), Code::InvalidInput);
+        assert_ne!(
+            std::fs::read_to_string(dir.path().join("fixtures/shop.html")).unwrap(),
+            "other\n"
+        );
+        assert!(!dir.path().join("shop.jsonc").exists());
+    }
+
+    #[test]
+    fn a_no_to_either_question_saves_nothing_and_keeps_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut no = |_: &str| Ok(false);
+        let e = save(dir.path(), &mut drafted("shop", true), false, true, &mut no).unwrap_err();
+        assert_eq!(code(&e), Code::Declined);
+        assert!(!dir.path().join("shop.jsonc").exists() && !dir.path().join("fixtures").exists());
+        std::fs::write(dir.path().join("shop.jsonc"), "mine\n").unwrap();
+        // Yes to saving, no to replacing.
+        let mut n = 0;
+        let mut second_no = |_: &str| {
+            n += 1;
+            Ok(n == 1)
+        };
+        let e = save(
+            dir.path(),
+            &mut drafted("shop", true),
+            false,
+            true,
+            &mut second_no,
+        )
+        .unwrap_err();
+        assert_eq!(code(&e), Code::Declined);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("shop.jsonc")).unwrap(),
+            "mine\n"
+        );
+        assert!(!dir.path().join("fixtures/shop.html").exists());
+    }
+
+    #[test]
+    fn an_entry_that_cant_be_written_leaves_no_saved_page_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the entry goes: replacing it fails after the saved page was written.
+        std::fs::create_dir(dir.path().join("shop.jsonc")).unwrap();
+        let mut yes = |_: &str| Ok(true);
+        let e = save(
+            dir.path(),
+            &mut drafted("shop", true),
+            false,
+            true,
+            &mut yes,
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("shop.jsonc"), "{e:#}");
+        assert!(!dir.path().join("fixtures/shop.html").exists());
+    }
+
+    #[test]
+    fn a_draft_with_no_saved_page_saves_only_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut yes = |_: &str| Ok(true);
+        let mut got = drafted("shop", false);
+        save(dir.path(), &mut got, false, true, &mut yes).unwrap();
+        assert!(dir.path().join("shop.jsonc").exists());
+        assert!(!dir.path().join("fixtures/shop.html").exists());
+        assert!(got.written.unwrap().saved_page.is_none());
     }
 
     #[test]

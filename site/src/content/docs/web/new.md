@@ -72,7 +72,7 @@ To finish:
 Without `--dry-run`, it shows the draft and `could_not`, and asks whether to save two files in your
 catalog folder (`ssoxy web catalog list` says where): `<id>.jsonc`, the entry, and
 `fixtures/<id>.html`, the saved page. Nothing is written before you say yes, and a file that is there
-is never replaced without a second question. `--yes` is for a script with no terminal: it saves
+is replaced only if you say so in a second question. `--yes` is for a script with no terminal: it saves
 without asking, and fails with `invalid_input` if either file exists (remove it, or pick another
 `--id`). `--id` also names the entry: by default it comes from the host (`www.shopee.com.br` is
 `shopee`), and an id the catalog has already is refused.
@@ -108,4 +108,4 @@ how it ended, never an address, a query or a selector ([ADR 0044](https://github
 text), `source`, `results` and `complete` for the saved page, `min`, `could_not`, and `written` when
 it saved. An agent can run `--dry-run --json`, edit the draft and give it to the user. It has no MCP
 tool: what it saves is for you to confirm. The decisions are in
-[ADR 0054](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0054-draft-an-entry-from-a-page.md).
+[ADR 0055](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0055-draft-an-entry-from-a-page.md).

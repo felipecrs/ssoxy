@@ -1,5 +1,5 @@
 //! `ssoxy web catalog new` against the pages saved from the built-in sites (`tests/fixtures`): the
-//! evidence for ADR 0054. It drafts an entry from each page with the site's own sample query, as
+//! evidence for ADR 0055. It drafts an entry from each page with the site's own sample query, as
 //! a page of a site that isn't in the catalog would be, and counts the drafts that read their own
 //! saved page back. A draft is not the built-in entry: it is where a person starts.
 use ssoxy_webtools::draft::{Inputs, draft, names};
@@ -47,6 +47,7 @@ fn most_saved_pages_give_a_draft_that_reads_its_own_saved_page() {
             blobs: &[],
             requested: None,
             dropped: &[],
+            kept: &[],
         };
         match draft(&inputs) {
             Some(d) if d.saved.is_ok() && d.results.is_some_and(|(_, c)| c >= d.min) => {
@@ -79,7 +80,7 @@ fn most_saved_pages_give_a_draft_that_reads_its_own_saved_page() {
         }
     }
     eprintln!("{}", report.join("\n"));
-    // ADR 0054: 9 of these 12 pages when it was written; a page that stops giving one is a change
+    // ADR 0055: 9 of these 12 pages when it was written; a page that stops giving one is a change
     // in how drafts are found, to look at.
     assert!(
         worked.len() >= 8,

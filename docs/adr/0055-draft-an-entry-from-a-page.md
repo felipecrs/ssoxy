@@ -1,9 +1,10 @@
-# ADR 0054: Draft an entry from a page
+# ADR 0055: Draft an entry from a page
 
-Status: accepted (2026-12-11). Builds on [ADR 0034](0034-check-the-catalog-against-the-real-web.md)
+Status: accepted (2026-12-10). Builds on [ADR 0034](0034-check-the-catalog-against-the-real-web.md)
 (a site's case), [ADR 0048](0048-replay-the-pages-own-request.md) (`page_request`) and
 [ADR 0052](0052-probe-a-page-by-structure.md) (`web probe`). The last open idea of
-[#178](https://github.com/felipecrs/ssoxy/issues/178): `ssoxy web catalog new`.
+[#178](https://github.com/felipecrs/ssoxy/issues/178): `ssoxy web catalog new`, the issue's
+`web new`, under `web catalog` with `add`, `check` and `list`.
 
 ## Context
 
@@ -62,8 +63,13 @@ draft's fields read (the field's own element with its text, and the elements abo
 result, with their tag, id and class), plus the attributes a field or the `each` reads. No script,
 form, field, style, comment or other attribute; an address has no query and no fragment, a long
 token-like segment of its path is `…`, and a `data:` or `javascript:` address is empty. For
-`schema` it is the first ten items with the keys of the kind's usual fields; for `script` the first
-ten objects of the list with the keys the fields read, and nothing else of the script. A page can
+`schema` it is the first ten items with only the leaves the kind's fields read, at their paths
+(`/name`, `/offers/price`: not a seller's object, reviews or a description); for `script` the first
+ten objects of the list with only the values the fields read, and nothing else of the script, not
+the script's `id`. Every address in them (`url`, `@id`, an offer's) is written without its query
+and fragment, as in `markup`, and tests plant a query and a token in each source and in a nested
+offer to hold that. The review of the draft is a warning in every answer, `--yes` and `--json`
+included, and `--dry-run` prints the saved page too. A page can
 still show the user's own name or place in a result ("for you in São Paulo"), and a cookie or a
 token can sit in a result's text: so the command shows the draft and the size of the saved page
 before asking, and says to read it before sharing it. Cookie values are never in it: ssoxy reads
@@ -72,17 +78,27 @@ rules hold for what it reports (names, never values) and for the log: a `web cat
 has the command, the host of the page and how it ended, never the address, the query, a selector
 or the draft.
 
-**It never overwrites, and `--yes` can't ask.** The prompt is on a terminal (stderr), shows the
+**It asks before it replaces a file, and `--yes` never replaces one.** The prompt is on a terminal (stderr), shows the
 draft and `could_not`, and asks to save the entry and its saved page. A file that is already there
 is a second question; with `--yes` (a script, no terminal) it is `invalid_input`, never a
 replacement: the person removes the file first. Without a terminal and without `--yes` it is
 `declined`. `--dry-run` prints the draft on stdout and writes nothing. An id that an entry of the
 catalog has, built in or the user's, is refused: `--id` picks another.
 
-**The address.** The sample query becomes `{query}` (or `{query:slug}` in a path); a parameter whose value is a word, a number or an id of up to 24 characters stays
-(`?page=1&sort=price`); the rest are named in `could_not` and left out (a session id, a signed URL,
-an e-mail address). An address whose path holds a token-like segment is refused: it is the page of
-one person.
+**The address.** The sample query becomes `{query}` (or `{query:slug}` in a path); a parameter
+stays when its value is a word, a number or an id of up to 24 characters and its name does not say
+it is a person's (`id`, `uid`, `user`, `email`, `token`, `session`, `key`, `auth`…): `?page=1&sort=price`.
+The rest are named in `could_not` and left out. What stays is listed there too, with the path
+when it has more than the search's, for the person to read: a short value can still be theirs
+(`?profile=felipe`). An address whose path holds a token-like segment is refused. When the site
+sends the browser to another host, the entry is for that host and its address, if it holds the
+query, and `could_not` says so. An id Windows reserves for a device (`con`, `nul`, `com1`) is
+refused.
+
+**Writing.** The checks that don't need the page (a terminal to ask at, or `--yes` and a file
+that is there) come before it loads. The saved page is written first, each file created and never
+opened over one that appeared meanwhile, and removed again if the entry can't be written: no entry
+is left whose case has no page. A replaced file is not restored if the second write fails.
 
 **The contract.** `web catalog new` is in `CONTRACTS` (`loads_pages`, `writes_files`, `asks_user`)
 with a golden, `web catalog check --saved` loads no page. No new code: `invalid_input` (a query the
