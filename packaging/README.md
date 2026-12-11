@@ -64,7 +64,7 @@ To send the first version, the repository owner:
    (`packaging/refresh-winget.sh`) points the three files at a release, with the SHA-256s of its real
    assets, and `winget validate --manifest packaging/winget` checks them. The files use manifest schema
    1.28.0, the newest in [winget-pkgs' schema docs](https://github.com/microsoft/winget-pkgs/tree/master/doc/manifest/schema)
-   on 2026-12-11.
+   on 2026-12-10.
 2. Opens a pull request. winget's maintainers review it.
 
 Once it is in, have the release workflow send each new version with a tool made for it, such as
