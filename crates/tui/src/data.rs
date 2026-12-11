@@ -3,12 +3,12 @@
 //! (ADR 0051). A [`Snapshot`] is built by [`Loader::load`] on a worker thread once a second and
 //! replaces the one on screen; nothing in it holds a cookie.
 use crate::fmt::{clean, clip};
+use crate::logcache;
 use crate::tabs::{catalog, extension, health, services, settings, sites};
 use serde_json::Value;
 use ssoxy_core::log::{self, Timestamp};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// Where the dashboard reads, and what it asks the machine. Plain functions for the two questions
 /// that touch other processes, so a test answers them without any.
@@ -86,12 +86,18 @@ pub struct Event {
     pub host: String,
     /// The MCP client's name, when it gave one.
     pub client: String,
-    /// `done`, `failed`, `needs_user`, `declined`, `exited`, `running` or `acting`.
+    /// `done`, `failed`, `needs_user`, `declined`, `exited`, `running`, `waiting` or `acting`.
     pub outcome: String,
     /// The error code of a failure.
     pub error: String,
     pub took_ms: Option<u64>,
     pub pid: Option<u32>,
+    /// What a command that is waiting waits for (`allow` or `sign_in`), from the `waiting` field of
+    /// its line; empty for a line that is not a wait, and for any other word in the field.
+    pub reason: String,
+    /// Where the line is in the files, to put lines with the same time in the order they were
+    /// written ([`crate::logcache`]).
+    pub seq: u64,
     /// The line as pretty JSON, with secret-looking fields taken out ([`scrub`]); empty past the
     /// newest [`DETAIL_LINES`].
     pub text: String,
@@ -103,7 +109,10 @@ impl Event {
     /// Whether it ended in something that wants a look: not `done`, and not a line that only says
     /// something has begun.
     pub fn is_problem(&self) -> bool {
-        !matches!(self.outcome.as_str(), "" | "done" | "running" | "acting")
+        !matches!(
+            self.outcome.as_str(),
+            "" | "done" | "running" | "acting" | "waiting"
+        )
     }
 }
 
@@ -206,6 +215,11 @@ impl Event {
             outcome: s("outcome"),
             error: s("error"),
             took_ms: v.get("duration_ms").and_then(Value::as_u64),
+            seq: 0,
+            // Only what the dashboard knows is shown: the field is the log's, which anyone can write.
+            reason: Some(s("waiting"))
+                .filter(|w| matches!(w.as_str(), "allow" | "sign_in"))
+                .unwrap_or_default(),
             pid: v
                 .get("pid")
                 .and_then(Value::as_u64)
@@ -232,24 +246,24 @@ impl Event {
 pub struct Snapshot {
     pub at: Option<Timestamp>,
     /// The log's lines, newest first, the newest [`DETAIL_LINES`] with their text.
-    pub events: Arc<Vec<Event>>,
+    pub events: Arc<Vec<Arc<Event>>>,
     /// Lines of the log that could not be read.
     pub unreadable: usize,
+    /// Bytes of the log's two files that were not read, being older than the dashboard reads.
+    pub log_cut: u64,
     pub services: services::Data,
     pub sites: sites::Data,
-    pub settings: settings::Data,
+    pub settings: Arc<settings::Data>,
     pub extension: extension::Data,
     pub catalog: catalog::Data,
     /// What the quick checks of the Health tab found: those that read a file, not a child.
     pub checks: Vec<health::Check>,
 }
 
-/// Builds snapshots, remembering the log it read while the file stays as it is.
+/// Builds snapshots, remembering the log it read: a tick reads what was appended, not the file.
 #[derive(Default)]
 pub struct Loader {
-    stamp: Option<[Option<(u64, SystemTime)>; 2]>,
-    events: Arc<Vec<Event>>,
-    unreadable: usize,
+    log: logcache::Cache,
     /// The extension is asked every few loads: it is a round trip to another process.
     ext: Vec<services::Ext>,
     ext_age: usize,
@@ -257,11 +271,18 @@ pub struct Loader {
     quiet: bool,
     /// The catalog, read again when a file of the user's folder changes.
     catalog: Option<(catalog::Stamp, Arc<catalog::Entries>)>,
+    /// The config file and what is built from it, read again when the file changes.
+    config: Option<Parsed>,
+    /// The commands that began and have no ending line, found again when the log changes: which
+    /// of them still runs is asked every tick.
+    unended: Vec<services::Proc>,
 }
 
-fn stamp(path: &std::path::Path) -> Option<(u64, SystemTime)> {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.len(), m.modified().ok()?))
+/// The config file as of `stamp`, with the Settings tab's rows built from it.
+struct Parsed {
+    stamp: logcache::Stamp,
+    config: Arc<anyhow::Result<ssoxy_core::settings::Config>>,
+    settings: Arc<settings::Data>,
 }
 
 impl Loader {
@@ -275,34 +296,33 @@ impl Loader {
         }
     }
 
+    /// Reads the config file again at the next load, though it looks as it did: for after the
+    /// dashboard wrote it, which can be within the clock's step of the write before.
+    pub fn forget(&mut self) {
+        self.config = None;
+    }
+
     pub fn load(&mut self, env: &Env, now: Timestamp) -> Snapshot {
-        let path = env.log();
-        let now_stamp = [stamp(&log::older(&path)), stamp(&path)];
-        if self.stamp != Some(now_stamp) {
-            let all = log::view::read(
-                &path,
-                &log::view::Filter {
-                    limit: 0,
-                    ..Default::default()
-                },
-            );
-            let total = all.entries.len();
-            // Newest first, and only the newest keep their text.
-            self.events = Arc::new(
-                all.entries
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .map(|(i, v)| Event::of(v, total - i <= DETAIL_LINES))
-                    .collect(),
-            );
-            self.unreadable = all.unreadable;
-            self.stamp = Some(now_stamp);
+        self.load_with(env, now, !self.quiet)
+    }
+
+    /// As [`Loader::load`], without asking the extension: for the dashboard's own reads, which keep
+    /// what the worker last heard from it.
+    pub fn load_quiet(&mut self, env: &Env, now: Timestamp) -> Snapshot {
+        self.load_with(env, now, false)
+    }
+
+    fn load_with(&mut self, env: &Env, now: Timestamp, ask: bool) -> Snapshot {
+        let log = self.log.read(&env.log());
+        if log.changed {
+            self.unended = services::unended(&log.events);
         }
-        if self.ext_age == 0 && !self.quiet {
-            self.ext = (env.extension)();
+        if ask {
+            if self.ext_age == 0 {
+                self.ext = (env.extension)();
+            }
+            self.ext_age = (self.ext_age + 1) % 5;
         }
-        self.ext_age = (self.ext_age + 1) % 5;
         let files = catalog::stamp(&catalog::dir(env));
         if self.catalog.as_ref().is_none_or(|(was, _)| *was != files) {
             self.catalog = Some((files, Arc::new(catalog::read(env))));
@@ -312,24 +332,42 @@ impl Loader {
             .as_ref()
             .map(|(_, e)| e.clone())
             .unwrap_or_default();
-        let config = ssoxy_core::settings::Config::load(&env.config);
-        let sites = sites::load(env, now, &self.events, &config);
-        let mut services = services::load(env, now, &self.events, &sites, &self.ext);
+        let stamp = logcache::stamp(&env.config);
+        let parsed = match &self.config {
+            Some(p) if stamp.is_some() && p.stamp == stamp => {
+                (p.config.clone(), p.settings.clone())
+            }
+            _ => {
+                let config = Arc::new(ssoxy_core::settings::Config::load(&env.config));
+                let settings = Arc::new(settings::load(env, &config));
+                self.config = Some(Parsed {
+                    stamp,
+                    config: config.clone(),
+                    settings: settings.clone(),
+                });
+                (config, settings)
+            }
+        };
+        let (config, settings) = parsed;
+        let sites = sites::load(env, now, &log.events, &config);
+        let mut services = services::load(env, now, &log.events, &self.unended, &sites, &self.ext);
         // With the log off the lines of what is running are old: don't show them as current.
-        services.log_off = config.as_ref().is_ok_and(|c| !c.log_enabled());
+        services.log_off = (*config).as_ref().is_ok_and(|c| !c.log_enabled());
         if services.log_off {
             services.running.clear();
+            services.waiting.clear();
         }
         Snapshot {
             at: Some(now),
-            unreadable: self.unreadable,
+            unreadable: log.unreadable,
+            log_cut: log.cut,
             services,
-            checks: health::quick(env, &sites, &self.events, self.unreadable),
-            settings: settings::load(env, &config),
+            checks: health::quick(env, &sites, &log.events, log.unreadable),
+            settings,
             extension: extension::load(env),
-            catalog: catalog::load(entries, &sites.allow, &self.events),
+            catalog: catalog::load(entries, &sites.allow, &log.events),
             sites,
-            events: self.events.clone(),
+            events: log.events,
         }
     }
 }
@@ -526,5 +564,101 @@ pub mod tests {
             "{n} lines: first read {first:?}, unchanged {again:?}, {} events",
             snap.events.len()
         );
+    }
+}
+
+/// How much a tick costs: not a check, a measurement for ADR 0059.
+/// `SSOXY_COST_MB=50 cargo test -p ssoxy-tui --release tick_cost -- --ignored --nocapture`
+#[cfg(test)]
+mod cost {
+    use super::tests::env_in;
+    use super::*;
+    use crate::state::tests_support::press;
+    use crate::state::{App, Msg};
+    use ratatui::crossterm::event::KeyCode;
+    use std::time::Instant;
+
+    fn sites_config(n: usize) -> String {
+        let sites: Vec<String> = (0..n)
+            .map(|i| format!(r#""site{i}": {{"url": "https://site{i}.example.com"}}"#))
+            .collect();
+        format!(
+            r#"{{"allow": ["*.example.com"], "sites": {{{}}}}}"#,
+            sites.join(",")
+        )
+    }
+
+    /// About `bytes` of lines of an hour of use, one in four ending badly, over 500 hosts.
+    fn log_of(bytes: usize) -> String {
+        let mut out = String::with_capacity(bytes + 400);
+        let mut i = 0u64;
+        while out.len() < bytes {
+            let sec = i % 3600;
+            out.push_str(&format!(
+                r#"{{"event":"run","at":"2026-12-10T11:{:02}:{:02}Z","command":"run","host":"site{}.example.com","outcome":"{}","duration_ms":{}}}"#,
+                sec / 60,
+                sec % 60,
+                i % 500,
+                ["done", "failed", "done", "needs_user"][(i % 4) as usize],
+                100 + i % 5000
+            ));
+            out.push('\n');
+            i += 1;
+        }
+        out
+    }
+
+    fn ms(t: Instant) -> f64 {
+        t.elapsed().as_secs_f64() * 1000.0
+    }
+
+    #[test]
+    #[ignore = "a measurement"]
+    fn tick_cost() {
+        let mb: usize = std::env::var("SSOXY_COST_MB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(50);
+        let (dir, env) = env_in(&sites_config(500));
+        let log_path = dir.path().join("log.jsonl");
+        std::fs::write(&log_path, log_of(mb * 1024 * 1024)).unwrap();
+        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
+        let mut loader = Loader::default();
+        let t = Instant::now();
+        let snap = loader.load(&env, now);
+        println!("{mb} MB log, 500 sites, {} lines kept", snap.events.len());
+        println!("first load (startup)          {:>8.1} ms", ms(t));
+        let t = Instant::now();
+        loader.load(&env, now);
+        println!("tick, nothing new             {:>8.1} ms", ms(t));
+        use std::io::Write;
+        let line = r#"{"event":"run","at":"2026-12-10T11:59:59Z","command":"run","host":"site1.example.com","outcome":"done","duration_ms":10}"#;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+        drop(f);
+        let t = Instant::now();
+        let snap = loader.load(&env, now);
+        println!("tick, one line appended       {:>8.1} ms", ms(t));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(env.clone(), snap.clone(), tx);
+        let t = Instant::now();
+        app.msg(Msg::Snapshot(Box::new(snap)));
+        println!("applying a snapshot           {:>8.1} ms", ms(t));
+        for (i, tab) in crate::tabs::Tab::ALL.iter().enumerate() {
+            app.key(press(KeyCode::Char(char::from(b'1' + i as u8))));
+            let theme = crate::theme::Theme::new(true, true);
+            let t = Instant::now();
+            for _ in 0..10 {
+                crate::view::screen(&app, 120, 40, &theme);
+            }
+            println!(
+                "frame, {:<9}              {:>8.2} ms",
+                tab.title(),
+                ms(t) / 10.0
+            );
+        }
     }
 }

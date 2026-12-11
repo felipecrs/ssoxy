@@ -70,11 +70,6 @@ impl Tab {
         Tab::ALL[(i + delta).rem_euclid(Tab::ALL.len() as isize) as usize]
     }
 
-    /// Whether `/` narrows its list.
-    pub fn filters(self) -> bool {
-        !matches!(self, Tab::Health)
-    }
-
     /// The keys of the tab for the footer and the help, after the ones every tab has.
     pub fn keys(self) -> &'static [(&'static str, &'static str)] {
         match self {
@@ -124,20 +119,70 @@ pub fn opened(app: &mut App) {
     }
 }
 
+/// The row the cursor is on, among those the filter lets through.
+pub fn cursor(app: &App) -> usize {
+    match app.tab {
+        Tab::Services => app.services.sel,
+        Tab::Sites => app.sites.sel,
+        Tab::Log => app.log.sel,
+        Tab::Health => app.health.scroll,
+        Tab::Settings => app.settings.sel,
+        Tab::Extension => app.ext.sel,
+        Tab::Catalog => app.catalog.sel,
+        Tab::Actions => app.actions.sel,
+    }
+}
+
+/// Puts the cursor on row `at`, as moving it there with the keys would: what a click on a row does.
+pub fn select(app: &mut App, at: usize) {
+    match app.tab {
+        Tab::Services => app.services.sel = at,
+        Tab::Sites => app.sites.sel = at,
+        Tab::Log => log::select(app, at),
+        Tab::Health => {}
+        Tab::Settings => app.settings.sel = at,
+        Tab::Extension => app.ext.sel = at,
+        Tab::Catalog => app.catalog.sel = at,
+        Tab::Actions => app.actions.sel = at,
+    }
+}
+
+/// How many rows of the open tab the filter lets through, and how many it has.
+pub fn counts(app: &App) -> (usize, usize) {
+    let snap = &app.snap;
+    match app.tab {
+        Tab::Services => (
+            services::used(app).len(),
+            snap.services.used[app.services.window.min(2)].len(),
+        ),
+        Tab::Sites => (
+            sites::items(app).len(),
+            snap.sites.sites.len() + snap.sites.allow.len() + snap.sites.blocked.len(),
+        ),
+        Tab::Log => (log::shown(app).len(), snap.events.len()),
+        Tab::Health => health::counts(app),
+        Tab::Settings => (
+            settings::items(app).len(),
+            settings::scope_of(snap, &app.settings)
+                .map_or(0, |s| s.rows.len() + snap.settings.skipped.len()),
+        ),
+        Tab::Extension => (extension::rows(app).len(), snap.extension.browsers.len()),
+        Tab::Catalog => (catalog::rows(app).len(), snap.catalog.entries.list.len()),
+        Tab::Actions => (actions::rows(app).len(), actions::all(app).len()),
+    }
+}
+
 /// The filter text changed.
 pub fn filtered(app: &mut App) {
     match app.tab {
         Tab::Services => app.services.sel = 0,
         Tab::Sites => app.sites.sel = 0,
-        Tab::Log => {
-            app.log.sel = 0;
-            app.log.sel_key = None;
-        }
+        Tab::Log => log::follow(app),
         Tab::Settings => app.settings.sel = 0,
         Tab::Extension => app.ext.sel = 0,
         Tab::Catalog => app.catalog.sel = 0,
         Tab::Actions => app.actions.sel = 0,
-        Tab::Health => {}
+        Tab::Health => app.health.scroll = 0,
     }
 }
 

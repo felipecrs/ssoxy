@@ -17,6 +17,9 @@
       "paging: the draft reads the first page only; add `paging` for the rest"
     ],
     "via": {
+      "tiers": [
+        "browser"
+      ],
       "method": "extension",
       "browser": "chrome"
     },

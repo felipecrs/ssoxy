@@ -72,6 +72,9 @@
       "theme"
     ],
     "via": {
+      "tiers": [
+        "browser"
+      ],
       "method": "extension",
       "browser": "chrome"
     }

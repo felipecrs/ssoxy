@@ -57,6 +57,9 @@
     ],
     "results_total": 10,
     "via": {
+      "tiers": [
+        "browser"
+      ],
       "method": "cookies",
       "browser": "chrome"
     }

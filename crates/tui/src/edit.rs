@@ -121,9 +121,14 @@ pub enum Scope {
 pub fn current(config: &Config, scope: &Scope, path: &[String]) -> Option<Value> {
     // The file's own text, not the structs written back: they leave out a `false` and what this
     // version does not know.
-    let file = config.raw()?;
+    current_in(config.raw().as_ref(), scope, path)
+}
+
+/// As [`current`], in the text `config.raw()` gave, for a caller that reads many keys.
+pub fn current_in(file: Option<&Value>, scope: &Scope, path: &[String]) -> Option<Value> {
+    let file = file?;
     let root = match scope {
-        Scope::Global => &file,
+        Scope::Global => file,
         Scope::Site(name) => file.get("sites")?.get(name.as_str())?,
     };
     path.iter()

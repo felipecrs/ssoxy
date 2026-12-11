@@ -1,6 +1,6 @@
 # ADR 0026: ssoxy's own browser looks like a regular browser
 
-Status: accepted (2026-12-05). It shipped in v0.10.0 (#127), and the owner kept it on 2026-12-08 (#191), for users without the extension. [ADR 0030](0030-extension-loads-every-page.md) limits it to the methods `cookies` and `capture`: under `extension` ssoxy's own browser never starts. Supersedes ADR 0017's "ssoxy does not hide that its browser is automated".
+Status: accepted (2026-12-05). It shipped in v0.10.0 (#127), and the owner kept it on 2026-12-08 (#191), for users without the extension. [ADR 0030](0030-extension-loads-every-page.md) limits it to the methods `cookies` and `capture`: under `extension` ssoxy's own browser never starts. [ADR 0058](0058-quiet-fetch.md) (2026-12-11) puts a quiet HTTP tier in front of it: a page whose content is in the response no longer starts this browser, and the browser loads only a page that says it needs its scripts. Supersedes ADR 0017's "ssoxy does not hide that its browser is automated".
 
 Amended by [ADR 0056](0056-own-browser-lab-and-leaks.md) (2026-12-11): a lab of the checks open-source bot detectors run measured what is left. Pages a page opens in new windows are disguised before they load, and ssoxy reads pages in an isolated world. Shared and service workers still say `HeadlessChrome`, measured again, with the `--user-agent` flag tried.
 

@@ -162,6 +162,15 @@ pub struct Web {
     /// The browser `ssoxy web` uses; see the top-level `browser`. Default: the top-level one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
+    /// Whether, under the `cookies` and `capture` methods, a page whose content is in the first
+    /// response is fetched with a plain HTTP request that has Chrome's TLS and HTTP/2 fingerprint,
+    /// before ssoxy's own browser is started. Default: `true`. The browser still loads a page
+    /// that came back without its content because it needs its scripts, and a page the request
+    /// couldn't reach (a proxy or a TLS inspection that only the browser gets through: turn it off
+    /// there). A captcha, a sign-in or a consent page is never loaded again another way. Under
+    /// `extension` pages always load in your browser, and this has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<bool>,
 }
 
 /// The local log's settings: `ssoxy log` shows it.
@@ -804,6 +813,13 @@ impl Config {
             (None, Some(m)) => (m.0, WebFrom::Top),
             (None, None) => (Method::default(), WebFrom::Default),
         }
+    }
+
+    /// Whether `ssoxy web` fetches a page whose content is in the response with a quiet HTTP
+    /// request before it starts ssoxy's own browser: `web.quiet`, default `true`. Only for the
+    /// methods that use ssoxy's own browser.
+    pub fn web_quiet(&self) -> bool {
+        self.web.as_ref().and_then(|w| w.quiet).unwrap_or(true)
     }
 
     /// The browser `ssoxy web` names: `web`'s `browser`, else the top-level one. A `--browser` flag

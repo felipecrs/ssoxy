@@ -857,6 +857,7 @@ mod tests {
                 Box::new(crate::tools::Loaded {
                     method: method.into(),
                     browser: None,
+                    ..Default::default()
                 })
             });
             checked(id, Status::Broken).failed(&failure)
@@ -888,6 +889,7 @@ mod tests {
         hostless.via = Some(Box::new(crate::tools::Loaded {
             method: "cookies".into(),
             browser: None,
+            ..Default::default()
         }));
         let got = checked("five", Status::Broken).failed(&hostless);
         assert_eq!(got.why, "run `ssoxy allow add www.five.test`");
@@ -962,6 +964,7 @@ mod tests {
         let via = crate::tools::Loaded {
             method: "extension".into(),
             browser: Some("ViaBrowser".into()),
+            ..Default::default()
         };
         let failure = Failure {
             via: Some(Box::new(via)),

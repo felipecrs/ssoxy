@@ -68,7 +68,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   sites: `"web": {"method": "extension", "browser": "brave"}` loads web pages in Brave through the
   extension while `run`, `mcp` and the shims keep the top-level values. A key `web` leaves out is
   the top-level one, and then the default. Without it, `ssoxy web` takes the top-level `method` and
-  `browser`, as before. See [Which browser loads the pages](/web/browsers/).
+  `browser`, as before. See [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
+  off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
+  ssoxy's own browser starts (default `true`; `extension` never has one).
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
 - `hook` sets what the [agent plugin's hook](/guides/agent-plugin/) stops: `"fetch": false` leaves the
   host's own page fetch alone, and `"search": true` sends its web search to ssoxy too.

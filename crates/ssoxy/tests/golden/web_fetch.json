@@ -17,6 +17,9 @@
     ],
     "products_total": 1,
     "via": {
+      "tiers": [
+        "browser"
+      ],
       "method": "cookies",
       "browser": "chrome"
     }

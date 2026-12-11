@@ -541,7 +541,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
     // deletes the profile it left (`browser::sweep`).
     let done = tokio::select! {
-        done = serve(command, web) => done,
+        done = Box::pin(serve(command, web)) => done,
         code = stopped() => {
             // A question still open, such as a capture's for the screen, closes as Not now.
             ssoxy_core::ask::close();
@@ -597,16 +597,19 @@ async fn stopped() -> u8 {
 async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
     match command {
         Command::Mcp(_) => {
-            // The host keeps stderr as the server's log: say how each page went there.
-            (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
-            let server = Server::new(web, acting()?);
-            server
-                .serve(rmcp::transport::stdio())
-                .await
-                .context("starting the MCP server")?
-                .waiting()
-                .await?;
-            Ok(0)
+            Box::pin(async move {
+                // The host keeps stderr as the server's log: say how each page went there.
+                (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
+                let server = Server::new(web, acting()?);
+                server
+                    .serve(rmcp::transport::stdio())
+                    .await
+                    .context("starting the MCP server")?
+                    .waiting()
+                    .await?;
+                Ok(0)
+            })
+            .await
         }
         Command::Search {
             query,
@@ -614,8 +617,11 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             page,
             out,
         } => {
-            let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.search(&query, engine.as_deref(), page.max(1))).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Fetch {
             url,
@@ -624,12 +630,15 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             max_length,
             out,
         } => {
-            let extract = match extract {
-                ExtractArg::Auto => Extract::Auto,
-                ExtractArg::Page => Extract::Page,
-            };
-            let got = web.fetch(&url, extract, start_index, max_length).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let extract = match extract {
+                    ExtractArg::Auto => Extract::Auto,
+                    ExtractArg::Page => Extract::Page,
+                };
+                let got = Box::pin(web.fetch(&url, extract, start_index, max_length)).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Probe {
             url,
@@ -637,8 +646,11 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             request,
             out,
         } => {
-            let got = web.probe(&url, &selects, request.as_deref()).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.probe(&url, &selects, request.as_deref())).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Products {
             query,
@@ -649,9 +661,19 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             cashback,
             out,
         } => {
-            let got =
-                (web.shop_at(&query, &sources, sort, per_source.max(1), cashback, detail)).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.shop_at(
+                    &query,
+                    &sources,
+                    sort,
+                    per_source.max(1),
+                    cashback,
+                    detail,
+                ))
+                .await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Stays {
             place,
@@ -665,9 +687,9 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             cashback,
             out,
         } => {
-            let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
-            let mut got = web
-                .stays(
+            Box::pin(async move {
+                let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
+                let mut got = Box::pin(web.stays(
                     &place,
                     &trip,
                     adults.is_some(),
@@ -675,12 +697,14 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     sort,
                     per_source.max(1),
                     offers,
-                )
+                ))
                 .await?;
-            if cashback {
-                web.stays_cashback(&mut got).await;
-            }
-            answer(&out, &got)
+                if cashback {
+                    Box::pin(web.stays_cashback(&mut got)).await;
+                }
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Flights {
             from,
@@ -694,28 +718,39 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             cashback,
             out,
         } => {
-            let journey =
-                crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
-            let mut got = (web.flights(
-                &journey,
-                adults.is_some(),
-                &sources,
-                sort,
-                per_source.max(1),
-            ))
-            .await?;
-            if cashback {
-                web.flights_cashback(&mut got, sort).await;
-            }
-            answer(&out, &got)
+            Box::pin(async move {
+                let journey = crate::tools::journey(
+                    &from,
+                    &to,
+                    &depart,
+                    ret.as_deref(),
+                    adults.unwrap_or(1),
+                )?;
+                let mut got = Box::pin(web.flights(
+                    &journey,
+                    adults.is_some(),
+                    &sources,
+                    sort,
+                    per_source.max(1),
+                ))
+                .await?;
+                if cashback {
+                    Box::pin(web.flights_cashback(&mut got, sort)).await;
+                }
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Promos {
             program,
             sources,
             out,
         } => {
-            let got = web.promos(program.as_deref(), &sources).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.promos(program.as_deref(), &sources)).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Website {
             website,
@@ -723,12 +758,15 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             page,
             out,
         } => {
-            let got = web.search_site(&website, &query, page.max(1)).await?;
+            let got = Box::pin(web.search_site(&website, &query, page.max(1))).await?;
             answer(&out, &got)
         }
         Command::Cashback { store, out } => {
-            let got = web.cashback(&store).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.cashback(&store)).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Catalog {
             command:
@@ -740,9 +778,12 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     out,
                 },
         } => {
-            // Nobody is asked to answer a page here: an entry that needs the user is its result.
-            let web = web.attended(false);
-            check(&web, &entries, report, write_status.as_deref(), &out).await
+            Box::pin(async move {
+                // Nobody is asked to answer a page here: an entry that needs the user is its result.
+                let web = web.attended(false);
+                Box::pin(check(&web, &entries, report, write_status.as_deref(), &out)).await
+            })
+            .await
         }
         Command::Catalog {
             command:
@@ -754,8 +795,22 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     yes,
                     out,
                 },
-        } => new_entry(&web, &url, &query, id.as_deref(), dry_run, yes, &out).await,
-        Command::Actions { command } => actions(command, web).await,
+        } => {
+            Box::pin(async move {
+                Box::pin(new_entry(
+                    &web,
+                    &url,
+                    &query,
+                    id.as_deref(),
+                    dry_run,
+                    yes,
+                    &out,
+                ))
+                .await
+            })
+            .await
+        }
+        Command::Actions { command } => Box::pin(actions(command, web)).await,
         Command::Catalog { .. } => unreachable!("handled before"),
     }
 }
@@ -1118,34 +1173,40 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             params,
             out,
         } => {
-            let got = match entry {
-                None => web.catalog(None)?,
-                Some(entry) => {
-                    let params = params.into_iter().collect();
-                    web.list_actions(&entry, action.as_deref(), &params).await?
-                }
-            };
-            show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
-            Ok(u8::from(got.partial()))
+            Box::pin(async move {
+                let got = match entry {
+                    None => web.catalog(None)?,
+                    Some(entry) => {
+                        let params = params.into_iter().collect();
+                        Box::pin(web.list_actions(&entry, action.as_deref(), &params)).await?
+                    }
+                };
+                show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
+                Ok(u8::from(got.partial()))
+            })
+            .await
         }
         ActionsCommand::Notify { out } => {
-            let (mut all, mut notes) = (Vec::new(), Vec::new());
-            for a in web.catalog(None)?.actions {
-                if a.params.is_empty() {
-                    let got = web
-                        .list_actions(&a.site, Some(&a.action), &BTreeMap::new())
-                        .await?;
-                    all.extend(got.actions);
-                    notes.extend(got.warnings);
+            Box::pin(async move {
+                let (mut all, mut notes) = (Vec::new(), Vec::new());
+                for a in web.catalog(None)?.actions {
+                    if a.params.is_empty() {
+                        let got =
+                            Box::pin(web.list_actions(&a.site, Some(&a.action), &BTreeMap::new()))
+                                .await?;
+                        all.extend(got.actions);
+                        notes.extend(got.warnings);
+                    }
                 }
-            }
-            let got = Actions {
-                actions: all,
-                warnings: notes,
-            };
-            tell_new(&got);
-            show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
-            Ok(u8::from(got.partial()))
+                let got = Actions {
+                    actions: all,
+                    warnings: notes,
+                };
+                tell_new(&got);
+                show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
+                Ok(u8::from(got.partial()))
+            })
+            .await
         }
         ActionsCommand::Run {
             entry,
@@ -1154,23 +1215,26 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             items,
             out,
         } => {
-            let params = params.into_iter().collect();
-            let plan = web.plan_action(&entry, &action, &params, &items).await?;
-            let Some(confirmed) = confirm_here(&plan).await? else {
-                let f = Failure::new(Code::Declined, "you didn't confirm, so nothing was done");
-                return Err(f.into());
-            };
-            // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
-            let stop = &crate::actions::CancellationToken::new();
-            let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
-            show(
-                &out,
-                ran.exit_code() == 0,
-                &ran,
-                &outcomes(&ran),
-                &ran.warnings,
-            );
-            Ok(ran.exit_code())
+            Box::pin(async move {
+                let params = params.into_iter().collect();
+                let plan = Box::pin(web.plan_action(&entry, &action, &params, &items)).await?;
+                let Some(confirmed) = Box::pin(confirm_here(&plan)).await? else {
+                    let f = Failure::new(Code::Declined, "you didn't confirm, so nothing was done");
+                    return Err(f.into());
+                };
+                // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
+                let stop = &crate::actions::CancellationToken::new();
+                let ran = Box::pin(web.act(&plan, &acting()?, confirmed, None, stop)).await?;
+                show(
+                    &out,
+                    ran.exit_code() == 0,
+                    &ran,
+                    &outcomes(&ran),
+                    &ran.warnings,
+                );
+                Ok(ran.exit_code())
+            })
+            .await
         }
     }
 }
@@ -1502,8 +1566,19 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
     let browser = Browser::new(kind, config.lang.clone(), via);
-    if via == Via::User {
-        browser.act_through(Arc::new(crate::act::extension::NativeHost));
+    match via {
+        Via::User => browser.act_through(Arc::new(crate::act::extension::NativeHost)),
+        // The quiet tier is for ssoxy's own browser alone (ADR 0058).
+        // If it can't be built, the browser still loads the pages: a line says so.
+        Via::Own if config.web_quiet() => {
+            if let Err(e) = browser.enable_quiet() {
+                ssoxy_core::eprintln!(
+                    "ssoxy web: the quiet fetch could not start ({e:#}), so pages load in ssoxy's \
+                     own browser. Set `web.quiet` to false in the config to stop this line"
+                );
+            }
+        }
+        Via::Own => {}
     }
     let web = Web::new(
         browser.clone(),
@@ -1940,6 +2015,7 @@ mod tests {
             c.web = web.map(|b| Web {
                 method: Some(Choice(Method::Extension)),
                 browser: Some(Choice(b)),
+                quiet: None,
             });
             c
         };

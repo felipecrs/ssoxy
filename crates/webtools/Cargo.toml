@@ -64,6 +64,23 @@ psl = "=2.1.273"
 unicode-normalization = "0.1.26"
 # The throwaway profile of ssoxy's own browser.
 tempfile = "3.27.0"
+# The quiet tier (ADR 0058): an HTTP client with Chrome's TLS and HTTP/2 fingerprint, for the methods
+# that load pages in ssoxy's own browser (`cookies`, `capture`). Its TLS is BoringSSL (btls-sys), built
+# with cmake and, on Windows x86_64, NASM. `cookies`: the session's cookies, seeded as the browser's
+# are, kept off public suffixes (`cookies-psl`: the `psl` crate ssoxy has already, at the same
+# version); `gzip`, `brotli`, `deflate` and `zstd` decode what Chrome's headers ask for; `stream` reads
+# the body piece by piece, to stop at a cap.
+# TODO: wreq 0.16.5 depends on a release candidate of `wreq-rt` (0.2.2-rc.4). No issue about it
+# exists upstream (https://github.com/0x676e67/wreq/issues/1254 is the version numbering reset that
+# made it so). Move to a wreq whose `wreq-rt` is stable, once there is one.
+wreq = { version = "0.16.5", features = ["cookies", "cookies-psl", "gzip", "brotli", "deflate", "zstd", "stream"] }
+# The Chrome profiles (cipher suites, extensions, HTTP/2 settings and header order, per version).
+wreq-util = { version = "0.2.1", features = ["emulation-compression"] }
+# A quiet page's bytes as text, as a browser reads them (byte order mark, header, `<meta charset>`,
+# windows-1252): wreq's `text()` knows the header and nothing else. Already in the tree through wreq.
+encoding_rs = "0.8.44"
+# The machine's language, for `Accept-Language` when the config sets none, as the browser takes it.
+sys-locale = "0.3.2"
 
 [dev-dependencies]
 # `testkit::golden`: what each command prints with `--json` is checked against a file.
@@ -73,7 +90,21 @@ ssoxy-extension = { path = "../extension", features = ["test-hooks"] }
 # A host for `run_action`'s confirmation tests, over an in-memory stream.
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }
 # A paused clock, for the five-minute wait for the user.
-tokio = { version = "1.54.1", features = ["test-util"] }
+tokio = { version = "1.54.1", features = ["test-util", "io-util"] }
+# What the quiet tier sends is measured against a local TLS server that records the bytes (ADR 0058):
+# a certificate and a TLS server (the versions core serves its proxy's pages with), the HTTP/2
+# header block's decoder, and the hashes of JA3 and JA4.
+rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+fluke-hpack = "0.3.1"
+sha2 = "0.11.3"
+md-5 = "0.11.0"
+# A gzip bomb for the body cap's test.
+flate2 = "1.1.11"
+# `tests/no_fallback.rs` reads the shipped code as Rust, not as text.
+syn = { version = "2.0.119", features = ["full", "visit", "visit-mut"] }
+quote = "1.0.47"
 
 # A policy that reaches ssoxy's own browser after it started, against a fake browser (this test
 # binary, started as one): its own `main`.
