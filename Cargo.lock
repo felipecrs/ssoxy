@@ -4627,6 +4627,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssoxy-endpoint"
+version = "0.0.0-development"
+dependencies = [
+ "libc",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "ssoxy-extension"
 version = "0.0.0-development"
 dependencies = [
@@ -4640,6 +4648,7 @@ dependencies = [
  "serde_json",
  "ssoxy-cdp",
  "ssoxy-core",
+ "ssoxy-endpoint",
  "ssoxy-extension",
  "tempfile",
  "tokio",
@@ -4659,6 +4668,7 @@ dependencies = [
  "objc2-foundation",
  "serde",
  "serde_json",
+ "ssoxy-endpoint",
  "tiny-skia",
  "windows-sys 0.101.0",
  "x11rb",

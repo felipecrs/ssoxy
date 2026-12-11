@@ -159,9 +159,9 @@ place for the reduced-motion and theme lookups). **One per user.**
 - The endpoint is built as the extension's native-host endpoint is (ADR 0036): a named pipe whose ACL
   names only the current user, `reject_remote_clients`, `first_pipe_instance` (so two overlays cannot
   both run) and the client's `check_owner` of the pipe on Windows; a socket in a `0700` directory,
-  `0600`, with the peer's uid checked (`peer_cred`) elsewhere. The code is copied from
-  `crates/extension` (`win.rs`, `lib.rs`) into `crates/overlay/src/ipc.rs`, since core, which the
-  extension depends on, now depends on the overlay; a shared crate for both is a follow-up. The Windows
+  `0600`, with the peer's uid checked (`peer_cred`) elsewhere. The checks (the user's SID, the
+  pipe's ACL, `check_owner`, `peer_uid`) moved from `crates/extension` into `crates/endpoint`, which
+  both the extension's host and the overlay use. The Windows
   pipe is opened for **overlapped I/O**: a synchronous handle makes a write wait for a read that is
   waiting for the peer, which hung the first loopback test.
 - It exits when it has had no card and no connection for 10 seconds, so a quiet machine has no
@@ -232,9 +232,10 @@ backend (F3) is the step after if XWayland falls short.
   The buttons open the sign-in page again (the process, not the overlay, opens it) and stop waiting,
   as do the × and Esc. The capture method takes the screen after Continue, which is a consent, so it
   keeps its dialog, and `--ask never` still means no login page opened by ssoxy and no dialog.
-- Not yet a card with its own phases: the wait for the extension's allow (ADR 0049), which is a notice
-  today. `allow_in_extension` and `needs_you` are in the protocol and drawn; the wait loop in
-  `webtools` is the follow-up that sends them.
+- The wait for the extension's allow (ADR 0049) is an `allow_in_extension` card that stays while
+  ssoxy waits and says "Allowed" for a moment when the user clicks Allow in the extension: the card
+  has no button for it, since only the user's click in the extension allows a site. Without an
+  overlay it is the notice it was.
 
 ### 4. The card: states, motion, look
 
@@ -313,8 +314,9 @@ break every script and config for no gain; its help and the docs change in phase
   three backends compile on their OS, and the loopback and serve tests run the process, the protocol
   and the endpoint end to end with a surface that opens no window. The window itself runs only in the
   Windows VM, the macOS runner and the two Wayland containers (`e2e/tests/screen/overlay.rs`).
-- Esc closes a card on Windows and X11 once the user has clicked it; on macOS a borderless panel cannot
-  become the key window without a subclass, so only the × and the buttons work there.
+- Esc closes a card once the user has clicked it. On macOS the panel is a subclass that answers `YES` to
+  `canBecomeKeyWindow`, since a borderless panel cannot become key otherwise; being non-activating it
+  still does not make ssoxy the active app.
 - A sign-in that is watched is read at the method's own `polls_every`, as `renew` already did, so a
   method whose read can prompt (a keychain, a browser to quit) is not polled faster than it allows.
 
@@ -337,8 +339,8 @@ pull request.
 - Anything on a real screen on this machine (no window may open here): first-frame time, the cost of
   presenting, idle CPU of a live window, per-pixel alpha, always-on-top and focus on each OS and
   compositor. The e2e jobs are the first run of the window code.
-- A watching sign-in whose overlay dies half way is not noticed: the card is gone and the reads go on
-  until the user stops or ten minutes pass.
+- A watching sign-in whose overlay dies half way shows its card again each time it looks, which starts
+  an overlay if it can, and says so once on stderr while it cannot.
 - Windows ARM.
 - `softbuffer` or `winit` versions newer than 0.4.8 and 0.30, if they have changed alpha handling since.
 - Whether GNOME on Wayland honours `_NET_WM_STATE_ABOVE` and a requested position for an XWayland window.

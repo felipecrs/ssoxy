@@ -13,6 +13,8 @@ path = "src/lib.rs"
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.156"
+# The pipe and socket checks the overlay shares with the extension's native-messaging host.
+ssoxy-endpoint = { path = "../endpoint" }
 # egui draws and lays out the card, and `egui_software_backend` rasterizes its meshes on the CPU: no
 # GPU, no OpenGL, no window system (ADR 0057). The backend is built on egui 0.34.
 egui = { version = "0.34", default-features = false }

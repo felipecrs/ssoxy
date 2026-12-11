@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/overlay", "crates/tui", "crates/cdp", "crates/cookies", "crates/extension", "crates/ui", "crates/capture", "crates/webtools", "crates/ssoxy", "e2e", "xtask"]
+members = ["crates/core", "crates/overlay", "crates/endpoint", "crates/tui", "crates/cdp", "crates/cookies", "crates/extension", "crates/ui", "crates/capture", "crates/webtools", "crates/ssoxy", "e2e", "xtask"]
 # `e2e` and `xtask` are the Windows-VM end-to-end harness (see docs/e2e-tests.md). They are not
 # default members, so a plain `cargo build`/`cargo test` never builds them and their dev-only
 # dependencies stay out of every shipping binary. `mise run e2e` (`cargo xtask e2e`) runs them.
-default-members = ["crates/core", "crates/overlay", "crates/tui", "crates/cdp", "crates/cookies", "crates/extension", "crates/ui", "crates/capture", "crates/webtools", "crates/ssoxy"]
+default-members = ["crates/core", "crates/overlay", "crates/endpoint", "crates/tui", "crates/cdp", "crates/cookies", "crates/extension", "crates/ui", "crates/capture", "crates/webtools", "crates/ssoxy"]
 
 # One binary, `ssoxy`, in `crates/ssoxy`. `core` holds everything that is method-independent; each
 # method is a library crate with its own cookie source, and `webtools` the web tools. See

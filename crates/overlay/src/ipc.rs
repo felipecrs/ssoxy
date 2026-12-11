@@ -115,46 +115,8 @@ mod unix {
         Ok(endpoint_dir()?.join(format!("overlay{}.sock", home_tag())))
     }
 
-    /// The user that the process at the other end of `conn` runs as.
-    // TODO: use UnixStream::peer_cred once https://github.com/rust-lang/rust/issues/42839 is stable.
-    fn peer_uid(conn: &UnixStream) -> io::Result<u32> {
-        use std::os::fd::AsRawFd;
-        #[cfg(target_os = "linux")]
-        {
-            let mut cred = libc::ucred {
-                pid: 0,
-                uid: 0,
-                gid: 0,
-            };
-            let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-            // SAFETY: SO_PEERCRED fills a ucred, and `len` is its size.
-            let r = unsafe {
-                libc::getsockopt(
-                    conn.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_PEERCRED,
-                    (&raw mut cred).cast(),
-                    &raw mut len,
-                )
-            };
-            if r != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(cred.uid)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let (mut uid, mut gid) = (0, 0);
-            // SAFETY: getpeereid only writes the two IDs.
-            if unsafe { libc::getpeereid(conn.as_raw_fd(), &mut uid, &mut gid) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(uid)
-        }
-    }
-
     fn same_user(conn: &UnixStream) -> io::Result<()> {
-        if peer_uid(conn)? == uid() {
+        if ssoxy_endpoint::peer_uid(conn)? == uid() {
             Ok(())
         } else {
             Err(io::Error::new(
@@ -236,10 +198,9 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use ssoxy_endpoint::{PipeSecurity, UserSid, check_owner, wide};
     use std::{
-        ffi::OsStr,
         os::windows::{
-            ffi::OsStrExt,
             fs::OpenOptionsExt,
             io::{AsRawHandle, FromRawHandle},
         },
@@ -249,15 +210,7 @@ mod windows {
         Foundation::{
             CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
             ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-            ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
-        },
-        Security::{
-            Authorization::{
-                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-                GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
-            },
-            EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-            SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+            ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
         },
         Storage::FileSystem::{
             FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -269,131 +222,9 @@ mod windows {
                 ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
             },
-            Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken},
+            Threading::CreateEventW,
         },
     };
-
-    fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
-        s.as_ref().encode_wide().chain([0]).collect()
-    }
-
-    /// The current user's SID, inside the `TOKEN_USER` buffer Windows filled (u64 for its alignment).
-    struct UserSid(Vec<u64>);
-
-    impl UserSid {
-        fn current() -> io::Result<Self> {
-            // SAFETY: the buffer is sized by the first call; the token handle is closed on every path.
-            unsafe {
-                let mut token: HANDLE = ptr::null_mut();
-                if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let mut len = 0;
-                GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut len);
-                let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-                let ok =
-                    GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
-                let err = io::Error::last_os_error();
-                CloseHandle(token);
-                if ok == 0 {
-                    return Err(err);
-                }
-                Ok(Self(buf))
-            }
-        }
-
-        fn psid(&self) -> PSID {
-            // SAFETY: `current` filled the buffer with a TOKEN_USER whose SID points into it.
-            unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
-        }
-
-        fn string(&self) -> io::Result<String> {
-            // SAFETY: Windows returns a NUL-terminated string that we free with LocalFree.
-            unsafe {
-                let mut s = ptr::null_mut();
-                if ConvertSidToStringSidW(self.psid(), &mut s) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let len = (0..).take_while(|&i| *s.add(i) != 0).count();
-                let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
-                LocalFree(s.cast());
-                Ok(out)
-            }
-        }
-    }
-
-    /// Security attributes that make the current user the pipe's owner and the only one allowed in.
-    /// The default pipe ACL also lets Everyone read.
-    struct PipeSecurity(SECURITY_ATTRIBUTES);
-
-    impl PipeSecurity {
-        fn current_user_only() -> io::Result<Self> {
-            let sid = UserSid::current()?.string()?;
-            let sddl = wide(format!("O:{sid}D:P(A;;GA;;;{sid})"));
-            let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
-            // SAFETY: `sddl` is NUL-terminated; `sd` is freed in Drop.
-            let ok = unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    sddl.as_ptr(),
-                    SDDL_REVISION_1,
-                    &mut sd,
-                    ptr::null_mut(),
-                )
-            };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self(SECURITY_ATTRIBUTES {
-                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: sd,
-                bInheritHandle: 0,
-            }))
-        }
-
-        fn as_ptr(&self) -> *const SECURITY_ATTRIBUTES {
-            &raw const self.0
-        }
-    }
-
-    impl Drop for PipeSecurity {
-        fn drop(&mut self) {
-            // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
-            unsafe { LocalFree(self.0.lpSecurityDescriptor) };
-        }
-    }
-
-    /// Fails unless the current user owns the pipe: another user can create a pipe of the same name
-    /// before the overlay does, and must not get the user's cards.
-    fn check_owner(pipe: &std::fs::File) -> io::Result<()> {
-        let me = UserSid::current()?;
-        // SAFETY: the handle is open for the call; the descriptor holding `owner` is freed after use.
-        unsafe {
-            let mut owner: PSID = ptr::null_mut();
-            let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
-            let rc = GetSecurityInfo(
-                pipe.as_raw_handle(),
-                SE_KERNEL_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                &mut owner,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &mut sd,
-            );
-            if rc != 0 {
-                return Err(io::Error::from_raw_os_error(rc as i32));
-            }
-            let same = EqualSid(owner, me.psid()) != 0;
-            LocalFree(sd);
-            if !same {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "the ssoxy overlay belongs to another user",
-                ));
-            }
-        }
-        Ok(())
-    }
 
     /// One overlapped operation, waited for. A pipe opened for overlapped I/O lets one thread read
     /// while another writes on the same connection; a synchronous handle would make the write wait
@@ -547,7 +378,7 @@ mod windows {
                     8192,
                     8192,
                     0,
-                    security.as_ptr(),
+                    security.as_ptr().cast(),
                 )
             };
             if h == INVALID_HANDLE_VALUE {
