@@ -277,9 +277,9 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
 window may open: it starts the real `ssoxy overlay` through the client, shows a card for each phase, and
 asserts what the desktop says about the window (topmost, no taskbar button, the card's width), that
 showing it moved no focus, that a click sent as the OS's own input comes back as a `click`, and that
-the overlay exits when idle. It prints `NOT ASSERTED: ...` for what a platform could not check (the
-Wayland sessions export no `DISPLAY` and the case needs XWayland; XTEST clicks may not reach an XWayland
-window). Pixels are checked against golden images in `crates/overlay/tests` without a window, not here.
+the overlay exits when idle. It prints `NOT ASSERTED: ...` for what a platform could not check (XTEST clicks may not reach an XWayland window; the Wayland sessions export no `DISPLAY`, so the case
+uses `:0` and the XWayland authority file in the runtime directory, which the GNOME image has since
+it stopped starting `gnome-shell --no-x11`). Pixels are checked against golden images in `crates/overlay/tests` without a window, not here.
 See [ADR 0057](adr/0057-overlay.md).
 
 ## The SSO lab

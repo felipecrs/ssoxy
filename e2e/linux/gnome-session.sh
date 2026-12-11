@@ -13,7 +13,9 @@ exec runuser -u "$SSOXY_E2E_USER" -- sh -c '
   mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
   # The session bus logs every service it starts; keep that out of the container log.
   exec dbus-run-session -- sh -c "
-    gnome-shell --wayland --headless --no-x11 --virtual-monitor 1280x800 >\"\$XDG_RUNTIME_DIR/shell.log\" 2>&1 &
+    # XWayland starts on the first X client (the overlay's window, tests/screen/overlay.rs), as on a
+    # real GNOME session; DISPLAY is not exported, so the browsers still use Wayland.
+    gnome-shell --wayland --headless --virtual-monitor 1280x800 >\"\$XDG_RUNTIME_DIR/shell.log\" 2>&1 &
     until [ -S \"\$XDG_RUNTIME_DIR/wayland-0\" ]; do sleep 0.1; done
     export WAYLAND_DISPLAY=wayland-0
     env | grep -E \"^(DBUS_SESSION_BUS_ADDRESS|WAYLAND_DISPLAY|XDG_[A-Z_]+)=\" > /tmp/session.env.part

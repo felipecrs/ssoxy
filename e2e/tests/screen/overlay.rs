@@ -278,17 +278,33 @@ mod platform {
         },
     };
 
-    /// The sessions of the Wayland containers export `WAYLAND_DISPLAY` and no `DISPLAY`: the overlay
-    /// draws through XWayland, as it does on a real GNOME or KDE session, where `DISPLAY` is set.
+    /// The sessions of the Wayland containers export `WAYLAND_DISPLAY` and no `DISPLAY` or
+    /// `XAUTHORITY`: the overlay draws through XWayland, as it does on a real GNOME or KDE session,
+    /// where both are set. The first X server is `:0`, and its authority file is in the runtime
+    /// directory (`.mutter-Xwaylandauth.*` for GNOME, `xauth_*` for KDE).
     pub fn prepare() -> bool {
-        if std::env::var_os("DISPLAY").is_none() {
-            let socket = std::path::Path::new("/tmp/.X11-unix/X0");
-            if socket.exists() {
-                // SAFETY: this test runs alone (SCREEN_LOCK), before it starts any thread of its own.
-                unsafe { std::env::set_var("DISPLAY", ":0") };
-            } else {
-                say_not_asserted("this session has no X server (XWayland) to draw the overlay on");
-                return false;
+        // SAFETY: this test holds SCREEN_LOCK and has started no thread of its own yet; the
+        // environment is read by the overlay it starts, which inherits it.
+        unsafe {
+            if std::env::var_os("DISPLAY").is_none() {
+                if !std::path::Path::new("/tmp/.X11-unix/X0").exists() {
+                    say_not_asserted(
+                        "this session has no X server (XWayland) to draw the overlay on",
+                    );
+                    return false;
+                }
+                std::env::set_var("DISPLAY", ":0");
+            }
+            if std::env::var_os("XAUTHORITY").is_none()
+                && let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+                && let Ok(entries) = std::fs::read_dir(dir)
+            {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(".mutter-Xwaylandauth.") || name.starts_with("xauth_") {
+                        std::env::set_var("XAUTHORITY", entry.path());
+                    }
+                }
             }
         }
         true
