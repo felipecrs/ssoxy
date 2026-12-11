@@ -481,12 +481,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
     }
 }
 
-/// A local MCP server (`run --mcp`) starts even while the user hasn't allowed the site in the
-/// extension: its host can't restart it after they click, and answers the agent's calls with what
-/// to click until they do (ADR 0043). Not `mcp`, whose bridge would tell the host to sign in, nor
-/// a plain command: those stop at once, with the same words.
+/// An MCP server (`run --mcp`, or `mcp`'s bridge) starts even while the user hasn't allowed the
+/// site in the extension: its host can't restart it after they click, and answers the agent's
+/// calls with what to click until they do (ADR 0043). A plain command stops at once, with the same
+/// words.
 fn starts_unallowed(run: &RunArgs) {
-    if run.mcp && !run.bridge {
+    if run.mcp || run.bridge {
         ssoxy_extension::start_unallowed();
     }
 }

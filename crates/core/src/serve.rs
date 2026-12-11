@@ -1088,13 +1088,14 @@ const PAGE: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Sign in to {site} - ssoxy</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>{theme}</style></head>
-<body><h1>Sign in to {site}</h1>
+<body><h1 id="title" data-unreadable="ssoxy can't read your session for {site} yet">Sign in to {site}</h1>
 <p>{who} wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
 <div id="checking"><p>Checking your session…</p></div>
-<div id="out" hidden><p>You are not signed in to {site} where ssoxy reads your session.</p>
+<div id="out" hidden><p id="notin">You are not signed in to {site} where ssoxy reads your session.</p>
 <p class="small" id="why"></p>
-<p><button id="open" class="primary" type="button">Open the sign-in page in {browser}</button></p>
-<p class="small">Or open <code>{login}</code> in {browser} yourself. {guide} This page goes on by itself once ssoxy finds your session.</p></div>
+<div id="steps"><p><button id="open" class="primary" type="button">Open the sign-in page in {browser}</button></p>
+<p class="small">Or open <code>{login}</code> in {browser} yourself. {guide}</p></div>
+<p class="small">This page goes on by itself once ssoxy finds your session.</p></div>
 <div id="in" hidden>{done}</div>
 <script nonce="{script_nonce}">
 async function check() {
@@ -1106,6 +1107,12 @@ async function check() {
     document.getElementById("out").hidden = s.signed_in;
     document.getElementById("in").hidden = !s.signed_in;
     document.getElementById("why").textContent = s.message;
+    // A session ssoxy can't read (a browser to start, a site to allow in the extension) is no
+    // sign-in: the message above is the step.
+    const title = document.getElementById("title");
+    if (s.unreadable === true) title.textContent = title.dataset.unreadable;
+    document.getElementById("notin").hidden = s.unreadable === true;
+    document.getElementById("steps").hidden = s.unreadable === true;
     if (s.signed_in) return;
   } catch (e) {}
   setTimeout(check, 2000);
@@ -1118,7 +1125,11 @@ check();
 /// The code and message of ssoxy's own answer that asks for a sign-in, as the proxy sends it.
 pub(crate) fn sign_in_message(body: &[u8]) -> Option<(String, String)> {
     let v: Value = serde_json::from_slice(body).ok()?;
-    let ours = ["session_expired", "session_unreadable", "screen_declined"];
+    let ours = [
+        "session_expired",
+        proxy::SESSION_UNREADABLE,
+        "screen_declined",
+    ];
     let code = v["error"].as_str().filter(|c| ours.contains(c))?;
     let msg = v["message"].as_str().unwrap_or_default();
     Some((code.to_owned(), msg.to_owned()))
