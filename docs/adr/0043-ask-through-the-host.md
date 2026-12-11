@@ -28,7 +28,8 @@ stopped at a sign-in), what ssoxy did depended on where it happened. Read from t
 
 When a call reaches a state only the user can end, and somebody can be asked, ssoxy asks, waits,
 and goes on with the same call. When nobody can be asked, it stops at once with the failure that
-says what to do, and never tries another way.
+says what to do, and never tries another way. The one exception is the `ssoxy mcp` bridge for a site
+to allow, which answers at once and lets the host retry (see below).
 
 "Can be asked" is, in order: the MCP host supports form elicitation (the tool call carries
 `ASK`, `crates/webtools/src/mcp.rs`), or, for a page that needs the user, a person at a terminal or
@@ -74,21 +75,32 @@ host sees a running server, not a failed one. A plain `ssoxy run` in a terminal 
 (ADR 0014): it answers `initialize` itself, refuses a request with a URL elicitation of ssoxy's
 page on the proxy, checks for the session (`watch`), and tells the host once it is back. The first
 version of this ADR left it out, because the elicitation said "Sign in to <origin>", which is not
-the user's step. Now the proxy's 401 for a session it can't read (`session_unreadable`) carries its
-own words as the elicitation's message (`could not re-read the session for <site>: click the ssoxy
-extension icon and click "Allow <site>"`), not the sign-in text; the error a host without URL
-elicitation gets names the same click and the page; and the page shows that message, with no
-"you are not signed in" and no button to open a login page (its check says `unreadable`). The
-extension's own words come from the source, so what the page and the host say follows whatever the
-source says to do: a browser to start, a keychain to unlock, a site to allow.
+the user's step. Now the proxy's 401 for a session it can't read (`session_unreadable`) carries
+fixed words as the elicitation's message, with the site only: `ssoxy can't read your session for
+<origin> yet. If the ssoxy extension lists <host> under "Requested by ssoxy", click its icon and
+click Allow there; else ssoxy's log and stderr say why`. The source's own words are never in it:
+the extension's real text is `the ssoxy extension is not allowed to read cookies for <host>. Click
+the ssoxy extension icon and click "Allow <site>" under "Requested by ssoxy", or open <origin> in
+the browser, click the icon and click "Allow <site>".`, and another source's failure can hold a
+path or a profile name, which a host and its model have no use for. They stay on stderr, in the
+log, and on ssoxy's page, which is the user's own, on the loopback. The error a host without URL
+elicitation gets has the same fixed words and the page; and the page shows the source's words with
+no "you are not signed in", no button to open a login page and a heading of its own (its check
+says `unreadable`).
 
-The bridge doesn't hold the call: it answers at once with the elicitation, as for a sign-in, and
-the host retries after the `notifications/elicitation/complete` the bridge sends when a check finds
-the site allowed. So the five minutes of `ssoxy web` (ADR 0049) don't apply: the checks run for as
-long as the host is there, at most every 30 seconds, and a read that costs the user nothing, which
-the extension's is (`reads_silently`). The user who is not told by the host is told by the proxy's
-notification (once a minute per site, unless the host opens URLs: `--notify never` and `CI` silence
-it; `SSOXY_NO_OPEN` doesn't, as for ADR 0049's notice).
+**An exception to "One rule".** The bridge doesn't ask, wait and go on with the same call: it
+refuses the call at once with the elicitation, as for a sign-in, and relies on the host retrying
+after the `notifications/elicitation/complete` that the bridge sends when a check finds the site
+allowed. **That retry is not measured**: what a host does with `-32042` is its own (Claude Code
+2.1.334 shows it only for a `tools/call`, and only logs it for a listing). So the five minutes of
+`ssoxy web` (ADR 0049) don't apply: the checks run for as long as the host is there, at most every
+30 seconds, and read only where a read costs the user nothing, which the extension's does
+(`reads_silently`, covered by the test).
+
+The user who isn't told by the host is told by the proxy's notification (once a minute per site,
+unless the host opens URLs). **`--ask never` doesn't affect it**, because nothing waits: it differs
+from ADR 0049, where `--ask never` wins over a terminal because that wait would hold the call.
+`--notify never` and `CI` silence it; `SSOXY_NO_OPEN` doesn't, as in ADR 0049.
 
 ### A run's tab stopped at a check (`ssoxy web mcp` actions, the extension)
 
@@ -197,11 +209,14 @@ All of it headless: no MCP host and no browser were available.
 - `crates/ssoxy/tests/extension.rs`: `run --mcp` starts while the extension answers
   `site_not_allowed`, and its request gets a 401 with the extension's words; so does the bridge of
   `ssoxy mcp`, which stays up and answers `initialize`.
-- `bridge.rs` tests (a source that says "click Allow" until a flag flips, then reads a session): a
-  host that opens URLs gets `-32042` with the click as the elicitation's message, never "Sign in
-  to"; the page's check says `unreadable` with the click; the host hears
-  `notifications/elicitation/complete` once the flag flips and its next call works; a host that
-  opens no URL reads the click in the error.
+- `bridge.rs` tests (a source that says what the extension says, with a detail, reads silently
+  and reads a session once a flag flips): a host that opens URLs gets `-32042` for a listing and
+  for a `tools/call`, with the fixed words naming the site and the click, never "Sign in to" or
+  the detail; the page's check says `unreadable` and shows the extension's words, and the page its
+  own heading; the host hears `notifications/elicitation/complete` once the flag flips and its next
+  call works; a host that opens no URL reads the fixed words in the error. The wait for the watch
+  is real time (about three seconds): the loopback proxy's requests share the clock, so a paused
+  one would end their timeouts at once.
 - `crates/extension/tests/act.rs` (needs Chrome, CI only, **not run here**): the id the host
   chooses, a `close` that arrives while the run opens, `hold` freeing the rule and the next `goto`
   guarding it again, the hold's alarm and session entry gone once the tab is guarded again (or it

@@ -120,7 +120,7 @@ pub(super) async fn answer<U: Upstream>(
             let out = serve::probe(&page.client, &endpoint, &state.secret, false).await;
             let unreadable = out
                 .as_ref()
-                .is_some_and(|(code, _)| code == "session_unreadable");
+                .is_some_and(|(code, _)| code == super::SESSION_UNREADABLE);
             let reply = json!({ "signed_in": out.is_none(), "message": serve::on_page(out.as_ref()),
                 "unreadable": unreadable });
             Some(serve::json_reply(StatusCode::OK, reply))

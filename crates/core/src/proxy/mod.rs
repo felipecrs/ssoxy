@@ -47,6 +47,8 @@ mod page;
 /// the session only where a read costs the user nothing ([`Upstream::reread_after`]); `host` may
 /// read. Never sent on to the site.
 pub(crate) const HOST_SIGNS_IN: &str = "ssoxy-sign-in";
+/// The code of ssoxy's own 401 for a session it can't read, which is no sign-in to ask for.
+pub(crate) const SESSION_UNREADABLE: &str = "session_unreadable";
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
@@ -408,10 +410,17 @@ fn sign_in_answer<U: Upstream>(
     let Some(page) = state.page.as_ref().filter(|_| json == Json::Yes) else {
         return answer(json, status, code, msg);
     };
-    // A session that can't be read is no sign-in to ask for: the answer names the fix, such as the
-    // click that allows the site in the extension (ADR 0043).
+    // A session that can't be read is no sign-in to ask for. What the host is told is fixed, with
+    // the host only: the source's own words (a path, a profile) stay on stderr and in the log, and
+    // on ssoxy's page (ADR 0043).
     let message = match code {
-        "session_unreadable" => msg.to_owned(),
+        SESSION_UNREADABLE => format!(
+            "ssoxy can't read your session for {} yet. If the ssoxy extension lists {} under \
+             \"Requested by ssoxy\", click its icon and click Allow there; else ssoxy's log and \
+             stderr say why",
+            state.target_origin,
+            state.target.host_str().unwrap_or_default()
+        ),
         _ => format!(
             "Sign in to {} so that ssoxy can use your browser session there",
             state.target_origin
@@ -1134,7 +1143,7 @@ async fn handle<U: Upstream>(
                 &state,
                 json,
                 StatusCode::UNAUTHORIZED,
-                "session_unreadable",
+                SESSION_UNREADABLE,
                 // Not "expired": with the browser not running, ssoxy may never have read one.
                 &format!("ssoxy {msg}"),
             ));

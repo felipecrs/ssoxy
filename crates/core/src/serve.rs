@@ -1088,7 +1088,7 @@ const PAGE: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Sign in to {site} - ssoxy</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>{theme}</style></head>
-<body><h1>Sign in to {site}</h1>
+<body><h1 id="title" data-unreadable="ssoxy can't read your session for {site} yet">Sign in to {site}</h1>
 <p>{who} wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
 <div id="checking"><p>Checking your session…</p></div>
 <div id="out" hidden><p id="notin">You are not signed in to {site} where ssoxy reads your session.</p>
@@ -1109,6 +1109,8 @@ async function check() {
     document.getElementById("why").textContent = s.message;
     // A session ssoxy can't read (a browser to start, a site to allow in the extension) is no
     // sign-in: the message above is the step.
+    const title = document.getElementById("title");
+    if (s.unreadable === true) title.textContent = title.dataset.unreadable;
     document.getElementById("notin").hidden = s.unreadable === true;
     document.getElementById("steps").hidden = s.unreadable === true;
     if (s.signed_in) return;
@@ -1123,7 +1125,11 @@ check();
 /// The code and message of ssoxy's own answer that asks for a sign-in, as the proxy sends it.
 pub(crate) fn sign_in_message(body: &[u8]) -> Option<(String, String)> {
     let v: Value = serde_json::from_slice(body).ok()?;
-    let ours = ["session_expired", "session_unreadable", "screen_declined"];
+    let ours = [
+        "session_expired",
+        proxy::SESSION_UNREADABLE,
+        "screen_declined",
+    ];
     let code = v["error"].as_str().filter(|c| ours.contains(c))?;
     let msg = v["message"].as_str().unwrap_or_default();
     Some((code.to_owned(), msg.to_owned()))

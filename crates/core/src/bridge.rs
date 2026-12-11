@@ -1685,23 +1685,36 @@ mod tests {
     }
 
     /// A source that can't read the session until the user has done something other than sign in:
-    /// the extension isn't allowed on the site yet (ADR 0043), then reads what `Login` does.
+    /// the extension isn't allowed on the site yet (ADR 0043), then reads what `Login` does. Like
+    /// the extension's, it reads silently, so the bridge's watch reads it without asking anyone.
     struct Unallowed(Arc<Login>);
 
-    const CLICK: &str = "click the ssoxy extension icon and click \"Allow mcp.example.org\"";
+    /// What the extension says, with a detail a host must never be told.
+    const REFUSED: &str = "the ssoxy extension is not allowed to read cookies for mcp.example.org. \
+        Click the ssoxy extension icon and click \"Allow mcp.example.org\" under \"Requested by \
+        ssoxy\", or open https://mcp.example.org in the browser, click the icon and click \"Allow \
+        mcp.example.org\". (profile C:\\Users\\someone\\Default)";
+    const DETAIL: &str = "someone";
+    /// What the host is told instead.
+    const CLICK: &str = "click its icon and click Allow there";
 
     impl CookieSource for Unallowed {
         fn load(&self, target: &Url) -> Result<Found> {
             match self.0.0.load(SeqCst) {
                 true => self.0.load(target),
-                false => Err(crate::cookie::NotReady(CLICK.into()).into()),
+                false => Err(crate::cookie::NotReady(REFUSED.into()).into()),
             }
+        }
+        fn reads_silently(&self) -> bool {
+            true
         }
     }
 
     /// A site the extension isn't allowed on starts the bridge anyway, and the host is asked for
-    /// what the user has to do, which is no sign-in: the words name the click, the page shows
-    /// them and not a sign-in, and the host hears of it once the user has allowed the site.
+    /// what the user has to do, which is no sign-in: fixed words that name the site and the click,
+    /// never the source's own (they stay on stderr and on the page), for a listing and for a call;
+    /// the page shows them and not a sign-in, and the host hears of it once the user has allowed
+    /// the site.
     #[tokio::test]
     async fn a_site_the_extension_is_not_allowed_on_asks_for_the_click_not_a_sign_in() {
         let login = Arc::new(Login::default());
@@ -1711,17 +1724,28 @@ mod tests {
         send(&mut host, &init).await;
         let first = answer_to(&mut answers, 1).await;
         assert_eq!(first["result"]["serverInfo"]["name"], "ssoxy", "{first}");
-        let lines = format!("{INITIALIZED}\n{}\n", list(2));
+        let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "echo", "arguments": {}}});
+        let lines = format!("{INITIALIZED}\n{}\n{call}\n", list(2));
         host.write_all(lines.as_bytes()).await.unwrap();
-        let refused = answer_to(&mut answers, 2).await;
-        assert_eq!(refused["error"]["code"], -32042, "{refused}");
+        let (refused, called) = (
+            answer_to(&mut answers, 2).await,
+            answer_to(&mut answers, 3).await,
+        );
+        for refused in [&refused, &called] {
+            assert_eq!(refused["error"]["code"], -32042, "{refused}");
+            let asked = &refused["error"]["data"]["elicitations"][0];
+            for said in [
+                asked["message"].as_str().unwrap(),
+                refused["error"]["message"].as_str().unwrap(),
+            ] {
+                assert!(said.contains(CLICK), "{said}");
+                assert!(said.contains("127.0.0.1"), "{said}");
+                assert!(!said.contains("Sign in to"), "{said}");
+                assert!(!said.contains(DETAIL), "{said}");
+            }
+        }
         let asked = &refused["error"]["data"]["elicitations"][0];
-        let message = asked["message"].as_str().unwrap();
-        assert!(message.contains(CLICK), "{message}");
-        assert!(!message.contains("Sign in to"), "{message}");
-        let said = refused["error"]["message"].as_str().unwrap();
-        assert!(said.contains(CLICK), "{said}");
-
         let page = asked["url"].as_str().unwrap();
         let id = &page[page.find("id=").unwrap() + 3..];
         let proxy = format!("http://127.0.0.1:{}", running.2.port);
@@ -1731,9 +1755,19 @@ mod tests {
         let checked: Value = serde_json::from_str(&checked).unwrap();
         assert_eq!(checked["signed_in"], false, "{checked}");
         assert_eq!(checked["unreadable"], true, "{checked}");
+        // The page is the user's own, on the loopback: it shows what the extension said.
         assert!(
-            checked["message"].as_str().unwrap().contains(CLICK),
+            checked["message"]
+                .as_str()
+                .unwrap()
+                .contains("Requested by ssoxy"),
             "{checked}"
+        );
+        let html = web.get(page).send().await.unwrap().text().await.unwrap();
+        assert!(
+            html.contains("ssoxy can&#39;t read your session for")
+                || html.contains("ssoxy can't read your session for"),
+            "{html}"
         );
 
         login.0.store(true, SeqCst);
@@ -1741,14 +1775,14 @@ mod tests {
             v["method"] == "notifications/elicitation/complete"
         })
         .await;
-        host.write_all(format!("{}\n", list(3)).as_bytes())
+        host.write_all(format!("{}\n", list(4)).as_bytes())
             .await
             .unwrap();
-        let listed = answer_to(&mut answers, 3).await;
+        let listed = answer_to(&mut answers, 4).await;
         assert!(listed["result"]["tools"].is_array(), "{listed}");
     }
 
-    /// A host that doesn't open URLs reads the click in the error, with the page after it.
+    /// A host that doesn't open URLs reads the fixed words in the error, with the page after them.
     #[tokio::test]
     async fn a_host_that_does_not_open_urls_reads_the_click_in_the_error() {
         let login = Arc::new(Login::default());
@@ -1760,10 +1794,10 @@ mod tests {
         let refused = answer_to(&mut answers, 2).await;
         let said = refused["error"]["message"].as_str().unwrap();
         assert!(
-            said.starts_with("ssoxy: could not re-read the session"),
+            said.starts_with("ssoxy: can't read your session for"),
             "{said}"
         );
-        assert!(said.contains(CLICK), "{said}");
+        assert!(said.contains(CLICK) && !said.contains(DETAIL), "{said}");
     }
 
     /// A host that does not say it opens URLs still gets the sign-in page with its error, while

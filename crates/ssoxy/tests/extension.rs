@@ -286,6 +286,13 @@ fn an_mcp_bridge_starts_while_the_extension_may_not_read_the_site() {
         .spawn()
         .expect("spawn ssoxy mcp");
     let mut stdin = bridge.stdin.take().unwrap();
+    // Read, so that a full pipe never holds the bridge.
+    let mut err = bridge.stderr.take().unwrap();
+    let drain = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(&mut err, &mut said);
+        said
+    });
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-11-25", "capabilities": {},
             "clientInfo": {"name": "test", "version": "1"}}});
@@ -299,10 +306,20 @@ fn an_mcp_bridge_starts_while_the_extension_may_not_read_the_site() {
     // Still running: the host would have shown a server that exited as failed.
     assert!(bridge.try_wait().unwrap().is_none());
     drop(stdin);
-    let _ = bridge.wait();
+    // The bridge ends with its input, or the test stops here: a hang must not stall CI.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bridge.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = bridge.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let _ = host.kill();
     let _ = host.wait();
     answering.join().unwrap();
+    // The extension's own words, with the detail, are for stderr.
+    assert!(drain.join().unwrap().contains("click Allow 127.0.0.1"));
 }
 
 /// `ssoxy setup` asks the extension about a site only once the site is in `allow`: ssoxy would

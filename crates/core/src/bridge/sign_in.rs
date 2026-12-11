@@ -33,6 +33,9 @@ pub(super) struct Asked {
     /// The sign-in page, and what the host says with it, from the proxy's answer.
     url: String,
     message: String,
+    /// The session can't be read, which is no sign-in: the host gets the proxy's fixed words, never
+    /// the source's own.
+    unreadable: bool,
     /// An answer with the id went to the host, so it gets `notifications/elicitation/complete`.
     told: bool,
     /// The host has none of the server's tools, so it gets `notifications/tools/list_changed`.
@@ -57,6 +60,7 @@ impl Bridge {
             ..Asked::default()
         });
         asked.url = page.to_owned();
+        asked.unreadable = v["error"] == crate::proxy::SESSION_UNREADABLE;
         asked.message = v["sign_in"]["message"]
             .as_str()
             .unwrap_or_default()
@@ -298,7 +302,7 @@ pub(super) fn signed_out(s: &State, msg: &Value, id: &Value, why: Option<&str>) 
         return error(id, -32000, why.unwrap_or("ssoxy: sign in first"));
     };
     let alone = named(asked);
-    let why = why.unwrap_or(&alone);
+    let why = why.filter(|_| !asked.unreadable).unwrap_or(&alone);
     let elicitation = json!({"mode": "url", "url": asked.url, "message": asked.message});
     let result = match method {
         // No `instructions`: hosts keep them, and Claude Code puts them in the model's prompt.
