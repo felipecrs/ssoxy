@@ -71,7 +71,7 @@ pub fn serve(
     // The socket is taken away when this returns, whichever way.
     let _cleanup = listener.cleanup();
     let stop = Arc::new(AtomicBool::new(false));
-    {
+    let accepting = {
         let (tx, wake, live, stop) = (tx.clone(), wake.clone(), live.clone(), stop.clone());
         std::thread::spawn(move || {
             let (mut next, mut errors) = (0u64, 0u32);
@@ -110,13 +110,18 @@ pub fn serve(
                     wake();
                 });
             }
-        });
-    }
+        })
+    };
     let result = main_loop(surface.as_mut(), &rx, &live, idle);
     // The accept thread waits for a client: one more lets it see that it is over and let go of the
-    // endpoint (a process that exits would not need it; a test that serves twice does).
+    // endpoint (a process that exits would not need it; a test that serves twice does), and it is
+    // waited for, a moment at most, so that the endpoint is free when this returns.
     stop.store(true, Ordering::Relaxed);
     let _ = crate::ipc::connect();
+    let until = Instant::now() + Duration::from_secs(1);
+    while !accepting.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     result
 }
 
