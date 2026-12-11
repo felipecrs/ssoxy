@@ -6,14 +6,16 @@
 //! has no client to fall back to (ADR 0030). Within those methods it is the first try for a page
 //! whose content is in the response. It never answers a captcha, a bot check, a sign-in or a consent
 //! page: it returns the page as it came, and the tools judge it as they judge a browser's, so those
-//! stay `needs_user`. When a response only lacks the content because the page needs its scripts,
-//! the tools load it again in ssoxy's own browser ([`crate::page::lacks_content`]).
+//! stay `needs_user`. When a response says in its markup that it needs its scripts, the tools load
+//! it again in ssoxy's own browser ([`crate::page::needs_scripts`]).
 //!
 //! One page load per host every 1.5 s and four at a time, as the browser has them; no proxy, no
 //! rotation of anything.
-use crate::browser::{Load, PACE, pace};
+use crate::browser::{Load, OwnBrowser, PACE, pace};
 use crate::page::{Page, Tier};
 use anyhow::{Context, Result, anyhow, bail};
+use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
+use futures_util::StreamExt;
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
@@ -26,8 +28,11 @@ use wreq_util::{Emulation, Platform, Profile};
 
 /// How many redirects one load follows.
 const HOPS: usize = 10;
-/// The most of a response's body that is read. A page past it is no page to parse.
+/// The most of a response's body that is read, as the client hands it over: decoded, so a small
+/// archive that unpacks to more stops here. A page past it is no page to parse.
 const MAX_BODY: usize = 16 << 20;
+/// How much of a page is read for its title, which is in its head.
+const TITLE_WITHIN: usize = 64 << 10;
 /// How long a connection has to be made.
 const CONNECT: Duration = Duration::from_secs(10);
 /// How long a page has to arrive, as the browser's own [`LOAD`](crate::browser).
@@ -100,8 +105,9 @@ pub(crate) struct Quiet {
 
 impl Quiet {
     /// A client that sends the Chrome nearest to `kind` as installed, in the language the config
-    /// asks for.
-    pub(crate) fn new(kind: BrowserKind, lang: Option<&str>) -> Result<Quiet> {
+    /// asks for. It takes the proof that the browser is ssoxy's own: nothing else makes one
+    /// ([`OwnBrowser`]), so no code of the extension's path can make this client.
+    pub(crate) fn new(_own: OwnBrowser, kind: BrowserKind, lang: Option<&str>) -> Result<Quiet> {
         Quiet::with(kind, lang, None)
     }
 
@@ -129,8 +135,7 @@ impl Quiet {
                 .redirect(wreq::redirect::Policy::none())
                 // The proxy of a corporate network is the browser's to use: `web.quiet: false`.
                 .no_proxy()
-                .connect_timeout(CONNECT)
-                .timeout(TOTAL);
+                .connect_timeout(CONNECT);
             if let Some(roots) = &roots {
                 client = client.tls_cert_store(roots.clone());
             }
@@ -145,7 +150,11 @@ impl Quiet {
             session: build(Some(&jar))?,
             bare: build(None)?,
             jar,
-            language: lang.and_then(accept_language),
+            // The config's `--lang`, else the machine's own, as the browser's default is.
+            language: lang
+                .map(str::to_owned)
+                .or_else(sys_locale::get_locale)
+                .and_then(|l| accept_language(&l)),
             major,
         })
     }
@@ -202,8 +211,36 @@ impl Quiet {
 
     /// Loads `url` as `load` says, pacing each host it reaches as the browser does. The page comes
     /// back as the site sent it, whatever its status: judging it is the tools' job. An error is a
-    /// failure of the connection (or a body past [`MAX_BODY`]), with no response to judge.
+    /// failure of the connection (or a body past [`MAX_BODY`]), with no response to judge. The
+    /// whole load, redirects and body included, has [`TOTAL`].
     pub(crate) async fn fetch(
+        &self,
+        url: &Url,
+        load: &Load,
+        paced: &Mutex<HashMap<String, Instant>>,
+    ) -> Result<Page> {
+        self.fetch_within(url, load, paced, TOTAL).await
+    }
+
+    /// [`Quiet::fetch`] with `total` for the whole load.
+    async fn fetch_within(
+        &self,
+        url: &Url,
+        load: &Load,
+        paced: &Mutex<HashMap<String, Instant>>,
+        total: Duration,
+    ) -> Result<Page> {
+        match tokio::time::timeout(total, self.follow(url, load, paced)).await {
+            Ok(page) => page,
+            Err(_) => Err(anyhow!(
+                "{} timed out for the quiet client after {:?} ({HINT_REACH})",
+                short(url),
+                total
+            )),
+        }
+    }
+
+    async fn follow(
         &self,
         url: &Url,
         load: &Load,
@@ -212,10 +249,13 @@ impl Quiet {
         let mut at = url.clone();
         // The session goes only to the hosts that may see it, and stops at the first that may not.
         let mut bare = load.isolated;
+        let mut host = at.host_str().unwrap_or_default().to_owned();
         for hop in 0..=HOPS {
-            let host = at.host_str().unwrap_or_default().to_owned();
-            // The first host was paced by the caller.
-            if hop > 0 {
+            // A redirect inside a host is the same page load; only a new host is paced, as the
+            // caller paced the first.
+            let there = at.host_str().unwrap_or_default();
+            if hop > 0 && there != host {
+                host = there.to_owned();
                 pace(paced, &host, PACE).await;
                 bare |= !load.scope.allows(&host);
             }
@@ -247,12 +287,18 @@ impl Quiet {
 /// The [`Page`] a response is: the HTML as sent, or no HTML for a response that isn't a web page.
 async fn page(response: wreq::Response, url: Url) -> Result<Page> {
     let status = response.status().as_u16();
-    let content_type = (response.headers().get(wreq::header::CONTENT_TYPE))
+    let raw = (response.headers().get(wreq::header::CONTENT_TYPE))
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .map_or("text/html", str::trim)
+        .unwrap_or("text/html")
+        .to_owned();
+    let content_type = raw
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
         .to_ascii_lowercase();
     let html = content_type.contains("html");
+    let headers = signals(response.headers());
     if response
         .content_length()
         .is_some_and(|n| n > MAX_BODY as u64)
@@ -261,13 +307,7 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
     }
     // Not read when it isn't a page: the browser shows it its own way.
     let text = match html {
-        true => {
-            let body = response.text().await.map_err(|e| failed(&url, &e))?;
-            if body.len() > MAX_BODY {
-                bail!("{} is larger than the quiet client reads", short(&url));
-            }
-            body
-        }
+        true => decode(&body(response, &url).await?, &raw),
         false => String::new(),
     };
     let title = match html {
@@ -286,12 +326,93 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         held: None,
         state: String::new(),
         tier: Tier::Quiet,
+        headers,
     })
+}
+
+/// The body of `response`, as the client hands it over (decompressed), read piece by piece so that
+/// it stops at [`MAX_BODY`] of what it unpacks to, however it is sent.
+async fn body(response: wreq::Response, url: &Url) -> Result<Vec<u8>> {
+    let mut chunks = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|e| failed(url, &e))?;
+        if body.len() + chunk.len() > MAX_BODY {
+            bail!("{} is larger than the quiet client reads", short(url));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// What a response says of itself for [`Mark::headers`](crate::page::Mark): each header as a
+/// lowercase `name: value` line, and each cookie it sets as `cookie <name>`, never its value.
+fn signals(headers: &wreq::header::HeaderMap) -> String {
+    let mut lines = Vec::new();
+    for (name, value) in headers {
+        let value = value.to_str().unwrap_or_default();
+        if name == wreq::header::SET_COOKIE {
+            let cookie = value.split('=').next().unwrap_or_default().trim();
+            lines.push(format!("cookie {}", cookie.to_ascii_lowercase()));
+        } else {
+            let value = crate::page::cut(&value.to_ascii_lowercase(), 200);
+            lines.push(format!("{}: {value}", name.as_str().to_ascii_lowercase()));
+        }
+    }
+    lines.join("\n")
+}
+
+/// The text of `body` as a browser reads it: in the encoding its byte order mark names, else the
+/// one the `Content-Type` header names, else the one a `<meta>` in the first 1024 bytes names, else
+/// UTF-8 when the bytes are, else windows-1252, which is what a browser takes for a page that
+/// names nothing. Never an encoding of 16-bit units a `<meta>` or header names: a page that is
+/// readable as HTML in its first bytes is not in one.
+fn decode(body: &[u8], content_type: &str) -> String {
+    let named = (Encoding::for_bom(body).map(|(e, _)| e))
+        .or_else(|| charset(content_type))
+        .or_else(|| charset(&String::from_utf8_lossy(&body[..body.len().min(1024)])))
+        .map(|e| {
+            if e == UTF_16LE || e == UTF_16BE {
+                UTF_8
+            } else {
+                e
+            }
+        });
+    let encoding = named.unwrap_or_else(|| match std::str::from_utf8(body).is_ok() {
+        true => UTF_8,
+        false => WINDOWS_1252,
+    });
+    encoding.decode(body).0.into_owned()
+}
+
+/// The encoding `text` names with `charset=label`, in a header or a `<meta charset>` or
+/// `<meta http-equiv content>`.
+fn charset(text: &str) -> Option<&'static Encoding> {
+    let text = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = text[from..].find("charset") {
+        let at = from + i + "charset".len();
+        if let Some(rest) = text[at..].trim_start().strip_prefix('=') {
+            let label: String = (rest.trim_start().trim_start_matches(['"', '\'']).chars())
+                .take_while(|c| c.is_ascii_alphanumeric() || "-_:.".contains(*c))
+                .collect();
+            if let Some(e) = Encoding::for_label(label.as_bytes()) {
+                return Some(e);
+            }
+        }
+        from = at;
+    }
+    None
 }
 
 /// The text of the document's `<title>`, as `document.title` has it.
 fn title(html: &str) -> String {
-    let doc = dom_query::Document::from(html);
+    // Its head only: not a page of megabytes parsed for a line.
+    let end = (0..=html.len().min(TITLE_WITHIN))
+        .rev()
+        .find(|i| html.is_char_boundary(*i))
+        .unwrap_or(0);
+    let doc = dom_query::Document::from(&html[..end]);
     let text = doc.select("title").text();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -327,26 +448,38 @@ fn accept_language(lang: &str) -> Option<HeaderValue> {
     HeaderValue::from_str(&value).ok()
 }
 
+/// What to try when the site did not answer the quiet client in time or at all.
+const HINT_REACH: &str = "If the browser reaches the site where the quiet client can't, because a \
+    firewall or a proxy lets only the browser through, set `web.quiet: false` in ssoxy's config";
+/// What to try when a connection's TLS fails: a network that re-signs certificates with its own
+/// root, which the browser trusts and the quiet client doesn't. ssoxy never skips the check.
+const HINT_TLS: &str = "A network that inspects TLS and re-signs certificates with its own root \
+    needs `web.quiet: false` in ssoxy's config, so that the browser loads pages; ssoxy never \
+    skips the certificate check";
+/// What to try when a name does not resolve.
+const HINT_DNS: &str = "Check the address and the network";
+
 /// What a failed request says, without the address a message of the client would repeat with its
-/// query: the kind of failure, and the deepest cause. The failure tells the user how to turn the
-/// quiet tier off, for a network that only the browser gets through (a proxy, a TLS inspection).
+/// query: the kind of failure, the deepest cause, and what to try, which is not the same for a name
+/// that does not resolve, a site that does not answer and a TLS handshake that fails.
 fn failed(url: &Url, e: &wreq::Error) -> anyhow::Error {
     let mut cause: &dyn std::error::Error = e;
     while let Some(next) = cause.source() {
         cause = next;
     }
-    let kind = match () {
-        _ if e.is_timeout() => "timed out",
-        _ if e.is_connect() => "could not connect",
-        _ if e.is_redirect() => "redirected too often",
-        _ if e.is_body() => "broke off",
-        _ if e.is_decode() => "sent a body it could not decode",
-        _ => "failed",
+    let (kind, hint) = match () {
+        _ if e.is_dns() => ("could not find the host", HINT_DNS),
+        _ if e.is_tls() => ("failed the TLS handshake", HINT_TLS),
+        _ if e.is_timeout() => ("timed out", HINT_REACH),
+        _ if e.is_connect() => ("could not connect", HINT_REACH),
+        _ if e.is_redirect() => ("redirected too often", HINT_REACH),
+        _ if e.is_body() => ("broke off", HINT_REACH),
+        _ if e.is_decode() => ("sent a body it could not decode", HINT_REACH),
+        _ => ("failed", HINT_REACH),
     };
     let cause = crate::page::cut(&cause.to_string().replace(url.as_str(), ""), 200);
     anyhow!(
-        "{} {kind} for the quiet client ({cause}). A network that only a browser gets through, \
-         such as a proxy or a TLS inspection, needs `web.quiet: false` in ssoxy's config",
+        "{} {kind} for the quiet client ({cause}). {hint}",
         short(url)
     )
 }
@@ -393,7 +526,7 @@ mod tests {
 
     #[test]
     fn the_session_seeds_only_what_belongs_to_the_host_and_has_not_expired() {
-        let q = Quiet::new(BrowserKind::Chrome, None).unwrap();
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
         let later = jiff::Timestamp::now().as_second() + 3600;
         q.seed(
             "shop.example.com",
@@ -494,7 +627,7 @@ mod tests {
         })
         .await;
         PORT.set(port).ok();
-        let q = Quiet::new(BrowserKind::Chrome, None).unwrap();
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
         q.seed("127.0.0.1", &[cookie("sid", "127.0.0.1", false, None)]);
         let scope = crate::browser::Scope::new(["127.0.0.1".to_owned()]);
         let ours = Load {
@@ -538,7 +671,7 @@ mod tests {
             _ => html("<title>Just a moment...</title>"),
         })
         .await;
-        let q = Quiet::new(BrowserKind::Chrome, None).unwrap();
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
         let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
         let page = load(&q, &at("/denied"), &Load::default()).await.unwrap();
         assert_eq!((page.status, page.title.as_str()), (403, "Access denied"));
@@ -555,7 +688,7 @@ mod tests {
     #[tokio::test]
     async fn the_language_of_the_config_is_sent() {
         let (port, _) = serve(|_, _, language| html(&format!("<main>{language}</main>"))).await;
-        let q = Quiet::new(BrowserKind::Chrome, Some("pt-BR")).unwrap();
+        let q = Quiet::with(BrowserKind::Chrome, Some("pt-BR"), None).unwrap();
         let page = load(&q, &format!("http://127.0.0.1:{port}/"), &Load::default())
             .await
             .unwrap();
@@ -564,7 +697,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failure_names_the_switch_and_keeps_the_query_out() {
-        let q = Quiet::new(BrowserKind::Chrome, None).unwrap();
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
         let e = load(&q, "http://127.0.0.1:1/x?token=secret", &Load::default())
             .await
             .unwrap_err();
@@ -584,6 +717,229 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("redirected"), "{e:#}");
+    }
+
+    /// What a raw server sends for a path.
+    enum Raw {
+        /// The whole response, as bytes.
+        Bytes(Vec<u8>),
+        /// Chunks of a page that never ends.
+        Endless,
+    }
+
+    async fn serve_raw(reply: impl Fn(&str) -> Raw + Send + Sync + 'static) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let reply = Arc::new(reply);
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16 * 1024];
+                    let n = tcp.read(&mut buf).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let path = text.split(' ').nth(1).unwrap_or("/").to_owned();
+                    match reply(&path) {
+                        Raw::Bytes(bytes) => {
+                            let _ = tcp.write_all(&bytes).await;
+                        }
+                        Raw::Endless => {
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+                                        Transfer-Encoding: chunked\r\n\r\n";
+                            let _ = tcp.write_all(head.as_bytes()).await;
+                            let chunk = format!("10000\r\n{}\r\n", "a".repeat(0x10000));
+                            while tcp.write_all(chunk.as_bytes()).await.is_ok() {}
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// A whole response with `body` as it is, under `headers`.
+    fn response(headers: &[&str], body: &[u8]) -> Vec<u8> {
+        let mut out = b"HTTP/1.1 200 OK\r\nConnection: close\r\n".to_vec();
+        for h in headers {
+            out.extend_from_slice(format!("{h}\r\n").as_bytes());
+        }
+        out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn a_page_is_read_in_the_encoding_a_browser_would_take_for_it() {
+        let say = |body: &[u8], header: &str| decode(body, header);
+        // A byte order mark first.
+        assert_eq!(say(b"\xEF\xBB\xBFcaf\xC3\xA9", "text/html"), "café");
+        // The header, which wins over a `<meta>`.
+        assert_eq!(say(b"caf\xE9", "text/html; charset=iso-8859-1"), "café");
+        let both = b"<meta charset=iso-8859-1>caf\xC3\xA9";
+        assert_eq!(
+            say(both, "text/html; charset=utf-8"),
+            "<meta charset=iso-8859-1>café"
+        );
+        // A `<meta charset>`, quoted or not, and an `http-equiv` one.
+        assert_eq!(
+            say(b"<meta charset=\"windows-1252\">caf\xE9", "text/html"),
+            "<meta charset=\"windows-1252\">café"
+        );
+        assert_eq!(
+            say(b"<meta charset = iso-8859-1>caf\xE9", "text/html"),
+            "<meta charset = iso-8859-1>café"
+        );
+        let equiv =
+            b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\">\xE7";
+        assert!(say(equiv, "text/html").ends_with('ç'));
+        // Nothing named: UTF-8 when the bytes are, else windows-1252, as a browser reads a page
+        // that says nothing (0x93 is a curly quote there, never U+FFFD).
+        assert_eq!(say(b"caf\xC3\xA9", "text/html"), "café");
+        assert_eq!(say(b"\x93hi\x94", "text/html"), "\u{201c}hi\u{201d}");
+        // A `<meta>` past the first 1024 bytes names nothing.
+        let late = [
+            vec![b' '; 1100],
+            b"<meta charset=iso-8859-1>caf\xE9".to_vec(),
+        ]
+        .concat();
+        assert!(say(&late, "text/html").ends_with("caf\u{e9}"));
+        // A page that names UTF-16 and is read as HTML in its first bytes is not in it.
+        assert_eq!(
+            say(b"<meta charset=utf-16>caf\xC3\xA9", "text/html"),
+            "<meta charset=utf-16>café"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_old_shops_page_with_only_a_meta_charset_keeps_its_accents() {
+        let page = b"<meta charset=iso-8859-1><title>Caf\xE9</title><main>Pre\xE7o: caf\xE9</main>";
+        let port =
+            serve_raw(move |_| Raw::Bytes(response(&["Content-Type: text/html"], page))).await;
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
+        let got = load(&q, &format!("http://127.0.0.1:{port}/"), &Load::default())
+            .await
+            .unwrap();
+        assert_eq!(got.title, "Café");
+        assert!(got.html.contains("Preço: café"), "{}", got.html);
+    }
+
+    #[tokio::test]
+    async fn a_body_stops_at_the_cap_of_what_it_unpacks_to() {
+        use std::io::Write;
+        // 64 MiB of one byte, in a few kilobytes of gzip.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        for _ in 0..64 {
+            gz.write_all(&vec![b'a'; 1 << 20]).unwrap();
+        }
+        let bomb = gz.finish().unwrap();
+        assert!(bomb.len() < 200_000, "{}", bomb.len());
+        let port = serve_raw(move |path| match path {
+            "/endless" => Raw::Endless,
+            _ => Raw::Bytes(response(
+                &["Content-Type: text/html", "Content-Encoding: gzip"],
+                &bomb,
+            )),
+        })
+        .await;
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
+        let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
+        let said = format!(
+            "{:#}",
+            load(&q, &at("/bomb"), &Load::default()).await.unwrap_err()
+        );
+        assert!(
+            said.contains("larger than the quiet client reads"),
+            "{said}"
+        );
+        // A page that never ends is stopped by the cap as well, in no time at all.
+        let start = Instant::now();
+        let said = format!(
+            "{:#}",
+            load(&q, &at("/endless"), &Load::default())
+                .await
+                .unwrap_err()
+        );
+        assert!(
+            said.contains("larger than the quiet client reads"),
+            "{said}"
+        );
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn the_whole_load_has_a_deadline_and_a_redirect_inside_a_host_is_not_paced() {
+        // A chain on one host is one page load: no wait between its hops.
+        let (port, _) = serve(|path, _, _| match path {
+            "/a" => (302, vec![("Location".into(), "/b".into())], String::new()),
+            "/b" => (302, vec![("Location".into(), "/c".into())], String::new()),
+            _ => html("<main>done</main>"),
+        })
+        .await;
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
+        let start = Instant::now();
+        let page = load(&q, &format!("http://127.0.0.1:{port}/a"), &Load::default())
+            .await
+            .unwrap();
+        assert!(page.html.contains("done"));
+        assert!(start.elapsed() < PACE, "{:?}", start.elapsed());
+        // A page that never ends ends with the deadline of the whole load.
+        let port = serve_raw(|_| Raw::Endless).await;
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let said = q
+            .fetch_within(
+                &url,
+                &Load::default(),
+                &Mutex::default(),
+                Duration::from_millis(100),
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+        let said = format!("{said:#}");
+        assert!(
+            said.contains("timed out") || said.contains("larger than"),
+            "{said}"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_a_response_says_of_itself_is_kept_without_a_cookie_value() {
+        let (port, _) = serve(|_, _, _| {
+            (
+                403,
+                vec![
+                    ("Content-Type".into(), "text/html".into()),
+                    ("CF-Mitigated".into(), "challenge".into()),
+                    ("Set-Cookie".into(), "_abck=topsecret; Path=/".into()),
+                ],
+                "<p>Blocked</p>".into(),
+            )
+        })
+        .await;
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
+        let page = load(&q, &format!("http://127.0.0.1:{port}/"), &Load::default())
+            .await
+            .unwrap();
+        assert!(
+            page.headers.contains("cf-mitigated: challenge"),
+            "{}",
+            page.headers
+        );
+        assert!(page.headers.contains("cookie _abck"), "{}", page.headers);
+        assert!(!page.headers.contains("topsecret"), "{}", page.headers);
+    }
+
+    #[tokio::test]
+    async fn a_failure_says_what_to_try_by_what_failed() {
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
+        // A name that does not resolve: the address and the network, not a switch.
+        let e = load(&q, "http://no-such-host.invalid/", &Load::default())
+            .await
+            .unwrap_err();
+        let said = format!("{e:#}");
+        assert!(said.contains("Check the address"), "{said}");
+        assert!(!said.contains("web.quiet"), "{said}");
     }
 
     #[test]

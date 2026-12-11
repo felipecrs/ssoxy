@@ -475,6 +475,14 @@
     "Mark": {
       "description": "One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its HTML, or of its title (lowercase).",
       "properties": {
+        "headers": {
+          "default": [],
+          "description": "A piece of what a response says of itself (lowercase): a header line (`cf-mitigated: challenge`) or a cookie's name (`cookie datadome`), as a bot-management product sets them. Only the quiet tier has them. They mean a check when the response is an error or shows no text of its own, because a protected site also sets them on its ordinary pages.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "hosts": {
           "default": [],
           "items": {

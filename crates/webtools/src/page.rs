@@ -64,6 +64,10 @@ pub struct Page {
     pub state: String,
     /// What loaded it.
     pub tier: Tier,
+    /// The quiet tier's response headers, lowercase, one `name: value` line each, and `cookie
+    /// <name>` for each cookie it set (never a value): what [`Mark::headers`] reads. Empty for a
+    /// page a browser loaded, which shows no headers.
+    pub headers: String,
 }
 
 impl Page {
@@ -81,6 +85,7 @@ impl Page {
             held: None,
             state: String::new(),
             tier: Tier::Browser,
+            headers: String::new(),
         }
     }
 
@@ -250,6 +255,12 @@ pub struct Mark {
     pub html: Vec<String>,
     #[serde(default)]
     pub titles: Vec<String>,
+    /// A piece of what a response says of itself (lowercase): a header line (`cf-mitigated:
+    /// challenge`) or a cookie's name (`cookie datadome`), as a bot-management product sets them.
+    /// Only the quiet tier has them. They mean a check when the response is an error or shows no
+    /// text of its own, because a protected site also sets them on its ordinary pages.
+    #[serde(default)]
+    pub headers: Vec<String>,
 }
 
 /// A page's DOM without what a reader doesn't read as its text: forms, scripts, links, styles.
@@ -359,12 +370,26 @@ impl Mark {
         .map(|m| format!("HTML {m:?} beside {chars} characters of main or article text"))
     }
 
+    /// What a bot-management product's header or cookie says of a response that is an error or
+    /// shows no text of its own: a check. A page with text keeps its content, and a `404` is not
+    /// one.
+    fn signal(&self, page: &Page) -> Option<String> {
+        let m = self
+            .headers
+            .iter()
+            .find(|m| page.headers.contains(m.as_str()))?;
+        let blocked = matches!(page.status, 401 | 403 | 405 | 429 | 503);
+        let bare = (200..300).contains(&page.status) && own_characters(&scripted(&page.html)) == 0;
+        (blocked || bare).then(|| format!("response {m:?}"))
+    }
+
     fn add(&mut self, other: Mark) {
         for (mine, theirs) in [
             (&mut self.hosts, other.hosts),
             (&mut self.paths, other.paths),
             (&mut self.html, other.html),
             (&mut self.titles, other.titles),
+            (&mut self.headers, other.headers),
         ] {
             for m in theirs {
                 if !mine.contains(&m) {
@@ -401,6 +426,7 @@ impl Marks {
                     ("paths", &m.paths),
                     ("html", &m.html),
                     ("titles", &m.titles),
+                    ("headers", &m.headers),
                 ]
                 .into_iter()
                 .filter(|(_, v)| !v.is_empty())
@@ -419,7 +445,7 @@ impl Marks {
             &self.consent,
             &self.subscription,
         ] {
-            if [&m.hosts, &m.paths, &m.html, &m.titles]
+            if [&m.hosts, &m.paths, &m.html, &m.titles, &m.headers]
                 .iter()
                 .any(|v| v.iter().any(|s| s.trim().is_empty()))
             {
@@ -504,7 +530,7 @@ impl Marks {
         }
         let by = (self.captcha.captcha(page, &title))
             .or_else(|| (self.captcha.host(page)).map(|h| format!("host {h:?}")));
-        if let Some(by) = by {
+        if let Some(by) = by.or_else(|| self.captcha.signal(page)) {
             return Err(Refusal::Challenge { site, url, by });
         }
         if self.consent.path(&path).is_some() || self.consent.body(page, &title) {
@@ -538,13 +564,17 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
     Err(unfinished(page, Some(wait.to_owned())))
 }
 
-/// Whether a page the quiet tier fetched is simply short of the content, so that ssoxy's own
-/// browser should load it: it came with success, and nothing in it is a check, a sign-in, a
-/// consent page or any other refusal (`verdict` is ok, or only [`Refusal::Unfinished`]), and either
-/// it holds none of what was asked for (`found` is not `Ok(true)`), or it is not a web page at all
-/// (a PDF, which the browser reads its own way). Any other answer, a refusal above all, is the
-/// answer: the browser is never the way around one (ADR 0058).
-pub fn lacks_content(
+/// Whether a page the quiet tier fetched says that it needs its scripts, so that ssoxy's own
+/// browser should load it. It must say so itself, because the browser is never the way around a
+/// check: it came with success, no mark names a check, a sign-in or a consent page (`verdict` is
+/// ok, or only [`Refusal::Unfinished`]), it holds none of what was asked for, and it shows a
+/// reason in its markup: a `<noscript>` that asks for JavaScript, or an empty app root
+/// (`#root`, `#app`, `#__next`, `#__nuxt`) with scripts to fill it, on a page that shows next to
+/// no text of its own. A response that is no web page at all (a PDF) is read by the browser its
+/// own way. Any other short answer, a blank page, an empty `202` or a script-only stub that says
+/// nothing, may be a check no mark knows: it stays the answer, and the caller says it was short
+/// (ADR 0058).
+pub fn needs_scripts(
     page: &Page,
     found: &Result<bool, Refusal>,
     verdict: &Result<(), Refusal>,
@@ -552,12 +582,33 @@ pub fn lacks_content(
     if page.tier != Tier::Quiet || !(200..300).contains(&page.status) {
         return false;
     }
-    let short = match verdict {
-        Ok(()) => found != &Ok(true),
-        Err(Refusal::Unfinished { .. }) => true,
-        Err(_) => false,
-    };
-    short || !page.content_type.contains("html")
+    if !page.content_type.contains("html") {
+        return true;
+    }
+    let open = matches!(verdict, Ok(()) | Err(Refusal::Unfinished { .. }));
+    open && found != &Ok(true) && asks_for_scripts(&page.html)
+}
+
+/// Whether a response of the quiet tier is an HTML page that shows no text of its own.
+pub fn shows_nothing(page: &Page) -> bool {
+    page.tier == Tier::Quiet
+        && page.content_type.contains("html")
+        && own_characters(&scripted(&page.html)) == 0
+}
+
+/// Whether `html` shows the signs of a page its scripts fill in, and next to no text without them.
+fn asks_for_scripts(html: &str) -> bool {
+    let doc = scripted(html);
+    let noscript = (doc.select("noscript").text())
+        .to_lowercase()
+        .contains("javascript");
+    let root = doc
+        .select("#root, #app, #__next, #__nuxt, #app-root")
+        .nodes()
+        .iter()
+        .any(|n| n.text().trim().is_empty())
+        && doc.select("script[type=module], script[src]").exists();
+    (noscript || root) && own_characters(&doc) < ARTICLE
 }
 
 /// [`Refusal::Unfinished`] for `page`: without `wait`, it lacked the data its results come from.
@@ -637,56 +688,133 @@ pub const AT_PATH_JS: &str = "((stops, path) => { \
 mod tests {
     use super::*;
 
+    const SPA: &str = "<!doctype html><title>Shop</title><noscript>You need to enable JavaScript to run this app.</noscript><div id=root></div><script type=module src=/app.js></script>";
+
     #[test]
-    fn only_a_quiet_page_short_of_its_content_is_loaded_again_in_a_browser() {
-        let quiet = |status, kind: &str| Page {
+    fn a_quiet_page_is_loaded_again_in_a_browser_only_when_it_says_it_needs_scripts() {
+        let quiet = |status, kind: &str, html: &str| Page {
             status,
             content_type: kind.into(),
             tier: Tier::Quiet,
-            ..Page::from_html("https://shop.test/", "<div id=root></div>")
+            ..Page::from_html("https://shop.test/", html)
         };
+        let needs = |p: &Page| needs_scripts(p, &Ok(false), &Ok(()));
+        // A noscript that asks for JavaScript, and an empty app root with scripts.
+        assert!(needs(&quiet(200, "text/html", SPA)));
+        let root = "<body><div id=__next></div><script src=/a.js></script></body>";
+        assert!(needs(&quiet(200, "text/html", root)));
+        let wall = "<body><noscript>Please turn on JavaScript.</noscript></body>";
+        assert!(needs(&quiet(200, "text/html", wall)));
+        // A page that shows nothing and says nothing may be a check no mark knows.
+        let stub = "<html><body><script>var a=1</script></body></html>";
+        assert!(!needs(&quiet(200, "text/html", stub)));
+        assert!(!needs(&quiet(202, "text/html", "")));
+        assert!(!needs(&quiet(200, "text/html", "<div id=root></div>")));
+        // A short real page and a page of no results are the answer.
+        let short = "<main><h1>Terms</h1><p>We sell kettles.</p></main>";
+        assert!(!needs(&quiet(200, "text/html", short)));
+        let none =
+            "<main><p>No results for kettle.</p></main><noscript><img src=/p.gif></noscript>";
+        assert!(!needs(&quiet(200, "text/html", none)));
+        // Text of its own beside the signs: the page is there.
+        let text = format!("<main>{}</main>{SPA}", "A kettle for sale. ".repeat(30));
+        assert!(!needs(&quiet(200, "text/html", &text)));
+        // Found: it has its content, whatever else it holds.
+        let spa = quiet(200, "text/html", SPA);
+        assert!(!needs_scripts(&spa, &Ok(true), &Ok(())));
+        // A check, a sign-in or a block is the answer, whatever else is missing.
+        let challenge = Refusal::Challenge {
+            site: "shop.test".into(),
+            url: "https://shop.test/".into(),
+            by: "title".into(),
+        };
+        assert!(!needs_scripts(&spa, &Ok(false), &Err(challenge)));
+        let denied = Refusal::Denied {
+            site: "s".into(),
+            status: 403,
+        };
+        assert!(!needs_scripts(&spa, &Ok(false), &Err(denied)));
+        let sign_in = Refusal::SignIn {
+            site: "s".into(),
+            url: "u".into(),
+        };
+        assert!(!needs_scripts(&spa, &Ok(false), &Err(sign_in)));
+        // Never the page the site's `wait` found missing, without a sign of scripts.
         let unfinished = || Refusal::Unfinished {
             site: "shop.test".into(),
             url: "https://shop.test/".into(),
             wait: Some("main".into()),
         };
-        let challenge = || Refusal::Challenge {
-            site: "shop.test".into(),
-            url: "https://shop.test/".into(),
-            by: "title".into(),
-        };
-        let lacks = |p: &Page, found: Result<bool, Refusal>, verdict: Result<(), Refusal>| {
-            lacks_content(p, &found, &verdict)
-        };
-        let page = quiet(200, "text/html");
-        // Nothing found and nothing wrong: it needs its scripts.
-        assert!(lacks(&page, Ok(false), Ok(())));
-        assert!(lacks(&page, Err(unfinished()), Err(unfinished())));
-        // Found: it has them.
-        assert!(!lacks(&page, Ok(true), Ok(())));
-        // A check, a sign-in or a block is the answer, whatever else is missing.
-        assert!(!lacks(&page, Ok(false), Err(challenge())));
-        let denied = Refusal::Denied {
-            site: "s".into(),
-            status: 403,
-        };
-        assert!(!lacks(&page, Ok(false), Err(denied)));
-        let sign_in = Refusal::SignIn {
-            site: "s".into(),
-            url: "u".into(),
-        };
-        assert!(!lacks(&page, Ok(false), Err(sign_in)));
+        assert!(needs_scripts(&spa, &Ok(false), &Err(unfinished())));
+        assert!(!needs_scripts(
+            &quiet(200, "text/html", stub),
+            &Ok(false),
+            &Err(unfinished())
+        ));
         // An error status is the site's answer; the browser would get the same.
-        assert!(!lacks(&quiet(404, "text/html"), Ok(false), Ok(())));
-        assert!(!lacks(&quiet(500, "text/html"), Ok(false), Ok(())));
+        assert!(!needs(&quiet(404, "text/html", SPA)));
+        assert!(!needs(&quiet(500, "text/html", SPA)));
         // A response that is no web page is read by the browser, which shows it its own way.
-        assert!(lacks(&quiet(200, "application/pdf"), Ok(true), Ok(())));
+        assert!(needs_scripts(
+            &quiet(200, "application/pdf", ""),
+            &Ok(true),
+            &Ok(())
+        ));
         // A page the browser loaded is never loaded again by this rule.
         let rendered = Page {
             tier: Tier::Browser,
-            ..quiet(200, "text/html")
+            ..quiet(200, "text/html", SPA)
         };
-        assert!(!lacks(&rendered, Ok(false), Ok(())));
+        assert!(!needs(&rendered));
+    }
+
+    #[test]
+    fn a_bot_management_header_or_cookie_on_a_blocked_or_bare_response_is_a_check() {
+        let marks = Marks {
+            captcha: Mark {
+                headers: vec!["cf-mitigated: challenge".into(), "cookie _abck".into()],
+                ..Mark::default()
+            },
+            ..Marks::default()
+        };
+        let page = |status, headers: &str, html: &str| Page {
+            status,
+            headers: headers.into(),
+            tier: Tier::Quiet,
+            ..Page::from_html("https://shop.test/", html)
+        };
+        let stub = "<html><body><script src=/x.js></script></body></html>";
+        // A response a product blocked or left bare is a check, whatever its status.
+        let b = page(403, "cf-mitigated: challenge", "<p>Blocked</p>");
+        assert!(matches!(
+            marks.check(&b, false),
+            Err(Refusal::Challenge { .. })
+        ));
+        let b = page(200, "cookie _abck", stub);
+        assert!(shows_nothing(&b));
+        assert!(matches!(
+            marks.check(&b, false),
+            Err(Refusal::Challenge { .. })
+        ));
+        let b = page(202, "cookie _abck", "");
+        assert!(matches!(
+            marks.check(&b, false),
+            Err(Refusal::Challenge { .. })
+        ));
+        // The same cookie on a page with text of its own, or on a 404, is an ordinary page.
+        let b = page(
+            200,
+            "cookie _abck",
+            "<main><p>No results for kettle.</p></main>",
+        );
+        assert!(marks.check(&b, false).is_ok());
+        assert!(marks.check(&page(404, "cookie _abck", stub), false).is_ok());
+        // A page whose content was found is never one.
+        assert!(
+            marks
+                .check(&page(403, "cf-mitigated: challenge", ""), true)
+                .is_ok()
+        );
     }
 
     #[test]

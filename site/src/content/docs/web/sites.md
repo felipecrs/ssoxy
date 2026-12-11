@@ -193,6 +193,12 @@ CompareMania's "Somente assinantes podem visualizar". On a page that holds none 
 asked for, the tool answers `needs_user` with the reason `subscription` instead of an empty result; a page with results is
 read as usual, whatever else it says.
 
+`captcha` also takes `headers`: lowercase pieces of what the quiet fetch's response said of itself,
+a header line (`cf-mitigated: challenge`) or a cookie's name (`cookie datadome`), as a bot-management
+product sets them. They mean a check only when the response is an error (401, 403, 405, 429, 503) or
+a success that shows no text of its own, because a protected site sets the cookies on its
+ordinary pages too. A browser's page has none.
+
 Each of `captcha`, `sign_in`, `consent` and `subscription` takes `hosts` (the host starts with one), `paths` (the
 path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
 page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's

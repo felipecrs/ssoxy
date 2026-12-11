@@ -120,7 +120,7 @@ pub struct Load {
     /// would, for a file the browser would download rather than show (an OpenSearch description).
     pub linked: Option<String>,
     /// Load the page in a browser, not in the quiet tier: the page needs its scripts to run, as the
-    /// site's `render` says, or the quiet tier's answer lacked the content ([`crate::page::lacks_content`]).
+    /// site's `render` says, or the quiet tier's answer lacked the content ([`crate::page::needs_scripts`]).
     /// Only ssoxy's own browser has a quiet tier.
     pub render: bool,
     /// A URL path: once the page has loaded, the extension calls again, in the page, the latest
@@ -270,6 +270,12 @@ pub struct Browser {
     quiet: std::sync::OnceLock<crate::quiet::Quiet>,
 }
 
+/// The proof that a [`Browser`] is ssoxy's own (methods `cookies` and `capture`): the quiet client
+/// can't be made without one, and its field is private to this module, so only
+/// [`Browser::own_token`] makes it, and only for [`Via::Own`]. Under the extension no code outside
+/// this module can build the client, whatever it calls (ADR 0058).
+pub(crate) struct OwnBrowser(());
+
 /// What a look at the extension found.
 #[derive(Clone)]
 struct Reach {
@@ -391,14 +397,30 @@ impl Browser {
     /// the installed one. An error under the extension, whose pages the user's own browser loads
     /// and nothing else (ADR 0030).
     pub fn enable_quiet(&self) -> Result<()> {
-        if self.via != Via::Own {
+        let Some(own) = self.own_token() else {
             bail!(
                 "the quiet tier is for ssoxy's own browser: pages of the extension load in the user's"
             );
+        };
+        // A proxy is the browser's to use: the quiet client has none, and a site only the proxy
+        // reaches would fail it. One line, once; the browser loads the pages.
+        if ssoxy_core::proxy_in_use() {
+            ssoxy_core::eprintln!(
+                "ssoxy web: a proxy is set on this machine, which ssoxy's quiet fetch doesn't use, \
+                 so pages load in ssoxy's own browser. Set `web.quiet` to false in the config to \
+                 stop this line"
+            );
+            return Ok(());
         }
-        let quiet = crate::quiet::Quiet::new(self.kind, self.lang.as_deref())?;
+        let quiet = crate::quiet::Quiet::new(own, self.kind, self.lang.as_deref())?;
         let _ = self.quiet.set(quiet);
         Ok(())
+    }
+
+    /// The proof that this is ssoxy's own browser, which the quiet client needs to be made; `None`
+    /// under the extension. It is made here and nowhere else.
+    fn own_token(&self) -> Option<OwnBrowser> {
+        (self.via == Via::Own).then_some(OwnBrowser(()))
     }
 
     /// The quiet tier, when it is on: only for ssoxy's own browser.
@@ -1057,6 +1079,7 @@ fn page_from(v: &Value, asked: &Url) -> Page {
         held: None,
         state: v["state"].as_str().unwrap_or_default().to_owned(),
         tier: Tier::Browser,
+        headers: String::new(),
     }
 }
 

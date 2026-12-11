@@ -408,6 +408,21 @@ async fn the_quiet_client_opens_a_connection_as_chrome_does() {
     assert!(h2.accept_encoding.contains("br"), "{h2:?}");
 }
 
+/// A language the config sets changes the value of `Accept-Language` and nothing of how the
+/// request is sent: the same headers in the same order, as Chrome with `--lang` sends them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_language_set_changes_the_value_and_not_the_order_of_the_headers() {
+    let lab = lab().await;
+    let plain = Quiet::with(BrowserKind::Chrome, None, Some(&lab.cert)).unwrap();
+    let without = quiet_sends(&lab, &plain).await;
+    let with = Quiet::with(BrowserKind::Chrome, Some("pt-BR"), Some(&lab.cert)).unwrap();
+    let with = quiet_sends(&lab, &with).await;
+    assert_eq!(with.h2.headers, without.h2.headers);
+    assert_eq!(with.h2.accept_language, "pt-BR,pt;q=0.9");
+    assert_ne!(without.h2.accept_language, with.h2.accept_language);
+    assert_eq!(with.hello.ja4, without.hello.ja4);
+}
+
 /// The same page from the headless Chrome that ssoxy's own browser starts, on a throwaway profile
 /// with no window, and from the quiet client, side by side.
 #[tokio::test(flavor = "multi_thread")]

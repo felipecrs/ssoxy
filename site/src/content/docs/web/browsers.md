@@ -43,23 +43,27 @@ Under `cookies` and `capture`, a page whose content is in the first response nee
 render it. ssoxy fetches it with a plain HTTP request that has the TLS and HTTP/2 fingerprint and
 the headers of a Chrome (the version nearest your installed browser's, at most Chrome 149), and
 reads the response as it reads a browser's DOM. ssoxy's own browser starts only for a page that
-came back without its content because its scripts draw it, and for a site whose file says
-`"render": true` ([the catalog format](/web/sites/)). Each answer's `via.tiers` says which loaded
+says in its markup that its scripts draw it (a `<noscript>` that asks for JavaScript, or an empty
+app root with scripts to fill it, and no text of its own), and for a site whose file says
+`"render": true` ([the catalog format](/web/sites/)). A short page, a page of no results and a
+blank page load once, in the quiet fetch. Each answer's `via.tiers` says which loaded
 its pages: `quiet`, `browser`, or both.
 ([ADR 0058](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0058-quiet-fetch.md).)
 
 - It is never a way around a check. A captcha, a bot check, a sign-in, a consent page, a rate
   limit or any HTTP error is judged as a browser's page is, and stays `needs_user` or the error it
-  is: ssoxy doesn't load it again another way. Only a page that is short of its content, with
-  nothing of that kind on it, loads again in the browser.
+  is: ssoxy doesn't load it again another way. Neither is a bot-management product's header or
+  cookie on a response that is an error or shows no text: that is a check too, and a blank page
+  with no sign of scripts may be one, so it is the answer, with a warning.
 - It goes at the pace of the browser (one page load per host every 1.5 seconds, four at a time),
-  sends the cookies your session holds for the hosts that may see it (and none elsewhere), and uses
-  no proxy.
+  sends the cookies your session holds for the hosts that may see it (and none elsewhere), reads
+  at most 16 MiB of a page (as it unpacks), and uses no proxy. When a proxy is set on your machine,
+  the quiet fetch doesn't start, a line says so, and your browser loads the pages.
 - Under `extension` there is no quiet fetch: your browser loads every page, and when the extension
   can't be reached the call fails, as above, instead of loading the page another way.
 - `"web": {"quiet": false}` in the config file turns it off. Do that where only a browser gets
-  through to a site: a proxy, or a network that inspects TLS, makes the quiet fetch fail with a
-  message that says so.
+  through to a site: a network that inspects TLS, or a firewall that lets only the browser out,
+  makes the quiet fetch fail with a message that says so.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and

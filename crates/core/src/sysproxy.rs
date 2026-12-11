@@ -58,6 +58,32 @@ fn direct(host: &str, simple: bool) -> bool {
     }
 }
 
+/// Whether a proxy is set: one of the variables, or the system's.
+pub(crate) fn in_use() -> bool {
+    let vars = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    if vars
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()))
+    {
+        return true;
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        system().is_some()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        false
+    }
+}
+
 /// The system proxy for HTTP and HTTPS, as one proxy for `ClientBuilder::proxy`, or `None` when
 /// none is on or an `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` variable is set: those win, as
 /// reqwest reads them when it is given no proxy. Hosts [`direct`] names and those on the bypass

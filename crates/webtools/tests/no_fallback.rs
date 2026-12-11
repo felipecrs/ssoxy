@@ -2,11 +2,18 @@
 //! no plain request, no quiet client, no browser of ssoxy's own (ADR 0030, ADR 0058). A runtime
 //! test (`browser::tests::under_the_extension_no_other_client_loads_a_page`) shows it for a call;
 //! this reads the source, so that a new path to an HTTP client or to ssoxy's own browser has to
-//! come through the one place these tests look at, and fails when it doesn't.
+//! come through the one place these tests look at, and fails when it doesn't. The type system does
+//! the rest: the quiet client can't be made without an `OwnBrowser`, which only `Browser` makes, and
+//! only for its own-browser method.
 //!
-//! Like `no_site_in_code.rs`, it reads the shipped Rust source minus its tests.
+//! The source is parsed as Rust (`syn`), without the items marked `#[cfg(test)]` wherever they
+//! sit in a file, so that nothing after a test module hides, and compared as tokens, which leave
+//! out comments and layout.
+use quote::ToTokens;
 use std::fs;
 use std::path::{Path, PathBuf};
+use syn::visit::Visit;
+use syn::visit_mut::VisitMut;
 
 fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -40,15 +47,126 @@ fn sources() -> Vec<(String, String)> {
         .collect()
 }
 
-/// `text` without what follows its first top-level `#[cfg(test)]`, where this codebase keeps its
-/// tests, and without `//` comments.
+/// Drops what is compiled for tests only, at any depth.
+struct WithoutTests;
+
+fn is_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("cfg") && {
+            let tokens = a.meta.to_token_stream().to_string();
+            tokens
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|w| w == "test")
+                && !tokens.contains("not")
+        }
+    })
+}
+
+impl VisitMut for WithoutTests {
+    fn visit_file_mut(&mut self, file: &mut syn::File) {
+        file.items.retain(|i| !item_is_test(i));
+        syn::visit_mut::visit_file_mut(self, file);
+    }
+    fn visit_item_mod_mut(&mut self, m: &mut syn::ItemMod) {
+        if let Some((_, items)) = &mut m.content {
+            items.retain(|i| !item_is_test(i));
+        }
+        syn::visit_mut::visit_item_mod_mut(self, m);
+    }
+    fn visit_item_impl_mut(&mut self, i: &mut syn::ItemImpl) {
+        i.items.retain(|i| match i {
+            syn::ImplItem::Fn(f) => !is_test(&f.attrs),
+            syn::ImplItem::Const(c) => !is_test(&c.attrs),
+            _ => true,
+        });
+        syn::visit_mut::visit_item_impl_mut(self, i);
+    }
+    fn visit_block_mut(&mut self, b: &mut syn::Block) {
+        b.stmts.retain(|s| match s {
+            syn::Stmt::Item(i) => !item_is_test(i),
+            _ => true,
+        });
+        syn::visit_mut::visit_block_mut(self, b);
+    }
+}
+
+fn item_is_test(item: &syn::Item) -> bool {
+    use syn::Item::*;
+    let attrs = match item {
+        Fn(i) => &i.attrs,
+        Mod(i) => &i.attrs,
+        Impl(i) => &i.attrs,
+        Struct(i) => &i.attrs,
+        Enum(i) => &i.attrs,
+        Const(i) => &i.attrs,
+        Static(i) => &i.attrs,
+        Use(i) => &i.attrs,
+        Type(i) => &i.attrs,
+        Trait(i) => &i.attrs,
+        Macro(i) => &i.attrs,
+        _ => return false,
+    };
+    is_test(attrs)
+}
+
+/// The shipped code of `text`, parsed, without what is only for tests and without doc comments,
+/// which parse as attributes that hold their words.
+fn parse(text: &str) -> syn::File {
+    let text: String = (text.lines())
+        .filter(|l| !l.trim_start().starts_with("///") && !l.trim_start().starts_with("//!"))
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    let mut file = syn::parse_file(&text).expect("a Rust file");
+    WithoutTests.visit_file_mut(&mut file);
+    file
+}
+
+/// `tokens` as one line with a space only between two words: `Quiet::new(` finds a call of it
+/// wherever it is, whatever the layout, a comment holds nothing, and two words never run together
+/// into a name that isn't there.
+fn norm(tokens: &impl ToTokens) -> String {
+    let text = tokens.to_token_stream().to_string();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    for part in text.split_whitespace() {
+        let joins = out.chars().last().is_some_and(word) && part.chars().next().is_some_and(word);
+        if joins {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// The shipped code of `text`, normalized.
 fn shipped(text: &str) -> String {
-    let end = text.find("\n#[cfg(test)]\n").unwrap_or(text.len());
-    text[..end]
-        .lines()
-        .map(|l| l.split("//").next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n")
+    norm(&parse(text))
+}
+
+/// Each function called `name` in `file`, as its tokens with no space in them.
+fn functions(file: &syn::File, name: &str) -> Vec<String> {
+    struct Find<'a>(&'a str, Vec<String>);
+    impl<'ast> Visit<'ast> for Find<'_> {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            if f.sig.ident == self.0 {
+                self.1.push(compact(f));
+            }
+            syn::visit::visit_item_fn(self, f);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            if f.sig.ident == self.0 {
+                self.1.push(compact(f));
+            }
+            syn::visit::visit_impl_item_fn(self, f);
+        }
+    }
+    fn compact(t: &impl ToTokens) -> String {
+        norm(t)
+    }
+    let mut find = Find(name, Vec::new());
+    find.visit_file(file);
+    assert!(!find.1.is_empty(), "no `fn {name}`");
+    find.1
 }
 
 #[test]
@@ -119,59 +237,76 @@ fn nothing_in_webtools_makes_a_plain_request() {
     }
 }
 
-/// The text of the function `name` in `text`: from its signature to the next function at the same
-/// indent.
-fn function<'a>(text: &'a str, name: &str) -> &'a str {
-    let start = text
-        .find(&format!("fn {name}("))
-        .unwrap_or_else(|| panic!("no `fn {name}`"));
-    let rest = &text[start..];
-    let end = rest[1..]
-        .find("\n    fn ")
-        .or_else(|| rest[1..].find("\n    pub fn "))
-        .or_else(|| rest[1..].find("\n    pub(crate) fn "))
-        .or_else(|| rest[1..].find("\n    async fn "))
-        .or_else(|| rest[1..].find("\n    pub(crate) async fn "))
-        .map_or(rest.len(), |e| e + 1);
-    &rest[..end]
-}
-
 #[test]
 fn the_quiet_client_and_ssoxys_own_browser_start_only_under_the_own_browser() {
-    let browser = fs::read_to_string(crates().join("webtools/src/browser.rs")).unwrap();
-    let browser = shipped(&browser.replace("\r\n", "\n"));
-    // The client is built in one place, which refuses the extension.
+    let text = fs::read_to_string(crates().join("webtools/src/browser.rs")).unwrap();
+    let file = parse(&text.replace("\r\n", "\n"));
+    let browser = shipped(&text);
+    // The client is made in one place, which asks for the proof that the browser is ssoxy's own.
     assert_eq!(browser.matches("Quiet::new(").count(), 1);
-    let enable = function(&browser, "enable_quiet");
-    assert!(enable.contains("self.via != Via::Own") && enable.contains("Quiet::new("));
+    let enable = &functions(&file, "enable_quiet")[0];
+    assert!(
+        enable.contains("self.own_token()") && enable.contains("Quiet::new(own,"),
+        "{enable}"
+    );
+    // The proof is made in one place, for the own browser alone, and nowhere else can make it: its
+    // field is private to the module.
+    // (The definition and the one constructor.)
+    assert_eq!(browser.matches("OwnBrowser(())").count(), 2);
+    let token = &functions(&file, "own_token")[0];
+    assert!(
+        token.contains("self.via==Via::Own") && token.contains("OwnBrowser(())"),
+        "{token}"
+    );
+    assert!(
+        browser.contains("struct OwnBrowser(());"),
+        "the proof's field is not private"
+    );
     // It is read through an accessor that is none under the extension.
-    let quiet = function(&browser, "quiet");
-    assert!(quiet.contains("self.via == Via::Own"), "{quiet}");
+    for quiet in functions(&file, "quiet") {
+        assert!(quiet.contains("self.via==Via::Own"), "{quiet}");
+    }
     // Its one use is in the arm that loads in ssoxy's own browser.
-    let open = function(&browser, "open_once");
-    let own_arm = open
-        .split("Via::Own =>")
-        .nth(1)
-        .expect("an own-browser arm");
+    let open = &functions(&file, "open_once")[0];
+    let own_arm = open.split("Via::Own=>").nth(1).expect("an own-browser arm");
     assert!(own_arm.contains("self.quiet()"), "{open}");
     assert!(
-        !open.split("Via::Own =>").next().unwrap().contains("quiet"),
+        !open.split("Via::Own=>").next().unwrap().contains("quiet"),
         "the extension's arm of `open_once` reaches the quiet tier"
     );
     // And the browser itself refuses to start under the extension.
-    let own = function(&browser, "own");
-    assert!(own.contains("self.via != Via::Own"), "{own}");
-    // No other file builds or reads either.
+    for own in functions(&file, "own") {
+        assert!(own.contains("self.via!=Via::Own"), "{own}");
+    }
+    // No other file builds, proves or reads either.
     for (file, text) in sources() {
         if file == "webtools/src/browser.rs" || file == "webtools/src/quiet.rs" {
             continue;
         }
         let text = shipped(&text);
-        for call in ["Quiet::new(", ".quiet.get(", "quiet::Quiet"] {
+        for call in [
+            "Quiet::new(",
+            ".quiet.get(",
+            "quiet::Quiet",
+            "OwnBrowser(",
+            "own_token",
+        ] {
             assert!(
                 !text.contains(call),
                 "{file} reaches the quiet tier: {call}"
             );
         }
     }
+}
+
+#[test]
+fn code_after_a_test_module_is_still_read() {
+    let file = "mod a {} #[cfg(test)] mod tests { fn x() { let _ = wreq::Client::new(); } } \
+                fn later() { let _ = wreq::Client::new(); } \
+                #[cfg(test)] fn only_for_tests() { let _ = reqwest::Client::new(); }";
+    let shipped = shipped(file);
+    assert!(shipped.contains("fn later"), "{shipped}");
+    assert!(shipped.contains("wreq::Client::new()"), "{shipped}");
+    assert!(!shipped.contains("reqwest"), "{shipped}");
+    assert!(!shipped.contains("fn x"), "{shipped}");
 }

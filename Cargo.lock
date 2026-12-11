@@ -2709,12 +2709,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mime"
-version = "0.3.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4668,6 +4662,8 @@ dependencies = [
  "clap",
  "dom_query",
  "dom_smoothie",
+ "encoding_rs",
+ "flate2",
  "fluke-hpack",
  "futures-util",
  "getrandom 0.4.3",
@@ -4677,6 +4673,7 @@ dependencies = [
  "jsonc-parser",
  "md-5",
  "psl",
+ "quote",
  "rcgen",
  "regex",
  "regex-automata",
@@ -4692,6 +4689,8 @@ dependencies = [
  "ssoxy-cookies",
  "ssoxy-core",
  "ssoxy-extension",
+ "syn 2.0.119",
+ "sys-locale",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -4859,6 +4858,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -6320,7 +6328,6 @@ dependencies = [
  "btls-sys",
  "bytes",
  "cookie",
- "encoding_rs",
  "futures-util",
  "http",
  "http-body",
@@ -6330,12 +6337,13 @@ dependencies = [
  "ipnet",
  "libc",
  "lru 0.19.2",
- "mime",
  "percent-encoding",
  "pin-project-lite",
  "socket2",
+ "sync_wrapper",
  "tokio",
  "tokio-btls",
+ "tokio-util",
  "tower",
  "tower-http",
  "url",

@@ -21,8 +21,9 @@ fn lab_page() -> String {
     format!("<!doctype html><title>Lab</title><main><ul>{items}</ul></main>")
 }
 
-fn serve() -> u16 {
-    let listener = TcpListener::bind("0.0.0.0:0").unwrap();
+/// A server on `ip`, which is this machine only: nothing listens on an address the network can reach.
+fn serve(ip: &str) -> Option<u16> {
+    let listener = TcpListener::bind(format!("{ip}:0")).ok()?;
     let port = listener.local_addr().unwrap().port();
     let body = lab_page();
     std::thread::spawn(move || {
@@ -39,7 +40,7 @@ fn serve() -> u16 {
             });
         }
     });
-    port
+    Some(port)
 }
 
 fn median(mut v: Vec<Duration>) -> Duration {
@@ -52,26 +53,21 @@ async fn the_quiet_tier_and_ssoxys_own_browser_read_the_same_lab_page() {
     if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
         return;
     }
-    let port = serve();
-    // Hosts that are this machine: a host is paced apart from the others, so no load waits. macOS
-    // answers on 127.0.0.1 only, so the ones that don't answer are left out.
-    let hosts: Vec<&str> = [
+    // Hosts that are this machine, each on its own address: a host is paced apart from the others,
+    // so no load waits. macOS answers on 127.0.0.1 only, so the others are left out there.
+    let mut hosts: Vec<(String, u16)> = [
         "127.0.0.1",
         "127.0.0.2",
         "127.0.0.3",
         "127.0.0.4",
         "127.0.0.5",
-        "localhost",
     ]
     .into_iter()
-    .filter(|h| {
-        let ip = if *h == "localhost" { "127.0.0.1" } else { h };
-        let addr = std::net::SocketAddr::new(ip.parse().unwrap(), port);
-        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
-    })
+    .filter_map(|ip| Some((ip.to_owned(), serve(ip)?)))
     .collect();
+    hosts.push(("localhost".to_owned(), hosts[0].1));
     assert!(hosts.len() >= 2, "{hosts:?}");
-    let url = |i: usize| Url::parse(&format!("http://{}:{port}/", hosts[i])).unwrap();
+    let url = |i: usize| Url::parse(&format!("http://{}:{}/", hosts[i].0, hosts[i].1)).unwrap();
     let render = Load {
         render: true,
         ..Load::default()

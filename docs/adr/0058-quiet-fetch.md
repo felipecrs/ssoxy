@@ -68,16 +68,25 @@ could, read in `crates/webtools` and `crates/core`:
 So the answer was nearly "already true". Three changes make it a thing a test breaks, not a thing
 a reader checks:
 
-- The quiet client lives in `Browser` only when the method is `ssoxy`'s own browser:
-  `Browser::enable_quiet` refuses `Via::User`, and the accessor the loads read is `None` for it.
-  The own browser's `own()` refuses `Via::User` too.
+- The quiet client can't be made without an `OwnBrowser`, a value whose field is private to
+  `browser.rs` and which `Browser::own_token` makes only for `Via::Own`. No code of another module
+  can build the client, whatever it calls, because the compiler refuses it. `Browser::enable_quiet`
+  asks for the proof, the accessor the loads read is `None` under the extension, and the own
+  browser's `own()` refuses `Via::User` too.
 - `browser::tests::under_the_extension_no_other_client_loads_a_page` and
   `tools::tests::an_extension_that_cannot_be_reached_is_an_error_and_no_other_client_loads_the_page`
   run the two ends.
-- `crates/webtools/tests/no_fallback.rs` reads the source: only `quiet.rs` names the client, only
-  `browser.rs` builds it, only in the `Via::Own` arm of `open_once`, and `ssoxy-webtools` has no
-  other HTTP client but those two. It fails when a new path appears. The first is named in the
-  test as the owner's to decide (below).
+- `crates/webtools/tests/no_fallback.rs` parses every source file as Rust (`syn`), without the
+  items marked `#[cfg(test)]` wherever they sit, and compares tokens: only `quiet.rs` names the
+  client, only `browser.rs` builds it and makes the proof, only in the `Via::Own` arm of
+  `open_once`, and `ssoxy-webtools` has no other HTTP client but those two. It fails when a new
+  path appears. The first is named in the test as the owner's to decide (below).
+
+**Under `extension`, one plain request still goes out directly: Epic's public JSON list of free
+games** (the existing `ssoxy_core::upstream` request, ADR 0030's last consequence). It is
+unrelated to this tier and was there before it, it loads no page and sends no session, and the test
+names it as the exception. The owner may want it through the user's browser: that is a decision for
+a change of its own.
 
 An extension that can't be reached is `extension_not_connected` with what ssoxy sees of the
 browsers (the setup hint), and a site the user hasn't allowed is `site_not_allowed`. Both are what
@@ -89,8 +98,18 @@ the call fails with; neither starts another client.
 The client is [wreq](https://github.com/0x676e67/wreq) with the Chrome profiles of wreq-util: its
 TLS is BoringSSL, as Chrome's is. It follows redirects by hand, sends the cookies of the user's
 session for the hosts that may see it and none elsewhere (a hop out of the session's hosts
-drops it, as the browser's private context does), takes the `Accept-Language` of the config's
-`lang`, and uses no proxy. Each host is paced at one load every 1.5 seconds, and four loads run at
+drops it, as the browser's private context does), takes the `Accept-Language` of the
+config's `lang`, else of the machine (as the browser's own default is), and uses no proxy. When a
+proxy is set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or the system's), the tier isn't started: one
+line on stderr says so and names `web.quiet`, and the browser, which uses the proxy, loads the pages.
+The whole load, redirects and body included, has 25 seconds; a redirect inside a host is not a new
+page load and isn't paced, and a hop to another host is. The body is read piece by piece, as the
+client decompresses it, and stops with an error at 16 MiB of what it unpacks to, so that neither an
+archive that unpacks to more nor a page that never ends fills memory. It is decoded as a browser
+decodes it: byte order mark, then the header's charset, then a `<meta charset>` or
+`http-equiv` in the first 1,024 bytes, then UTF-8 when the bytes are, else windows-1252. A failure
+says what to try by what failed: a name that doesn't resolve, a site that doesn't answer and a
+failed TLS handshake each have a hint of their own. ssoxy never skips the certificate check. Each host is paced at one load every 1.5 seconds, and four loads run at
 a time, as the browser's do: the quiet tier shares the browser's pacing table and tab permits.
 
 **The response is judged as a browser's page is.** It is a `Page` with the response's HTML in
@@ -102,13 +121,19 @@ sign-in, consent, rate limit, subscription). What comes of it:
 | The extraction finds what it reads (`each`, `page`, a script's data, schema.org items, the text of a page) | It is the answer. `via.tiers` is `["quiet"]`. |
 | A captcha or bot check, a sign-in, a consent page, a rate limit, a subscription wall, a 401 or 403 with no content | The answer is what it is for a browser's page: `needs_user` or the error. ssoxy copies the session for a sign-in wall as before, and loads the page quiet again with it. **It is never loaded in the browser as a way around a refusal.** |
 | An error status (404, 5xx) | The site's answer. The browser would get the same one. |
-| A 2xx web page with nothing of what the site reads, and no refusal | It needs its scripts: `via.tiers` is `["quiet", "browser"]`, and ssoxy's own browser loads it. |
+| A 2xx web page with nothing of what the site reads, no refusal, and a sign in its markup that it needs its scripts: a `<noscript>` that asks for JavaScript, or an empty app root (`#root`, `#app`, `#__next`, `#__nuxt`) with scripts to fill it, on a page with next to no text of its own | It needs its scripts: `via.tiers` is `["quiet", "browser"]`, and ssoxy's own browser loads it. |
+| A 2xx page with nothing to read and no such sign: a script-only stub, a blank page, an empty `202` | It may be a check no mark knows, so the browser is not asked. It is the answer, with a warning that it was short and no sign of scripts. |
+| A short page that is simply short: a terms page, a page of no results | Its answer. A quiet page is never loaded a second time for being short. |
+| A response whose headers or cookies name a bot-management product (`cf-mitigated: challenge`, `x-datadome`, the `_abck`, `datadome`, `_px*`, `incap_ses` cookies), when it is an error or shows no text of its own | A check: `needs_user`. The list is data, `headers` of `challenges` in the catalog; a protected site sets the cookies on its ordinary pages too, which is why a page with its text is not one. |
 | A 2xx response that is no web page (a PDF, JSON) | The browser reads it, as it shows it its own way. |
 | A failure of the connection (a TLS inspection, a proxy that only the browser uses, a timeout) | The call fails, with a message that names `web.quiet: false`. The browser doesn't take over: a reset connection is also what some sites send a client they have decided to turn away, and the browser answering it would be a way around that. |
 
-The line is one function, `page::lacks_content`, tested case by case. It looks at what the tools
-found and at the verdict of the marks, and nothing else: a page that says anything about being
-checked, signed in to or refused is its answer.
+The line is one function, `page::needs_scripts`, tested case by case. It asks for a positive sign,
+because the browser must never be a way around a check: it escalates only on what the page itself
+says, and a short page, which is also what a check no mark knows looks like, is not one. An earlier
+version of it escalated on any 2xx page that held nothing found, and a `fetch` of any short URL
+(`found` there is "the page has 1,500 characters of Markdown") loaded twice. It no longer does:
+`found` says whether the content asked for is there, and not why it isn't.
 
 **A site can say it needs a page rendered:** `"render": true` in its file loads it in the browser at
 once, for a site whose first response holds a few results, or something that looks like them,
@@ -128,7 +153,11 @@ data folder, which the browser writes at each start (nothing is started to read 
 the newest profile of wreq-util that is not newer than it. When the file isn't there, or the
 version is newer than every profile (wreq-util has Chrome 126 to 149 at this version), it takes
 the newest. The user agent, the client hints and the TLS and HTTP/2 settings are all the profile's,
-so they agree with each other. On the machine measured, Chrome 158 is installed and the newest profile is 149, so the quiet client sends Chrome 149 and the table below shows the gap: the extensions and signature algorithms Chrome added after 149. The platform in the headers is the machine's.
+so they agree with each other, and the major is the browser's whenever a profile for it exists
+(126 to 149 now). When the installed browser is newer than the newest profile, the quiet client
+sends a Chrome older than the browser path's user agent says, and the table below says by how much.
+`Accept-Language` is measured with and without a language set: the header's value changes, and its
+place among the headers doesn't. On the machine measured, Chrome 158 is installed and the newest profile is 149, so the quiet client sends Chrome 149 and the table below shows the gap: the extensions and signature algorithms Chrome added after 149. The platform in the headers is the machine's.
 
 **How an answer says it.** `via` has a `tiers` list (`quiet`, `browser`, or both; absent when every
 page came from the cache). Under `extension` it is `["browser"]`. A `tool` line of the local log
@@ -247,8 +276,7 @@ with cargo-zigbuild at glibc 2.28 without a change.
   a throwaway profile and compares it with the quiet client; it runs wherever
   `SSOXY_REQUIRE_BROWSER` is set, and fails when wreq-util's newest profile no longer matches the
   browser, which is the sign to update wreq-util.
-- Pages whose first response is empty cost a load of each tier. A genuinely empty result is
-  loaded twice, once quietly and once in the browser, which is the answer ssoxy has always given
-  for it.
+- A page that says it needs its scripts costs a load of each tier. A short page, a page of no
+  results and a blank one load once.
 - Under `extension`, nothing changed. The one plain request left is Epic's public JSON list
   (above), which stays until the owner decides.

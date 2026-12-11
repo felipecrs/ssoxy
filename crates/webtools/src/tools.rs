@@ -1337,13 +1337,27 @@ impl<B: Browse> Web<B> {
                 Tier::Browser => by,
             };
             let _ = TIERS.try_with(|t| t.borrow_mut().insert(page.tier));
-            // The quiet tier's response is short of the content, and holds no check, sign-in or
-            // other refusal: it needs its scripts. Anything else it said is the answer (ADR 0058).
-            if crate::page::lacks_content(&page, &found, &verdict) {
-                let what = "came without its content: loading it in ssoxy's own browser";
+            // The quiet tier's response says it needs its scripts (a `<noscript>` that asks for
+            // them, an empty app root), and holds no check, sign-in or other refusal. Anything
+            // else it said is the answer (ADR 0058).
+            if crate::page::needs_scripts(&page, &found, &verdict) {
+                let what = "needs its scripts: loading it in ssoxy's own browser";
                 trace_line(host, by, what);
                 load.render = true;
                 continue;
+            }
+            // Nothing to read, and no sign of scripts to wait for: it may be a check no mark
+            // names. It is the answer, with a word of warning, and not loaded again.
+            if page.tier == Tier::Quiet
+                && found != Ok(true)
+                && verdict.is_ok()
+                && crate::page::shows_nothing(&page)
+            {
+                note(format!(
+                    "{host}: the quiet fetch came back with no text and nothing that says it \
+                     needs scripts, so it was not loaded in a browser. It may be a check; open \
+                     the page yourself, or give its site `render: true` if it needs scripts."
+                ));
             }
             let mut waited = None;
             if let Some(tab) = page.held.take() {
@@ -6777,9 +6791,20 @@ pub(crate) mod tests {
         Page::from_html(url, format!("<html><body>{body}</body></html>"))
     }
 
-    /// A page that waits for its scripts.
+    /// A page that waits for its scripts, and says so: a `<noscript>` that asks for them, and an
+    /// empty app root with a module to fill it.
     fn shell(url: &str) -> Page {
-        Page::from_html(url, "<html><body><div id=root></div></body></html>")
+        let html = "<html><body><noscript>You need to enable JavaScript to run this app.</noscript>\
+                    <div id=root></div><script type=module src=/app.js></script></body></html>";
+        Page::from_html(url, html)
+    }
+
+    /// A quiet page of `html` that the site served with `status`.
+    fn served(url: &str, status: u16, html: &str) -> Page {
+        Page {
+            status,
+            ..Page::from_html(url, html)
+        }
     }
 
     fn tiers(w: &Web<Fake>) -> Vec<Tier> {
@@ -6845,6 +6870,76 @@ pub(crate) mod tests {
         assert!(got.content.starts_with("Paragraph 0"));
         assert_eq!(tiers(&w), [Tier::Quiet, Tier::Browser]);
         assert_eq!(got.via.tiers, [Tier::Quiet, Tier::Browser]);
+    }
+
+    /// The quiet answer for `host`'s page and what the call made of it, with a long page ready in
+    /// the browser, which must not be asked for unless it says it needs its scripts.
+    async fn quiet_then(host: &'static str, page: Page) -> (Result<Fetched>, Vec<Tier>) {
+        let url = format!("https://{host}/a");
+        let fake = Fake {
+            quiet: [(host, page)].into(),
+            pages: [(host, long(&url))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let got = w.fetch(&url, Extract::Auto, 0, 1000).await;
+        let tiers = tiers(&w);
+        (got, tiers)
+    }
+
+    #[tokio::test]
+    async fn only_a_page_that_says_it_needs_scripts_loads_again_in_the_browser() {
+        let url = |h: &str| format!("https://{h}/a");
+        // It says so: a noscript wall, an empty app root with scripts.
+        let wall = "<body><noscript>Please turn on JavaScript.</noscript></body>";
+        let root = "<body><div id=app></div><script src=/bundle.js></script></body>";
+        for (host, html) in [("wall.test", wall), ("root.test", root)] {
+            let (got, tiers) = quiet_then(host, served(&url(host), 200, html)).await;
+            assert!(got.is_ok(), "{host}");
+            assert_eq!(tiers, [Tier::Quiet, Tier::Browser], "{host}");
+        }
+        // It says nothing: a script-only stub no mark knows, an empty 202, a blank page. They may
+        // be a check, and the browser is not the way around one.
+        let stub = "<html><head><script>window.__x=1</script></head><body></body></html>";
+        for (host, status, html) in [
+            ("stub.test", 200, stub),
+            ("accepted.test", 202, ""),
+            ("blank.test", 200, "<html><body></body></html>"),
+        ] {
+            let (_, tiers) = quiet_then(host, served(&url(host), status, html)).await;
+            assert_eq!(tiers, [Tier::Quiet], "{host}");
+        }
+        // A short real page and a page of no results are just short: the answer.
+        let terms = "<main><h1>Terms</h1><p>We sell kettles, and that is all.</p></main>";
+        let none = "<main><p>No results for kettle.</p></main>";
+        for (host, html) in [("terms.test", terms), ("none.test", none)] {
+            let (got, tiers) = quiet_then(host, served(&url(host), 200, html)).await;
+            assert_eq!(tiers, [Tier::Quiet], "{host}");
+            let got = got.unwrap_or_else(|e| panic!("{host}: {e:#}"));
+            assert!(got.content.contains("kettle"), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bot_managements_header_on_a_thin_response_is_a_check_for_the_user() {
+        let url = "https://shield.test/a";
+        let stub = "<html><body><script src=/akam/13/pixel.js></script></body></html>";
+        let page = Page {
+            headers: "server: akamaighost\ncookie _abck\ncookie bm_sz".into(),
+            ..served(url, 200, stub)
+        };
+        let (got, tiers) = quiet_then("shield.test", page).await;
+        let e = got.err().expect("it is a check");
+        assert_eq!(Failure::of(&e).code, Code::NeedsUser, "{e:#}");
+        assert_eq!(tiers, [Tier::Quiet]);
+        // The same cookie on a page with its content is an ordinary page.
+        let page = Page {
+            headers: "cookie _abck".into(),
+            ..long(url)
+        };
+        let (got, tiers) = quiet_then("shield.test", page).await;
+        assert!(got.is_ok());
+        assert_eq!(tiers, [Tier::Quiet]);
     }
 
     #[tokio::test]

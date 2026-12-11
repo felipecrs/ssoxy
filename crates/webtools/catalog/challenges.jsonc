@@ -38,7 +38,29 @@
         "window.gokuProps",
         "token.awswaf.com",
         "ddos-guard.net/",
-        ".well-known/ddos-guard/"
+        ".well-known/ddos-guard/",
+        // The widgets' own loader scripts, on a page with next to no text of its own: a check
+        // that the page shows with them. (A long page with a stray widget stays the page.)
+        "hcaptcha.com/1/api.js",
+        "google.com/recaptcha/api.js",
+        "google.com/recaptcha/enterprise.js",
+        "recaptcha.net/recaptcha/"
+      ],
+      // What a bot-management product says in a response's headers and cookies (lowercase; only
+      // the quiet tier sees them; the cookies' values are never kept). They mean a check when
+      // the response is an error or shows no text of its own: a protected site sets the cookies on
+      // its ordinary pages, too. Cloudflare, DataDome, Akamai, HUMAN (PerimeterX), AWS WAF and
+      // Imperva.
+      "headers": [
+        "cf-mitigated: challenge",
+        "x-datadome",
+        "cookie datadome",
+        "cookie _abck",
+        "cookie bm_",
+        "cookie _px",
+        "x-amzn-waf-action",
+        "cookie incap_ses",
+        "cookie visid_incap"
       ],
       "titles": [
         "just a moment",
