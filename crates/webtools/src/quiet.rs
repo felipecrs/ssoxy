@@ -1,5 +1,5 @@
 //! The quiet tier of ssoxy's own browser: a page fetched over HTTP with Chrome's TLS and HTTP/2
-//! fingerprint, in place of a browser that starts, renders and is read back (ADR 0056).
+//! fingerprint, in place of a browser that starts, renders and is read back (ADR 0058).
 //!
 //! It exists under the methods `cookies` and `capture` only: [`crate::browser::Browser`] holds one
 //! only in its own-browser state, and nothing else reaches this module, so a run under `extension`
@@ -36,7 +36,7 @@ const TOTAL: Duration = Duration::from_secs(25);
 /// The Chrome versions to send, from wreq-util's profiles. Older than the first is no browser a
 /// site still serves, and newer than the last is sent as the last: Chrome's TLS and HTTP/2
 /// fingerprint changes rarely, so the nearest profile below the installed version is the nearest
-/// match there is (ADR 0056).
+/// match there is (ADR 0058).
 const PROFILES: [(u32, Profile); 24] = [
     (126, Profile::Chrome126),
     (127, Profile::Chrome127),

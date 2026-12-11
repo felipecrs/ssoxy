@@ -17,7 +17,7 @@
 //!
 //! Under `cookies` and `capture`, ssoxy's own browser has a quiet tier in front of it: a page whose
 //! content is in the response is fetched over HTTP with Chrome's fingerprint ([`crate::quiet`],
-//! ADR 0056). It exists in the own-browser state of [`Browser`] only, so nothing under `extension`
+//! ADR 0058). It exists in the own-browser state of [`Browser`] only, so nothing under `extension`
 //! can reach it.
 //!
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
@@ -387,7 +387,7 @@ impl Browser {
         b
     }
 
-    /// Puts the quiet tier in front of ssoxy's own browser (ADR 0056), sending the Chrome nearest
+    /// Puts the quiet tier in front of ssoxy's own browser (ADR 0058), sending the Chrome nearest
     /// the installed one. An error under the extension, whose pages the user's own browser loads
     /// and nothing else (ADR 0030).
     pub fn enable_quiet(&self) -> Result<()> {
@@ -688,7 +688,7 @@ impl Browser {
             }
             Via::Own => {
                 // A page whose content is in the response needs no browser. One that the tools
-                // found short of it loads again with `render` (ADR 0056).
+                // found short of it loads again with `render` (ADR 0058).
                 let quiet = self.quiet().filter(|_| quiet_fits(load));
                 if let Some(quiet) = quiet {
                     let got = quiet.fetch(url, load, &self.paced).await;

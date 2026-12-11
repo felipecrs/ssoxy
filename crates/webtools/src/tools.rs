@@ -1338,7 +1338,7 @@ impl<B: Browse> Web<B> {
             };
             let _ = TIERS.try_with(|t| t.borrow_mut().insert(page.tier));
             // The quiet tier's response is short of the content, and holds no check, sign-in or
-            // other refusal: it needs its scripts. Anything else it said is the answer (ADR 0056).
+            // other refusal: it needs its scripts. Anything else it said is the answer (ADR 0058).
             if crate::page::lacks_content(&page, &found, &verdict) {
                 let what = "came without its content: loading it in ssoxy's own browser";
                 trace_line(host, by, what);

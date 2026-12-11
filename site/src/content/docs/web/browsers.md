@@ -46,7 +46,7 @@ reads the response as it reads a browser's DOM. ssoxy's own browser starts only 
 came back without its content because its scripts draw it, and for a site whose file says
 `"render": true` ([the catalog format](/web/sites/)). Each answer's `via.tiers` says which loaded
 its pages: `quiet`, `browser`, or both.
-([ADR 0056](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0056-quiet-fetch.md).)
+([ADR 0058](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0058-quiet-fetch.md).)
 
 - It is never a way around a check. A captcha, a bot check, a sign-in, a consent page, a rate
   limit or any HTTP error is judged as a browser's page is, and stays `needs_user` or the error it

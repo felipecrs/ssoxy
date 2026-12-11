@@ -1,5 +1,5 @@
 //! Under the method `extension`, the user's own browser loads every page, and nothing else does:
-//! no plain request, no quiet client, no browser of ssoxy's own (ADR 0030, ADR 0056). A runtime
+//! no plain request, no quiet client, no browser of ssoxy's own (ADR 0030, ADR 0058). A runtime
 //! test (`browser::tests::under_the_extension_no_other_client_loads_a_page`) shows it for a call;
 //! this reads the source, so that a new path to an HTTP client or to ssoxy's own browser has to
 //! come through the one place these tests look at, and fails when it doesn't.
@@ -61,7 +61,7 @@ fn only_the_quiet_module_uses_the_quiet_http_client() {
         assert!(
             !text.contains("wreq"),
             "{file} names the quiet tier's HTTP client: it belongs in webtools/src/quiet.rs, which \
-             only `Browser` in its own-browser state reaches (ADR 0056)"
+             only `Browser` in its own-browser state reaches (ADR 0058)"
         );
     }
 }
@@ -93,7 +93,7 @@ fn nothing_in_webtools_makes_a_plain_request() {
     // says it is a public JSON endpoint (ADR 0019, ADR 0030's last line), which reads data with no
     // session under every method, and `web catalog add`'s download of a site file the user named.
     // TODO: the owner decides whether the first goes through the user's browser under `extension`
-    // (ADR 0056).
+    // (ADR 0058).
     let allowed = [
         ("webtools/src/tools/actions.rs", "ssoxy_core::upstream"),
         ("webtools/src/cli.rs", "ssoxy_core::upstream"),

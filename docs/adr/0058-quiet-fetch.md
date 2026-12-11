@@ -1,4 +1,4 @@
-# ADR 0056: A quiet fetch before ssoxy's own browser
+# ADR 0058: A quiet fetch before ssoxy's own browser
 
 Status: accepted (2026-12-11), with the size of the binary (section 3) accepted by the owner. Builds on [ADR 0026](0026-own-browser-looks-regular.md) (the
 disguise of ssoxy's own browser), [ADR 0030](0030-extension-loads-every-page.md) (under
@@ -21,6 +21,32 @@ Chromium fork, and that real Chrome over plain CDP, which is what ssoxy starts, 
 browsers. A cheap request in front of the browser is therefore the most that is left to gain, and
 what stays out is unchanged from ADR 0026: no solving or working around a captcha, no proxy or
 identity rotation, and no dropping the per-host pace.
+
+## What was tried before
+
+A wreq fast path was built once already, on 2026-12-05, and never reached master: commit `191a6743`
+("Fetch public pages over plain HTTP before a browser", with its measurements in `7c0ec07e`) on the
+branch `development/fetch-engine-plain`. It sent one request with Chrome 149's profile and the
+machine's platform (wreq 6.0.0-rc.31, wreq-util 3.0.0-rc.14), no cookies, a 10 s timeout and an
+8 MiB cap, decoded the charset by the answer, a BOM or a `<meta>`, and left the judgment of whether
+the answer was the page or a shell to the caller. Measured with one warm headless Chrome 158 on
+Windows 11, it took 14 to 458 ms where the browser took 0.9 to 2.4 s on server-rendered pages, and
+fell back to the browser, with the same output, on a page its script builds and on a `<noscript>`
+wall. I found no note on why it was not merged. What it ran against then has changed, except the
+second point:
+
+- ADR 0017 declined TLS impersonation as disguising an automated client; ADR 0026 (2026-12-05) and
+  the owner's note on #191 (2026-12-08) allow it for the methods that use ssoxy's own browser.
+- ADR 0025 sent public pages under `extension` through a plain HTTP request, which ADR 0030
+  removed: under `extension` no other client loads a page. This ADR keeps that and tests it.
+
+What this ADR takes from it: the profile and platform choice, the "the caller judges the page"
+split, the shell and `<noscript>` cases as the ones that go to the browser, and an 8 to 16 MiB cap.
+What it changes: wreq 0.16 (stable) in place of the 6.0.0 release candidates, the installed
+Chrome's version in place of a fixed 149, the browser's session in the jar (seeded when a site asks
+for it) in place of none, the same pace as the browser, and a test that keeps the extension out.
+The old branch added NASM to `mise.toml` for Windows x86_64; the CI runners have it, so this
+change doesn't.
 
 ## Decision
 

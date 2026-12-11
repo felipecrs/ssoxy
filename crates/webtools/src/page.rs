@@ -11,7 +11,7 @@ const ARTICLE: usize = 200;
 const PAGE: usize = 2_000;
 
 /// What loaded a page. Under `extension`, always the user's browser (ADR 0030): the quiet tier
-/// exists only under the methods that use ssoxy's own browser (ADR 0056).
+/// exists only under the methods that use ssoxy's own browser (ADR 0058).
 #[derive(
     Clone,
     Copy,
@@ -543,7 +543,7 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
 /// consent page or any other refusal (`verdict` is ok, or only [`Refusal::Unfinished`]), and either
 /// it holds none of what was asked for (`found` is not `Ok(true)`), or it is not a web page at all
 /// (a PDF, which the browser reads its own way). Any other answer, a refusal above all, is the
-/// answer: the browser is never the way around one (ADR 0056).
+/// answer: the browser is never the way around one (ADR 0058).
 pub fn lacks_content(
     page: &Page,
     found: &Result<bool, Refusal>,

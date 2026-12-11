@@ -1,4 +1,4 @@
-//! The quiet tier against ssoxy's own browser on a local lab page (ADR 0056): how long each takes
+//! The quiet tier against ssoxy's own browser on a local lab page (ADR 0058): how long each takes
 //! to start and to load a page, and that both read the same page. A real headless Chrome over its
 //! pipe, on a throwaway profile, never a window, and a server on this machine: like `browser.rs`, it
 //! runs only when `SSOXY_REQUIRE_BROWSER` is set. It prints the table the ADR quotes.

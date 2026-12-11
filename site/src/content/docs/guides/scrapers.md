@@ -35,7 +35,7 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
 - Keep the token in `--env` values, as below. ssoxy refuses it in the command's arguments, which
   other users can read.
 - The proxy adds no stealth and gets around no captchas: the site sees whatever the scraper's
-  framework sends. (Only `ssoxy web`'s own browser hides its automation marks, ADR 0026, and its quiet fetch sends Chrome's TLS fingerprint, ADR 0056.)
+  framework sends. (Only `ssoxy web`'s own browser hides its automation marks, ADR 0026, and its quiet fetch sends Chrome's TLS fingerprint, ADR 0058.)
 
 The recipes use `https://shop.example.org` and the default extension method; any method works,
 though after the session expires, a page's requests read it again only with Firefox's cookies or the

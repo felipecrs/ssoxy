@@ -1,5 +1,5 @@
 //! What the quiet client sends, measured against a local TLS server that records the bytes
-//! (ADR 0056): the TLS ClientHello, as JA3 and JA4 read it, and what HTTP/2 opens with (the
+//! (ADR 0058): the TLS ClientHello, as JA3 and JA4 read it, and what HTTP/2 opens with (the
 //! SETTINGS frame, the connection's WINDOW_UPDATE, the pseudo-header order, the order of the
 //! request's headers).
 //!
