@@ -19,3 +19,17 @@ stayed in the one `ssoxy` binary, and ADR 0037 renamed its commands:
 
 The crates `ssoxy-cookies`, `ssoxy-extension`, `ssoxy-capture`, `ssoxy-webtools`, `ssoxy-ui`,
 `ssoxy-core` and `ssoxy-cdp` are still libraries of the workspace; only the binaries went.
+
+## Two ADRs share a number
+
+Two pull requests took 0049 and two took 0052 on the same day, and both pairs are on master. Keep
+the numbers as they are, and link by the whole file name: other ADRs, the docs site and the code
+already do, and a renumbering would break those links.
+
+| Number | Files |
+|---|---|
+| 0049 | `0049-let-the-site-renew-first.md` and `0049-wait-for-the-allow.md` |
+| 0052 | `0052-dashboard-configures-everything.md` and `0052-probe-a-page-by-structure.md` |
+
+Take the number after the highest on master (0059 when this was written) and run `ls docs/adr` on a
+fresh `origin/master` first: open pull requests may hold the next one.

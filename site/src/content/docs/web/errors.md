@@ -177,6 +177,12 @@ running, and each request answers with the extension's words (the click to make)
 made it. The next request then works. A plain `ssoxy run` or `ssoxy request` in a terminal stops
 with `site_not_allowed` and exit code 1.
 
+It doesn't exit for `extension_not_connected` either (the browser isn't running yet, or ssoxy isn't
+set up in it): each request answers with that code, in the 401 body's `error` for `run --mcp`, and
+to start the browser that has the extension for `ssoxy mcp`, and works once the browser is up. A
+plain `ssoxy run` stops with exit 70 where ssoxy isn't set up, and starts the command with the same
+401 where it is and the browser is closed.
+
 ### What ssoxy writes
 
 As an MCP server, `ssoxy web` writes one line on stderr each time it loads a page: `loaded`,

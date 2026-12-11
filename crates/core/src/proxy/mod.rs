@@ -49,6 +49,13 @@ mod page;
 pub(crate) const HOST_SIGNS_IN: &str = "ssoxy-sign-in";
 /// The code of ssoxy's own 401 for a session it can't read, which is no sign-in to ask for.
 pub(crate) const SESSION_UNREADABLE: &str = "session_unreadable";
+/// The code of ssoxy's own 401 when the extension it reads the session through can't be reached:
+/// the browser is closed, or its host is not set up ([`crate::code::Code::ExtensionNotConnected`]).
+pub(crate) const EXTENSION_NOT_CONNECTED: &str = "extension_not_connected";
+/// Whether `code` is one of ssoxy's 401s for a session it can't read, which is no sign-in to ask for.
+pub(crate) fn is_unreadable(code: &str) -> bool {
+    code == SESSION_UNREADABLE || code == EXTENSION_NOT_CONNECTED
+}
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
@@ -420,6 +427,13 @@ fn sign_in_answer<U: Upstream>(
              stderr say why",
             state.target_origin,
             state.target.host_str().unwrap_or_default()
+        ),
+        EXTENSION_NOT_CONNECTED => format!(
+            "ssoxy can't reach its extension in your browser, to read your session for {}. Start \
+             the browser that has the ssoxy extension, and if it is running, click the extension's \
+             icon: it reconnects. If ssoxy isn't set up there, `ssoxy setup` says how; ssoxy's log \
+             and stderr say why",
+            state.target_origin
         ),
         _ => format!(
             "Sign in to {} so that ssoxy can use your browser session there",
@@ -1143,7 +1157,10 @@ async fn handle<U: Upstream>(
                 &state,
                 json,
                 StatusCode::UNAUTHORIZED,
-                SESSION_UNREADABLE,
+                match state.upstream.unreachable() {
+                    true => EXTENSION_NOT_CONNECTED,
+                    false => SESSION_UNREADABLE,
+                },
                 // Not "expired": with the browser not running, ssoxy may never have read one.
                 &format!("ssoxy {msg}"),
             ));

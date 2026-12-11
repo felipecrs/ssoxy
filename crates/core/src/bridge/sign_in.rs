@@ -60,7 +60,7 @@ impl Bridge {
             ..Asked::default()
         });
         asked.url = page.to_owned();
-        asked.unreadable = v["error"] == crate::proxy::SESSION_UNREADABLE;
+        asked.unreadable = v["error"].as_str().is_some_and(crate::proxy::is_unreadable);
         asked.message = v["sign_in"]["message"]
             .as_str()
             .unwrap_or_default()
@@ -205,9 +205,18 @@ impl Bridge {
     /// Whether the proxy has the session, or the proxy's words when the user declined the read it
     /// took, which is no sign-out. `watch` as for [`crate::serve::probe`].
     async fn signed_in(&self, watch: bool) -> Result<bool, String> {
-        match crate::serve::probe(&self.http, self.url.as_str(), &self.token, watch).await {
+        match crate::serve::probe_answer(&self.http, self.url.as_str(), &self.token, watch).await {
             None => Ok(true),
-            Some((code, why)) if code == "screen_declined" => Err(why),
+            Some((code, why, _)) if code == "screen_declined" => Err(why),
+            Some((code, _, Some(words))) => {
+                // What stands in the way can change while the host waits (the browser started, and
+                // the site isn't allowed yet): it hears the words for what stands there now.
+                if let Some(asked) = self.state().asked.as_mut() {
+                    asked.unreadable = crate::proxy::is_unreadable(&code);
+                    asked.message = words;
+                }
+                Ok(false)
+            }
             Some(_) => Ok(false),
         }
     }
