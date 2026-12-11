@@ -19,10 +19,11 @@ ssoxy-endpoint = { path = "../endpoint" }
 # GPU, no OpenGL, no window system (ADR 0057). Both are pinned exactly: the backend (0.0.x, one
 # maintainer) is built against one egui minor and takes egui's `Mesh` and `Context` types, so the two
 # move together and by hand.
-# TODO: bump both when https://github.com/DGriffin91/egui_software_backend releases a version for a
-# newer egui (renovate.json groups the two). If it stops being maintained, the fallback is to
-# vendor its rasterizer (MIT) or to draw the card with `tiny-skia`,
-# which the golden tests already build with; ADR 0057 has the measurements that chose this.
+# TODO: bump both when https://github.com/DGriffin91/egui_software_backend (no issue or PR tracks it
+# there) publishes a release built on a newer egui than 0.34: watch its releases on crates.io;
+# renovate.json groups the two, and the golden images in crates/overlay/tests/golden/ must still match.
+# If it stops being maintained, the fallback is to vendor its rasterizer (MIT, one small crate) or to
+# rasterize egui's meshes another way; ADR 0057 has the measurements that chose this one.
 egui = { version = "=0.34.3", default-features = false }
 egui_software_backend = { version = "=0.0.3", default-features = false, features = ["std"] }
 

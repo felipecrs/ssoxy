@@ -3,9 +3,13 @@
 //! COSMIC) answers for `org.freedesktop.appearance` `color-scheme`; then GNOME's own settings; then
 //! light and full motion. The questions are two small programs (`gdbus` or `busctl`, then
 //! `gsettings`), each given a second and a half to answer, on a thread of its own, so a desktop that
-//! hangs on them costs the overlay nothing but the answer.
+//! hangs on them costs the overlay nothing but the answer. They are read-only, take fixed arguments,
+//! and are found in `/usr/bin` or `/bin` only, never through `PATH` (so a directory a program of the
+//! user's put first cannot stand in for them); a system that keeps them elsewhere (NixOS) gets the
+//! default.
 use std::{
     io::Read,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
@@ -115,8 +119,23 @@ fn gsettings(key: &str) -> Option<String> {
     run("gsettings", &["get", "org.gnome.desktop.interface", key])
 }
 
-/// The program's output, or `None` if it is not there, fails or takes longer than [`ANSWER_WITHIN`].
+/// Where the system keeps its programs: the only places [`run`] looks.
+const SYSTEM_DIRS: [&str; 2] = ["/usr/bin", "/bin"];
+
+fn system_program(name: &str) -> Option<PathBuf> {
+    SYSTEM_DIRS
+        .iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|p| p.is_file())
+}
+
+/// The program's output, or `None` if it is not installed, fails or takes longer than
+/// [`ANSWER_WITHIN`].
 fn run(program: &str, args: &[&str]) -> Option<String> {
+    run_at(&system_program(program)?, args)
+}
+
+fn run_at(program: &Path, args: &[&str]) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -202,13 +221,19 @@ mod tests {
     }
 
     #[test]
+    fn programs_come_from_the_system_directories_and_not_the_path() {
+        let sh = system_program("sh").expect("sh is a system program");
+        assert!(SYSTEM_DIRS.iter().any(|d| sh.starts_with(d)));
+        assert_eq!(system_program("ssoxy-no-such-program"), None);
+    }
+
+    #[test]
     fn a_program_that_hangs_is_given_up_on() {
         let started = Instant::now();
-        // Not there at all, and a shell that sleeps (where one exists).
+        // Not there at all, and a program that sleeps.
         assert_eq!(run("ssoxy-no-such-program", &[]), None);
-        if cfg!(unix) {
-            assert_eq!(run("sleep", &["30"]), None);
-            assert!(started.elapsed() < Duration::from_secs(4));
-        }
+        let sleep = system_program("sleep").expect("sleep is a system program");
+        assert_eq!(run_at(&sleep, &["30"]), None);
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 }

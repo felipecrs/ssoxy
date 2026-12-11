@@ -304,7 +304,7 @@ process of the user can open. So:
 | Who or what | Can it do harm? |
 |---|---|
 | Another user | No: the pipe's ACL and the socket's directory name only the user, and the client checks who owns the endpoint before it talks (as the extension's does). |
-| Any process of the same user, including an agent | It can connect and show a card, as it can show a toast or any window today. A card carries no URL, no command and no free label: only a host, one line of words and buttons from the closed list. A click is delivered to the connection that sent the card, so one process cannot receive another's click and cannot answer another's question. What the agent could show it can already do: open a page itself. It cannot make the overlay open anything, because the overlay opens nothing. This is the same trust as an agent writing a message on the terminal; it is not a boundary, and is not claimed as one. |
+| Any process of the same user, including an agent | It can connect and show a card, as it can show a toast or any window today. A card carries no URL, no command and no free label: only a host, one line of words and buttons from the closed list. A click is delivered to the connection that sent the card, so one process cannot receive another's click and cannot answer another's question. What the agent could show it can already do: open a page itself. It cannot make the overlay open anything: the overlay starts no program on a card's say-so. On Linux it runs `gdbus`, `busctl` and `gsettings`, read-only and with fixed arguments, to read the desktop's theme; they are found in `/usr/bin` and `/bin` only, never through `PATH`. This is the same trust as an agent writing a message on the terminal; it is not a boundary, and is not claimed as one. |
 | A process that starts a fake overlay first | It gets the cards the real one would, which hold a host name and a phase. The client's owner check stops another user; a process of the same user could read ssoxy's log and the files in its folder just as well. The overlay is started from `current_exe()`, never `PATH`, and the endpoint comes from `SSOXY_HOME`, the variable that already redirects ssoxy's own state, so there is no new variable for a spoof to ride on. |
 | Synthetic input (`SendInput`, `PostMessage`, an accessibility API) or a pseudo-terminal | It can press a button on a card. Every button navigates or stops waiting, and does what the sender already decided: the process that showed `open_sign_in` opens the login URL from its own state. There is no button that approves. |
 | A flood | One connection: 8 cards and 4 KiB a line (both in the protocol already); and the overlay caps a client at 50 messages a second and itself at sixteen clients. The overlay's cost is bounded, and when it fails the wait goes on. |
@@ -400,4 +400,12 @@ pull request.
 - Windows ARM.
 - `softbuffer` or `winit` versions newer than 0.4.8 and 0.30, if they have changed alpha handling since.
 - Whether GNOME on Wayland honours `_NET_WM_STATE_ABOVE` and a requested position for an XWayland window.
+- The pointing-hand cursor over a button and Esc on a clicked card on macOS, and
+  `AllowSetForegroundWindow` on a click on Windows (that the browser then comes to the front): both are
+  written to the platform's documentation and were not seen working.
+- On X11: the primary monitor's work area on a machine with more than one monitor, a desktop with no
+  compositor (the opaque fallback), and the focus going back to the window that had it after a click.
+  The e2e desktops have one monitor and a compositor.
+- The settings portal's `enable-animations` for reduced motion: whether any desktop answers it was not
+  checked; GNOME's `gsettings` is the fallback.
 - The `smithay-client-toolkit` 0.21 layer-shell API (0.19 was built).

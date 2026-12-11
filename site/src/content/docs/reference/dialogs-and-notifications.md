@@ -91,11 +91,15 @@ While ssoxy waits for you, the card says where the wait stands:
 | Waiting for you to sign in | The login page is open and ssoxy reads your session every few seconds, so there is nothing to click when you are done. The buttons open the sign-in page again or stop waiting. |
 | No sign-in cookie yet | The wait has gone on 30 seconds and ssoxy found no cookie that looks like a login. It says what it looked at (the site's cookies in your browser); keep signing in there. |
 | Signed in | The session showed up. The card turns green and leaves after two seconds. |
-| Stopped waiting | Ten minutes passed, or you stopped waiting. Run the command again to retry. |
+| Stopped waiting | Ten minutes passed. Run the command again to retry. When you stop the wait yourself (the × or the stop button) the card just closes. |
+| Allow this site in the ssoxy extension | A site is waiting for your yes in the extension's popup. The card has one button, which brings your browser forward; it goes away when you have answered, and ssoxy carries on by itself. |
 
 A card for a wait waits only as long as ssoxy does: it goes away when the command ends. The cards
 that say how something ended, and the notices below, stay a few seconds so you can read them, even
 after the command exited. The × on a card, or Esc once you have clicked it, stops waiting.
+
+One process shows up to eight waits at a time. A ninth is not shown: ssoxy says so on stderr and
+the wait goes on without a card.
 
 The card never approves anything. Its buttons are a fixed few (open the sign-in page, open the
 browser, open the page, stop waiting) and the text on them can't be changed by what a site or a tool
@@ -114,6 +118,9 @@ Plain notices, with a title and a line, show on the same card when you must act 
 The other methods stay quiet while they work.
 
 Turn the card off with `--notify never` or `SSOXY_NOTIFY=never` (`off`, `false` and `0` work too).
+`--no-open` and `SSOXY_NO_OPEN` keep every window off your desktop, so they also keep every card
+away, the 5-second heads-up before the capture method takes the keyboard included: stderr has the
+line, and a dialog (if `--ask` allows one) is the only way ssoxy asks you anything.
 It is off when `CI` is set, unless you pass `--notify always`, and when there is no desktop to draw
 on (a Windows service, Linux without `DISPLAY`, a macOS session without a login): ssoxy then does
 what it did before the card, and stderr has the line. A Linux desktop that runs only Wayland, with no
