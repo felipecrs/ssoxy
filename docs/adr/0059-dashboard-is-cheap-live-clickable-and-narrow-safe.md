@@ -160,26 +160,42 @@ The writers are where the wait is, not where its card is shown, so a wait is in 
 `--notify never`, `CI` or `SSOXY_NO_OPEN` too. `ssoxy_core::log::wait(for_, host)` returns a guard.
 It writes the `waiting` line, with the `command` and `at` that the binary recorded as the process
 began (`log::began`, set by `record::begin`), so that the line of the command's end closes it as it
-closes a `running` line, and the host it waits on. Dropping the guard writes the process's own line
+closes a `running` line, and the host it waits on. `since` is when this wait began: the strip draws
+its age, since `at` is the command's, which for a `web mcp` that serves for a day says "3h" of a
+wait that began a minute ago. The end line still matches on (kind, what, `at`). Dropping the guard writes the process's own line
 again, `running`, or the wait that is still open when a `web mcp` has several. The sign-in wait holds
 it in `expiry::login::guide` from when the user is first needed, card or dialog, until the sign-in
 is over. The allow wait holds it in `Waiting`, from `start_waiting` to the allow, the refusal or the
 timeout, but not when the answer was known already (nothing waits then). A process that began no
-command (a test, a library) writes nothing. The `running` line that a long-lived command writes
+command (a test, a library) writes nothing, and a test of a writer gives its thread somewhere to
+write (`log::record_waits_to`): one test per writer reads the log while the wait is open and after,
+so that deleting the guard fails it. The `running` line that a long-lived command writes
 again after a rotation of the log goes through the same state (`log::say_now`), so it never ends a
 wait by writing `running` over it.
 
 ### The overlay on the Services tab
 
 The Extension box says whether the overlay process is running, idle (the usual state: ssoxy starts
-it for a card and it leaves after ten idle seconds) or off (`notify` is `never` in the file or in
-`SSOXY_NOTIFY`; a site's own `notify` can differ). It is told without connecting:
-`ssoxy_overlay::ipc::listening` asks Windows whether the pipe has an instance (`WaitNamedPipeW`) and
-looks for the socket's file elsewhere. A connection is a client, and the overlay exits only when it
-has had neither a card nor a connection for ten seconds (`serve::IDLE_EXIT`), so a dashboard that
-connected once a second would keep it alive, and always read "running". A test connects and asks
-again. The cost: after a crash, the socket file stays until the next overlay takes it, and the Unix
-answer is "running" until then.
+it for a card and it leaves after ten idle seconds) or off, with the reason: `notify` is `never`,
+`SSOXY_NO_OPEN` is set, `CI` is set under `auto`, or no display. The reason is what a run's
+`overlay::available()` would answer, which the dashboard cannot ask itself, since nothing turned
+notifications on for it (`overlay::off_because`; the environment is read once). A process that is
+there says "running" whatever the reasons say: a site's own `notify` can differ from the default.
+An empty `SSOXY_NOTIFY` is no variable, as the command line reads it. It is told without
+connecting: `ssoxy_overlay::ipc::listening` asks Windows whether the pipe has an instance
+(`WaitNamedPipeW`; the SID in the pipe's name is asked of Windows once) and, on Unix, tries the lock
+that the overlay holds on its endpoint for as long as it runs, shared and without waiting. A
+connection is a client, and the overlay exits only when it has had neither a card nor a connection
+for ten seconds (`serve::IDLE_EXIT`), so a dashboard that connected once a second would keep it
+alive, and always read "running". The kernel lets go of the lock when the process ends, so an
+overlay that was killed and left its socket file is told as gone, which the socket file's existence
+would not. The probe holds the lock for an instant; `bind` looks three times, 5 ms apart, before it
+says another overlay has it. A test binds, kills nothing (it drops the listener and leaves the
+file) and asks again.
+
+On a narrow screen the browsers of the box wrap, and the box counts the rows (the paragraph does
+not wrap for itself): the browsers that do not fit are "… and N more", and the overlay's line is the
+last rows, always.
 
 ### Settings has every key
 

@@ -25,4 +25,16 @@ fn an_overlay_is_told_by_its_endpoint_and_not_by_a_connection() {
         assert!(listening());
     }
     assert!(!listening(), "the overlay is gone");
+    #[cfg(unix)]
+    {
+        // An overlay that was killed leaves its socket file, and the kernel lets go of its lock:
+        // it is told as gone, and the next one takes its place.
+        {
+            let _killed = Listener::bind().expect("bind");
+        }
+        assert!(!listening(), "a socket file is not an overlay");
+        let next = Listener::bind().expect("takes the place of the one that was killed");
+        let _cleanup = next.cleanup();
+        assert!(listening());
+    }
 }

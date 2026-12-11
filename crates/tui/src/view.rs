@@ -1111,6 +1111,7 @@ mod tests {
             since: "2026-12-10T11:59:00Z".parse().unwrap(),
             pid: 77,
             reason: "allow".into(),
+            waited_since: "2026-12-10T11:59:00Z".parse().unwrap(),
         }];
         for (w, h) in [(100, 40), (60, 16), (40, 12)] {
             let text = screen(&a, w, h, &theme());

@@ -123,7 +123,8 @@ a sample config file and log.
 - **Waiting now** shows what waits for you right now: a command that needs you to allow a site in
   the extension, or to sign in. Each wait is a `waiting` line in the [log](/reference/log/) with the
   site's host and a `waiting` field of `allow` or `sign_in` (any other word is ignored), and the
-  strip names the site, what it waits for and for how long. It goes away when the same process
+  strip names the site, what it waits for and for how long the wait has lasted, not the command
+  (a `web mcp` that serves for hours can have waited a minute). It goes away when the same process
   writes another line (the wait is over and the command goes on), when the command ends or when its
   process is gone. It is there with or without the overlay card. The log must be on: with
   `log.enabled` false nothing says what waits.
@@ -131,8 +132,11 @@ a sample config file and log.
   version, and says whether the overlay is running. The overlay is the process that draws the cards
   of what ssoxy waits for ([ADR 0057](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0057-overlay.md)):
   ssoxy starts it when a card is due and it leaves after ten seconds with nothing to show, so
-  *idle* is the usual answer. *off* means `notify` is `never`, in the file or in `SSOXY_NOTIFY`
-  (a site's own `notify` can differ). The dashboard finds out without connecting to it.
+  *idle* is the usual answer. *off* says why no card would be shown: `notify` is `never` (in the
+  file or in `SSOXY_NOTIFY`; a site's own `notify` can differ), `SSOXY_NO_OPEN` is set, `CI` is set
+  with `notify` on `auto`, or there is no display. The dashboard finds out without connecting to
+  the overlay, so that it does not keep it from leaving. On a narrow screen the browsers wrap and
+  the ones that do not fit are counted ("… and 1 more"); the overlay's line stays.
 - **How each session is read** groups the sites of the config file, and `ssoxy web`, by browser and
   method.
 - **Used in the last…** counts, per site, the commands, tool calls and actions in the last 5

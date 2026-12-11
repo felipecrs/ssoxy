@@ -4710,6 +4710,39 @@ pub(crate) mod tests {
         assert_eq!(lock(&w.browser.loads).len(), 2);
     }
 
+    /// The dashboard's strip of what waits for you reads the log: a call that waits for the user to
+    /// allow a site says so there, with the host and nothing else, until the wait is over.
+    #[tokio::test]
+    async fn a_wait_to_allow_a_site_is_in_the_log_until_it_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(ssoxy_core::log::FILE);
+        ssoxy_core::log::record_waits_to(file.clone(), "web fetch");
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(allowed.clone());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag: allowed,
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/path?q=secret", Extract::Auto, 0, 100);
+        ASK.scope(user as Arc<dyn Ask>, fetch).await.unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let (first, last) = (lines.first().unwrap(), lines.last().unwrap());
+        assert_eq!(first["outcome"], "waiting", "{text}");
+        assert_eq!(first["waiting"], "allow", "{text}");
+        assert_eq!(first["host"], "gated.example", "{text}");
+        assert!(first["since"].is_string(), "{text}");
+        assert_eq!(last["outcome"], "running", "the wait is over: {text}");
+        assert!(
+            !text.contains("secret") && !text.contains("/path"),
+            "{text}"
+        );
+    }
+
     /// Two loads of one host while the question is open share it: one question, one answer for
     /// both, and neither is told the user said no.
     #[tokio::test]

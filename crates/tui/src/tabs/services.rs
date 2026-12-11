@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ssoxy_core::log::Timestamp;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -79,6 +79,9 @@ pub struct Proc {
     pub pid: u32,
     /// What it waits for, when it is a wait: `allow` or `sign_in`.
     pub reason: String,
+    /// When the wait began, which is later than `since` for a command that serves for hours (a
+    /// `web mcp`); `since` for a line with no start of its own.
+    pub waited_since: Timestamp,
 }
 
 impl Proc {
@@ -101,27 +104,29 @@ pub enum Overlay {
     /// Not running now; the next card starts it.
     #[default]
     Idle,
-    /// `notify` is `never`: no card is ever shown.
-    Off,
+    /// No card would be shown, and why: `notify` is never, `SSOXY_NO_OPEN` is set, `CI` is set or
+    /// there is no display.
+    Off(&'static str),
 }
 
 impl Overlay {
-    /// From the effective top-level `notify` (`SSOXY_NOTIFY` or the file's) and whether the process
-    /// is there. A site's own `notify` can differ; this is the default.
-    pub fn of(notify: Option<&str>, running: bool) -> Overlay {
-        match (notify, running) {
-            (Some("never"), _) => Overlay::Off,
-            (_, true) => Overlay::Running,
-            (_, false) => Overlay::Idle,
+    /// From why no card would be shown ([`ssoxy_core::overlay::off_because`], for the top-level
+    /// `notify`; a site's own can differ) and whether the process is there, which is the stronger
+    /// fact: a card is on screen whatever this process would say.
+    pub fn of(off: Option<&'static str>, running: bool) -> Overlay {
+        match (running, off) {
+            (true, _) => Overlay::Running,
+            (false, Some(why)) => Overlay::Off(why),
+            (false, None) => Overlay::Idle,
         }
     }
 
     /// What the Services tab says, with what that means.
-    pub fn says(self) -> &'static str {
+    pub fn says(self) -> String {
         match self {
-            Overlay::Running => "overlay running: a card is on screen or just was",
-            Overlay::Idle => "overlay idle: the next card starts it",
-            Overlay::Off => "overlay off: `notify` is never",
+            Overlay::Running => "overlay running: a card is on screen or just was".into(),
+            Overlay::Idle => "overlay idle: the next card starts it".into(),
+            Overlay::Off(why) => format!("overlay off: {why}"),
         }
     }
 }
@@ -251,6 +256,7 @@ pub fn unended(events: &[Arc<Event>]) -> Vec<Proc> {
             since,
             pid,
             reason: e.reason.clone(),
+            waited_since: e.since.unwrap_or(since),
         })
         .collect()
 }
@@ -504,7 +510,7 @@ fn waiting_lines<'a>(d: &'a Data, now: Timestamp, room: usize, t: &Theme) -> Vec
                     format!(
                         "  {} for {}, pid {}",
                         clip(&p.command, 14),
-                        ago(now, p.since),
+                        ago(now, p.waited_since),
                         p.pid
                     ),
                     t.faint(),
@@ -580,43 +586,68 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
 fn extension_and_methods(f: &mut Frame, middle: Rect, d: &Data, t: &Theme) {
     let [ext_area, methods_area] =
         Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(middle);
-    let mut ext: Vec<Line> = d
+    // Rows are wrapped here, not by the paragraph, so that they are counted: the overlay keeps its
+    // rows at the end of the box, whatever the number of browsers and however far they wrap.
+    let (rows, inner) = (
+        usize::from(middle.height.saturating_sub(2)),
+        usize::from(ext_area.width.saturating_sub(4)),
+    );
+    let entry = |mark: &str, style: Style, text: &str| -> Vec<Line<'static>> {
+        crate::fmt::wrap(text, inner)
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| match i {
+                0 => Line::from(vec![
+                    Span::styled(format!("{mark} "), style),
+                    Span::raw(row),
+                ]),
+                _ => Line::from(format!("  {row}")),
+            })
+            .collect()
+    };
+    let mut browsers: Vec<Vec<Line>> = d
         .ext
         .iter()
         .map(|e| {
             let name = e.browser.as_deref().unwrap_or("a browser");
             let version = e.version.as_deref().unwrap_or("unknown version");
-            let (mark, style, note) = match e.speaks {
-                true => ("●", t.ok(), String::new()),
-                false => (
-                    "●",
-                    t.warn(),
-                    " (speaks another protocol: update it)".to_owned(),
-                ),
+            let (style, note) = match e.speaks {
+                true => (t.ok(), ""),
+                false => (t.warn(), " (speaks another protocol: update it)"),
             };
-            Line::from(vec![
-                Span::styled(format!("{mark} "), style),
-                Span::raw(format!("{name}, extension {version}{note}")),
-            ])
+            entry("●", style, &format!("{name}, extension {version}{note}"))
         })
         .collect();
-    if ext.is_empty() {
-        ext.push(Line::styled("Connected in no browser.", t.faint()));
-        ext.push(Line::styled("Health explains what is missing.", t.faint()));
+    if browsers.is_empty() {
+        browsers.push(vec![
+            Line::styled("Connected in no browser.", t.faint()),
+            Line::styled("Health explains what is missing.", t.faint()),
+        ]);
     }
-    // The overlay keeps the last line of the box, whatever the number of browsers.
-    ext.truncate(usize::from(middle.height.saturating_sub(2)).saturating_sub(1));
-    ext.push(match d.overlay {
-        Overlay::Running => Line::from(vec![
-            Span::styled("● ", t.ok()),
-            Span::raw(d.overlay.says()),
-        ]),
-        _ => Line::styled(format!("· {}", d.overlay.says()), t.faint()),
-    });
+    let overlay = match d.overlay {
+        Overlay::Running => entry("●", t.ok(), &d.overlay.says()),
+        _ => entry("·", t.faint(), &d.overlay.says())
+            .into_iter()
+            .map(|l| l.style(t.faint()))
+            .collect(),
+    };
+    let room = rows.saturating_sub(overlay.len());
+    let mut ext: Vec<Line> = Vec::new();
+    let mut hidden = 0;
+    for b in browsers {
+        match ext.len() + b.len() <= room {
+            true => ext.extend(b),
+            false => hidden += 1,
+        }
+    }
+    if hidden > 0 && room > 0 {
+        ext.truncate(room - 1);
+        ext.push(Line::styled(format!("… and {hidden} more"), t.faint()));
+    }
+    ext.extend(overlay);
+    ext.truncate(rows);
     f.render_widget(
-        Paragraph::new(ext)
-            .wrap(Wrap { trim: false })
-            .block(t.block(" Extension and overlay ")),
+        Paragraph::new(ext).block(t.block(" Extension and overlay ")),
         ext_area,
     );
     let mut methods: Vec<Line> = vec![Line::styled(
@@ -822,6 +853,25 @@ mod tests {
         );
         let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true));
         assert!(!text.contains("pay") && !text.contains("nofield"), "{text}");
+    }
+
+    #[test]
+    fn a_wait_is_aged_from_when_it_began_and_not_from_when_its_command_did() {
+        // A `web mcp` that began at 08:30 and has waited since 11:59, and a line with no start of
+        // its own, as an older ssoxy wrote it.
+        let log = format!(
+            "{}{}\n{}\n",
+            crate::data::tests::LOG,
+            r#"{"event":"web","at":"2026-12-10T08:30:00Z","command":"web mcp","host":"late.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T11:59:00Z","pid":7001}"#,
+            r#"{"event":"web","at":"2026-12-10T08:30:00Z","command":"web fetch","host":"old.example","outcome":"waiting","waiting":"allow","pid":7002}"#,
+        );
+        let (_d, mut a) = app_with(CONFIG, &log);
+        // Both processes started with their commands, at 08:30.
+        a.env.started = |_| "2026-12-10T08:30:00Z".parse().ok();
+        a.reload();
+        let text = crate::view::screen(&a, 140, 40, &crate::theme::Theme::new(true, true));
+        assert!(text.contains("web mcp for 1m, pid 7001"), "{text}");
+        assert!(text.contains("web fetch for 3h, pid 7002"), "{text}");
     }
 
     #[test]
@@ -1094,6 +1144,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("log.jsonl");
         let at: Timestamp = "2026-12-10T11:30:00Z".parse().unwrap();
+        let since: Timestamp = "2026-12-10T11:58:00Z".parse().unwrap();
         let say = |command: &str, host: &str, outcome, waiting, pid| {
             Running {
                 at,
@@ -1102,6 +1153,7 @@ mod tests {
                 outcome,
                 pid,
                 waiting,
+                since: waiting.map(|_| since),
             }
             .write(&file)
             .unwrap();
@@ -1158,6 +1210,8 @@ mod tests {
             text.contains("wiki.example.com waits for you to allow the site in the extension"),
             "{text}"
         );
+        // The age is the wait's own: the command began at 11:30 and the wait at 11:58.
+        assert!(text.contains("web fetch for 2m, pid 7001"), "{text}");
     }
 
     #[test]
@@ -1177,18 +1231,63 @@ mod tests {
         assert_eq!(a.snap.services.overlay, Overlay::Running);
         let text = crate::view::screen(&a, 120, 40, &theme);
         assert!(text.contains("overlay running"), "{text}");
-        // `notify: never` is no overlay, whatever the probe finds, and the variable beats the file.
+        // No card would be shown: the reason is said. The fake knows `notify` and nothing else.
         let (_d, mut a) = app_with(r#"{"notify":"never"}"#, "");
+        a.env.overlay_off = |n| (n == Some("never")).then_some("notify is never");
+        a.reload();
+        assert_eq!(a.snap.services.overlay, Overlay::Off("notify is never"));
+        let text = crate::view::screen(&a, 120, 40, &theme);
+        assert!(text.contains("overlay off: notify is never"), "{text}");
+        // A process that is there is there, whatever this one would show: a site's own `notify`.
         a.env.overlay = || true;
         a.reload();
-        assert_eq!(a.snap.services.overlay, Overlay::Off);
-        let text = crate::view::screen(&a, 120, 40, &theme);
-        assert!(text.contains("overlay off: `notify` is never"), "{text}");
+        assert_eq!(a.snap.services.overlay, Overlay::Running);
+        a.env.overlay = || false;
+        // The variable beats the file, and an empty one is no variable.
         a.env.var = |k| (k == "SSOXY_NOTIFY").then(|| "always".to_owned());
         a.reload();
-        assert_eq!(a.snap.services.overlay, Overlay::Running);
+        assert_eq!(a.snap.services.overlay, Overlay::Idle);
+        a.env.var = |k| (k == "SSOXY_NOTIFY").then(String::new);
+        a.reload();
+        assert_eq!(a.snap.services.overlay, Overlay::Off("notify is never"));
+        // The rest of what keeps a card off, worded by its reason.
+        a.env.overlay_off = |_| Some("SSOXY_NO_OPEN is set");
+        a.reload();
+        let text = crate::view::screen(&a, 120, 40, &theme);
+        assert!(text.contains("overlay off: SSOXY_NO_OPEN is set"), "{text}");
         // On a screen with no room for the box, the extension and overlay are not drawn at all.
         let short = crate::view::screen(&a, 120, 20, &theme);
         assert!(!short.contains("overlay"), "{short}");
+    }
+
+    #[test]
+    fn the_overlay_line_stays_when_the_browsers_wrap_on_a_narrow_screen() {
+        let theme = crate::theme::Theme::new(true, true);
+        let (_d, mut a) = app();
+        let browser = |name: &str| Ext {
+            browser: Some(name.into()),
+            version: Some("0.11.0".into()),
+            speaks: false,
+        };
+        // Each of these wraps to two rows in a box of 36 columns, as does the overlay's line.
+        a.snap.services.ext = vec![browser("Brave"), browser("Chrome")];
+        let text = crate::view::screen(&a, 80, 40, &theme);
+        for want in [
+            "Brave, extension 0.11.0",
+            "another protocol: update it)",
+            "overlay idle: the next card",
+            "starts it",
+            "… and 1 more",
+        ] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        assert!(!text.contains("Chrome, extension"), "{text}");
+        // One browser fits with the overlay's line, and nothing is said to be hidden.
+        a.snap.services.ext.truncate(1);
+        let text = crate::view::screen(&a, 80, 40, &theme);
+        assert!(
+            text.contains("starts it") && !text.contains("and 1 more"),
+            "{text}"
+        );
     }
 }

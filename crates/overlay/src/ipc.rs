@@ -126,6 +126,7 @@ pub use windows::{Cleanup, Listener, connect, listening};
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use std::fs::TryLockError;
     use std::os::unix::{
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -163,6 +164,12 @@ mod unix {
 
     fn socket_path() -> io::Result<PathBuf> {
         Ok(endpoint_dir()?.join(format!("overlay{}.sock", home_tag())))
+    }
+
+    /// The lock file an overlay holds for as long as it runs. The kernel lets go of the lock when
+    /// the process ends, however it ends.
+    fn lock_path() -> io::Result<PathBuf> {
+        Ok(socket_path()?.with_extension("lock"))
     }
 
     fn same_user(conn: &UnixStream) -> io::Result<()> {
@@ -220,19 +227,23 @@ mod unix {
                 .truncate(false)
                 .write(true)
                 .mode(0o600)
-                .open(path.with_extension("lock"))?;
-            // SAFETY: flock on a file descriptor this process owns.
-            if unsafe {
-                libc::flock(
-                    std::os::fd::AsRawFd::as_raw_fd(&lock),
-                    libc::LOCK_EX | libc::LOCK_NB,
-                )
-            } != 0
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "an overlay is starting or running",
-                ));
+                .open(lock_path()?)?;
+            // `listening` holds this lock for an instant, to see whether another overlay does: look
+            // again before saying one does.
+            for attempt in 0..3 {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(TryLockError::WouldBlock) if attempt < 2 => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(TryLockError::WouldBlock) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AddrInUse,
+                            "an overlay is starting or running",
+                        ));
+                    }
+                    Err(TryLockError::Error(e)) => return Err(e),
+                }
             }
             match UnixStream::connect(&path) {
                 Ok(_) => {
@@ -272,10 +283,16 @@ mod unix {
     }
 
     /// Whether an overlay of this user listens, told without connecting to it: a connection is a
-    /// client, which keeps the overlay from its idle exit. A crashed overlay leaves its socket
-    /// until the next one starts and takes it away, and is told as listening till then.
+    /// client, which keeps the overlay from its idle exit. The overlay holds its lock for as long as
+    /// it runs, so a lock that is taken says it does, and an overlay that was killed (and left its
+    /// socket file) is told as gone.
     pub fn listening() -> bool {
-        socket_path().is_ok_and(|p| p.exists())
+        let Ok(path) = lock_path() else { return false };
+        // No file: no overlay has run for this user.
+        let Ok(file) = std::fs::File::open(path) else {
+            return false;
+        };
+        matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
     }
 
     /// Connects to the overlay of this user, if one listens.
@@ -435,11 +452,22 @@ mod windows {
         })
     }
 
+    /// The current user's SID as a string, asked of Windows once: the dashboard asks for the pipe
+    /// every second.
+    fn user_sid() -> io::Result<&'static str> {
+        static SID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if let Some(sid) = SID.get() {
+            return Ok(sid);
+        }
+        let sid = UserSid::current()?.string()?;
+        Ok(SID.get_or_init(|| sid))
+    }
+
     /// Pipe names are global to the machine; the SID keeps each user's apart.
     fn pipe_name() -> io::Result<String> {
         Ok(format!(
             r"\\.\pipe\ssoxy-overlay-{}{}",
-            UserSid::current()?.string()?,
+            user_sid()?,
             home_tag()
         ))
     }
