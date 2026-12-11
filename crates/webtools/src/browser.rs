@@ -15,9 +15,14 @@
 //!   desktop's screen; shared and service workers still see `HeadlessChrome`
 //!   (docs/adr/0026-own-browser-looks-regular.md). It never solves a captcha.
 //!
+//! Under `cookies` and `capture`, ssoxy's own browser has a quiet tier in front of it: a page whose
+//! content is in the response is fetched over HTTP with Chrome's fingerprint ([`crate::quiet`],
+//! ADR 0056). It exists in the own-browser state of [`Browser`] only, so nothing under `extension`
+//! can reach it.
+//!
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
 use crate::failure::{Code, Failure};
-use crate::page::{Marks, Page};
+use crate::page::{Marks, Page, Tier};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
@@ -41,7 +46,7 @@ const TABS: usize = 4;
 /// on the same profile.
 const IDLE: Duration = Duration::from_secs(300);
 /// The least time between two page loads on one site: a person's pace, not a crawler's.
-const PACE: Duration = Duration::from_millis(1500);
+pub(crate) const PACE: Duration = Duration::from_millis(1500);
 /// How long ssoxy's own browser has to quit when `ssoxy web` exits.
 const CLOSE: Duration = Duration::from_secs(2);
 /// The most screens a page scrolls before it is read.
@@ -114,6 +119,10 @@ pub struct Load {
     /// A CSS selector for a `<link>` or `<a>` whose target the page fetches, as its own scripts
     /// would, for a file the browser would download rather than show (an OpenSearch description).
     pub linked: Option<String>,
+    /// Load the page in a browser, not in the quiet tier: the page needs its scripts to run, as the
+    /// site's `render` says, or the quiet tier's answer lacked the content ([`crate::page::lacks_content`]).
+    /// Only ssoxy's own browser has a quiet tier.
+    pub render: bool,
     /// A URL path: once the page has loaded, the extension calls again, in the page, the latest
     /// request the page made to a path ending with it, on the page's own origin, and the body is
     /// [`Page::request`] (ADR 0048). The extension only; ssoxy's own browser does not.
@@ -257,6 +266,8 @@ pub struct Browser {
     /// The extension's act host, which runs actions in the user's browser: set with the
     /// extension method.
     pub(crate) act_host: std::sync::OnceLock<Arc<dyn crate::act::extension::ActHost>>,
+    /// The quiet tier ([`Browser::enable_quiet`]): never set when `via` is [`Via::User`].
+    quiet: std::sync::OnceLock<crate::quiet::Quiet>,
 }
 
 /// What a look at the extension found.
@@ -370,9 +381,34 @@ impl Browser {
             next_held: AtomicU64::new(0),
             act_host: Default::default(),
             reach: Default::default(),
+            quiet: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
+    }
+
+    /// Puts the quiet tier in front of ssoxy's own browser (ADR 0056), sending the Chrome nearest
+    /// the installed one. An error under the extension, whose pages the user's own browser loads
+    /// and nothing else (ADR 0030).
+    pub fn enable_quiet(&self) -> Result<()> {
+        if self.via != Via::Own {
+            bail!(
+                "the quiet tier is for ssoxy's own browser: pages of the extension load in the user's"
+            );
+        }
+        let quiet = crate::quiet::Quiet::new(self.kind, self.lang.as_deref())?;
+        let _ = self.quiet.set(quiet);
+        Ok(())
+    }
+
+    /// The quiet tier, when it is on: only for ssoxy's own browser.
+    fn quiet(&self) -> Option<&crate::quiet::Quiet> {
+        self.quiet.get().filter(|_| self.via == Via::Own)
+    }
+
+    /// The Chrome major version the quiet tier sends, when it is on.
+    pub fn quiet_version(&self) -> Option<u32> {
+        self.quiet().map(crate::quiet::Quiet::major)
     }
 
     /// Ends the run: the tabs held for the user close, ssoxy's own browser quits, and its
@@ -487,6 +523,10 @@ impl Browser {
     /// ssoxy's own browser and its [`disguise`]: started on the first request, and again after
     /// it quit. One it can't disguise is no browser: it quits, and the error says why.
     pub(crate) async fn own(&self) -> Result<(Arc<Mux>, Arc<Value>)> {
+        // Under the extension the user's browser loads every page and nothing else does (ADR 0030).
+        if self.via != Via::Own {
+            bail!("ssoxy's own browser never starts when the extension loads the pages");
+        }
         let mut own = self.own.lock().await;
         if self.closed.load(Ordering::Relaxed) {
             bail!("ssoxy web is stopping");
@@ -647,6 +687,14 @@ impl Browser {
                 got.map_err(|e| not_allowed(url, e))
             }
             Via::Own => {
+                // A page whose content is in the response needs no browser. One that the tools
+                // found short of it loads again with `render` (ADR 0056).
+                let quiet = self.quiet().filter(|_| quiet_fits(load));
+                if let Some(quiet) = quiet {
+                    let got = quiet.fetch(url, load, &self.paced).await;
+                    *lock(&self.last_use) = Instant::now();
+                    return got;
+                }
                 let (mux, disguise) = self.own().await?;
                 let page = match Tab::open(mux, load.isolated, Some(disguise)).await {
                     Ok(tab) => {
@@ -815,6 +863,16 @@ impl Browse for Browser {
     }
 
     async fn seed(&self, host: &str, cookies: Vec<Cookie>) -> Result<()> {
+        if let Some(quiet) = self.quiet() {
+            quiet.seed(host, &cookies);
+            // Not running: it takes them when it starts, as it takes the session cookies it kept.
+            let running = (self.own.lock().await.as_ref()).is_some_and(|(m, _)| !m.is_closed());
+            if !running {
+                let ours = cookies.into_iter().filter(|c| belongs(c, host));
+                lock(&self.kept).extend(ours.filter(|c| c.partition_key.is_none()));
+                return Ok(());
+            }
+        }
         // Partitioned (CHIPS) cookies belong to another top-level site's embeds: left out.
         let params: Vec<Value> = cookies
             .iter()
@@ -837,6 +895,9 @@ impl Browse for Browser {
     }
 
     async fn forget(&self, host: &str) -> Result<()> {
+        if let Some(quiet) = self.quiet() {
+            quiet.forget(host);
+        }
         // Held while it deletes, so an idle quit can't keep the host's session cookies meanwhile.
         let own = self.own.lock().await;
         let deleted = match own.as_ref().filter(|(m, _)| !m.is_closed()) {
@@ -995,6 +1056,7 @@ fn page_from(v: &Value, asked: &Url) -> Page {
         html: v["html"].as_str().unwrap_or_default().to_owned(),
         held: None,
         state: v["state"].as_str().unwrap_or_default().to_owned(),
+        tier: Tier::Browser,
     }
 }
 
@@ -1013,18 +1075,35 @@ fn stored(c: &Value) -> Cookie {
     }
 }
 
-/// A cookie of `host`'s as CDP's `Network.CookieParam`: a domain cookie (`.example.com`) by its
-/// domain, a host-only one by a URL on its host, as a `domain` would widen it to the
-/// subdomains. Nothing for a cookie that doesn't belong to `host`.
-fn cookie_param(c: &Cookie, host: &str) -> Option<Value> {
+/// Whether the cookie `c` is one of `host`'s: a domain cookie (`.example.com`) of its domain or a
+/// subdomain, a host-only one of its host. A domain cookie on a single label would reach every such
+/// host, so it is no one's; a host-only one is set by URL (`localhost`, `wiki`, `127.0.0.1`,
+/// `[::1]`, as Chrome stores them) and can't widen.
+pub(crate) fn belongs(c: &Cookie, host: &str) -> bool {
     let domain = c.domain.trim_start_matches('.');
     let applies = match c.domain.starts_with('.') {
         true => host == domain || host.ends_with(&format!(".{domain}")),
         false => host == domain,
     };
-    // A domain cookie on a single label would reach every such host; a host-only one is set by
-    // URL (`localhost`, `wiki`, `127.0.0.1`, `[::1]`, as Chrome stores them) and can't widen.
-    if !applies || (c.domain.starts_with('.') && !domain.contains('.')) {
+    applies && !(c.domain.starts_with('.') && !domain.contains('.'))
+}
+
+/// Whether the quiet tier can load a page as `load` says: not one the site says needs a rendered
+/// page, that is read with scripts running (scrolled, a file its scripts fetch, the page's own
+/// request or its probe).
+fn quiet_fits(load: &Load) -> bool {
+    !load.render
+        && load.scroll == 0
+        && load.linked.is_none()
+        && !load.probe
+        && load.probe_request.is_none()
+}
+
+/// A cookie of `host`'s as CDP's `Network.CookieParam`: a domain cookie (`.example.com`) by its
+/// domain, a host-only one by a URL on its host, as a `domain` would widen it to the
+/// subdomains. Nothing for a cookie that doesn't belong to `host`.
+fn cookie_param(c: &Cookie, host: &str) -> Option<Value> {
+    if !belongs(c, host) {
         return None;
     }
     let mut p = json!({
@@ -1686,6 +1765,37 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn under_the_extension_no_other_client_loads_a_page() {
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        // The quiet tier is refused, and so is ssoxy's own browser: neither starts, whatever asks.
+        assert!(b.enable_quiet().is_err());
+        assert_eq!(b.quiet_version(), None);
+        assert!(b.quiet().is_none());
+        assert!(b.own().await.is_err());
+        assert!(b.profile_dir().is_none());
+        // Where it is allowed, it is there: the guard is the method's, not a missing feature.
+        let own = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        own.enable_quiet().unwrap();
+        assert!(own.quiet_version().is_some());
+    }
+
+    #[test]
+    fn the_quiet_tier_loads_only_what_needs_no_scripts() {
+        assert!(quiet_fits(&Load::default()));
+        let load = |f: fn(&mut Load)| {
+            let mut l = Load::default();
+            f(&mut l);
+            quiet_fits(&l)
+        };
+        assert!(!load(|l| l.render = true));
+        assert!(!load(|l| l.scroll = 3));
+        assert!(!load(|l| l.linked = Some("link".into())));
+        assert!(!load(|l| l.probe = true));
+        // A site's `ready` is for the page to settle: the response either has it or is loaded again.
+        assert!(load(|l| l.ready = Some("main".into())));
+    }
 
     #[test]
     fn a_page_outside_the_catalog_roams_only_its_own_site() {

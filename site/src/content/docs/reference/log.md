@@ -69,7 +69,7 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `allow` | `ssoxy allow add` and `remove`, and "Allow always" in a dialog | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui set <key>` for a key at the top of the config file (`tui set web.method`) and `tui site set <key>` for a site's (`tui site set browser`): the key, never the value | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
-| `tool` | each call of an MCP tool of `ssoxy web mcp` | `tool`, `client`, `host`, `site`, `outcome`, `error`, `duration_ms` |
+| `tool` | each call of an MCP tool of `ssoxy web mcp` | `tool`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
 | `action` | [an action](/web/actions/) | see below |
 
 `ssoxy log`, `schema`, `tui`, `allow list`, `shim list`, `mcp config` and `web catalog list` only
@@ -92,6 +92,7 @@ you, and must have started when the line says.
 | `hosts` | The hosts `allow` added or removed, as `allow` has them: `www.example.com`, `*.example.com`. |
 | `client` | Your MCP host's name, when it gave one. |
 | `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |
+| `tiers` | On a `tool` line: what loaded the call's pages, as the answer's `via.tiers` says: `quiet` (an HTTP request, under `cookies` and `capture`), `browser`, or both. Left out when no page loaded (they came from the cache). A `web` line of the command line doesn't have it: its `--json` answer does. |
 | `outcome` | `running` (see below); `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
 | `error` | The [error code](/web/errors/) of a failure, such as `site_not_allowed`: never its message. |
 | `exit` | The exit code, as [exit codes](/reference/exit-codes/) lists them. |

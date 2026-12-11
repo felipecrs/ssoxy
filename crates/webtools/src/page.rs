@@ -10,6 +10,30 @@ const ARTICLE: usize = 200;
 /// reCAPTCHA element, about 27,000.
 const PAGE: usize = 2_000;
 
+/// What loaded a page. Under `extension`, always the user's browser (ADR 0030): the quiet tier
+/// exists only under the methods that use ssoxy's own browser (ADR 0056).
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    /// An HTTP request with Chrome's TLS and HTTP/2 fingerprint, for a page whose content is in
+    /// the response: no page was rendered.
+    Quiet,
+    /// A browser: the user's through the extension, or ssoxy's own, which renders the page.
+    #[default]
+    Browser,
+}
+
 /// What a tab showed once the page had loaded.
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -38,6 +62,8 @@ pub struct Page {
     /// In a look ([`Peek::Check`](crate::browser::Peek::Check)): the document's ready state and
     /// the length of its text, which change while a page fills in. Empty otherwise.
     pub state: String,
+    /// What loaded it.
+    pub tier: Tier,
 }
 
 impl Page {
@@ -54,6 +80,7 @@ impl Page {
             probe: None,
             held: None,
             state: String::new(),
+            tier: Tier::Browser,
         }
     }
 
@@ -511,6 +538,28 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
     Err(unfinished(page, Some(wait.to_owned())))
 }
 
+/// Whether a page the quiet tier fetched is simply short of the content, so that ssoxy's own
+/// browser should load it: it came with success, and nothing in it is a check, a sign-in, a
+/// consent page or any other refusal (`verdict` is ok, or only [`Refusal::Unfinished`]), and either
+/// it holds none of what was asked for (`found` is not `Ok(true)`), or it is not a web page at all
+/// (a PDF, which the browser reads its own way). Any other answer, a refusal above all, is the
+/// answer: the browser is never the way around one (ADR 0056).
+pub fn lacks_content(
+    page: &Page,
+    found: &Result<bool, Refusal>,
+    verdict: &Result<(), Refusal>,
+) -> bool {
+    if page.tier != Tier::Quiet || !(200..300).contains(&page.status) {
+        return false;
+    }
+    let short = match verdict {
+        Ok(()) => found != &Ok(true),
+        Err(Refusal::Unfinished { .. }) => true,
+        Err(_) => false,
+    };
+    short || !page.content_type.contains("html")
+}
+
 /// [`Refusal::Unfinished`] for `page`: without `wait`, it lacked the data its results come from.
 pub fn unfinished(page: &Page, wait: Option<String>) -> Refusal {
     Refusal::Unfinished {
@@ -587,6 +636,58 @@ pub const AT_PATH_JS: &str = "((stops, path) => { \
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_quiet_page_short_of_its_content_is_loaded_again_in_a_browser() {
+        let quiet = |status, kind: &str| Page {
+            status,
+            content_type: kind.into(),
+            tier: Tier::Quiet,
+            ..Page::from_html("https://shop.test/", "<div id=root></div>")
+        };
+        let unfinished = || Refusal::Unfinished {
+            site: "shop.test".into(),
+            url: "https://shop.test/".into(),
+            wait: Some("main".into()),
+        };
+        let challenge = || Refusal::Challenge {
+            site: "shop.test".into(),
+            url: "https://shop.test/".into(),
+            by: "title".into(),
+        };
+        let lacks = |p: &Page, found: Result<bool, Refusal>, verdict: Result<(), Refusal>| {
+            lacks_content(p, &found, &verdict)
+        };
+        let page = quiet(200, "text/html");
+        // Nothing found and nothing wrong: it needs its scripts.
+        assert!(lacks(&page, Ok(false), Ok(())));
+        assert!(lacks(&page, Err(unfinished()), Err(unfinished())));
+        // Found: it has them.
+        assert!(!lacks(&page, Ok(true), Ok(())));
+        // A check, a sign-in or a block is the answer, whatever else is missing.
+        assert!(!lacks(&page, Ok(false), Err(challenge())));
+        let denied = Refusal::Denied {
+            site: "s".into(),
+            status: 403,
+        };
+        assert!(!lacks(&page, Ok(false), Err(denied)));
+        let sign_in = Refusal::SignIn {
+            site: "s".into(),
+            url: "u".into(),
+        };
+        assert!(!lacks(&page, Ok(false), Err(sign_in)));
+        // An error status is the site's answer; the browser would get the same.
+        assert!(!lacks(&quiet(404, "text/html"), Ok(false), Ok(())));
+        assert!(!lacks(&quiet(500, "text/html"), Ok(false), Ok(())));
+        // A response that is no web page is read by the browser, which shows it its own way.
+        assert!(lacks(&quiet(200, "application/pdf"), Ok(true), Ok(())));
+        // A page the browser loaded is never loaded again by this rule.
+        let rendered = Page {
+            tier: Tier::Browser,
+            ..quiet(200, "text/html")
+        };
+        assert!(!lacks(&rendered, Ok(false), Ok(())));
+    }
 
     #[test]
     fn a_refusal_quotes_a_long_path_cut_and_the_origin_whole() {

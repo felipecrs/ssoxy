@@ -9,6 +9,9 @@
     "agent": "Ask the user (see `user`), then call again. If they don't answer it, leave google.com alone for 300 seconds (`retry_after_s`). Other engines (`engine`): `bing`, `duckduckgo`.",
     "user": "answer google.com's captcha or bot check in its tab of your own browser.",
     "via": {
+      "tiers": [
+        "browser"
+      ],
       "method": "extension",
       "browser": "chrome"
     }

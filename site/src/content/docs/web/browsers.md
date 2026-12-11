@@ -20,8 +20,8 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   file's `web.browser` or its `browser` picks one.
   The one plain request left is an action's list that is a public JSON endpoint (ADR 0019): data, not
   a page, and nothing falls back to it.
-- `cookies` or `capture`: **ssoxy's own browser**,
-  started without a window on the first request, on a new temporary profile that ssoxy deletes
+- `cookies` or `capture`: **ssoxy's own browser**, behind [a quiet fetch](#the-quiet-fetch),
+  started without a window on the first request that needs it, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
   and closed after five idle minutes. Nothing shows on screen. Pages, their frames and their
   dedicated workers see no `navigator.webdriver`, no `HeadlessChrome` in its user agent, and a
@@ -36,6 +36,30 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
 the top-level `method` and `browser`, with `--method` and `--browser` over both. That keeps `ssoxy run`
 and `ssoxy mcp` on another method and browser without a line on each site, as in
 `{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`.
+
+## The quiet fetch
+
+Under `cookies` and `capture`, a page whose content is in the first response needs no browser to
+render it. ssoxy fetches it with a plain HTTP request that has the TLS and HTTP/2 fingerprint and
+the headers of a Chrome (the version nearest your installed browser's, at most Chrome 149), and
+reads the response as it reads a browser's DOM. ssoxy's own browser starts only for a page that
+came back without its content because its scripts draw it, and for a site whose file says
+`"render": true` ([the catalog format](/web/sites/)). Each answer's `via.tiers` says which loaded
+its pages: `quiet`, `browser`, or both.
+([ADR 0056](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0056-quiet-fetch.md).)
+
+- It is never a way around a check. A captcha, a bot check, a sign-in, a consent page, a rate
+  limit or any HTTP error is judged as a browser's page is, and stays `needs_user` or the error it
+  is: ssoxy doesn't load it again another way. Only a page that is short of its content, with
+  nothing of that kind on it, loads again in the browser.
+- It goes at the pace of the browser (one page load per host every 1.5 seconds, four at a time),
+  sends the cookies your session holds for the hosts that may see it (and none elsewhere), and uses
+  no proxy.
+- Under `extension` there is no quiet fetch: your browser loads every page, and when the extension
+  can't be reached the call fails, as above, instead of loading the page another way.
+- `"web": {"quiet": false}` in the config file turns it off. Do that where only a browser gets
+  through to a site: a proxy, or a network that inspects TLS, makes the quiet fetch fail with a
+  message that says so.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and

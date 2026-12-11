@@ -21,6 +21,9 @@
     "more": false,
     "one_page": true,
     "via": {
+      "tiers": [
+        "browser"
+      ],
       "method": "cookies",
       "browser": "chrome"
     }

@@ -1075,6 +1075,11 @@
           },
           "type": "array"
         },
+        "render": {
+          "default": false,
+          "description": "Whether the page needs its scripts to run before it shows its results, so that ssoxy's own browser loads it at once. Default: `false`: under the methods that use ssoxy's own browser, a quiet HTTP request goes first, and the browser loads a page that came back without what the site's `each`, `ready` or `page` read. For a site whose first response holds some of its results, or something that looks like them, and not all.",
+          "type": "boolean"
+        },
         "round_trip_url": {
           "default": null,
           "description": "For a `flight`: the results page of a trip with a return, with `{return}` too. Without it, the site searches one way only.",

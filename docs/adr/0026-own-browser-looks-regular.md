@@ -1,6 +1,6 @@
 # ADR 0026: ssoxy's own browser looks like a regular browser
 
-Status: accepted (2026-12-05). It shipped in v0.10.0 (#127), and the owner kept it on 2026-12-08 (#191), for users without the extension. [ADR 0030](0030-extension-loads-every-page.md) limits it to the methods `cookies` and `capture`: under `extension` ssoxy's own browser never starts. Supersedes ADR 0017's "ssoxy does not hide that its browser is automated".
+Status: accepted (2026-12-05). It shipped in v0.10.0 (#127), and the owner kept it on 2026-12-08 (#191), for users without the extension. [ADR 0030](0030-extension-loads-every-page.md) limits it to the methods `cookies` and `capture`: under `extension` ssoxy's own browser never starts. [ADR 0056](0056-quiet-fetch.md) (2026-12-11) puts a quiet HTTP tier in front of it: a page whose content is in the response no longer starts this browser, and the browser loads only a page that came back without its content because it needs its scripts. Supersedes ADR 0017's "ssoxy does not hide that its browser is automated".
 
 ## Context
 

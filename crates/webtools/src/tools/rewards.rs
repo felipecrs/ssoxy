@@ -181,7 +181,12 @@ impl<B: Browse> Web<B> {
             got.warnings.extend(self.warnings());
             got
         };
-        NOTICES.scope(Default::default(), lookups).await
+        super::TIERS
+            .scope(
+                Default::default(),
+                NOTICES.scope(Default::default(), lookups),
+            )
+            .await
     }
 
     /// [`Web::shop`]'s products, priced after cashback when `cashback` asks, at `detail`. The

@@ -16,6 +16,7 @@ pub mod markdown;
 pub mod mcp;
 pub mod page;
 pub mod proto;
+mod quiet;
 mod schema;
 pub mod sites;
 pub mod skills;

@@ -1,0 +1,213 @@
+# ADR 0056: A quiet fetch before ssoxy's own browser
+
+Status: proposed (2026-12-11), until the owner decides on the size of the binary (section 3). Builds on [ADR 0026](0026-own-browser-looks-regular.md) (the
+disguise of ssoxy's own browser), [ADR 0030](0030-extension-loads-every-page.md) (under
+`extension`, every page loads in the user's browser) and [ADR 0048](0048-replay-the-pages-own-request.md).
+The owner's decision on [#191](https://github.com/felipecrs/ssoxy/issues/191): keep the stealth
+approach for the methods that need it and make it good, and under the extension never fall back to
+it.
+
+## Context
+
+Under `cookies` and `capture`, every page `ssoxy web` loads starts a headless Chrome, opens a tab,
+waits for the page to settle and reads its DOM. Most pages the catalog reads have their results in
+the first response: schema.org items, a script's data, or plain markup. For those the browser is
+the expensive part, and the part a site's bot detection looks at.
+
+An independent benchmark of anti-bot tools in 2026 (ianlpaterson.com, "anti-detect browser
+benchmark": seven tools, 651 verdicts on live sites) found that a plain HTTP client that
+impersonates Chrome's TLS and HTTP/2 fingerprint (curl_cffi) passed as many of them as a stealth
+Chromium fork, and that real Chrome over plain CDP, which is what ssoxy starts, was the best of the
+browsers. A cheap request in front of the browser is therefore the most that is left to gain, and
+what stays out is unchanged from ADR 0026: no solving or working around a captcha, no proxy or
+identity rotation, and no dropping the per-host pace.
+
+## Decision
+
+### 1. Under `extension` nothing else loads a page
+
+ADR 0030 says it; this ADR checks it. Every path that can load a page or start something that
+could, read in `crates/webtools` and `crates/core`:
+
+| Path | Under `extension` |
+|------|-------------------|
+| `Browser::open` (every tool, `fetch`, `probe`, `catalog new`, `check`) | `open_once` matches on the method: the `Via::User` arm calls the extension and nothing else. Failures of it (`site_not_allowed`, `extension_not_connected`) are returned, never retried another way. |
+| `Web::visit_as`, before `open` | With the extension unreachable it returns `extension_not_connected` before any load. A new test shows that neither the user's browser nor any tier was asked. |
+| ssoxy's own browser (`Browser::own`) | Reachable only from the `Via::Own` arm, `seed` (called only for `Via::Own`) and `act_mux`, which refuses `Via::User`. It had no check of its own: it now refuses to start when the method is `extension`. |
+| Actions (`Acts::tab`) | `Via::User` goes through the extension's act host; `Via::Own` is chosen from `plan.user_browser`, which comes from `self.browser.via()`. |
+| `probe` and `catalog new` | `self.browser.via() != Via::User` returns a failure before any load. |
+| An HTTP client | `ssoxy-webtools` depends on none. Two requests go through `ssoxy_core::upstream`, and neither loads a page: the list of an action whose recipe says it is a public JSON endpoint (Epic's free games), under every method (ADR 0030, last consequence), which reads data with no session and does not stand in for a page that failed to load; and `ssoxy web catalog add <https URL>`, which downloads the site file the user named. |
+| `ssoxy request`, the `probe` of core, the proxy | Not part of `ssoxy web`. |
+
+So the answer was nearly "already true". Three changes make it a thing a test breaks, not a thing
+a reader checks:
+
+- The quiet client lives in `Browser` only when the method is `ssoxy`'s own browser:
+  `Browser::enable_quiet` refuses `Via::User`, and the accessor the loads read is `None` for it.
+  The own browser's `own()` refuses `Via::User` too.
+- `browser::tests::under_the_extension_no_other_client_loads_a_page` and
+  `tools::tests::an_extension_that_cannot_be_reached_is_an_error_and_no_other_client_loads_the_page`
+  run the two ends.
+- `crates/webtools/tests/no_fallback.rs` reads the source: only `quiet.rs` names the client, only
+  `browser.rs` builds it, only in the `Via::Own` arm of `open_once`, and `ssoxy-webtools` has no
+  other HTTP client but those two. It fails when a new path appears. The first is named in the
+  test as the owner's to decide (below).
+
+An extension that can't be reached is `extension_not_connected` with what ssoxy sees of the
+browsers (the setup hint), and a site the user hasn't allowed is `site_not_allowed`. Both are what
+the call fails with; neither starts another client.
+
+### 2. The quiet fetch, under `cookies` and `capture`
+
+**A page is first fetched with an HTTP client that sends Chrome's TLS and HTTP/2 fingerprint.**
+The client is [wreq](https://github.com/0x676e67/wreq) with the Chrome profiles of wreq-util: its
+TLS is BoringSSL, as Chrome's is. It follows redirects by hand, sends the cookies of the user's
+session for the hosts that may see it and none elsewhere (a hop out of the session's hosts
+drops it, as the browser's private context does), takes the `Accept-Language` of the config's
+`lang`, and uses no proxy. Each host is paced at one load every 1.5 seconds, and four loads run at
+a time, as the browser's do: the quiet tier shares the browser's pacing table and tab permits.
+
+**The response is judged as a browser's page is.** It is a `Page` with the response's HTML in
+place of the DOM, and the tools read it with the same extraction and the same marks (captcha,
+sign-in, consent, rate limit, subscription). What comes of it:
+
+| Response | What happens |
+|----------|--------------|
+| The extraction finds what it reads (`each`, `page`, a script's data, schema.org items, the text of a page) | It is the answer. `via.tiers` is `["quiet"]`. |
+| A captcha or bot check, a sign-in, a consent page, a rate limit, a subscription wall, a 401 or 403 with no content | The answer is what it is for a browser's page: `needs_user` or the error. ssoxy copies the session for a sign-in wall as before, and loads the page quiet again with it. **It is never loaded in the browser as a way around a refusal.** |
+| An error status (404, 5xx) | The site's answer. The browser would get the same one. |
+| A 2xx web page with nothing of what the site reads, and no refusal | It needs its scripts: `via.tiers` is `["quiet", "browser"]`, and ssoxy's own browser loads it. |
+| A 2xx response that is no web page (a PDF, JSON) | The browser reads it, as it shows it its own way. |
+| A failure of the connection (a TLS inspection, a proxy that only the browser uses, a timeout) | The call fails, with a message that names `web.quiet: false`. The browser doesn't take over: a reset connection is also what some sites send a client they have decided to turn away, and the browser answering it would be a way around that. |
+
+The line is one function, `page::lacks_content`, tested case by case. It looks at what the tools
+found and at the verdict of the marks, and nothing else: a page that says anything about being
+checked, signed in to or refused is its answer.
+
+**A site can say it needs a page rendered:** `"render": true` in its file loads it in the browser at
+once, for a site whose first response holds a few results, or something that looks like them,
+and not all. A site with `scroll`, a page that reads a linked file, and a probe are loaded in the
+browser too, as they need scripts. It is data, not code (AGENTS.md): `crates/webtools/tests/no_site_in_code.rs`
+still passes, and `schema/catalog-entry.schema.json` and the catalog page document the key.
+
+**One switch, in the config file:** `"web": {"quiet": false}`. There is no flag: a flag is another
+way to start the tier in a way someone has to remember, a person who needs the browser for a
+network sets it once, and the dashboard lists the key from the schema. Under `extension` it does
+nothing, because there is no tier to turn off.
+
+**Which Chrome it sends.** A site that sets a cookie for a browser may tie it to the user agent and
+the TLS fingerprint it saw. ssoxy's own browser is the user's installed Chromium browser, so the
+quiet tier sends the Chrome nearest to it: it reads the `Last Version` file of the browser's user
+data folder, which the browser writes at each start (nothing is started to read it), and takes
+the newest profile of wreq-util that is not newer than it. When the file isn't there, or the
+version is newer than every profile (wreq-util has Chrome 126 to 149 at this version), it takes
+the newest. The user agent, the client hints and the TLS and HTTP/2 settings are all the profile's,
+so they agree with each other. On the machine measured, Chrome 158 is installed and the newest profile is 149, so the quiet client sends Chrome 149 and the table below shows the gap: the extensions and signature algorithms Chrome added after 149. The platform in the headers is the machine's.
+
+**How an answer says it.** `via` has a `tiers` list (`quiet`, `browser`, or both; absent when every
+page came from the cache). Under `extension` it is `["browser"]`. A `tool` line of the local log
+carries the same words (`tiers`), as ADR 0042 and ADR 0044 allow: words of ssoxy's own, never a
+page, a query or a cookie. Cookie values stay in memory: the jar is the client's, never written,
+and never in a message: a failure says the kind of the failure and its deepest cause, without the
+address's query.
+
+### 3. What it costs
+
+All of it measured on one machine: Windows 11 x86_64, Chrome 158, the Rust toolchain of
+`mise.toml`. Nothing here touched a real site: the servers are on this machine.
+
+**(a) The connection, quiet client against headless Chrome.** A TLS server on `localhost` with a
+throwaway certificate reads the raw ClientHello (JA3 and JA4 computed by the test, GREASE left out as
+the specs say) and the first HTTP/2 frames. Chrome is the one ssoxy starts (headless, a throwaway
+profile, no window) and loads the page; the quiet client then fetches it. Run it with
+`SSOXY_REQUIRE_BROWSER=1 cargo test -p ssoxy-webtools --lib chrome_and_the_quiet_client -- --nocapture`.
+
+| | Chrome 158 | quiet (profile Chrome 149) | |
+|---|---|---|---|
+| cipher suites | 15, `1301 1302 1303 c02b c02f c02c c030 cca9 cca8 c013 c014 9c 9d 2f 35` | same | same |
+| supported groups | `11ec 1d 17 18` | same | same |
+| ALPN | `h2`, `http/1.1` | same | same |
+| HTTP/2 SETTINGS | `1:65536 2:0 4:6291456 6:262144` | same | same |
+| HTTP/2 WINDOW_UPDATE | 15663105 | 15663105 | same |
+| request headers, in order | `:method :authority :scheme :path sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform upgrade-insecure-requests user-agent accept sec-fetch-site sec-fetch-mode sec-fetch-user sec-fetch-dest accept-encoding accept-language priority` | same | same |
+| `accept-encoding` | `gzip, deflate, br, zstd` | same | same |
+| extensions | 18 | 16: lacks `0x29` and `0xca34` | differs |
+| signature algorithms | 11, with `0x0904 0x0905 0x0906` first | 8: lacks those three | differs |
+| JA4 | `t13d1518h2_8daaf6152771_2bb9b08230bf` | `t13d1516h2_8daaf6152771_d8a2da3f94cd` | differs |
+| JA3 (extensions sorted), MD5 | `fc2a28e7510947164c2a939bf8fd762d` | `8e19337e7524d2573be54efb2b0784c9` | differs |
+
+Everything wreq-util 0.2.1 models matches. What differs is what Chrome added after 149, which no
+profile has; the fix is a newer wreq-util. The test holds JA3 and JA4 to equality when the installed
+Chrome is the version of the profile, and holds the rest to equality always. It does not run
+without `SSOXY_REQUIRE_BROWSER`, because it needs the installed browser; a second test, which always
+runs, checks the client against Chrome's known SETTINGS, pseudo-header order, JA4 shape and GREASE
+without a browser.
+
+**(b) Time to load a page.** A lab server on this machine serves a page of 300 products with its
+content in the response. "Own browser" is ssoxy's own headless Chrome, its page loaded with `render`
+set, as it would for a site that needs its scripts. Numbers are from the test profile (unoptimized),
+three runs; `cargo test -p ssoxy-webtools --test quiet_timing -- --nocapture` with
+`SSOXY_REQUIRE_BROWSER=1` prints the table.
+
+| | quiet | own browser |
+|---|---|---|
+| start | 8 to 14 ms (client built) | none: started with the first page |
+| first page, cold | 23 to 46 ms | 3.7 to 3.9 s (browser started) |
+| a page afterwards, median of 5 | 15 to 34 ms | 2.8 s |
+
+The browser's time includes opening a tab and polling the page until it has settled (in steps of
+400 ms); it was not split further. The lab is the best case for the quiet tier: a page that needs
+its scripts costs the quiet load and then the browser's.
+
+**(c) What it adds to the binary and the build.** Release builds, `cargo build --release --locked -p
+ssoxy`, ssoxy's own profile (`opt-level = "z"`, LTO, stripped), a clean target directory, the same
+machine, the base commit against this branch.
+
+| | `ssoxy.exe` | build, clean |
+|---|---|---|
+| base (`811ea7c7`) | 13,784,576 B (13.15 MiB) | 6 min 56 s |
+| this branch | 19,343,360 B (18.45 MiB) | 10 min 12 s |
+| difference | +5,558,784 B (+5.30 MiB, +40 %) | +3 min 16 s (+47 %) |
+| this branch without the compression decoders (`gzip`, `brotli`, `deflate`, `zstd`, `charset`) | 18,950,144 B | not timed |
+
+The decoders are 0.39 MiB of it; the rest is BoringSSL and wreq's own HTTP/2 stack next to the
+rustls and hyper stack that `ssoxy_core::upstream` already links. The decoders stay, because Chrome
+sends `accept-encoding: gzip, deflate, br, zstd` and a client that sent less would differ from it.
+The build times came with other builds running on the machine; read them as an order of magnitude.
+
+Measured on this one target only. The other five (x86_64 and aarch64 Linux, x86_64 and aarch64 macOS,
+aarch64 Windows) were not built: the Windows x86_64 size was already past the limit the owner gave
+for this change (about +3 MB), so the change stopped there for the owner to decide. The CI `build`
+job builds all six.
+
+## Alternatives
+
+- **Always the browser** (what ssoxy did). It starts a browser for each run, and a bot check looks
+  at it at each page.
+- **A custom TLS config on rustls** (the client ssoxy already has). rustls can't send Chrome's
+  extension set, its GREASE or its permutation, and the point is to send them.
+- **Escalate to the browser on any failure of the quiet client.** It would also be the way around a
+  connection a site reset on purpose. A person behind a TLS inspection sets `web.quiet: false` once.
+- **Solve or wait out a check in the quiet tier, or rotate identities.** Out of bounds since
+  ADR 0017 and not changed by ADR 0026.
+- **curl-impersonate through a child process.** A binary to ship per target and to keep current,
+  for the same fingerprint.
+
+## Consequences
+
+- A dependency of its own: wreq 0.16 and wreq-util 0.2, and through them BoringSSL, which is
+  built from source with cmake (and NASM on Windows x86_64). wreq 0.16 depends on a release
+  candidate of its runtime crate, `wreq-rt 0.2.2-rc.x`; the stable 0.16 line is the one the
+  owner asked for, and the pin is in the manifest with a TODO.
+- It uses the Mozilla roots that wreq bundles, not the operating system's store. A network that
+  re-signs TLS with a company root fails the quiet tier with a message that names the switch.
+- Chrome changes its fingerprint now and then. The comparison test
+  (`chrome_and_the_quiet_client_send_the_same_connection`) starts the installed Chrome headless on
+  a throwaway profile and compares it with the quiet client; it runs wherever
+  `SSOXY_REQUIRE_BROWSER` is set, and fails when wreq-util's newest profile no longer matches the
+  browser, which is the sign to update wreq-util.
+- Pages whose first response is empty cost a load of each tier. A genuinely empty result is
+  loaded twice, once quietly and once in the browser, which is the answer ssoxy has always given
+  for it.
+- Under `extension`, nothing changed. The one plain request left is Epic's public JSON list
+  (above), which stays until the owner decides.

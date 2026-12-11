@@ -1502,8 +1502,11 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
     let browser = Browser::new(kind, config.lang.clone(), via);
-    if via == Via::User {
-        browser.act_through(Arc::new(crate::act::extension::NativeHost));
+    match via {
+        Via::User => browser.act_through(Arc::new(crate::act::extension::NativeHost)),
+        // The quiet tier is for ssoxy's own browser alone (ADR 0056).
+        Via::Own if config.web_quiet() => browser.enable_quiet()?,
+        Via::Own => {}
     }
     let web = Web::new(
         browser.clone(),
@@ -1940,6 +1943,7 @@ mod tests {
             c.web = web.map(|b| Web {
                 method: Some(Choice(Method::Extension)),
                 browser: Some(Choice(b)),
+                quiet: None,
             });
             c
         };

@@ -64,6 +64,14 @@ psl = "=2.1.273"
 unicode-normalization = "0.1.26"
 # The throwaway profile of ssoxy's own browser.
 tempfile = "3.27.0"
+# The quiet tier (ADR 0056): an HTTP client with Chrome's TLS and HTTP/2 fingerprint, for the methods
+# that load pages in ssoxy's own browser (`cookies`, `capture`). Its TLS is BoringSSL (btls-sys), built
+# with cmake and, on Windows x86_64, NASM. `cookies`: the session's cookies, seeded as the browser's
+# are; `gzip`, `brotli`, `deflate`, `zstd` and `charset` decode what Chrome's headers ask for.
+# TODO: its `wreq-rt` is a release candidate (0.2.2-rc.x); stay on wreq 0.16 until a stable one is out.
+wreq = { version = "0.16.5", features = ["cookies", "gzip", "brotli", "deflate", "zstd", "charset"] }
+# The Chrome profiles (cipher suites, extensions, HTTP/2 settings and header order, per version).
+wreq-util = { version = "0.2.1", features = ["emulation-compression"] }
 
 [dev-dependencies]
 # `testkit::golden`: what each command prints with `--json` is checked against a file.
@@ -73,7 +81,16 @@ ssoxy-extension = { path = "../extension", features = ["test-hooks"] }
 # A host for `run_action`'s confirmation tests, over an in-memory stream.
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }
 # A paused clock, for the five-minute wait for the user.
-tokio = { version = "1.54.1", features = ["test-util"] }
+tokio = { version = "1.54.1", features = ["test-util", "io-util"] }
+# What the quiet tier sends is measured against a local TLS server that records the bytes (ADR 0056):
+# a certificate and a TLS server (the versions core serves its proxy's pages with), the HTTP/2
+# header block's decoder, and the hashes of JA3 and JA4.
+rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+fluke-hpack = "0.3.1"
+sha2 = "0.11.3"
+md-5 = "0.11.0"
 
 # A policy that reaches ssoxy's own browser after it started, against a fake browser (this test
 # binary, started as one): its own `main`.
