@@ -48,7 +48,9 @@ What changed:
   size, so a log it wrote is read whole; a file somebody joined or grew by hand has its oldest part
   left out, and the Log tab's title says how many bytes. Later ticks read only the bytes appended.
   Rotation, truncation and replacement are found by the older file's stamp, the length, and 32 bytes
-  at two places, and then the files are read again. A line still being written is left until its
+  at two places, and then the files are read again. The 32 bytes are checked every tick, not only when
+  the stamp moved: a file replaced by one of the same length within the clock's step (coarse on
+  Windows) has the same stamp, and a test forces exactly that. A line still being written is left until its
   newline arrives. A line with an older time than the last (a late writer) is merged in by
   `(time, sequence)`, which is the order the `log` command uses.
 - Only the newest 5,000 lines keep their text for the detail pane; the others keep what the lists use.

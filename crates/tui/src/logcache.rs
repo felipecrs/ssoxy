@@ -83,7 +83,12 @@ impl Cache {
     pub fn read(&mut self, path: &Path) -> Log {
         let older = stamp(&log::older(path));
         let main = stamp(path);
-        let changed = !self.primed || (older, main) != (self.older, self.main);
+        // The stamp (length and time of change) says a file did not change when it was replaced by
+        // one of the same length within the clock's step, which on Windows is coarse: the few bytes
+        // that identify the file are read again every tick as well. They are not counted in
+        // `bytes_read`, which counts what is parsed.
+        let same = !self.primed || main.is_none() || self.looks_the_same(path);
+        let changed = !self.primed || !same || (older, main) != (self.older, self.main);
         if changed && !self.append(path, older, main) {
             self.full(path);
         }
@@ -128,6 +133,11 @@ impl Cache {
         self.last_print = print_before(&mut file, self.pos);
         self.merge(found);
         true
+    }
+
+    /// Whether the log at `path` still has the bytes it had where the read began and where it ended.
+    fn looks_the_same(&self, path: &Path) -> bool {
+        File::open(path).is_ok_and(|mut file| self.same_file(&mut file))
     }
 
     /// Whether the file is the one that was read: what it has where the read began, and just
@@ -453,9 +463,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hosts(&cache.read(&path)), ["y", "x", "b", "a"]);
-        // Replaced by a file of the same size with other lines.
+        // Replaced by a file of the same size with other lines, and the same time of change: the
+        // length and the time say nothing happened, as on a clock with a coarse step.
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
         let same = format!("{}\n{}\n", line("11:00:11", "p"), line("11:00:12", "q"));
         std::fs::write(&path, &same).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), before);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), stamp);
         assert_eq!(hosts(&cache.read(&path)), ["q", "p", "b", "a"]);
         // Gone.
         std::fs::remove_file(&path).unwrap();
