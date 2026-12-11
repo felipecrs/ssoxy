@@ -107,6 +107,7 @@ pub fn spawn(exe: &Path) -> io::Result<()> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(exe);
     cmd.arg("overlay")
+        .env(PROCESS_ENV, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
