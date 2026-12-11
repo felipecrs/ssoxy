@@ -50,8 +50,15 @@ impl Seen {
     }
 }
 
+/// Said straight to stderr, which the test harness does not capture, so that a passing run still
+/// shows in the job's log what it asserted and what it could not.
+fn say(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "overlay e2e: {line}");
+}
+
 fn say_not_asserted(what: &str) {
-    println!("NOT ASSERTED: {what}");
+    say(&format!("NOT ASSERTED: {what}"));
 }
 
 /// Polls `f` for up to `within`.
@@ -103,6 +110,9 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
         "showing the card moved the focus"
     );
     platform::assert_not_activated();
+    say(&format!(
+        "asserted: the window {seen:?} has the card's width, and showing it moved no focus"
+    ));
 
     // Each phase replaces the last one on the same window.
     for phase in [
@@ -128,6 +138,7 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
         );
     }
     assert_eq!(platform::focus(), focus_before, "a phase moved the focus");
+    say("asserted: eight phases on one window, no focus change");
 
     // A click on "Open sign-in page", sent as the OS's own input, comes back as a click.
     std::thread::sleep(Duration::from_millis(800));
@@ -141,6 +152,7 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
                     (id.as_str(), button),
                     ("signin-app.test", ButtonKind::OpenSignIn)
                 );
+                say("asserted: a synthetic click came back as open_sign_in");
             }
             other if platform::click_is_soft() => say_not_asserted(&format!(
                 "a click sent as synthetic input did not come back ({other:?}): this compositor may not deliver it"
@@ -159,6 +171,7 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
         "the finished card to leave",
         || platform::window().is_none().then_some(()),
     );
+    say("asserted: the finished card left");
 
     // The overlay quits ten seconds after its last card and connection.
     drop(client);
@@ -167,6 +180,7 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
         "the overlay to exit when idle",
         || ipc::connect().is_err().then_some(()),
     );
+    say("asserted: the overlay exited when idle");
 }
 
 #[cfg(windows)]
