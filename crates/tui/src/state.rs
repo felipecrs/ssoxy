@@ -931,6 +931,68 @@ mod mouse_tests {
         assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), written);
     }
 
+    /// A click on a key of the footer asks, lists or opens a prompt, as the key does: no click writes
+    /// a file by itself, on any tab and with any key the footer shows.
+    #[test]
+    fn no_key_of_the_footer_writes_a_file_when_it_is_clicked() {
+        let (dir, mut a) = app();
+        let files = |dir: &tempfile::TempDir| -> Vec<(String, Vec<u8>)> {
+            let mut all: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.path().is_file())
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        std::fs::read(e.path()).unwrap(),
+                    )
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let before = files(&dir);
+        for (i, tab) in Tab::ALL.iter().enumerate() {
+            a.key(press(KeyCode::Char(char::from(b'1' + i as u8))));
+            // Each row of the tab, so that the keys have something under the cursor.
+            for row in 0..4 {
+                crate::tabs::select(&mut a, row);
+                a.toast = None;
+                draw(&a);
+                let keys: Vec<_> = a.hits.borrow().keys.iter().map(|(r, k)| (*r, *k)).collect();
+                assert!(!keys.is_empty(), "{tab:?} row {row}\n{}", draw(&a));
+                for (rect, _) in keys {
+                    // Whatever the click opens is closed again by the next one.
+                    click(&mut a, rect.x + 1, rect.y);
+                    a.key(press(KeyCode::Esc));
+                    a.confirm = None;
+                    a.pick = None;
+                    a.input = None;
+                    a.help = false;
+                    a.toast = None;
+                    draw(&a);
+                    assert_eq!(
+                        files(&dir),
+                        before,
+                        "{tab:?}: a click on a key wrote a file"
+                    );
+                    // `Tab` and the numbers are keys of the footer too.
+                    a.tab = *tab;
+                }
+            }
+        }
+        // `d` unsets a key at once, so its label is not a button.
+        a.key(press(KeyCode::Char('5')));
+        draw(&a);
+        assert!(
+            !a.hits
+                .borrow()
+                .keys
+                .iter()
+                .any(|(_, k)| *k == KeyCode::Char('d'))
+        );
+    }
+
     #[test]
     fn a_click_never_answers_yes_and_never_leaves_a_prompt() {
         let (_d, mut a) = app();

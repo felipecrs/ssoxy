@@ -202,8 +202,15 @@ fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// The keys that write at once, with no list or question first: a click on their label in the
+/// footer does nothing, so that the mouse never changes a file by itself.
+const NOT_BY_CLICK: [&str; 1] = ["d"];
+
 /// The key a footer label names, for a click on it.
 fn key_code(label: &str) -> Option<KeyCode> {
+    if NOT_BY_CLICK.contains(&label) {
+        return None;
+    }
     let mut chars = label.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) => Some(KeyCode::Char(c)),
