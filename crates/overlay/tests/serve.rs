@@ -475,3 +475,34 @@ fn a_card_the_user_sends_away_frees_its_place_on_the_overlay_itself() {
     drop(raw);
     overlay.join().unwrap().unwrap();
 }
+
+#[test]
+fn an_overlay_with_nothing_to_show_and_nobody_connected_exits_when_the_idle_time_has_passed() {
+    let _turn = one_at_a_time();
+    // On the real clock, so that a client can connect before the idle time is up.
+    let (shared, overlay) = overlay_for(Duration::from_secs(10));
+    let c = client(|_| {});
+    assert!(c.show(&Card::new(
+        "d",
+        "a.example.com",
+        "Brave",
+        Phase::Done {
+            note: "Cookies found.".into()
+        }
+    )));
+    until("the card to be drawn", || {
+        shared.lock().unwrap().frames.iter().any(|f| f.0 > 1)
+    });
+    // From here the loop runs on a clock of its own, which the waits move at once. The card leaves
+    // by itself, the client hangs up, and ten seconds of quiet pass in a moment.
+    shared.lock().unwrap().clock = Some((Instant::now(), Duration::ZERO));
+    std::thread::sleep(Duration::from_millis(200));
+    drop(c);
+    let started = Instant::now();
+    overlay.join().unwrap().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "it left on the idle time, not on the real clock"
+    );
+    assert!(shared.lock().unwrap().clock.unwrap().1 >= Duration::from_secs(10));
+}
