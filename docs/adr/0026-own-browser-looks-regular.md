@@ -2,6 +2,8 @@
 
 Status: accepted (2026-12-05). It shipped in v0.10.0 (#127), and the owner kept it on 2026-12-08 (#191), for users without the extension. [ADR 0030](0030-extension-loads-every-page.md) limits it to the methods `cookies` and `capture`: under `extension` ssoxy's own browser never starts. [ADR 0058](0058-quiet-fetch.md) (2026-12-11) puts a quiet HTTP tier in front of it: a page whose content is in the response no longer starts this browser, and the browser loads only a page that came back without its content because it needs its scripts. Supersedes ADR 0017's "ssoxy does not hide that its browser is automated".
 
+Amended by [ADR 0056](0056-own-browser-lab-and-leaks.md) (2026-12-11): a lab of the checks open-source bot detectors run measured what is left. Pages a page opens in new windows are disguised before they load, and ssoxy reads pages in an isolated world. Shared and service workers still say `HeadlessChrome`, measured again, with the `--user-agent` flag tried.
+
 ## Context
 
 ADR 0017 kept every automation mark on ssoxy's own browser, and measured what it cost: Chrome
@@ -116,9 +118,9 @@ What stays, whatever the browser looks like:
   `"browser": "user"` sites (Google, DuckDuckGo, Google Shopping) stay out of it until a live
   check shows it passes them; the owner runs those.
 - Shared and service workers still say `HeadlessChrome` in `navigator.userAgent` (their
-  `userAgentData` brands are already Google Chrome's), and so do pages a page opens in new
-  windows. A shared worker's request headers aren't measured. ssoxy reads none of them, but a
-  bot check that reads them sees it. A `--user-agent`
+  `userAgentData` brands are already Google Chrome's). A shared worker's request headers aren't
+  measured. ssoxy reads none of them, but a bot check that reads them sees it. (Pages a page
+  opens in new windows said it too until ADR 0056, which disguises them before they load.) A `--user-agent`
   flag would fix the workers (measured: both then say `Chrome/158.0.0.0`) but empties the page's
   `fullVersionList` (measured: `[]`), a mark every page shows; see Alternatives.
 - Pages lay out for a 1920-pixel-wide window, as on most desktops, so a scroll reads more of them.

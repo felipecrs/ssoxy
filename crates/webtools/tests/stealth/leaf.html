@@ -1,0 +1,7 @@
+<!doctype html><script>
+// A frame of the probe's own site, inside a frame of another site: partitioned storage can't
+// read what the page stored.
+let value = null;
+try { value = localStorage.getItem('lab'); } catch (e) { value = 'error ' + e; }
+top.postMessage({ leaf: true, value }, '*');
+</script>

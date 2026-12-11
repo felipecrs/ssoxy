@@ -23,10 +23,15 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
 - `cookies` or `capture`: **ssoxy's own browser**, behind [a quiet fetch](#the-quiet-fetch),
   started without a window on the first request that needs it, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
-  and closed after five idle minutes. Nothing shows on screen. Pages, their frames and their
+  and closed after five idle minutes. Nothing shows on screen. Pages, their frames, the windows they open and their
   dedicated workers see no `navigator.webdriver`, no `HeadlessChrome` in its user agent, and a
-  desktop's screen; shared and service workers still see `HeadlessChrome`
-  ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)). Until a live check shows it passes
+  desktop's screen, and ssoxy reads a page in a JavaScript world of its own, which the page's
+  scripts can't see into. Shared and service workers still see `HeadlessChrome` in
+  `navigator.userAgent`, it sends no mouse or key events, and the graphics card, voices and devices a page
+  reads are the machine's own
+  ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md),
+  [ADR 0056](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0056-own-browser-lab-and-leaks.md): the checks
+  of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Until a live check shows it passes
   their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
   Magazine Luiza, Casas Bahia, Shopee, Booking.com) never load in it: searches leave them out and list each under
   `skipped`, and an agent that names one gets a `extension_required` error that says how to
