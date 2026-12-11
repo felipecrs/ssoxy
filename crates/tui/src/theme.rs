@@ -72,6 +72,7 @@ impl Theme {
         Theme::with(mono, depth, ascii)
     }
 
+    #[cfg(test)]
     pub fn new(mono: bool, truecolor: bool) -> Theme {
         let depth = if truecolor {
             Depth::True

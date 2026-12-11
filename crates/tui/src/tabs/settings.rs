@@ -28,12 +28,8 @@ pub const KEYS: &[(&str, &str)] = &[
 /// The environment variable that overrides a key of the file, for the keys that have one: the
 /// flag of `run` with that name reads it, and it beats the file, a site's and the top level's
 /// alike. The commands' own parser says which, so no list is kept here.
-fn env_var(env: &Env, name: &str) -> Option<String> {
-    env_vars(env).remove(name)
-}
-
-/// Every key of `run` that has an environment variable, by the key's name: asked of the parser
-/// once for all the rows of a load, not once for each.
+/// Every key of `run` that has one, by the key's name: asked of the parser once for all the rows of
+/// a load, not once for each.
 fn env_vars(env: &Env) -> std::collections::HashMap<String, String> {
     let cli = (env.cli)();
     let Some(run) = cli.find_subcommand("run") else {
@@ -892,7 +888,7 @@ pub mod tests {
         let (_d, a) = open();
         let mut found = Vec::new();
         for f in fields::global() {
-            if let Some(var) = env_var(&a.env, &f.name()) {
+            if let Some(var) = env_vars(&a.env).remove(&f.name()) {
                 assert!(f.doc.contains(&var), "{}: {}", f.name(), f.doc);
                 found.push(f.name());
             }
