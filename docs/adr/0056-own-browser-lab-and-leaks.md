@@ -1,7 +1,8 @@
 # ADR 0056: Measuring what ssoxy's own browser still shows, and hiding the rest
 
-Status: accepted (2026-12-11). Amends [ADR 0026](0026-own-browser-looks-regular.md), which stays as
-written for what it decided; its Consequences about workers and new windows are updated below.
+Status: accepted (2026-12-11). Amends [ADR 0026](0026-own-browser-looks-regular.md): what 0026
+decided stands; this ADR adds an "Amended by" note under its Status and rewrites the one
+Consequences bullet about workers and new windows.
 Issue #191 (the owner kept ssoxy's own browser, for users without the extension).
 
 ## Context
@@ -70,8 +71,13 @@ the globals above (ssoxy exposes no function to a page), and fpscanner's timing 
 
 **The control** is the same page in a headless Chrome started with no flag of ssoxy's, a DevTools
 client that sent `Runtime.enable` and read the page by evaluating in its world, as most drivers do.
-The test fails if the lab doesn't see its `navigator.webdriver`, its `HeadlessChrome`, its console
-leak and its main-world calls. The lab can't pass for lack of looking.
+The test fails if the lab doesn't see four of its marks: `navigator.webdriver`, `HeadlessChrome`,
+the console leak and the main-world calls. That proves the lab looks for those four. For the other
+rows the control proves nothing (several fail on it, but the test does not assert them), and they pass
+on "Before" too, so they are regression guards, not proof that a detector would find the mark. Where
+a fix has its own negative control, it is named: the windows a page opens by the unit tests in
+`browser.rs`, which fail without `disguise_windows`; the isolated world by the
+`mainWorldExecution` row, which fails on "Before".
 
 ## Measured
 
@@ -104,7 +110,11 @@ Two rows that the lab can't show, measured with a raw DevTools connection on the
 | `navigator.userAgent` in its page | `HeadlessChrome/158.0.0.0` | `Chrome/158.0.0.0` |
 
 The unit test `a_window_a_page_opens_shows_the_disguise_from_its_first_request` (browser.rs) checks
-both, and fails without the change (negative control run: both said `HeadlessChrome`).
+both, once the window's page has loaded, for a `window.open`, a `noopener` one and a `target=_blank`
+link, and fails without the change (negative control run for the plain `window.open`: both said
+`HeadlessChrome`; "Before" was not measured for the other two). A second test,
+`a_window_that_cannot_take_the_disguise_stays_paused_and_says_why`, refuses the disguise and checks
+that the window never loads and that `Tab::setup_failure` says why.
 
 What depends on the machine (printed on every run, never asserted), here:
 
@@ -212,7 +222,15 @@ What depends on the machine (printed on every run, never asserted), here:
   browser's own `Target.setAutoAttach` (type `page`, paused at start, flat) hands each new page to
   ssoxy, which gives a window its override and its frames' and workers' ([`disguise_frames`], as for
   a tab) and resumes it. A page ssoxy opens itself has no opener and is only resumed: it sets its own
-  disguise as before. A window that can't take it stays paused, as a frame does (ADR 0026).
+  disguise as before. A window a page opens has an `openerId` also when the page can't reach it
+  (`window.open(…, 'noopener')`, a `target=_blank` link: measured, `canAccessOpener: false`), so the
+  test goes by `openerId`, not by `canAccessOpener`. Such a window has a process of its own that
+  answers no command until it runs, so the commands go out ahead of the resume when it has not
+  answered within 300 ms (a first version waited for the answer and left every `noopener` window
+  paused for good; the unit test now opens all three kinds). A window that can't take the
+  disguise stays paused, as a frame does (ADR 0026), and its failure is kept for `follow`, which
+  reports it by its target type at once. The opener's call that opened it waits too, until its
+  30 s timeout.
 - **Nothing else is changed**, because the lab found nothing else to fix: the 68 rows above pass,
   including every `Runtime.enable` variant (ssoxy's session never sends it), `Fetch.enable` on the
   guarded tab (the document is continued, never fulfilled, so it has a network protocol), the
@@ -269,6 +287,15 @@ Each stays in the lab as a `limit` row, or is out of its reach.
 - **Not seen by the lab:** the TLS and HTTP/2 fingerprint (it is Chrome's own network stack, as in a
   window), the IP address, and what a live bot check scores. The owner runs those.
 - **Chrome may rename a feature.** The lab fails when a mark comes back.
+- **Measured on Windows only.** All numbers here come from one machine. Some `must` rows depend on
+  the platform and may differ on Linux or macOS under CI, where they would show a real difference
+  rather than a bug of the lab: `Accept-Language` against `navigator.languages`, `deviceMemory`
+  (accepted 2, 4, 8, 16 or 32, from Chromium's own clamp), the screen and window geometry, and the
+  client hints against the headers. A row that proved unstable by platform becomes `host`.
+- **`linked` and ADRs 0048 and 0052.** They say `linked` and the probe run as `Runtime.evaluate`
+  in the page's world. In ssoxy's own browser `linked` now runs in ssoxy's isolated world: the same
+  origin, the same cookies and the browser's native `fetch`, with the page's scripts not involved.
+  The extension is as ADR 0048 and 0052 say.
 
 ## Consequences
 
@@ -280,4 +307,5 @@ Each stays in the lab as a `limit` row, or is out of its reach.
 - A script of ssoxy's that needs the page's own JavaScript (a variable the page's scripts set) would
   now have to read it from the DOM. None does today; `Tab::eval` reads the DOM, `window.scrollBy` and
   `performance`.
-- The ADR 0026 lab test is now this one: 87 checks instead of about 20, and a control.
+- The ADR 0026 lab test is now this one: 87 checks instead of about 20, and a control. The page's
+  own waits add up to 19 s at most, inside the 25 s load limit and the control's 30 s.

@@ -220,7 +220,7 @@ fn checks(r: &Value, traps: &Value, csp: &Value) -> Vec<Check> {
                 || f.contains("UtilityScript")
                 || f.contains("sourceURL")
                 || f.contains("__puppeteer")
-                || regex_bare(f)
+                || names_a_bare_file(f)
         })
         .collect();
     add(
@@ -243,7 +243,7 @@ fn checks(r: &Value, traps: &Value, csp: &Value) -> Vec<Check> {
 
 /// Whether the frame `at name:line:col` names a file with no address, as `//# sourceURL=app.js`
 /// does; `<anonymous>` is how an unnamed evaluation shows.
-fn regex_bare(frame: &str) -> bool {
+fn names_a_bare_file(frame: &str) -> bool {
     let at = frame.trim().trim_start_matches("at ");
     let place = at
         .rsplit(['(', ' '])
@@ -309,7 +309,8 @@ async fn control(url: &Url, csp: &Url) -> Vec<Check> {
         let nav = json!({ "url": page.as_str() });
         mux.call("Page.navigate", nav, Some(&s), T).await.unwrap();
         let mut html = String::new();
-        for _ in 0..80 {
+        // The page's own waits add up to 19 s at most; the loop gives it 30.
+        for _ in 0..120 {
             tokio::time::sleep(Duration::from_millis(250)).await;
             let eval = json!({ "expression": "document.querySelector('#done') ? document.documentElement.outerHTML : ''", "returnByValue": true });
             let v = mux

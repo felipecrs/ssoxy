@@ -140,15 +140,18 @@
     full: (await n.userAgentData?.getHighEntropyValues(['fullVersionList']))?.fullVersionList.map(b => b.brand + ' ' + b.version).join() ?? null,
     gl: (() => { try { const g = new OffscreenCanvas(1, 1).getContext('webgl'); const e = g.getExtension('WEBGL_debug_renderer_info');
       return [g.getParameter(e.UNMASKED_VENDOR_WEBGL), g.getParameter(e.UNMASKED_RENDERER_WEBGL)]; } catch { return null; } })() }; }`;
+  // The three kinds of worker start together: the worst case is the longest wait, not their sum.
   const dedicated = new Worker(URL.createObjectURL(new Blob(['(' + said + ')().then(postMessage)'])));
-  r.worker = await first(new Promise(ok => { dedicated.onmessage = m => ok(m.data); }));
   const shared = new SharedWorker(URL.createObjectURL(new Blob(['onconnect = e => (' + said + ')().then(v => e.ports[0].postMessage(v))'])));
-  r.sharedWorker = await first(new Promise(ok => { shared.port.onmessage = m => ok(m.data); }));
-  r.serviceWorker = await first((async () => {
-    await n.serviceWorker.register('/sw.js');
-    const active = (await n.serviceWorker.ready).active, ch = new MessageChannel();
-    return await new Promise(ok => { ch.port1.onmessage = m => ok(m.data); active.postMessage(0, [ch.port2]); });
-  })().catch(e => ({ error: String(e) })), 5000);
+  [r.worker, r.sharedWorker, r.serviceWorker] = await Promise.all([
+    first(new Promise(ok => { dedicated.onmessage = m => ok(m.data); })),
+    first(new Promise(ok => { shared.port.onmessage = m => ok(m.data); })),
+    first((async () => {
+      await n.serviceWorker.register('/sw.js');
+      const active = (await n.serviceWorker.ready).active, ch = new MessageChannel();
+      return await new Promise(ok => { ch.port1.onmessage = m => ok(m.data); active.postMessage(0, [ch.port2]); });
+    })().catch(e => ({ error: String(e) })), 5000),
+  ]);
   const contexts = { 'iframe': r.iframe, 'another site\'s iframe': r.crossSite, 'dedicated worker': r.worker,
     'shared worker': r.sharedWorker, 'service worker': r.serviceWorker };
   for (const [name, c] of Object.entries(contexts)) {
@@ -227,13 +230,16 @@
   chk('WebGL renderer is not SwiftShader', !/swiftshader/i.test(renderer ?? ''), renderer, 'host');
   chk('WebGL: page and worker give the same vendor and renderer', r.worker?.gl && r.worker.gl[0] === vendor && r.worker.gl[1] === renderer, r.worker?.gl?.join(' / '), 'host');
   chk('WebGL GPU fits the platform', !(/Apple/.test(renderer ?? '') && osOf(ua) !== 'mac'), renderer);
-  const adapter = await first(n.gpu?.requestAdapter?.() ?? Promise.resolve(null), 2000);
+  // Started together, for the same reason as the workers.
+  const [adapter, voices, devices] = await Promise.all([
+    first(n.gpu?.requestAdapter?.() ?? Promise.resolve(null), 2000),
+    first(new Promise(ok => { const v = speechSynthesis.getVoices(); if (v.length) ok(v); else speechSynthesis.onvoiceschanged = () => ok(speechSynthesis.getVoices()); }), 1000),
+    first(n.mediaDevices.enumerateDevices(), 2000),
+  ]);
   chk('WebGPU has an adapter', !!adapter, adapter ? (adapter.info?.vendor ?? 'adapter') + ' ' + (adapter.info?.architecture ?? '') : null, 'host');
 
   // Devices.
-  const voices = await first(new Promise(ok => { const v = speechSynthesis.getVoices(); if (v.length) ok(v); else speechSynthesis.onvoiceschanged = () => ok(speechSynthesis.getVoices()); }), 1000);
   chk('speech voices', (voices?.length ?? 0) > 0, voices?.length ?? 0, 'host');
-  const devices = await first(n.mediaDevices.enumerateDevices(), 2000);
   chk('media devices: a microphone, a camera and a speaker are listed', !!devices && ['audioinput', 'videoinput', 'audiooutput'].every(k => devices.some(x => x.kind === k)), (devices ?? []).map(x => x.kind).join(), 'host');
   const quota = (await n.storage.estimate()).quota;
   chk('storage quota is a disk\'s, not an incognito window\'s', quota > 200 * 1024 * 1024, Math.round(quota / 1048576) + ' MB', 'host');

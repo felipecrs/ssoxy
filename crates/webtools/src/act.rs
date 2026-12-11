@@ -31,6 +31,8 @@ pub mod extension;
 const COMMAND: Duration = Duration::from_secs(30);
 /// How long after a click a tab it opened may take to show up.
 const NEW_TAB: Duration = Duration::from_millis(900);
+/// How often `follow` looks whether the tab it waits for failed to get the disguise.
+const SETUP_POLL: Duration = Duration::from_millis(200);
 /// How long a tab may take to list an address: a tab a click opened, before it starts loading
 /// a web page, or one whose load the guard just stopped, before its error page commits.
 const COMMIT: Duration = Duration::from_secs(10);
@@ -216,8 +218,6 @@ impl crate::actions::run::Tab for ActTab {
 /// A tab an action runs in.
 pub struct CdpTab {
     mux: Arc<Mux>,
-    /// What its tabs show sites, as [`crate::browser`]'s own tabs do; none in tests.
-    disguise: Option<Arc<Value>>,
     /// The hosts its pages keep to.
     scope: Scope,
     /// The tab the action opened, which closes with it unless the user keeps it.
@@ -268,7 +268,6 @@ impl CdpTab {
             .await?;
         Ok(CdpTab {
             mux,
-            disguise,
             scope,
             opened: vec![own.target.clone()],
             top: Doc {
@@ -359,7 +358,18 @@ impl CdpTab {
     async fn follow(&mut self, mut created: UnboundedReceiver<Value>, leaves: bool) -> Result<()> {
         let mut new: Option<String> = None;
         let mut end = tokio::time::Instant::now() + NEW_TAB;
-        while let Ok(Some(ev)) = tokio::time::timeout_at(end, created.recv()).await {
+        loop {
+            // A window that couldn't take the disguise stays paused: stop at once, not at `end`.
+            if let Some(why) = new.as_deref().and_then(crate::browser::window_failure) {
+                bail!("ssoxy stopped following the tab the click opened: {why}");
+            }
+            let step = (tokio::time::Instant::now() + SETUP_POLL).min(end);
+            let ev = match tokio::time::timeout_at(step, created.recv()).await {
+                Ok(Some(ev)) => ev,
+                Ok(None) => break,
+                Err(_) if step >= end => break,
+                Err(_) => continue,
+            };
             let info = &ev["params"]["targetInfo"];
             let id = info["targetId"].as_str().unwrap_or_default();
             if new.is_none()
@@ -390,9 +400,10 @@ impl CdpTab {
             .unwrap_or_default()
             .to_owned();
         self.page = Tab::borrowed(self.mux.clone(), new.clone(), session.clone());
-        // Its first load went out before ssoxy saw the tab; the rest show the disguise.
-        if let Some(d) = self.disguise.clone() {
-            self.page.disguise(d).await?;
+        // The window took the disguise before it loaded ([`disguise_windows`]); one that
+        // couldn't stays paused, and says why.
+        if let Some(why) = self.page.setup_failure() {
+            bail!("ssoxy stopped following the tab the click opened: {why}");
         }
         if !leaves {
             self.page.guard(&self.scope).await?;
@@ -1415,7 +1426,7 @@ mod tests {
     }
 
     impl CdpTab {
-        /// Evaluates `js` in the page's own world, as the page's scripts would.
+        /// Evaluates `js` in ssoxy's own world in the page (an isolated one).
         async fn top_eval(&self, js: &str) -> Value {
             self.page().eval(js).await.unwrap()
         }

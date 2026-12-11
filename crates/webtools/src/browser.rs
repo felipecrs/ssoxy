@@ -37,6 +37,9 @@ const COMMAND: Duration = Duration::from_secs(30);
 const LOAD: Duration = Duration::from_secs(25);
 /// Tabs open at once. A search across four stores loads them side by side.
 const TABS: usize = 4;
+
+/// How long a window gets to answer the disguise before it is resumed to be able to.
+const WINDOW_ANSWERS: Duration = Duration::from_millis(300);
 /// ssoxy's own browser quits after this long without a request; the next one starts it again,
 /// on the same profile.
 const IDLE: Duration = Duration::from_secs(300);
@@ -111,8 +114,9 @@ pub struct Load {
     pub ready: Option<String>,
     /// Scroll down this many screens before reading, for pages that load more as you scroll.
     pub scroll: u8,
-    /// A CSS selector for a `<link>` or `<a>` whose target the page fetches, as its own scripts
-    /// would, for a file the browser would download rather than show (an OpenSearch description).
+    /// A CSS selector for a `<link>` or `<a>` whose target is fetched, with the browser's own
+    /// `fetch` and the page's cookies, for a file the browser would download rather than show (an
+    /// OpenSearch description). In ssoxy's own browser it runs in ssoxy's world, not the page's.
     pub linked: Option<String>,
     /// A URL path: once the page has loaded, the extension calls again, in the page, the latest
     /// request the page made to a path ending with it, on the page's own origin, and the body is
@@ -1132,14 +1136,18 @@ async fn close_target(mux: &Mux, target: &str, context: Option<&str>) {
 }
 
 impl Tab {
-    /// A handle on the tab `target`, attached as `session`, that never closes it: for a tab a
-    /// page opened, which its owner closes.
+    /// A handle on the tab `target`, attached as `session`, that never closes it: for a window a
+    /// page opened, which its owner closes. [`disguise_windows`] set it up, and what it learned
+    /// is [`Tab::setup_failure`].
     pub(crate) fn borrowed(mux: Arc<Mux>, target: String, session: String) -> Tab {
+        let frames = lock(&WINDOWS)
+            .remove(&target)
+            .map_or_else(|| Arc::new(Frames::new()), |w| w.frames);
         let open = Arc::new(Open {
             mux: mux.clone(),
             target: target.clone(),
             session: session.clone(),
-            frames: Arc::new(Frames::new()),
+            frames,
             context: None,
             closed: true.into(),
             world: Mutex::default(),
@@ -1299,8 +1307,9 @@ impl Tab {
             });
             let v = match self.call("Runtime.evaluate", params).await {
                 Ok(v) => v,
-                // The document the world belonged to is gone: make another, once.
-                Err(_) if std::mem::take(&mut again) => {
+                // The document the world belonged to is gone: make another, once. A timeout or a
+                // closed browser is not that, and is not asked twice.
+                Err(e) if lost_context(&e) && std::mem::take(&mut again) => {
                     *lock(&self.open.world) = None;
                     continue;
                 }
@@ -1311,6 +1320,12 @@ impl Tab {
             }
             return Ok(v["result"]["value"].clone());
         }
+    }
+
+    /// Why the tab, a window a page opened, couldn't get the disguise, if it couldn't: it stays
+    /// paused, and nothing it would load runs.
+    pub(crate) fn setup_failure(&self) -> Option<String> {
+        lock(&self.open.frames.failed).clone()
     }
 
     /// ssoxy's world in the page's main frame, made if there is none.
@@ -1512,6 +1527,17 @@ fn gone(e: &anyhow::Error) -> bool {
         .any(|p| p.code == -32001)
 }
 
+/// Whether `e` says the execution context a command named is gone (a navigation destroyed it),
+/// as the browser's own reply, not a timeout or a closed connection.
+fn lost_context(e: &anyhow::Error) -> bool {
+    (e.chain())
+        .filter_map(|e| e.downcast_ref::<cdp::mux::ProtocolError>())
+        .any(|p| {
+            let m = p.message.to_ascii_lowercase();
+            m.contains("context") || m.contains("navigated")
+        })
+}
+
 /// Gives the frames and workers that `session`'s target starts, and theirs in turn, its tab's
 /// `disguise`. Another site's frame runs in a process of its own, which the tab's override
 /// doesn't reach: its `navigator.userAgent` would still say `HeadlessChrome`. Each waits, paused,
@@ -1530,11 +1556,32 @@ async fn disguise_frames(
     Ok(())
 }
 
+/// The windows [`disguise_windows`] is setting up, by target: what a tab opened by a click takes
+/// over ([`Tab::borrowed`]). Target ids are unique to the browser's run.
+static WINDOWS: std::sync::LazyLock<Mutex<HashMap<String, Window>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// Why the window `target` couldn't take the disguise, if it couldn't.
+pub(crate) fn window_failure(target: &str) -> Option<String> {
+    let windows = lock(&WINDOWS);
+    let frames = &windows.get(target)?.frames;
+    lock(&frames.failed).clone()
+}
+
+struct Window {
+    /// The session [`disguise_windows`] attached to it as.
+    session: String,
+    frames: Arc<Frames>,
+}
+
 /// Gives each window a page opens the disguise before it loads anything. A window doesn't take
 /// its opener's override (measured: its first request and its `navigator.userAgent` said
 /// `HeadlessChrome`), so the browser pauses each new page, ssoxy's own tabs too, until ssoxy
-/// has dealt with it (ADR 0056). A tab ssoxy opens has no opener and sets its own disguise
-/// ([`Tab::open`]): it is only resumed. A window that can't take it stays paused.
+/// has dealt with it (ADR 0056). A page opens a window with an `openerId`, one it can't reach
+/// (`noopener`, a `target=_blank` link) too: measured, with its own process, which answers no
+/// command until it runs. A tab ssoxy opens has none and sets its own disguise ([`Tab::open`]):
+/// it is only resumed. A window that can't take the disguise stays paused, and its
+/// [`Frames::failed`] says why.
 async fn disguise_windows(mux: &Arc<Mux>, disguise: Arc<Value>) -> Result<()> {
     let mut events = mux.browser_events();
     let pages = json!([{ "type": "page" }, { "exclude": true }]);
@@ -1543,36 +1590,63 @@ async fn disguise_windows(mux: &Arc<Mux>, disguise: Arc<Value>) -> Result<()> {
     let mux = mux.clone();
     tokio::spawn(async move {
         while let Some(ev) = events.recv().await {
+            let p = &ev["params"];
+            let session = p["sessionId"].as_str().unwrap_or_default().to_owned();
             if ev["method"] == "Target.detachedFromTarget" {
-                mux.unlisten(ev["params"]["sessionId"].as_str().unwrap_or_default());
+                mux.unlisten(&session);
+                lock(&WINDOWS).retain(|_, w| w.session != session);
             }
             if ev["method"] != "Target.attachedToTarget" {
                 continue;
             }
-            let p = &ev["params"];
-            let session = p["sessionId"].as_str().unwrap_or_default().to_owned();
-            let opened = p["targetInfo"]["openerId"]
-                .as_str()
-                .is_some_and(|o| !o.is_empty());
+            let info = &p["targetInfo"];
+            let target = info["targetId"].as_str().unwrap_or_default().to_owned();
+            let opened = info["openerId"].as_str().is_some_and(|o| !o.is_empty());
+            let frames = Arc::new(Frames::new());
+            if opened {
+                let window = Window {
+                    session: session.clone(),
+                    frames: frames.clone(),
+                };
+                lock(&WINDOWS).insert(target, window);
+            }
             let (mux, disguise) = (mux.clone(), disguise.clone());
             tokio::spawn(async move {
-                if opened {
-                    let set = mux.call(
-                        "Emulation.setUserAgentOverride",
-                        (*disguise).clone(),
-                        Some(&session),
-                        COMMAND,
-                    );
-                    // Its frames and workers too, as a tab's: the session stays attached, which
-                    // keeps what it set.
-                    let frames = Arc::new(Frames::new());
-                    let framed = disguise_frames(mux.clone(), session.clone(), disguise, frames);
-                    if set.await.and(framed.await).is_err() {
-                        return;
+                let call = |method: &'static str, params: Value| {
+                    mux.call(method, params, Some(&session), COMMAND)
+                };
+                let resume = call("Runtime.runIfWaitingForDebugger", json!({}));
+                if !opened {
+                    let _ = resume.await;
+                    return;
+                }
+                let set = call("Emulation.setUserAgentOverride", (*disguise).clone());
+                // Its frames and workers too, as a tab's: the session stays attached, which
+                // keeps what it set.
+                let framed =
+                    disguise_frames(mux.clone(), session.clone(), disguise, frames.clone());
+                let both = async { tokio::join!(set, framed) };
+                tokio::pin!(both);
+                // A page in its opener's process answers at once, and is resumed once it has the
+                // disguise; one in a process of its own answers only after it runs, so it is
+                // resumed with the commands in flight.
+                let done = match tokio::time::timeout(WINDOW_ANSWERS, &mut both).await {
+                    // Not resumed on a failure: it stays paused.
+                    Ok(done @ (Ok(_), Ok(()))) => {
+                        let _ = resume.await;
+                        done
+                    }
+                    Ok(done) => done,
+                    Err(_) => tokio::join!(resume, &mut both).1,
+                };
+                match done {
+                    (Ok(_), Ok(())) => {}
+                    (Err(e), _) | (_, Err(e)) if gone(&e) => {}
+                    (Err(e), _) | (_, Err(e)) => {
+                        let why = format!("its page target couldn't take ssoxy's disguise: {e:#}");
+                        lock(&frames.failed).get_or_insert(why);
                     }
                 }
-                let resume = "Runtime.runIfWaitingForDebugger";
-                let _ = mux.call(resume, json!({}), Some(&session), COMMAND).await;
             });
         }
     });
@@ -1849,6 +1923,27 @@ pub(crate) mod tests {
         assert!(!gone(&anyhow!("timed out")));
     }
 
+    /// The world is made again only for a context the browser lost, not for a timeout.
+    #[test]
+    fn a_lost_context_is_asked_again_and_a_timeout_is_not() {
+        let reply = |message: &str| {
+            let message = message.into();
+            anyhow::Error::from(cdp::mux::ProtocolError {
+                code: -32000,
+                message,
+            })
+        };
+        assert!(lost_context(&reply(
+            "Cannot find context with specified id"
+        )));
+        assert!(lost_context(&reply("Execution context was destroyed.")));
+        assert!(lost_context(&reply("Inspected target navigated or closed")));
+        assert!(!lost_context(&reply("Invalid parameters")));
+        assert!(!lost_context(&anyhow!(
+            "timed out waiting for Runtime.evaluate"
+        )));
+    }
+
     /// The way out when a frame can't take the disguise, on a real browser: a cross-site frame
     /// whose override Chrome refuses stays paused, and the load fails saying so.
     #[tokio::test(flavor = "multi_thread")]
@@ -1931,7 +2026,7 @@ pub(crate) mod tests {
                         .then(|| l[11..].trim().to_owned())
                 })
                 .unwrap_or_default();
-            let body = match got.starts_with("GET /opened") {
+            let body = match got.starts_with("GET /opened-") {
                 true => format!("<p id=header>{ua}</p>"),
                 false => "<p>the opener</p>".to_owned(),
             };
@@ -1956,46 +2051,153 @@ pub(crate) mod tests {
             ..Load::default()
         };
         tab.go(&url, &load).await.unwrap();
-        // As a click does: `window.open` is allowed only with a user gesture.
-        let open = json!({
-            "expression": "window.open('/opened'), 1", "userGesture": true, "returnByValue": true,
-        });
-        tab.call("Runtime.evaluate", open).await.unwrap();
-        let mut seen = None;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            let all = mux
-                .call("Target.getTargets", json!({}), None, COMMAND)
-                .await
-                .unwrap();
-            let window = (all["targetInfos"].as_array().unwrap().iter())
-                .find(|t| {
-                    t["openerId"] == tab.target.as_str()
-                        && t["url"].as_str().is_some_and(|u| u.ends_with("/opened"))
-                })
-                .and_then(|t| t["targetId"].as_str().map(str::to_owned));
-            if let Some(id) = window {
+        // As a click does: `window.open` is allowed only with a user gesture. A window opened
+        // without an opener (`noopener`, as a `target=_blank` link opens one) has to show it too.
+        let ways = [
+            ("opener", "window.open('/opened-opener'), 1"),
+            (
+                "noopener",
+                "window.open('/opened-noopener', '_blank', 'noopener'), 1",
+            ),
+            (
+                "link",
+                "(() => { const a = document.createElement('a'); a.href = '/opened-link'; \
+                 a.target = '_blank'; document.body.append(a); a.click(); return 1 })()",
+            ),
+        ];
+        let mut seen = Vec::new();
+        for (way, expression) in ways {
+            let open =
+                json!({ "expression": expression, "userGesture": true, "returnByValue": true });
+            tab.call("Runtime.evaluate", open).await.unwrap();
+            let path = format!("/opened-{way}");
+            // [navigator.userAgent, the header its first request carried], once it loaded.
+            let mut shown = None;
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let all = mux
+                    .call("Target.getTargets", json!({}), None, COMMAND)
+                    .await
+                    .unwrap();
+                let window = (all["targetInfos"].as_array().unwrap().iter())
+                    .find(|t| t["url"].as_str().is_some_and(|u| u.ends_with(&path)))
+                    .and_then(|t| t["targetId"].as_str().map(str::to_owned));
+                let Some(id) = window else { continue };
                 let params = json!({ "targetId": id, "flatten": true });
                 let a = mux
                     .call("Target.attachToTarget", params, None, COMMAND)
                     .await
                     .unwrap();
                 let session = a["sessionId"].as_str().unwrap().to_owned();
-                let read = "JSON.stringify([navigator.userAgent, document.querySelector('#header')?.textContent])";
+                let read = "JSON.stringify([navigator.userAgent, document.querySelector('#header')?.textContent ?? null])";
                 let params = json!({ "expression": read, "returnByValue": true });
                 let v = mux
                     .call("Runtime.evaluate", params, Some(&session), COMMAND)
                     .await
                     .unwrap();
-                seen = v["result"]["value"].as_str().map(str::to_owned);
-                break;
+                let pair: Vec<Option<String>> = (v["result"]["value"].as_str())
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_default();
+                // The header is there once the page has loaded.
+                if pair.get(1).is_some_and(Option::is_some) {
+                    shown = Some(pair);
+                    break;
+                }
             }
+            seen.push((way, shown));
         }
         tab.close().await;
         browser.shutdown().await;
-        let seen = seen.expect("the page opened no window");
-        assert!(!seen.contains("Headless"), "{seen}");
-        assert!(seen.contains("Chrome/"), "{seen}");
+        for (way, shown) in seen {
+            let shown = shown.unwrap_or_else(|| panic!("the {way} window didn't load"));
+            for ua in shown.iter().flatten() {
+                assert!(!ua.contains("Headless"), "{way}: {shown:?}");
+                assert!(ua.contains("Chrome/"), "{way}: {shown:?}");
+            }
+        }
+    }
+
+    /// A window that can't take the disguise stays paused, and says why to whoever follows it,
+    /// on a real browser: a disguise Chrome refuses.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_window_that_cannot_take_the_disguise_stays_paused_and_says_why() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = conn.read(&mut [0; 4096]);
+                    let body = "<p>the page</p>";
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\
+                         Content-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = conn.write_all(reply.as_bytes());
+                });
+            }
+        });
+        // Not `Browser::own`, which sets up windows with the real disguise.
+        let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let profile = Profile::new().unwrap();
+        let mux = Arc::new(browser.launch(profile.dir.path()).await.unwrap());
+        // A user agent that isn't a string: Chrome refuses it (-32602).
+        disguise_windows(&mux, Arc::new(json!({ "userAgent": 1 })))
+            .await
+            .unwrap();
+        let tab = Tab::open(mux.clone(), false, None).await.unwrap();
+        let url = Url::parse(&format!("http://localhost:{port}/")).unwrap();
+        let load = Load {
+            isolated: true,
+            ..Load::default()
+        };
+        tab.go(&url, &load).await.unwrap();
+        let open = json!({ "expression": "window.open('/opened'), 1", "userGesture": true });
+        // The opener waits for the window, which stays paused: its call doesn't come back.
+        let opener = tab.clone();
+        tokio::spawn(async move { opener.call("Runtime.evaluate", open).await });
+        let (mut window, mut why) = (None::<String>, None);
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let all = (mux.call("Target.getTargets", json!({}), None, COMMAND))
+                .await
+                .unwrap();
+            window = (all["targetInfos"].as_array().unwrap().iter())
+                .find(|t| t["openerId"] == tab.target.as_str())
+                .and_then(|t| t["targetId"].as_str().map(str::to_owned));
+            why = window.as_deref().and_then(window_failure);
+            if why.is_some() {
+                break;
+            }
+        }
+        let window = window.expect("the page opened no window");
+        // What `follow` does: attach, and ask the tab.
+        let params = json!({ "targetId": &window, "flatten": true });
+        let a = (mux.call("Target.attachToTarget", params, None, COMMAND))
+            .await
+            .unwrap();
+        let session = a["sessionId"].as_str().unwrap().to_owned();
+        let followed = Tab::borrowed(mux.clone(), window.clone(), session);
+        let all = (mux.call("Target.getTargets", json!({}), None, COMMAND))
+            .await
+            .unwrap();
+        let loaded = (all["targetInfos"].as_array().unwrap().iter()).any(|t| {
+            t["targetId"] == window.as_str() && t["url"].as_str().unwrap().ends_with("/opened")
+        });
+        tab.close().await;
+        browser.shutdown().await;
+        let why = why.expect("the window's failure was not recorded");
+        assert!(
+            why.contains("its page target couldn't take ssoxy's disguise"),
+            "{why}"
+        );
+        assert_eq!(followed.setup_failure().as_deref(), Some(why.as_str()));
+        assert!(!loaded, "the window loaded without the disguise");
     }
 
     /// Session cookies, which the profile doesn't keep, come back after an idle quit, except
