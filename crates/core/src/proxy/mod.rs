@@ -408,10 +408,15 @@ fn sign_in_answer<U: Upstream>(
     let Some(page) = state.page.as_ref().filter(|_| json == Json::Yes) else {
         return answer(json, status, code, msg);
     };
-    let message = format!(
-        "Sign in to {} so that ssoxy can use your browser session there",
-        state.target_origin
-    );
+    // A session that can't be read is no sign-in to ask for: the answer names the fix, such as the
+    // click that allows the site in the extension (ADR 0043).
+    let message = match code {
+        "session_unreadable" => msg.to_owned(),
+        _ => format!(
+            "Sign in to {} so that ssoxy can use your browser session there",
+            state.target_origin
+        ),
+    };
     let page = serde_json::json!({ "url": page.url(&state.local_url), "message": message });
     let body = serde_json::json!({ "error": code, "message": msg, "sign_in": page });
     crate::serve::json_reply(status, body)

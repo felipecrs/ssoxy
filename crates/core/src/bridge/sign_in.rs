@@ -256,7 +256,12 @@ pub(super) fn opens_urls(s: &State, msg: Option<&Value>, modern: bool) -> bool {
 
 /// What the host is told where it gets no elicitation: what to do, and the page.
 fn named(asked: &Asked) -> String {
-    format!("ssoxy: {}: {}", asked.message, asked.url)
+    // The proxy's own words for a session it can't read already begin with "ssoxy".
+    let said = asked
+        .message
+        .strip_prefix("ssoxy ")
+        .unwrap_or(&asked.message);
+    format!("ssoxy: {said}: {}", asked.url)
 }
 
 /// What answering request `msg` while the session is out changes. An `initialize` drops the

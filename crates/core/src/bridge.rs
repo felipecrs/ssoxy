@@ -1684,6 +1684,88 @@ mod tests {
         assert!(log.contains(&"initialize s1".to_owned()), "{log:?}");
     }
 
+    /// A source that can't read the session until the user has done something other than sign in:
+    /// the extension isn't allowed on the site yet (ADR 0043), then reads what `Login` does.
+    struct Unallowed(Arc<Login>);
+
+    const CLICK: &str = "click the ssoxy extension icon and click \"Allow mcp.example.org\"";
+
+    impl CookieSource for Unallowed {
+        fn load(&self, target: &Url) -> Result<Found> {
+            match self.0.0.load(SeqCst) {
+                true => self.0.load(target),
+                false => Err(crate::cookie::NotReady(CLICK.into()).into()),
+            }
+        }
+    }
+
+    /// A site the extension isn't allowed on starts the bridge anyway, and the host is asked for
+    /// what the user has to do, which is no sign-in: the words name the click, the page shows
+    /// them and not a sign-in, and the host hears of it once the user has allowed the site.
+    #[tokio::test]
+    async fn a_site_the_extension_is_not_allowed_on_asks_for_the_click_not_a_sign_in() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, running) = bridged(Arc::new(Unallowed(login.clone()))).await;
+        let mut init = init(1);
+        init["params"]["capabilities"] = json!({"elicitation": {"form": {}, "url": {}}});
+        send(&mut host, &init).await;
+        let first = answer_to(&mut answers, 1).await;
+        assert_eq!(first["result"]["serverInfo"]["name"], "ssoxy", "{first}");
+        let lines = format!("{INITIALIZED}\n{}\n", list(2));
+        host.write_all(lines.as_bytes()).await.unwrap();
+        let refused = answer_to(&mut answers, 2).await;
+        assert_eq!(refused["error"]["code"], -32042, "{refused}");
+        let asked = &refused["error"]["data"]["elicitations"][0];
+        let message = asked["message"].as_str().unwrap();
+        assert!(message.contains(CLICK), "{message}");
+        assert!(!message.contains("Sign in to"), "{message}");
+        let said = refused["error"]["message"].as_str().unwrap();
+        assert!(said.contains(CLICK), "{said}");
+
+        let page = asked["url"].as_str().unwrap();
+        let id = &page[page.find("id=").unwrap() + 3..];
+        let proxy = format!("http://127.0.0.1:{}", running.2.port);
+        let web = reqwest::Client::builder().no_proxy().build().unwrap();
+        let check = format!("{proxy}/.ssoxy/sign-in/session?id={id}");
+        let checked = web.get(&check).send().await.unwrap().text().await.unwrap();
+        let checked: Value = serde_json::from_str(&checked).unwrap();
+        assert_eq!(checked["signed_in"], false, "{checked}");
+        assert_eq!(checked["unreadable"], true, "{checked}");
+        assert!(
+            checked["message"].as_str().unwrap().contains(CLICK),
+            "{checked}"
+        );
+
+        login.0.store(true, SeqCst);
+        next_where(&mut answers, |v| {
+            v["method"] == "notifications/elicitation/complete"
+        })
+        .await;
+        host.write_all(format!("{}\n", list(3)).as_bytes())
+            .await
+            .unwrap();
+        let listed = answer_to(&mut answers, 3).await;
+        assert!(listed["result"]["tools"].is_array(), "{listed}");
+    }
+
+    /// A host that doesn't open URLs reads the click in the error, with the page after it.
+    #[tokio::test]
+    async fn a_host_that_does_not_open_urls_reads_the_click_in_the_error() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, _running) = bridged(Arc::new(Unallowed(login))).await;
+        send(&mut host, &init(1)).await;
+        answer_to(&mut answers, 1).await;
+        let lines = format!("{INITIALIZED}\n{}\n", list(2));
+        host.write_all(lines.as_bytes()).await.unwrap();
+        let refused = answer_to(&mut answers, 2).await;
+        let said = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            said.starts_with("ssoxy: could not re-read the session"),
+            "{said}"
+        );
+        assert!(said.contains(CLICK), "{said}");
+    }
+
     /// A host that does not say it opens URLs still gets the sign-in page with its error, while
     /// ssoxy guides the sign-in as before: the proxy's own words say where to log in. Signed in,
     /// it hears that the tools changed, but nothing of an elicitation it never asked for.

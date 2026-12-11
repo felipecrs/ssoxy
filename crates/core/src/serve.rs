@@ -1091,10 +1091,11 @@ const PAGE: &str = r#"<!doctype html>
 <body><h1>Sign in to {site}</h1>
 <p>{who} wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
 <div id="checking"><p>Checking your session…</p></div>
-<div id="out" hidden><p>You are not signed in to {site} where ssoxy reads your session.</p>
+<div id="out" hidden><p id="notin">You are not signed in to {site} where ssoxy reads your session.</p>
 <p class="small" id="why"></p>
-<p><button id="open" class="primary" type="button">Open the sign-in page in {browser}</button></p>
-<p class="small">Or open <code>{login}</code> in {browser} yourself. {guide} This page goes on by itself once ssoxy finds your session.</p></div>
+<div id="steps"><p><button id="open" class="primary" type="button">Open the sign-in page in {browser}</button></p>
+<p class="small">Or open <code>{login}</code> in {browser} yourself. {guide}</p></div>
+<p class="small">This page goes on by itself once ssoxy finds your session.</p></div>
 <div id="in" hidden>{done}</div>
 <script nonce="{script_nonce}">
 async function check() {
@@ -1106,6 +1107,10 @@ async function check() {
     document.getElementById("out").hidden = s.signed_in;
     document.getElementById("in").hidden = !s.signed_in;
     document.getElementById("why").textContent = s.message;
+    // A session ssoxy can't read (a browser to start, a site to allow in the extension) is no
+    // sign-in: the message above is the step.
+    document.getElementById("notin").hidden = s.unreadable === true;
+    document.getElementById("steps").hidden = s.unreadable === true;
     if (s.signed_in) return;
   } catch (e) {}
   setTimeout(check, 2000);

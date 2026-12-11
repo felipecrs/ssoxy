@@ -243,6 +243,68 @@ fn an_mcp_server_starts_while_the_extension_may_not_read_the_site() {
     ext.disconnect();
 }
 
+/// The bridge of `ssoxy mcp` starts too, and answers its host's `initialize` itself, naming the
+/// click: it stays up for the host to ask again once the user has allowed the site (ADR 0043).
+#[test]
+fn an_mcp_bridge_starts_while_the_extension_may_not_read_the_site() {
+    use std::io::BufRead;
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let FakeExtension {
+        mut host,
+        mut to_host,
+        mut from_host,
+    } = FakeExtension::connect(&ep, Some("edge"));
+    // Whatever the bridge reads, the extension answers that the site isn't allowed.
+    let answering = std::thread::spawn(move || {
+        while let Ok(Some(body)) = read_frame(&mut from_host) {
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            if req["type"] == "ready" {
+                continue;
+            }
+            let said = json!({ "type": "error", "id": req["id"], "code": "site_not_allowed",
+                "error": "click Allow 127.0.0.1 in the ssoxy extension" });
+            let _ = to_host.write_all(&encode(said.to_string().as_bytes()));
+            let _ = to_host.flush();
+        }
+    });
+    let mut bridge = Command::new(BIN)
+        .args(["mcp", &format!("{}/mcp", up.origin())])
+        .args(["--method", "extension", "--no-open"])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never")
+        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_HOME", dir.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(dir.path(), &["127.0.0.1"]),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ssoxy mcp");
+    let mut stdin = bridge.stdin.take().unwrap();
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}});
+    writeln!(stdin, "{init}").unwrap();
+    stdin.flush().unwrap();
+    let mut out = std::io::BufReader::new(bridge.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let answer: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+    assert_eq!(answer["result"]["serverInfo"]["name"], "ssoxy", "{answer}");
+    // Still running: the host would have shown a server that exited as failed.
+    assert!(bridge.try_wait().unwrap().is_none());
+    drop(stdin);
+    let _ = bridge.wait();
+    let _ = host.kill();
+    let _ = host.wait();
+    answering.join().unwrap();
+}
+
 /// `ssoxy setup` asks the extension about a site only once the site is in `allow`: ssoxy would
 /// not use its session otherwise, so "allowed in Chrome" would be no answer to "what is missing".
 #[test]

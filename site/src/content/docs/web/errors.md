@@ -172,10 +172,10 @@ is nothing for ssoxy to name or for you to allow from the popup. The failure has
 see where it ends, allow that site, and ask again. If you said you had allowed it and the extension still
 refuses, the call says so.
 
-A server started by `ssoxy run --mcp` doesn't exit for it: your host sees it running, and each
-request answers with the extension's words (the click to make) until you have made it. The next
-request then works. A plain `ssoxy run` in a terminal, and `ssoxy mcp`, stop with
-`site_not_allowed` and exit code 1.
+A server started by `ssoxy run --mcp`, or `ssoxy mcp`, doesn't exit for it: your host sees it
+running, and each request answers with the extension's words (the click to make) until you have
+made it. The next request then works. A plain `ssoxy run` or `ssoxy request` in a terminal stops
+with `site_not_allowed` and exit code 1.
 
 ### What ssoxy writes
 
