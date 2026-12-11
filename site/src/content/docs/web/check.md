@@ -51,6 +51,21 @@ with a test case, or a flag is mistyped, as for every ssoxy command, **130** you
 `3` and `4` are `web catalog check`'s own; [Exit codes](/reference/exit-codes/#web-catalog-check) has them with the
 rest.
 
+## Offline, against a saved page
+
+`ssoxy web catalog new` saves, with the entry it drafts, the page it read it from. `--saved` runs
+each case against that page, with no browser and no network: the same judgment, the same statuses
+and exit codes, with `method: saved page` in the answer.
+
+```sh
+ssoxy web catalog check --saved          # every entry of yours that has a saved page
+ssoxy web catalog check shop --saved
+```
+
+It checks that your entry still reads the page it was written for, not that the site still serves
+it: after you edit the entry, it is the quick run, and the real one is the check. Only entries of
+your catalog have a saved page (in its `fixtures` folder); see [Draft an entry for a new site](/web/new/).
+
 ## For scripts
 
 `--json` prints the [envelope](/reference/for-agents/) every command shares, with `ok` true only when

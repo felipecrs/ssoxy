@@ -2,7 +2,8 @@
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
 use crate::browser::{Browser, Via};
-use crate::check::{Checked, Results, Run};
+use crate::check::{Checked, Env, Results, Run};
+use crate::draft;
 use crate::failure::{Code, Failure};
 use crate::items::Detail;
 use crate::markdown::Extract;
@@ -257,6 +258,37 @@ pub enum CatalogCommand {
         /// it.
         #[arg(long, value_name = "FILE")]
         write_status: Option<std::path::PathBuf>,
+        /// Run each case against the page `web catalog new` saved for the entry, in the
+        /// `fixtures` folder of your catalog, with no browser and no network. Without entries,
+        /// every one of yours that has a saved page.
+        #[arg(long, conflicts_with_all = ["report", "write_status"])]
+        saved: bool,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Draft an entry for a site that isn't in the catalog, from a results page of it. Search for
+    /// something on the site, then pass the address of the page and the words you searched for:
+    /// ssoxy loads it in your browser, finds where the results are (schema.org data, the elements
+    /// the page repeats, the JSON in its scripts, or the request it makes), writes an entry that
+    /// reads them with a test case, and a saved page to check it by with `catalog check --saved`.
+    /// It saves nothing before you say yes, never overwrites a file, and says what it could not
+    /// draft. The saved page keeps only the first ten results, cut to what the draft reads: read
+    /// it before sharing it. See https://ssoxy.felipecrs.com/web/new/.
+    New {
+        /// The address of a results page of the site, for the text you searched for.
+        url: String,
+        /// The text you searched for there, which becomes `{query}` in the address.
+        #[arg(long)]
+        query: String,
+        /// The entry's id, and its file's name. Default: from the site's name.
+        #[arg(long)]
+        id: Option<String>,
+        /// Print the draft, and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Save it without asking. It still refuses to replace a file: remove it first.
+        #[arg(long, conflicts_with = "dry_run")]
+        yes: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -365,6 +397,7 @@ impl Command {
                 CatalogCommand::List { .. } => "web catalog list",
                 CatalogCommand::Add { .. } => "web catalog add",
                 CatalogCommand::Check { .. } => "web catalog check",
+                CatalogCommand::New { .. } => "web catalog new",
             },
             Command::Actions { command } => match command {
                 ActionsCommand::List { .. } => "web actions list",
@@ -378,7 +411,11 @@ impl Command {
     /// search, which loads the engine's.
     pub fn host(&self) -> Option<String> {
         let address = match self {
-            Command::Fetch { url, .. } | Command::Probe { url, .. } => url,
+            Command::Fetch { url, .. }
+            | Command::Probe { url, .. }
+            | Command::Catalog {
+                command: CatalogCommand::New { url, .. },
+            } => url,
             // A domain or URL, or the id of a catalog entry, which names no host.
             Command::Website { website, .. } if website.contains(['.', ':']) => website,
             _ => return None,
@@ -393,7 +430,7 @@ impl Command {
             Command::Mcp(_) => Json::default(),
             Command::Catalog { command } => match command {
                 CatalogCommand::List { json } | CatalogCommand::Add { json, .. } => *json,
-                CatalogCommand::Check { out, .. } => out.json,
+                CatalogCommand::Check { out, .. } | CatalogCommand::New { out, .. } => out.json,
             },
             Command::Search { out, .. }
             | Command::Fetch { out, .. }
@@ -467,8 +504,15 @@ async fn async_dispatch(command: Command) -> Result<u8> {
                 yes,
                 json,
             } => return add(file, *force, *yes, *json).await,
+            // Loads no page: the saved ones are read.
+            CatalogCommand::Check {
+                saved: true,
+                entries,
+                out,
+                ..
+            } => return check_saved(entries, out),
             // Loads pages: it goes on to the browser below.
-            CatalogCommand::Check { .. } => {}
+            CatalogCommand::Check { .. } | CatalogCommand::New { .. } => {}
         }
     }
     let args = match &command {
@@ -483,7 +527,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         | Command::Website { out, .. }
         | Command::Cashback { out, .. }
         | Command::Catalog {
-            command: CatalogCommand::Check { out, .. },
+            command: CatalogCommand::Check { out, .. } | CatalogCommand::New { out, .. },
         } => &out.browser,
         Command::Actions { command } => match command {
             ActionsCommand::List { out, .. }
@@ -692,6 +736,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     entries,
                     report,
                     write_status,
+                    saved: _,
                     out,
                 },
         } => {
@@ -699,6 +744,17 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             let web = web.attended(false);
             check(&web, &entries, report, write_status.as_deref(), &out).await
         }
+        Command::Catalog {
+            command:
+                CatalogCommand::New {
+                    url,
+                    query,
+                    id,
+                    dry_run,
+                    yes,
+                    out,
+                },
+        } => new_entry(&web, &url, &query, id.as_deref(), dry_run, yes, &out).await,
         Command::Actions { command } => actions(command, web).await,
         Command::Catalog { .. } => unreachable!("handled before"),
     }
@@ -793,6 +849,175 @@ async fn check(
         }
     }
     Ok(run.exit_code())
+}
+
+/// `ssoxy web catalog check --saved`: each chosen entry's case, run against the page saved for it.
+fn check_saved(ids: &[String], out: &Out) -> Result<u8> {
+    let dir = catalog(&Paths::get()?);
+    let sites = Sites::load(&dir)?;
+    let saved =
+        |id: &str| std::fs::read_to_string(dir.join("fixtures").join(format!("{id}.html"))).ok();
+    let chosen: Vec<&Site> = match ids.is_empty() {
+        true => sites
+            .iter()
+            .filter(|s| s.source.is_some() && s.test.is_some() && saved(&s.id).is_some())
+            .collect(),
+        false => chosen(&sites, ids)?,
+    };
+    if chosen.is_empty() {
+        ssoxy_core::bail_usage!(
+            "no entry of yours has a saved page in {}: `ssoxy web catalog new` saves one",
+            dir.join("fixtures").display()
+        );
+    }
+    let mut done = Vec::<Checked>::new();
+    for site in chosen {
+        let Some(html) = saved(&site.id) else {
+            ssoxy_core::bail_usage!(
+                "`{}` has no saved page: {} is where `ssoxy web catalog new` saves it",
+                site.id,
+                dir.join("fixtures")
+                    .join(format!("{}.html", site.id))
+                    .display()
+            );
+        };
+        let got = crate::tools::saved(site, &html)?;
+        if !out.json.json {
+            println!("{}", printable(&got.line()));
+        }
+        done.push(got);
+    }
+    let run = Run::new(Env::here("saved page", None), done);
+    if out.json.json {
+        show(out, run.exit_code() == 0, &run, "", &[]);
+    } else {
+        println!("{}", run.summary());
+        for line in run.todo() {
+            println!("{}", printable(&line));
+        }
+    }
+    Ok(run.exit_code())
+}
+
+/// `ssoxy web catalog new`: the draft of an entry, shown, and saved in the user's catalog once
+/// they say yes (or `yes`). A file that is there is never replaced without asking, and `yes`
+/// never asks.
+async fn new_entry(
+    web: &Web<Browser>,
+    url: &str,
+    query: &str,
+    id: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+    out: &Out,
+) -> Result<u8> {
+    let mut got = web.draft(url, query, id).await?;
+    if dry_run {
+        let text = format!("{}{}", got.draft, todo_lines(&got.could_not));
+        show(out, true, &got, &text, &got.warnings);
+        return Ok(0);
+    }
+    let dir = catalog(&Paths::get()?);
+    let entry = dir.join(format!("{}.jsonc", got.id));
+    let saved = got
+        .saved_page
+        .as_ref()
+        .map(|_| dir.join("fixtures").join(format!("{}.html", got.id)));
+    let there: Vec<&std::path::PathBuf> = [Some(&entry), saved.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter(|p| p.exists())
+        .collect();
+    if yes && let Some(p) = there.first() {
+        let f = Failure::new(
+            Code::InvalidInput,
+            format!(
+                "{} is there already: --yes doesn't replace a file",
+                p.display()
+            ),
+        )
+        .agent("Remove the file, or pick another id with `--id`.");
+        return Err(f.into());
+    }
+    if !yes {
+        use std::io::IsTerminal as _;
+        let declined = |why: &str| -> Result<u8> { Err(Failure::new(Code::Declined, why).into()) };
+        if !std::io::stdin().is_terminal() {
+            return declined(
+                "not saved: pass --yes to save it without a terminal to ask in, or --dry-run to print it",
+            );
+        }
+        eprintln!("{}", printable(&got.draft));
+        for line in todo_lines(&got.could_not).lines() {
+            eprintln!("{}", printable(line));
+        }
+        match &saved {
+            Some(_) => eprintln!(
+                "\nThe saved page ({} bytes) keeps the first {} results, cut to what the draft reads. \
+                 Read it before you share it: a page can show your name or your location.",
+                got.saved_page_bytes.unwrap_or(0),
+                draft::KEPT
+            ),
+            None => eprintln!("\nThere is no saved page for it."),
+        }
+        let ask = |question: String| -> Result<bool> {
+            eprint!("{question} [y/N] ");
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+        };
+        let all: Vec<String> = std::iter::once(&entry)
+            .chain(saved.iter())
+            .map(|p| p.display().to_string())
+            .collect();
+        if !ask(format!("Save {}?", all.join(" and ")))? {
+            return declined("not saved: you didn't say yes");
+        }
+        if let Some(p) = there.first()
+            && !ask(format!("{} is there already. Replace it?", p.display()))?
+        {
+            return declined("not saved: you didn't say replace");
+        }
+    }
+    std::fs::create_dir_all(dir.join("fixtures"))
+        .with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::write(&entry, &got.draft).with_context(|| format!("writing {}", entry.display()))?;
+    if let (Some(path), Some(html)) = (&saved, &got.saved_page) {
+        std::fs::write(path, html).with_context(|| format!("writing {}", path.display()))?;
+    }
+    got.written = Some(crate::tools::Written {
+        entry: entry.display().to_string(),
+        saved_page: saved.as_ref().map(|p| p.display().to_string()),
+    });
+    let text = format!(
+        "Saved {}{}\n{}Next: `ssoxy web catalog check {}`{}",
+        entry.display(),
+        saved
+            .as_ref()
+            .map_or(String::new(), |p| format!(" and {}", p.display())),
+        todo_lines(&got.could_not),
+        got.id,
+        match saved {
+            Some(_) => format!(
+                ", or `ssoxy web catalog check {} --saved` with no browser",
+                got.id
+            ),
+            None => String::new(),
+        }
+    );
+    show(out, true, &got, &text, &got.warnings);
+    Ok(0)
+}
+
+/// What the draft could not do, as lines to finish.
+fn todo_lines(could_not: &[String]) -> String {
+    match could_not.is_empty() {
+        true => String::new(),
+        false => {
+            let lines: Vec<String> = could_not.iter().map(|l| format!("- {l}")).collect();
+            format!("\nTo finish:\n{}\n", lines.join("\n"))
+        }
+    }
 }
 
 async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {

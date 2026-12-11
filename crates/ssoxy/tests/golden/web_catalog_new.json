@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "data": {
+    "id": "shop",
+    "name": "Shop",
+    "host": "shop.example",
+    "kind": "shop",
+    "source": "markup",
+    "url": "https://shop.example/search?q={query}",
+    "draft": "// A first draft from `ssoxy web catalog new`: https://ssoxy.felipecrs.com/web/new/\n// Read it, edit it, then run `ssoxy web catalog check` for the real site.\n//\n// Each result is an element the page repeats; the fields are read inside it.\n{\n  \"$schema\": \"https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json\",\n  \"entries\": [\n    {\n      \"id\": \"shop\",\n      \"name\": \"Shop\",\n      \"kind\": \"shop\",\n      // A sample query and what a good answer has: `ssoxy web catalog check` runs it.\n      \"test\": {\"query\":\"mouse\",\"min\":5,\"fields\":[\"title\",\"url\",\"price\"]},\n      // The results page. `{query}` is what is searched for.\n      \"url\": \"https://shop.example/search?q={query}\",\n      // Wait for the results to be drawn.\n      \"ready\": \"li.card\",\n      \"each\": \"li.card\",\n      \"fields\": {\n        \"title\": \"h3\",\n        \"url\": {\"css\":\"a[href]\",\"attr\":\"href\"},\n        \"price\": \"span.price\"\n      }\n    }\n  ]\n}\n",
+    "results": 10,
+    "complete": 10,
+    "min": 5,
+    "saved_page_bytes": 1085,
+    "could_not": [
+      "the prices' sign names no currency (a bare `$`): add `currency`, such as \"USD\"",
+      "paging: the draft reads the first page only; add `paging` for the rest"
+    ],
+    "via": {
+      "method": "extension",
+      "browser": "chrome"
+    }
+  },
+  "warnings": []
+}
