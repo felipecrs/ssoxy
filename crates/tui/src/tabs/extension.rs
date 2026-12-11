@@ -10,11 +10,12 @@ use crate::fmt::{clean, clip};
 use crate::state::{App, Confirm, Msg, Nav};
 use crate::tabs::services::Ext;
 use crate::theme::Theme;
-use crate::view::{empty, split};
+use crate::view::{Listing, cells, col, empty, plan, split, window};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use serde_json::Value;
 use std::sync::Arc;
@@ -273,51 +274,75 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     };
     let sel = app.ext.sel.min(all.len() - 1);
     let ext = &app.snap.services.ext;
-    let lines: Vec<Line> = all
-        .iter()
-        .enumerate()
-        .map(|(n, i)| {
-            let b = &app.snap.extension.browsers[*i];
-            let up = connected(ext, b);
-            let version = match up {
-                Some(e) => format!(
-                    "extension {}",
-                    e.version.as_deref().unwrap_or("(no version)")
-                ),
-                None => "extension not connected".to_owned(),
-            };
-            let host = match b.manifests.len() {
-                0 => "host not registered".to_owned(),
-                _ => format!(
-                    "host registered ({})",
-                    b.manifests
-                        .iter()
-                        .map(|m| m.who)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            };
-            let line = Line::from(vec![
-                Span::styled(format!("{:<10}", b.id), t.bold()),
-                Span::raw(format!(
-                    "{:<14}",
-                    if b.present {
-                        "installed"
-                    } else {
-                        "not installed"
-                    }
-                )),
-                Span::raw(format!("{host:<34}")),
-                Span::styled(version, if up.is_some() { t.ok() } else { t.faint() }),
-            ]);
-            if n == sel {
-                line.style(t.selected())
-            } else {
-                line
-            }
-        })
-        .collect();
-    f.render_widget(Paragraph::new(lines).block(t.block(title)), list);
+    let cols = [
+        col("BROWSER", 10, 6, 9),
+        col("INSTALLED", 14, 13, 5),
+        col("HOST", 34, 16, 4),
+        col("EXTENSION", 24, 13, 8),
+    ];
+    let plan = plan(&cols, usize::from(list.width.saturating_sub(2)));
+    let height = usize::from(list.height.saturating_sub(2));
+    let from = window(sel, all.len(), height);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut items: Vec<Option<usize>> = Vec::new();
+    for (n, i) in all.iter().enumerate().skip(from).take(height) {
+        let b = &app.snap.extension.browsers[*i];
+        let up = connected(ext, b);
+        let version = match up {
+            Some(e) => format!(
+                "connected {}",
+                e.version.as_deref().unwrap_or("(no version)")
+            ),
+            None => "not connected".to_owned(),
+        };
+        let host = match b.manifests.len() {
+            0 => "host not registered".to_owned(),
+            _ => format!(
+                "host registered ({})",
+                b.manifests
+                    .iter()
+                    .map(|m| m.who)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        let on = n == sel;
+        let style = |own| if on { t.selected() } else { own };
+        let texts = vec![
+            (b.id.to_string(), style(t.bold())),
+            (
+                if b.present {
+                    "installed"
+                } else {
+                    "not installed"
+                }
+                .to_owned(),
+                style(Style::new()),
+            ),
+            (host, style(Style::new())),
+            (
+                version,
+                style(if up.is_some() { t.ok() } else { t.faint() }),
+            ),
+        ];
+        let line = Line::from(cells(&cols, &plan, texts));
+        lines.push(if on { line.style(t.selected()) } else { line });
+        items.push(Some(n));
+    }
+    crate::view::list(
+        f,
+        list,
+        app,
+        Listing {
+            title,
+            lines,
+            at: 0,
+            items,
+            sel,
+            total: all.len(),
+        },
+        t,
+    );
     if let Some(detail) = detail {
         let lines = detail_lines(app, t);
         f.render_widget(
