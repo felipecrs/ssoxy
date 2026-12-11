@@ -58,6 +58,12 @@ pub fn show(card: &Card) -> bool {
     return real::show(card);
 }
 
+/// Whether an overlay process of this user is running now, found without connecting to it (a
+/// connection would hold the overlay up): for the dashboard, which only looks.
+pub fn running() -> bool {
+    ssoxy_overlay::ipc::listening()
+}
+
 /// Whether the overlay that showed the cards is still there. False when it exited or crashed: the
 /// cards on screen are gone, and a caller that keeps one up shows it again with [`show`], which
 /// starts an overlay if it can.

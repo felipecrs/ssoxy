@@ -47,7 +47,7 @@ In [the config file](/reference/configuration/):
 
 | Key | Default | What it does |
 |-----|---------|--------------|
-| `log.enabled` | `true` | `false` stops ssoxy writing to the log: no `run`, `mcp`, `tool`, `running` or other line. Lines already there stay (`ssoxy log` still shows them) until you delete them or `keep-days` ages them out. [The dashboard's](/reference/cli/) "In use now" says the log is off, because it can only tell what is running from the log. **Not turned off:** the `action` lines. An action's daily limit counts them, and without them a loop could claim past it. |
+| `log.enabled` | `true` | `false` stops ssoxy writing to the log: no `run`, `mcp`, `tool`, `running`, `waiting` or other line. Lines already there stay (`ssoxy log` still shows them) until you delete them or `keep-days` ages them out. [The dashboard's](/reference/cli/) "In use now" says the log is off, because it can only tell what is running from the log. **Not turned off:** the `action` lines. An action's daily limit counts them, and without them a loop could claim past it. |
 | `log.keep-days` | not set | How many days a line is kept, from 1 to 3650. A line is kept **at least** that long and goes within **three times** that: once the first line of `log.jsonl` is older than the retention the file is set aside whole, but only when no file is already set aside, and the file set aside is deleted once its last line is older. Nothing is rewritten, so a line written meanwhile is never lost. A line that can't be read as the first one means nothing is set aside. It is checked once, as a command starts. Without it, only the size limit applies. |
 
 A value out of range is refused, naming the key. The log is read as `log.enabled` was when the
@@ -85,6 +85,15 @@ it is in always has it. `ssoxy log --json` lists these lines like any other, wit
 [The dashboard](/guides/dashboard/) tells them apart by the process: the process id must be alive as
 you, and must have started when the line says.
 
+A command, long-lived or not, that waits for you writes a line with `outcome: "waiting"`, a `waiting`
+field that says for what, its `pid` and the `command` and `at` of the line it writes when it ends.
+Its `host` is the site it waits on. `waiting: "allow"` is a wait for you to allow the site in the
+extension (the card that says so), and `waiting: "sign_in"` a wait for you to sign in. The wait
+ends with the next line of the same process: a `running` line when the command goes on (a `web mcp`
+call that was allowed), or the line of its end. [The dashboard's](/guides/dashboard/) "Waiting now"
+reads them, whether the overlay card showed or not. Only a host is written: never a page, a query
+or a cookie.
+
 | Field | What it holds |
 |-------|---------------|
 | `command` | The command's words: `web search`, `allow add`. |
@@ -93,11 +102,12 @@ you, and must have started when the line says.
 | `client` | Your MCP host's name, when it gave one. |
 | `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |
 | `tiers` | On a `tool` line: what loaded the call's pages, as the answer's `via.tiers` says: `quiet` (an HTTP request, under `cookies` and `capture`), `browser`, or both. Left out when no page loaded (they came from the cache). A `web` line of the command line doesn't have it: its `--json` answer does. |
-| `outcome` | `running` (see below); `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
+| `outcome` | `running` or `waiting` (see above); `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
 | `error` | The [error code](/web/errors/) of a failure, such as `site_not_allowed`: never its message. |
 | `exit` | The exit code, as [exit codes](/reference/exit-codes/) lists them. |
 | `duration_ms` | How long it took. |
-| `pid` | The process id, on a `running` line only. |
+| `pid` | The process id, on a `running` or `waiting` line only. |
+| `waiting` | What a `waiting` line waits for you to do: `allow` or `sign_in`. |
 
 ### `action`
 

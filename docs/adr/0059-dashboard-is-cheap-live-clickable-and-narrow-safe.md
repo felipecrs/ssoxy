@@ -153,12 +153,42 @@ since the log is a file anyone can write and what it says is not drawn unless th
 A wait counts while it has no ending line, its process (the `pid` of the line, with the start time) is
 alive, and the process has written no later line: a command that keeps running (`mcp`, `web mcp`)
 writes a plain `running` line when the wait is over. A wait is not a use and not a problem. The reader
-is generic and tested with lines written by hand.
+is generic, and one test reads lines that the writers' own types made (`ssoxy_core::log::Running`),
+so that the two cannot drift.
 
-No command writes such a line on master yet: the allow wait of ADR 0049 and the sign-in wait are in code
-that the overlay and quiet-fetch branches are changing, so the writers go in after them. Until then the
-strip stays hidden. The line shape above is what they should write; the table of `reference/log.md`
-gets its row with them.
+The writers are where the wait is, not where its card is shown, so a wait is in the log under
+`--notify never`, `CI` or `SSOXY_NO_OPEN` too. `ssoxy_core::log::wait(for_, host)` returns a guard.
+It writes the `waiting` line, with the `command` and `at` that the binary recorded as the process
+began (`log::began`, set by `record::begin`), so that the line of the command's end closes it as it
+closes a `running` line, and the host it waits on. Dropping the guard writes the process's own line
+again, `running`, or the wait that is still open when a `web mcp` has several. The sign-in wait holds
+it in `expiry::login::guide` from when the user is first needed, card or dialog, until the sign-in
+is over. The allow wait holds it in `Waiting`, from `start_waiting` to the allow, the refusal or the
+timeout, but not when the answer was known already (nothing waits then). A process that began no
+command (a test, a library) writes nothing. The `running` line that a long-lived command writes
+again after a rotation of the log goes through the same state (`log::say_now`), so it never ends a
+wait by writing `running` over it.
+
+### The overlay on the Services tab
+
+The Extension box says whether the overlay process is running, idle (the usual state: ssoxy starts
+it for a card and it leaves after ten idle seconds) or off (`notify` is `never` in the file or in
+`SSOXY_NOTIFY`; a site's own `notify` can differ). It is told without connecting:
+`ssoxy_overlay::ipc::listening` asks Windows whether the pipe has an instance (`WaitNamedPipeW`) and
+looks for the socket's file elsewhere. A connection is a client, and the overlay exits only when it
+has had neither a card nor a connection for ten seconds (`serve::IDLE_EXIT`), so a dashboard that
+connected once a second would keep it alive, and always read "running". A test connects and asks
+again. The cost: after a crash, the socket file stays until the next overlay takes it, and the Unix
+answer is "running" until then.
+
+### Settings has every key
+
+The Settings tab is built from the config schema, so a key added to the config shows as a row.
+What a press cannot change (a list, a map, a site's `env` and `command`) is in one table,
+`fields::READ_ONLY`, with where the person changes it, which `Enter` says. A test walks the schema
+by its own recursion and fails on a key that has no row and no entry in the table, on an entry that
+names no key, and on a field that is read only without being in the table. Another presses `Enter` on every row of
+every scope. `web.quiet` says it does nothing under the `extension` method, as the schema does.
 
 ## Alternatives not taken
 

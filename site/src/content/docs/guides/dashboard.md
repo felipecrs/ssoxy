@@ -69,7 +69,7 @@ turns the reporting off and leaves the rest as it is. On Windows, close the tab 
 
 The dashboard draws from 30 columns by 8 lines. A table that does not fit leaves out its least
 important columns first (in the Log, `TOOK`, then `KIND`, then `TIME`, then the host), and the footer keeps `?`
-and as many keys as fit. Under 20 lines the Services tab drops its extension and method boxes. At
+and as many keys as fit. Under 20 lines the Services tab drops its extension, overlay and method boxes. At
 40 by 12 every tab still shows its cursor row, what matters of it, and how to get help.
 
 Colors follow what the terminal says it has: 24 bits (always on Windows, or `COLORTERM=truecolor`),
@@ -91,28 +91,28 @@ a sample config file and log.
 
 ```text
 ◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
- 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
+[1 Services]  2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
 ╭ In use now ────────────────────────────────────────────────────────────────────────────────────────────────╮
 │● mcp         mcp.example.com             for 30m    pid 4242                                               │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Extension ─────────────────────────────────────╮╭ How each session is read ────────────────────────────────╮
+╭ Extension and overlay ─────────────────────────╮╭ How each session is read ────────────────────────────────╮
 │Connected in no browser.                        ││default: extension in the browser that answers            │
 │Health explains what is missing.                ││auto       extension  ssoxy web, wiki                     │
-│                                                ││brave      cookies    grafana                             │
+│· overlay idle: the next card starts it         ││brave      cookies    grafana                             │
 │                                                ││                                                          │
 │                                                ││                                                          │
 ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Used in the last hour ─────────────────────────────────────────────────────────────────────────────────────╮
 │  60m ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▅▁▁▁▁▁▁▁▁▁▅▁▁▁▁▅▁▁▅█▁ most 2/min                               │
-│  SITE                            USES PROBLEMS  LAST     HOW IT ENDED                                      │
-│  www.gog.com                        1        0  1m ago   gog claim_free_gam… done                          │
-│  www.example.com                    2        1  1m ago   web fetch failed                                  │
-│  nope.example                       1        1  5m ago   run needs_user                                    │
-│  grafana.example.com                1        0  10m ago  run done                                          │
-│  old.example.com                    1        1  20m ago  run exited                                        │
+│SITE                            USES PROBLEMS LAST     WHAT               RESULT                            │
+>www.gog.com                        1        0 1m ago   gog claim_free_gam… done                             │
+│www.example.com                    2        1 1m ago   web fetch          failed                            │
+│nope.example                       1        1 5m ago   run                needs_user                        │
+│grafana.example.com                1        0 10m ago  run                done                              │
+│old.example.com                    1        1 20m ago  run                exited                            │
 │                                                                                                            │
 │                                                                                                            │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────── 1/5 ╯
  w window 5m/1h/24h  Enter see it in the Log  / filter  Tab next  ? help  q quit
 ```
 
@@ -120,13 +120,19 @@ a sample config file and log.
   process id. They write a `running` line to the log once they have run for a second; a command that
   was killed wrote no ending, and one whose process is gone (or was started at another time than the
   line says, as when the system reuses its process id) is not listed.
-- **Waiting now** appears only when a command's log line has a `waiting` field of `allow` (for you to
-  allow a site in the extension) or `sign_in`; any other word is ignored. It names the site, what
-  the command waits for and for how long, and it goes away when the command ends, when its process
-  is gone, or when the same process writes another line (a command that keeps running goes on). The commands
-  that wait do not write such a line yet ([ADR 0059](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0059-dashboard-is-cheap-live-clickable-and-narrow-safe.md)
-  says what it looks like), so this strip stays hidden until they do.
-- **Extension** lists the browsers where the ssoxy extension is connected, with its version.
+- **Waiting now** shows what waits for you right now: a command that needs you to allow a site in
+  the extension, or to sign in. Each wait is a `waiting` line in the [log](/reference/log/) with the
+  site's host and a `waiting` field of `allow` or `sign_in` (any other word is ignored), and the
+  strip names the site, what it waits for and for how long. It goes away when the same process
+  writes another line (the wait is over and the command goes on), when the command ends or when its
+  process is gone. It is there with or without the overlay card. The log must be on: with
+  `log.enabled` false nothing says what waits.
+- **Extension and overlay** lists the browsers where the ssoxy extension is connected, with its
+  version, and says whether the overlay is running. The overlay is the process that draws the cards
+  of what ssoxy waits for ([ADR 0057](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0057-overlay.md)):
+  ssoxy starts it when a card is due and it leaves after ten seconds with nothing to show, so
+  *idle* is the usual answer. *off* means `notify` is `never`, in the file or in `SSOXY_NOTIFY`
+  (a site's own `notify` can differ). The dashboard finds out without connecting to it.
 - **How each session is read** groups the sites of the config file, and `ssoxy web`, by browser and
   method.
 - **Used in the last…** counts, per site, the commands, tool calls and actions in the last 5
@@ -230,23 +236,23 @@ in turn.
 
 ```text
 ◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
- 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
+ 1 Services   2 Sites   3 Log   4 Health  [5 Settings]  6 Extension   7 Catalog   8 Actions
 ╭ Settings: the top of the file (`s` for a site) ──────────────────╮╭ Detail ────────────────────────────────╮
-│allow                2 entries             file                   ││allow                                   │
-│ask                  auto                  default                ││The hosts whose pages may use your      │
-│browser              not set               default                ││session: the one answer to "may this    │
-│hook.fetch           true                  default                ││site use my session", read by `run`,    │
-│hook.search          false                 default                ││`mcp`, `request`, `cookies` and `web`   │
-│lang                 not set               default                ││for every method. A host is written as a│
-│method               extension             file                   ││URL writes it, `www.example.com` or     │
-│notify               auto                  default                ││`*.example.com` for a domain and its    │
-│points-value         not set               default                ││subdomains; `*` allows every host, and  │
-│quiet                false                 default                ││no command adds it: write it yourself.  │
-│web.browser          not set               default                ││`ssoxy allow add` and **Always allow**  │
-│web.method           extension             top-level `method`     ││in `ssoxy web` write the list. A catalog│
-│                                                                  ││entry's `session` hosts never give it   │
-│                                                                  ││your session. A host that isn't allowed │
-│                                                                  ││fails with `site_not_allowed`, except in│
+>allow                2 entries              file                  ││allow                                   │
+│ask                  auto                   default               ││The hosts whose pages may use your      │
+│browser              not set                default               ││session: the one answer to "may this    │
+│hook.fetch           true                   default               ││site use my session", read by `run`,    │
+│hook.search          false                  default               ││`mcp`, `request`, `cookies` and `web`   │
+│lang                 not set                default               ││for every method. A host is written as a│
+│log.enabled          true                   default               ││URL writes it, `www.example.com` or     │
+│log.keep-days        not set                default               ││`*.example.com` for a domain and its    │
+│method               extension              file                  ││subdomains; `*` allows every host, and  │
+│notify               auto                   default               ││no command adds it: write it yourself.  │
+│points-value         not set                default               ││`ssoxy allow add` and **Always allow**  │
+│quiet                false                  default               ││in `ssoxy web` write the list. A catalog│
+│web.browser          not set                default               ││entry's `session` hosts never give it   │
+│web.method           extension              top-level `method`    ││your session. A host that isn't allowed │
+│web.quiet            true                   default               ││fails with `site_not_allowed`, except in│
 │                                                                  ││`ssoxy web`, where its page loads in a  │
 │                                                                  ││private browser context with no cookies,│
 │                                                                  ││or, with the `extension` method, in your│
@@ -255,7 +261,7 @@ in turn.
 │                                                                  ││starts. A host is a name (`wiki`,       │
 │                                                                  ││`xn--caf-dma.com.br` for `café.com.br`),│
 │                                                                  ││an IPv4 address or `[::1]`, with no     │
-╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
+╰──────────────────────────────────────────────────────────── 1/15 ╯╰────────────────────────────────────────╯
  Enter change  d unset  s scope  / filter  Tab next  ? help  q quit
 ```
 
@@ -267,9 +273,13 @@ they would refuse, such as a `profile` on a site that no longer reads cookies, F
 extension or Vivaldi with it, or a port out of range, is refused with the reason and the file is
 not touched. A key set to `false` in the file shows as `false`, not as unset. Each change
 is a `tui set <key>` or `tui site set <key>` line in the log, with the key and never the value. A
-list (`allow`, edited in the Sites tab) or a map (`points-value`) is read only here, a site's `env`
-and `command` are never shown, and a key this version skips reading the file is listed at the bottom
-with where it is.
+list (`allow`, edited in the Sites tab, and a site's `login-cookie`) or a map (`points-value`) is
+read only here, and `Enter` on it says where to change it; a site's `env` and `command` are never
+shown; and a key this version skips reading the file is listed at the bottom with where it is.
+Every key of the config file's schema is a row, the quiet fetch (`web.quiet`) and the overlay's
+`notify` included: a test fails on a key that has neither a row nor a place in that list. A row
+that does nothing says so, as `web.quiet` does under the `extension` method, where pages always load
+in your browser.
 
 <!-- keys: Settings -->
 | Key | What it does |

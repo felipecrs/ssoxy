@@ -23,9 +23,6 @@ pub struct Note {
     allows: bool,
 }
 
-/// What the command that began says of itself, for [`running`].
-static BEGUN: std::sync::OnceLock<(Timestamp, String, Option<String>)> = std::sync::OnceLock::new();
-
 /// How long a command lives before it says it is running: a short one (most shim calls) writes
 /// only its ending, as every command did before the dashboard (ADR 0051 amends ADR 0044).
 const RUNNING_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
@@ -39,23 +36,15 @@ const RUNNING_CHECK: std::time::Duration = std::time::Duration::from_secs(600);
 /// a command that runs for weeks stays on the list. Call it where the command starts its work,
 /// after the gates that stop it at once. The thread dies with the process.
 pub fn running() {
-    let Some((at, command, host)) = BEGUN.get() else {
+    if log::began_as().is_none() {
         return;
-    };
-    let (at, command, host) = (*at, command.clone(), host.clone());
+    }
     std::thread::spawn(move || {
         std::thread::sleep(RUNNING_AFTER);
         let Ok(paths) = Paths::get() else { return };
         let path = log::path(&paths);
         let write = || {
-            let line = log::Running {
-                at,
-                command: &command,
-                host: host.clone(),
-                outcome: Outcome::Running,
-                pid: std::process::id(),
-            };
-            let written = line.write(&path);
+            let written = log::say_now(&path);
             if let Err(e) = &written {
                 ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
             }
@@ -118,7 +107,7 @@ pub fn begin(cli: &Cli) -> Option<Note> {
         Command::Schema(_) | Command::Log(_) | Command::Hook(_) | Command::Tui => return None,
     };
     let at = Timestamp::now();
-    let _ = BEGUN.set((at, command.clone(), host.clone()));
+    log::began(at, &command, host.clone());
     Some(Note {
         at,
         began: Instant::now(),

@@ -119,9 +119,9 @@ fn home_tag() -> String {
 }
 
 #[cfg(unix)]
-pub use unix::{Cleanup, Listener, connect, endpoint_dir};
+pub use unix::{Cleanup, Listener, connect, endpoint_dir, listening};
 #[cfg(windows)]
-pub use windows::{Cleanup, Listener, connect};
+pub use windows::{Cleanup, Listener, connect, listening};
 
 #[cfg(unix)]
 mod unix {
@@ -271,6 +271,13 @@ mod unix {
         }
     }
 
+    /// Whether an overlay of this user listens, told without connecting to it: a connection is a
+    /// client, which keeps the overlay from its idle exit. A crashed overlay leaves its socket
+    /// until the next one starts and takes it away, and is told as listening till then.
+    pub fn listening() -> bool {
+        socket_path().is_ok_and(|p| p.exists())
+    }
+
     /// Connects to the overlay of this user, if one listens.
     pub fn connect() -> io::Result<Conn> {
         let stream = UnixStream::connect(socket_path()?)?;
@@ -293,7 +300,7 @@ mod windows {
     };
     use windows_sys::Win32::{
         Foundation::{
-            CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
+            CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
             ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
             ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
         },
@@ -305,7 +312,7 @@ mod windows {
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+                PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
             },
             Threading::{CreateEventW, WaitForSingleObject},
         },
@@ -523,6 +530,16 @@ mod windows {
                 unsafe { CloseHandle(h) };
             }
         }
+    }
+
+    /// Whether an overlay of this user listens, told without connecting to it: a connection is a
+    /// client, which keeps the overlay from its idle exit. Asks Windows whether the pipe has an
+    /// instance to connect to; one that is busy still says there is an overlay.
+    pub fn listening() -> bool {
+        let Ok(name) = pipe_name() else { return false };
+        let name = wide(name);
+        // SAFETY: a NUL-ended name that lives through the call.
+        unsafe { WaitNamedPipeW(name.as_ptr(), 1) != 0 || GetLastError() != ERROR_FILE_NOT_FOUND }
     }
 
     /// Connects to the overlay of this user, if one listens.
