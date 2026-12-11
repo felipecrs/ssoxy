@@ -368,10 +368,9 @@ impl Loader {
         let (config, settings, notify) = parsed;
         let sites = sites::load(env, now, &log.events, &config);
         let mut services = services::load(env, now, &log.events, &self.unended, &sites, &self.ext);
-        // An empty variable is no variable, as the command line reads it.
-        let notify = (env.var)("SSOXY_NOTIFY")
-            .filter(|v| !v.is_empty())
-            .or(notify);
+        // Set is set, an empty value too, as clap reads `SSOXY_NOTIFY`: a run would stop on it as a
+        // usage error, so what it shows has no answer here, and `off_because` takes it as `auto`.
+        let notify = (env.var)("SSOXY_NOTIFY").or(notify);
         services.overlay =
             services::Overlay::of((env.overlay_off)(notify.as_deref()), (env.overlay)());
         // With the log off the lines of what is running are old: don't show them as current.

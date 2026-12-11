@@ -181,7 +181,8 @@ it for a card and it leaves after ten idle seconds) or off, with the reason: `no
 `overlay::available()` would answer, which the dashboard cannot ask itself, since nothing turned
 notifications on for it (`overlay::off_because`; the environment is read once). A process that is
 there says "running" whatever the reasons say: a site's own `notify` can differ from the default.
-An empty `SSOXY_NOTIFY` is no variable, as the command line reads it. It is told without
+A set but empty `SSOXY_NOTIFY` is a value, as clap (4.6) passes it on: a run stops on it as a usage
+error, so the dashboard has nothing true to say and takes it as `auto`. It is told without
 connecting: `ssoxy_overlay::ipc::listening` asks Windows whether the pipe has an instance
 (`WaitNamedPipeW`; the SID in the pipe's name is asked of Windows once) and, on Unix, tries the lock
 that the overlay holds on its endpoint for as long as it runs, shared and without waiting. A
@@ -194,8 +195,9 @@ says another overlay has it. A test binds, kills nothing (it drops the listener 
 file) and asks again.
 
 On a narrow screen the browsers of the box wrap, and the box counts the rows (the paragraph does
-not wrap for itself): the browsers that do not fit are "… and N more", and the overlay's line is the
-last rows, always.
+not wrap for itself): the browsers go in order into the rows that are left after the overlay's line and, when
+any does not fit, the row that counts them ("… and N more"): the first that does not fit and every
+one after it are counted, and none is cut in the middle. The overlay's line is always there.
 
 ### Settings has every key
 
