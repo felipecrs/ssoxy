@@ -33,9 +33,11 @@ pub const IO_WITHIN: Duration = Duration::from_secs(2);
 pub enum Shown {
     /// The overlay has it.
     Yes,
-    /// Not sent, and the connection is fine: the card has an id the overlay would not know again, or
-    /// this client has [`MAX_CARDS_PER_CONNECTION`] waits on screen and none of them is over.
-    Refused,
+    /// Not sent, and the connection is fine: this client has [`MAX_CARDS_PER_CONNECTION`] waits on
+    /// screen and none of them is over.
+    Full,
+    /// Not sent, and the connection is fine: the card has an id the overlay would not know again.
+    BadId,
     /// The overlay is gone or did not take the message in time.
     Down,
 }
@@ -134,7 +136,7 @@ impl Client {
     /// Shows `card`, or replaces the card with its id, and says why not when it could not.
     pub fn offer(&self, card: &Card) -> Shown {
         if !plain_id(&card.id) {
-            return Shown::Refused;
+            return Shown::BadId;
         }
         let card = card.clone().fitted(MAX_LINE);
         let evict = {
@@ -149,7 +151,7 @@ impl Client {
                     let evict = if open.len() >= MAX_CARDS_PER_CONNECTION {
                         // A card that says how a wait ended makes room: the oldest of them goes.
                         let Some(old) = open.iter().position(|(_, done)| *done) else {
-                            return Shown::Refused;
+                            return Shown::Full;
                         };
                         Some(open.remove(old).0)
                     } else {

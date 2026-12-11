@@ -200,7 +200,10 @@ mod link {
                 return false;
             }
             // A client that went away is made again by the next card, which asks the desktop then.
-            matches!(&*lock(&self.state), State::Up(c) if !c.is_alive()) || display()
+            // The guard is dropped before the desktop is asked: `display` may wait on a window
+            // system that does not answer, and every other thread needs the state meanwhile.
+            let went_away = matches!(&*lock(&self.state), State::Up(c) if !c.is_alive());
+            went_away || display()
         }
 
         /// The client that is up, if there is one.
@@ -246,10 +249,12 @@ mod link {
                     // The overlay is fine and has all it takes from this process: another
                     // connection would end the waits that are on screen. The caller does without
                     // this card, and the line is what the user gets in its place.
-                    Shown::Refused => {
-                        let mut line = String::from(
-                            "ssoxy: too many waits are on screen to show another card",
-                        );
+                    refused @ (Shown::Full | Shown::BadId) => {
+                        let mut line = String::from(if refused == Shown::Full {
+                            "ssoxy: too many waits are on screen to show another card"
+                        } else {
+                            "ssoxy: the overlay cannot show a card with this id"
+                        });
                         if !card.host.is_empty() {
                             line.push_str(&format!(" (for {})", card.host));
                         }
@@ -295,7 +300,7 @@ mod link {
                 if self.offered.fetch_add(1, Ordering::Relaxed) < self.room {
                     Shown::Yes
                 } else {
-                    Shown::Refused
+                    Shown::Full
                 }
             }
             fn is_alive(&self) -> bool {

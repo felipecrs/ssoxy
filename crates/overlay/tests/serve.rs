@@ -16,16 +16,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The tests of this file share one endpoint (one `SSOXY_HOME`), so they take turns.
+/// The endpoint follows `SSOXY_HOME`, which is the process's, so the tests of this file take turns,
+/// and each has a home of its own: an overlay that a failed test left running holds its own
+/// endpoint, not the next test's.
 fn one_at_a_time() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
-    static HOME: std::sync::Once = std::sync::Once::new();
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    HOME.call_once(|| {
-        let home = std::env::temp_dir().join(format!("ssoxy-overlay-serve-{}", std::process::id()));
-        // SAFETY: before any test of this file starts a thread, and the others wait on `TURN`.
-        unsafe { std::env::set_var("SSOXY_HOME", &home) };
-    });
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let home = std::env::temp_dir().join(format!("ssoxy-overlay-serve-{}-{n}", std::process::id()));
+    // SAFETY: the other tests wait on `TURN`; only the threads of an overlay a failed test left
+    // behind may still read the variable, and they read an endpoint of the home they had.
+    unsafe { std::env::set_var("SSOXY_HOME", &home) };
     turn
 }
 
@@ -431,6 +433,20 @@ impl Raw {
         std::thread::sleep(Duration::from_millis(60));
     }
 
+    /// The next report, or `None` when none comes within a second.
+    fn heard_within_a_second(&mut self) -> Option<FromOverlay> {
+        self.from
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let line = ssoxy_overlay::protocol::read_line(&mut self.from).ok()??;
+        self.from
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        Some(ssoxy_overlay::protocol::decode(&line).unwrap())
+    }
+
     fn heard(&mut self) -> FromOverlay {
         let line = ssoxy_overlay::protocol::read_line(&mut self.from)
             .expect("a report within five seconds")
@@ -505,4 +521,33 @@ fn an_overlay_with_nothing_to_show_and_nobody_connected_exits_when_the_idle_time
         "it left on the idle time, not on the real clock"
     );
     assert!(shared.lock().unwrap().clock.unwrap().1 >= Duration::from_secs(10));
+}
+
+#[test]
+fn the_overlay_itself_shows_a_client_no_more_than_eight_cards() {
+    let _turn = one_at_a_time();
+    let (shared, overlay) = overlay();
+    let mut raw = Raw::connect();
+    // A client that does no counting of its own: nine waits, none of them over.
+    for n in 0..9 {
+        raw.show(&format!("w{n}"));
+    }
+    until("the cards to be drawn", || {
+        shared.lock().unwrap().frames.iter().any(|f| f.0 > 1)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    // Esc sends one card away at a time: eight are on screen, and the ninth was never.
+    let mut gone = Vec::new();
+    for _ in 0..9 {
+        shared.lock().unwrap().script.push_back(vec![Input::Escape]);
+        match raw.heard_within_a_second() {
+            Some(FromOverlay::Dismissed { id }) => gone.push(id),
+            _ => break,
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert_eq!(gone.len(), 8, "{gone:?}");
+    assert!(!gone.contains(&"w8".to_owned()), "{gone:?}");
+    drop(raw);
+    overlay.join().unwrap().unwrap();
 }
