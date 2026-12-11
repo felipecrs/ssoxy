@@ -1,6 +1,6 @@
 # ADR 0056: A quiet fetch before ssoxy's own browser
 
-Status: proposed (2026-12-11), until the owner decides on the size of the binary (section 3). Builds on [ADR 0026](0026-own-browser-looks-regular.md) (the
+Status: accepted (2026-12-11), with the size of the binary (section 3) accepted by the owner. Builds on [ADR 0026](0026-own-browser-looks-regular.md) (the
 disguise of ssoxy's own browser), [ADR 0030](0030-extension-loads-every-page.md) (under
 `extension`, every page loads in the user's browser) and [ADR 0048](0048-replay-the-pages-own-request.md).
 The owner's decision on [#191](https://github.com/felipecrs/ssoxy/issues/191): keep the stealth
@@ -175,10 +175,25 @@ rustls and hyper stack that `ssoxy_core::upstream` already links. The decoders s
 sends `accept-encoding: gzip, deflate, br, zstd` and a client that sent less would differ from it.
 The build times came with other builds running on the machine; read them as an order of magnitude.
 
-Measured on this one target only. The other five (x86_64 and aarch64 Linux, x86_64 and aarch64 macOS,
-aarch64 Windows) were not built: the Windows x86_64 size was already past the limit the owner gave
-for this change (about +3 MB), so the change stopped there for the owner to decide. The CI `build`
-job builds all six.
+All six targets, from the CI `build` job (run of this branch against the last run on master): the
+size of each release archive (`ssoxy-<target>.zip` or `.tar.gz`, so compressed), and the time of
+the job. The job time includes cache restores, so it moves from run to run: read it as an order of
+magnitude.
+
+| Target | Archive, master | Archive, branch | Difference | Job, master | Job, branch |
+|---|---|---|---|---|---|
+| x86_64-unknown-linux-gnu | 7,425,813 B | 9,485,842 B | +2.06 MB (+28 %) | 5.2 min | 6.7 min |
+| aarch64-unknown-linux-gnu | 6,944,403 B | 8,862,068 B | +1.92 MB (+28 %) | 4.8 min | 7.5 min |
+| x86_64-apple-darwin | 6,142,628 B | 8,025,448 B | +1.88 MB (+31 %) | 6.0 min | 7.7 min |
+| aarch64-apple-darwin | 5,589,303 B | 7,314,621 B | +1.73 MB (+31 %) | 8.9 min | 3.8 min |
+| x86_64-pc-windows-msvc | 6,189,363 B | 8,385,510 B | +2.20 MB (+35 %) | 10.8 min | 14.5 min |
+| aarch64-pc-windows-msvc | 5,881,541 B | 7,678,404 B | +1.80 MB (+31 %) | 10.0 min | 13.3 min |
+
+Two targets needed more than a dependency. Windows ARM64: BoringSSL's Visual Studio build links the
+x86_64 assembly objects on that runner (`LNK1181` on `aes-gcm-avx2-x86_64-apple.obj`); setting the
+processor for cmake did not help, and building it with Ninja and clang-cl, which aws-lc-sys needs on
+that target too, does (a step of the `build` job, with a TODO to drop it). The Linux targets build
+with cargo-zigbuild at glibc 2.28 without a change.
 
 ## Alternatives
 
