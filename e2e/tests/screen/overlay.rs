@@ -185,9 +185,11 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
     );
     say("asserted: the finished card left");
 
-    // The overlay quits ten seconds after its last card and connection.
+    // The overlay quits ten seconds after its last card and connection. Asking whether it is still
+    // there is a connection, which keeps it up for as long as it takes: so not before it is due.
     drop(client);
-    let end = Instant::now() + Duration::from_secs(30);
+    std::thread::sleep(Duration::from_secs(11));
+    let end = Instant::now() + Duration::from_secs(20);
     while ipc::connect().is_ok() {
         if Instant::now() > end {
             // What is left running, for whoever reads the log.
@@ -200,11 +202,26 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
                     if line.contains("ssoxy") {
                         say(&format!("still running: {line}"));
                     }
+                    // What the overlay is doing: the stacks of its threads for one second.
+                    if let Some(pid) = line
+                        .split_whitespace()
+                        .next()
+                        .filter(|_| line.ends_with("ssoxy overlay"))
+                    {
+                        let sample = std::process::Command::new("sample")
+                            .args([pid, "1"])
+                            .output();
+                        if let Ok(out) = sample {
+                            for l in String::from_utf8_lossy(&out.stdout).lines().take(80) {
+                                say(&format!("sample: {l}"));
+                            }
+                        }
+                    }
                 }
             }
-            panic!("waited 30s for the overlay to exit when idle");
+            panic!("waited 31s for the overlay to exit when idle");
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(500));
     }
     say("asserted: the overlay exited when idle");
 }
