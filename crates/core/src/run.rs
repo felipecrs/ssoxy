@@ -220,7 +220,10 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             // The browser is not running yet, as when ssoxy starts with the desktop session before
             // it. Logging in is not the fix, so open nothing: a request reads again, and until the
             // browser is up its 401 says to start it.
-            Err(e) if e.is::<NotReady>() || e.is::<NotConnected>() => {
+            Err(e)
+                if e.is::<NotReady>()
+                    || e.downcast_ref::<NotConnected>().is_some_and(|n| !n.stops) =>
+            {
                 eprintln!("ssoxy: {e:#}. {MEANWHILE}");
                 // What to do, not the source's own words (a path, the OS's error), which are on
                 // stderr above: the 401 and the notification carry the first.

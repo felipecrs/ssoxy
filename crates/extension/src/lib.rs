@@ -89,12 +89,14 @@ fn starts_with(e: anyhow::Error, starts: bool) -> anyhow::Error {
         return NotReady(refused.0.clone()).into();
     }
     match e.downcast_ref::<Unavailable>() {
-        Some(u) if starts || u.soft => NotConnected {
+        // Always typed, so that a later read of a command that started says `ask`, not `why`.
+        Some(u) => NotConnected {
             why: u.why.clone(),
             ask: u.ask.clone(),
+            stops: !(starts || u.soft),
         }
         .into(),
-        _ => e,
+        None => e,
     }
 }
 
@@ -230,9 +232,18 @@ fn read_error(
     }
     let blocked = policy();
     // The user hasn't allowed the site in the extension, unless a browser policy keeps the
-    // extension from the site at all: then the policy is what to tell them.
-    if code == code::SITE_NOT_ALLOWED && blocked.is_none() {
-        return refusal(code, text, "read the cookies", browser);
+    // extension from the site at all: then the policy is what to tell them. Where it is in some
+    // browsers only, the click is still the step in this one: the policy is told beside it.
+    match (code == code::SITE_NOT_ALLOWED, &blocked) {
+        (true, None) => return refusal(code, text, "read the cookies", browser),
+        (
+            true,
+            Some(Blocked {
+                everywhere: false,
+                why,
+            }),
+        ) => return NotAllowed(format!("{text} {why}.")).into(),
+        _ => {}
     }
     // What the user does, by what the answer was: nothing came back, or the extension said no.
     let ask = match code {
@@ -772,8 +783,12 @@ fn open() -> Result<(Conn, Option<HostBrowser>)> {
     for b in serving() {
         match connect(b) {
             Ok(conn) => up.push((b, conn)),
+            // The first error says where a host started now would listen; another user's endpoint
+            // is the one to tell, wherever it is.
             Err(e) => {
-                first.get_or_insert(e);
+                if first.is_none() || e.kind() == io::ErrorKind::PermissionDenied {
+                    first = Some(e);
+                }
             }
         }
     }
@@ -901,7 +916,8 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
         .collect();
     // With every registration broken, that is the cause. Otherwise the browser may just be closed.
     if gone.len() == registered.len() {
-        let names: Vec<_> = registered.iter().map(|r| r.browser.name()).collect();
+        let mut names: Vec<_> = registered.iter().map(|r| r.browser.name()).collect();
+        names.dedup();
         return Unavailable::hard(
             gone.join(". "),
             format!(
@@ -1376,13 +1392,17 @@ mod tests {
             e.to_string(),
             "your organization keeps browser extensions away from ci.example.com."
         );
-        // A policy in some: the policy is said next to the extension's own words.
+        // A policy in some: the click is still the step in the browser without it, and the policy
+        // is told beside it, so an MCP server's host is told to click Allow.
         let e = read_error(code::SITE_NOT_ALLOWED, click(), None, || policy(false));
-        assert!(e.downcast_ref::<NotAllowed>().is_none(), "{e:#}");
+        assert!(e.downcast_ref::<NotAllowed>().is_some(), "{e:#}");
         assert!(
-            e.to_string().ends_with("away from ci.example.com."),
+            e.to_string()
+                .starts_with("allow ci.example.com in the extension")
+                && e.to_string().ends_with("away from ci.example.com."),
             "{e:#}"
         );
+        assert!(starts_with(e, true).is::<NotReady>());
         // An extension too old to answer says so, and no policy is looked for.
         let e = read_error(code::UNSUPPORTED, "no".into(), None, || {
             panic!("a policy is no cause of an old extension")
@@ -1465,17 +1485,27 @@ mod tests {
         let class = |e: anyhow::Error| {
             (
                 e.is::<NotReady>(),
-                e.downcast_ref::<NotConnected>().map(|n| n.ask.clone()),
-                e.is::<NotAllowed>() || e.is::<Unavailable>(),
+                e.downcast_ref::<NotConnected>()
+                    .map(|n| (n.ask.clone(), n.stops)),
+                e.is::<NotAllowed>(),
             )
         };
         let (not_ready, connected, plain) = class(starts_with(hard(), true));
         assert!(!not_ready && !plain, "an MCP server starts");
-        assert_eq!(connected.as_deref(), Some("What to do"));
-        let (_, connected, plain) = class(starts_with(hard(), false));
-        assert!(connected.is_none() && plain, "a command stops");
-        let (_, connected, plain) = class(starts_with(soft(), false));
-        assert!(connected.is_some() && !plain, "a closed browser starts it");
+        assert_eq!(connected, Some(("What to do".into(), false)));
+        // A command stops, but the error is typed all the same: a read after a start says `ask`.
+        let (_, connected, _) = class(starts_with(hard(), false));
+        assert_eq!(
+            connected,
+            Some(("What to do".into(), true)),
+            "a command stops"
+        );
+        let (_, connected, _) = class(starts_with(soft(), false));
+        assert_eq!(
+            connected,
+            Some(("What to do".into(), false)),
+            "a closed browser starts it"
+        );
         assert!(
             class(starts_with(allow(), true)).0,
             "not allowed starts too"

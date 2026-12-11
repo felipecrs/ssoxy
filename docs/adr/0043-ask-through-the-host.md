@@ -280,12 +280,17 @@ The causes, each with its words for the host:
 | The extension is old, or the protocols differ | What is old, and which side updates (the host's own words) |
 | The host closed, or did not answer in 15 s (`no_answer`) | The browser didn't answer: try again in a moment, then click the icon |
 | Any other answer of the extension | That it failed, with its code; its text is on stderr |
+| The site isn't allowed, and a policy stops the extension in some of the browsers only | The click, as without a policy; the policy words are beside it on stderr |
 
 The proxy reads the cause (`Upstream::unreachable`, the `ask`) and answers 401 with the code
 `extension_not_connected` in place of `session_unreadable`: the one of ADR 0036 and 0038, whose
 description already covers a closed browser, an old extension and an open choice of browser. So a
 plain `ssoxy run` with the browser closed, which started the command with a 401 before, answers
 `extension_not_connected` now where it said `session_unreadable`.
+
+**Known gap.** An answer the host sent that doesn't parse (a malformed frame, which no released host
+or extension sends) is still a plain error: exit 70 at startup, and "click Allow" on a later read.
+Giving it words of its own ("update ssoxy and the extension") waits for a case that happens.
 
 **What leaves ssoxy is the `ask`, never the `why`.** The first version of this section put the
 source's own first line in the 401 body of `run --mcp` and in the desktop notification (`--notify

@@ -341,6 +341,7 @@ fn renewing_answer<U: Upstream>(state: &State<U>, json: Json) -> Response<RespBo
         json,
         StatusCode::UNAUTHORIZED,
         "session_expired",
+        None,
         &msg,
     )
 }
@@ -404,6 +405,8 @@ fn sign_in_answer<U: Upstream>(
     json: Json,
     status: StatusCode,
     code: &str,
+    // What to do, for `extension_not_connected`: the source's fixed words, read once with the code.
+    ask: Option<&str>,
     msg: &str,
 ) -> Response<RespBody> {
     // An expired session of a jar with no login in it: say that too, for the caller to act on.
@@ -433,11 +436,7 @@ fn sign_in_answer<U: Upstream>(
             "ssoxy can't use its extension to read your session for {} yet. {}. ssoxy's stderr says \
              why",
             state.target_origin,
-            state
-                .upstream
-                .unreachable()
-                .unwrap_or_default()
-                .trim_end_matches('.')
+            ask.unwrap_or_default().trim_end_matches('.')
         ),
         _ => format!(
             "Sign in to {} so that ssoxy can use your browser session there",
@@ -1157,14 +1156,16 @@ async fn handle<U: Upstream>(
             return Ok(build_response(&state, &base, &method, resp));
         }
         if let Some(msg) = failed {
+            let ask = state.upstream.unreachable();
             return Ok(sign_in_answer(
                 &state,
                 json,
                 StatusCode::UNAUTHORIZED,
-                match state.upstream.unreachable() {
+                match ask {
                     Some(_) => EXTENSION_NOT_CONNECTED,
                     None => SESSION_UNREADABLE,
                 },
+                ask.as_deref(),
                 // Not "expired": with the browser not running, ssoxy may never have read one.
                 &format!("ssoxy {msg}"),
             ));
@@ -1222,6 +1223,7 @@ async fn handle<U: Upstream>(
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_expired",
+                None,
                 &format!(
                     "ssoxy: the session for {} expired; sign in at {login_url} as ssoxy's dialog \
                      asks, then retry",
@@ -1274,6 +1276,7 @@ async fn handle<U: Upstream>(
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_expired",
+                None,
                 &msg,
             );
             return Ok(retry_after(resp));
@@ -1382,6 +1385,7 @@ async fn handle<U: Upstream>(
             json,
             StatusCode::UNAUTHORIZED,
             "session_expired",
+            None,
             &expired,
         );
         return Ok(retry_after(resp));

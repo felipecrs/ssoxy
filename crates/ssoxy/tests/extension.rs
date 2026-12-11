@@ -494,6 +494,11 @@ impl McpBridge {
 
 /// A fake extension that answers each request with `site_not_allowed`, until it is dropped.
 fn refusing(ext: FakeExtension) -> (Child, std::thread::JoinHandle<()>) {
+    answering_with(ext, "site_not_allowed")
+}
+
+/// A fake extension that answers each request with the error `code`, until it is dropped.
+fn answering_with(ext: FakeExtension, code: &'static str) -> (Child, std::thread::JoinHandle<()>) {
     let FakeExtension {
         host,
         mut to_host,
@@ -502,7 +507,7 @@ fn refusing(ext: FakeExtension) -> (Child, std::thread::JoinHandle<()>) {
     let answering = std::thread::spawn(move || {
         while let Ok(Some(body)) = read_frame(&mut from_host) {
             let req: Value = serde_json::from_slice(&body).unwrap();
-            let said = json!({ "type": "error", "id": req["id"], "code": "site_not_allowed",
+            let said = json!({ "type": "error", "id": req["id"], "code": code,
                 "error": "click Allow 127.0.0.1 in the ssoxy extension" });
             let _ = to_host.write_all(&encode(said.to_string().as_bytes()));
             let _ = to_host.flush();
@@ -602,9 +607,10 @@ fn an_mcp_bridge_starts_when_two_browsers_are_connected_and_says_to_choose() {
     }
 }
 
-/// An extension that takes the request and then goes away (the browser quit, or was still starting
-/// when the host was) gives no answer. The bridge starts and stays, and says the browser didn't
-/// answer, to try again, instead of exiting or telling the host to click Allow.
+/// An extension that never answers a read in time (the host's own `no_answer`, as for a browser
+/// that is still starting) is the browser not answering. The bridge starts and stays, and says to
+/// try again on every call, instead of exiting or telling the host to click Allow. The fake host
+/// answers each read, so no call depends on how long a read is cached.
 #[test]
 fn an_mcp_bridge_says_the_browser_did_not_answer_and_stays() {
     let up = common::start();
@@ -612,28 +618,25 @@ fn an_mcp_bridge_says_the_browser_did_not_answer_and_stays() {
     let ep = endpoint(&dir);
     let mut ext = FakeExtension::connect(&ep, Some("edge"));
     ext.recv(); // ready
-    let FakeExtension {
-        mut host,
-        to_host,
-        mut from_host,
-    } = ext;
-    // Reads the first request, and closes the host's input: the host ends and the connection
-    // closes without an answer.
-    let leaving = std::thread::spawn(move || {
-        let _ = read_frame(&mut from_host);
-        drop(to_host);
-    });
+    let (mut host, answering) = answering_with(ext, "no_answer");
     let mut bridge = McpBridge::start(&up, &dir, &ep, &[]);
-    let said = bridge.told();
-    assert!(said.contains("did not answer"), "{said}");
-    assert!(
-        !said.contains("click Allow") && !said.contains("Start the browser that has"),
-        "{said}"
-    );
+    for _ in 0..2 {
+        let said = bridge.told();
+        assert!(said.contains("did not answer"), "{said}");
+        assert!(
+            !said.contains("click Allow") && !said.contains("Start the browser that has"),
+            "{said}"
+        );
+        // Past the time a read is kept, so the next call reads again.
+        std::thread::sleep(Duration::from_secs(4));
+    }
     assert!(bridge.running(), "the bridge ended");
-    bridge.finish();
-    leaving.join().unwrap();
+    let stderr = bridge.finish();
+    let _ = host.kill();
     let _ = host.wait();
+    answering.join().unwrap();
+    // The extension's own words are for stderr.
+    assert!(stderr.contains("could not read the cookies"), "{stderr}");
 }
 
 /// `ssoxy setup` asks the extension about a site only once the site is in `allow`: ssoxy would

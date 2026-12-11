@@ -236,6 +236,9 @@ pub struct NotConnected {
     /// What the user does about it, in fixed words with no path or OS text: what a host, a 401 and
     /// a notification say.
     pub ask: String,
+    /// A command that doesn't start for it (not an MCP server, and the browser is running) stops
+    /// with `why`, exit 70. A later read of one that started says `ask` in its 401 all the same.
+    pub stops: bool,
 }
 
 impl std::fmt::Display for NotConnected {

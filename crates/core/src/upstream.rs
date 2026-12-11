@@ -523,6 +523,35 @@ mod tests {
         assert!(failure.is_some_and(|f| f.ends_with(": log in")));
     }
 
+    /// A read that can't use the extension says what to do, even for a command that stopped for
+    /// it at the start: its 401 and its notification hold no path or OS text, which are on stderr.
+    #[tokio::test]
+    async fn a_read_the_extension_cannot_serve_says_what_to_do_not_what_the_os_said() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let upstream = CookieReplayUpstream::new(
+            target,
+            vec![],
+            Arc::new(Failing(|| {
+                crate::cookie::NotConnected {
+                    why: "read /home/someone/.ssoxy/host.sock (os error 13)".into(),
+                    ask: "Run ssoxy as the user who runs the browser".into(),
+                    stops: true,
+                }
+                .into()
+            })),
+        )
+        .unwrap();
+        forget_startup(&upstream).await;
+        assert_eq!(
+            upstream.refresh(Instant::now()).await,
+            Refresh::Failed("Run ssoxy as the user who runs the browser".into())
+        );
+        assert_eq!(
+            upstream.unreachable().as_deref(),
+            Some("Run ssoxy as the user who runs the browser")
+        );
+    }
+
     #[tokio::test]
     async fn while_signing_in_only_a_read_that_costs_the_user_waits_for_continue() {
         let slow = Counting::new(Duration::ZERO);
