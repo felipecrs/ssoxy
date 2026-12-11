@@ -117,7 +117,7 @@ a sample config file and log.
 - **Waiting now** appears only when a command's log line says it waits for you, such as for a
   sign-in or for you to allow a site in the extension. It names the site, what the command waits for
   and for how long, and it goes away when the command ends or its process is gone. The commands
-  that wait do not write such a line yet ([ADR 0059](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0059-dashboard-follows-searches-and-answers-the-mouse.md)
+  that wait do not write such a line yet ([ADR 0059](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0059-dashboard-is-cheap-live-clickable-and-narrow-safe.md)
   says what it looks like), so this strip stays hidden until they do.
 - **Extension** lists the browsers where the ssoxy extension is connected, with its version.
 - **How each session is read** groups the sites of the config file, and `ssoxy web`, by browser and

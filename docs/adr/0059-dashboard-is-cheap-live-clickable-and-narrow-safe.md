@@ -1,0 +1,140 @@
+# ADR 0059: The dashboard costs little per tick, follows the log, takes the mouse and fits small terminals
+
+Status: accepted (2026-12-11). Builds on [ADR 0051](0051-terminal-dashboard.md) and
+[ADR 0052](0052-dashboard-configures-everything.md). It reverses one decision of both: the dashboard
+now captures the mouse (see "The mouse"). The guarantees of 0051 stand: it refuses without a terminal
+on stdin and stdout, shows no cookie, query or page text, writes the config only through `edit.rs`,
+and gives an agent no screen to drive.
+
+## Context
+
+The owner wanted the dashboard first class. Three things were wrong with it on a big log and a small
+or plain terminal:
+
+- Every tick (once a second) read and parsed the whole log and rebuilt every tab's data. With a 50 MB
+  log and 500 sites the dashboard stalled for seconds.
+- The Log tab could not follow new lines or stop on one. Only some tabs filtered.
+- It could not be clicked, drew badly under 60 columns, and relied on color and Unicode.
+
+## Decision
+
+### Per-tick cost: read what was appended, rebuild what changed
+
+Measured first, in release, with 500 sites and a log of 50 MB (33,646 lines kept), by the ignored test
+`data::cost::tick_cost` (`SSOXY_COST_MB=50 cargo test -p ssoxy-tui --release tick_cost -- --ignored
+--nocapture`):
+
+| Step | Before | After |
+|------|-------:|------:|
+| first load (startup) | 11.4 s | 0.30 to 0.32 s |
+| tick with nothing new | 6.3 s | 16 to 21 ms |
+| tick after one appended line | 10.8 s | 30 to 36 ms |
+| draw of the Log tab | 6 ms | 1.4 to 2.2 ms |
+| draw of the Actions tab | 15 ms | 2.2 to 2.5 ms |
+| draw of the Sites tab | | 3.0 to 3.4 ms |
+
+With a 1 MB log the same run takes 157 ms to start and 8 ms for an unchanged tick, so the floor is
+the 500 sites, not the log. Where the time went before: `settings::load` took 4.3 s of the unchanged
+tick (it parsed the config and read the environment again for every row of every site) and
+`services::load` 0.8 s.
+
+What changed:
+
+- `logcache.rs` reads each log file once, from the end: at most `READ_CAP` (the log's own size limit
+  of 4 MiB plus 64 KiB) of each of `log.jsonl` and `log.jsonl.1`. ssoxy sets the log aside at that
+  size, so a log it wrote is read whole; a file somebody joined or grew by hand has its oldest part
+  left out, and the Log tab's title says how many bytes. Later ticks read only the bytes appended.
+  Rotation, truncation and replacement are found by the older file's stamp, the length, and 32 bytes
+  at two places, and then the files are read again. A line still being written is left until its
+  newline arrives. A line with an older time than the last (a late writer) is merged in by
+  `(time, sequence)`, which is the order the `log` command uses.
+- Only the newest 5,000 lines keep their text for the detail pane; the others keep what the lists use.
+  Events are shared (`Arc`), so a snapshot copies pointers.
+- The parsed config and the settings built from it are cached on the config file's stamp, and dropped
+  when the dashboard itself writes (`Loader::forget`). The list of commands still running is
+  recomputed only when the log changed.
+- `tests` in `logcache.rs` bound the cost: a 50 MB log is read from its end, `bytes_read` stays under
+  `READ_CAP`, and a tick with nothing new reads 0 bytes.
+
+### The log follows, and every tab filters
+
+The Log tab keeps its cursor as a key made of the line's time, its sequence number and its text, so
+a line that moves down as others arrive is still found. It follows the newest line, or pauses
+where the cursor is; the title says `following`, `paused` or `paused, N new`. `f` and `Space` toggle,
+moving off the newest line pauses, and going back to it follows.
+
+`/` filters every tab (Health too) by words that must all be in a row. The prompt shows how many rows
+match, `Esc` drops the filter in the prompt and again after it. What is typed or pasted goes through
+`fmt::plain`, which drops control and bidirectional characters, and what is shown goes through
+`fmt::clean` as before.
+
+### The help is the key table, and a test holds them together
+
+`keys.rs` is the one table of keys. The help overlay (`?`) is drawn from it and scrolls, the docs page's
+tables are generated from it, and a test reads the source of `state.rs` and of every tab for
+`KeyCode::Char('x')` and fails when a bound key is not named in the table. The footer shows the open
+tab's keys, drops `q`, then `Tab`, then the tab's last keys as the width shrinks, and always keeps `?`.
+
+### The mouse
+
+Mouse capture is on, which stops the terminal's own selection. 0051 and 0052 left it out for that
+reason; the owner asked for it, and `M` gives the mouse back (and Shift with a drag selects in most
+terminals regardless), so copying a host stays possible. The mouse calls the functions the keys call:
+
+- a click on a tab opens it; on a row moves the cursor, and on the row the cursor is on presses `Enter`;
+- a click on a key in the footer presses it, except `d`, which writes at once;
+- the wheel moves three rows, or scrolls the help or a list of values;
+- in a list of values a click chooses and a second click on the chosen line writes it; a click outside
+  cancels; a click never answers a question yes and never leaves a prompt.
+
+Where things are comes from the frame just drawn (`Hits`), so a click on a row that has scrolled away
+or on a part that is not drawn does nothing. A test clicks every footer key of every tab on four rows
+each and compares the files in the dashboard's folder before and after: no click writes. The panic hook
+and the exit path turn the capture off with the other terminal modes.
+
+### Narrow, short, plain terminals
+
+The minimum is 30 by 8. Tables are columns with a `keep` rank: when the width is short the columns of
+the lowest rank go first, then the widest shrink. Under 20 lines the Services tab drops its extension
+and method boxes; the header drops its path and clock when they do not fit. Tests draw every tab at
+40 by 12 and 60 by 16 and check that what matters of it is still there.
+
+Color: `NO_COLOR` turns it off. Otherwise 24 bits on Windows, `COLORTERM=truecolor` or `WT_SESSION`, the
+256-color cube when `TERM` has `256`, and the 16 colors of the user's palette for anything else. ASCII
+only when `SSOXY_TUI_ASCII` is set, `TERM` is `linux` or `dumb`, or the locale is not UTF-8 (not on
+Windows). Where color or reverse video may not tell the cursor row, the open tab is in brackets and a
+`>` stands in the border of the cursor row. The ASCII stand-ins are applied to the drawn buffer
+(`Theme::finish`), so a symbol a tab draws that has no stand-in shows as `?` and a test fails on it.
+
+### The waiting strip
+
+The Services tab has a strip, "Waiting now: ssoxy needs you", for commands that wait for the person.
+A log line with outcome `running` or `waiting` and a `waiting` field (`allow`, `sign_in`, or the writer's
+own words) is a wait; it counts while it has no ending line and its process (the `pid` of the line, with
+the start time) is alive. A wait is not a use and not a problem. The reader is generic and tested with
+lines written by hand.
+
+No command writes such a line on master yet: the allow wait of ADR 0049 and the sign-in wait are in code
+that the overlay and quiet-fetch branches are changing, so the writers go in after them. Until then the
+strip stays hidden. The line shape above is what they should write; the table of `reference/log.md`
+gets its row with them.
+
+## Alternatives not taken
+
+- **A watcher thread with file events.** The log is polled once a second already, and reading the tail
+  costs 16 ms; events add a dependency and a thread per platform for no change a person sees.
+- **Reading the whole log lazily, in the background.** The first screen would show a partial log with
+  counts that then jump. The newest 4 MiB covers what ssoxy writes before it rotates the file.
+- **Mouse hit-testing from the layout code.** Hits are recorded where each part is drawn, so the click
+  and the drawing cannot disagree after a layout change.
+- **A text-input crate**, as in 0051: a filter and a host are a few lines each.
+
+## Consequences
+
+- The dashboard reads at most 8 MiB of log at start and a few hundred bytes a tick, on any log size.
+- A terminal that does not report mouse events works as before; one that reports them but should keep
+  its selection has `M`.
+- A new key must be in `keys.rs`, or the test of the help fails; a new symbol must have an ASCII
+  stand-in; a new tab must filter, since `Tab::filters` has no exception left.
+- Not verified by a person: a real terminal run (the dashboard is never started by an agent), the mouse
+  and ASCII modes on real terminals, and any non-Windows terminal. The tests draw into a buffer.
