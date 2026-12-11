@@ -61,6 +61,18 @@ fn say_not_asserted(what: &str) {
     say(&format!("NOT ASSERTED: {what}"));
 }
 
+/// Whether no overlay holds the endpoint: binding it works. Not a connection to the overlay.
+fn endpoint_is_free() -> bool {
+    match ipc::Listener::bind() {
+        Ok(listener) => {
+            // Taken away again, so that the next overlay finds it as it was.
+            let _cleanup = listener.cleanup();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Polls `f` for up to `within`.
 fn until<T>(within: Duration, what: &str, mut f: impl FnMut() -> Option<T>) -> T {
     let end = Instant::now() + within;
@@ -186,11 +198,11 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
     say("asserted: the finished card left");
 
     // The overlay quits ten seconds after its last card and connection. Asking whether it is still
-    // there is a connection, which keeps it up for as long as it takes: so not before it is due.
+    // there must not be a connection, which would keep it up: binding the endpoint is not one, and
+    // only succeeds when no overlay holds it.
     drop(client);
-    std::thread::sleep(Duration::from_secs(11));
-    let end = Instant::now() + Duration::from_secs(20);
-    while ipc::connect().is_ok() {
+    let end = Instant::now() + Duration::from_secs(40);
+    while !endpoint_is_free() {
         if Instant::now() > end {
             // What is left running, for whoever reads the log.
             #[cfg(unix)]
@@ -219,7 +231,7 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
                     }
                 }
             }
-            panic!("waited 31s for the overlay to exit when idle");
+            panic!("waited 40s for the overlay to exit when idle");
         }
         std::thread::sleep(Duration::from_millis(500));
     }

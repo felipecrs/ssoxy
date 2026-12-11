@@ -60,20 +60,20 @@ pub fn run() -> io::Result<()> {
 
 /// The overlay on `surface`, listening on `listener`, until it has had nothing to show and nobody
 /// connected for `idle`. The tests give it a surface that opens no window.
-pub fn serve(
-    mut surface: Box<dyn Surface>,
-    mut listener: Listener,
-    idle: Duration,
-) -> io::Result<()> {
+pub fn serve(mut surface: Box<dyn Surface>, listener: Listener, idle: Duration) -> io::Result<()> {
     let (tx, rx) = mpsc::channel::<Event>();
     let wake = Arc::new(surface.waker());
     let live = Arc::new(AtomicUsize::new(0));
-    // The socket is taken away when this returns, whichever way.
-    let _cleanup = listener.cleanup();
+    let cleanup = listener.cleanup();
     let stop = Arc::new(AtomicBool::new(false));
     let accepting = {
         let (tx, wake, live, stop) = (tx.clone(), wake.clone(), live.clone(), stop.clone());
         std::thread::spawn(move || {
+            // The accept thread owns the endpoint, and lets go of it in this order: the socket is
+            // taken away first, then the listener (and the lock with it) is dropped, so that an
+            // overlay that binds the moment the lock is free never has its socket removed.
+            let mut listener = listener;
+            let _cleanup = cleanup;
             let (mut next, mut errors) = (0u64, 0u32);
             loop {
                 let conn = match listener.accept() {
