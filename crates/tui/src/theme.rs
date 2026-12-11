@@ -1,12 +1,27 @@
 //! The colors, which fall back to what the terminal can show: 24-bit, the 256-color cube, or none
 //! at all with `NO_COLOR` (<https://no-color.org>), where weight and underline say what color
 //! would (ADR 0051).
+use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, BorderType};
 
+/// How many colors the terminal can show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Depth {
+    /// 24-bit.
+    True,
+    /// The 256-color cube.
+    Indexed,
+    /// The 16 colors every terminal has, which the user's own palette maps.
+    Ansi16,
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme {
+    /// No color at all (`NO_COLOR`): weight and underline say what color would.
     pub mono: bool,
+    /// Only ASCII is drawn: borders, marks and the chart's bars have plain stand-ins.
+    pub ascii: bool,
     accent: Color,
     ok: Color,
     warn: Color,
@@ -23,31 +38,67 @@ fn rgb(truecolor: bool, r: u8, g: u8, b: u8) -> Color {
 }
 
 impl Theme {
-    /// From the environment: `NO_COLOR`, and whether the terminal says it has 24-bit color.
+    /// From the environment: `NO_COLOR`, how many colors the terminal says it has, and whether it
+    /// can be trusted with more than ASCII.
     pub fn detect() -> Theme {
         let var = |k: &str| std::env::var(k).unwrap_or_default();
-        let mono = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        let truecolor = cfg!(windows)
+        Theme::from_env(&var, cfg!(windows))
+    }
+
+    /// As [`Theme::detect`], from `var` (the environment) on a system that is `windows` or not.
+    pub fn from_env(var: &dyn Fn(&str) -> String, windows: bool) -> Theme {
+        let mono = !var("NO_COLOR").is_empty();
+        let term = var("TERM");
+        let depth = if windows
             || ["truecolor", "24bit"].contains(&var("COLORTERM").as_str())
-            || !var("WT_SESSION").is_empty();
-        Theme::new(mono, truecolor)
+            || !var("WT_SESSION").is_empty()
+        {
+            Depth::True
+        } else if term.contains("256") {
+            Depth::Indexed
+        } else {
+            Depth::Ansi16
+        };
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .map(|k| var(k))
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
+            .to_lowercase();
+        let plain_locale =
+            !windows && !locale.is_empty() && !locale.contains("utf-8") && !locale.contains("utf8");
+        let ascii =
+            !var("SSOXY_TUI_ASCII").is_empty() || term == "dumb" || term == "linux" || plain_locale;
+        Theme::with(mono, depth, ascii)
     }
 
     pub fn new(mono: bool, truecolor: bool) -> Theme {
-        let c = |r, g, b| {
+        let depth = if truecolor {
+            Depth::True
+        } else {
+            Depth::Indexed
+        };
+        Theme::with(mono, depth, false)
+    }
+
+    pub fn with(mono: bool, depth: Depth, ascii: bool) -> Theme {
+        let c = |r, g, b, ansi: Color| {
             if mono {
                 Color::Reset
+            } else if depth == Depth::Ansi16 {
+                ansi
             } else {
-                rgb(truecolor, r, g, b)
+                rgb(depth == Depth::True, r, g, b)
             }
         };
         Theme {
             mono,
-            accent: c(122, 162, 247),
-            ok: c(158, 206, 106),
-            warn: c(224, 175, 104),
-            err: c(247, 118, 142),
-            faint: c(115, 122, 162),
+            ascii,
+            accent: c(122, 162, 247, Color::Cyan),
+            ok: c(158, 206, 106, Color::Green),
+            warn: c(224, 175, 104, Color::Yellow),
+            err: c(247, 118, 142, Color::Red),
+            faint: c(115, 122, 162, Color::DarkGray),
         }
     }
 
@@ -95,11 +146,31 @@ impl Theme {
     pub fn outcome(&self, outcome: &str) -> Style {
         match outcome {
             "done" => self.ok(),
-            "running" | "acting" => self.accent(),
+            "running" | "acting" | "waiting" => self.accent(),
             "needs_user" | "declined" => self.warn(),
             "failed" | "exited" => self.err(),
             _ => self.faint(),
         }
+    }
+
+    /// The last thing done to a frame: with only ASCII to draw, every mark that is not ASCII is
+    /// turned into a stand-in for it.
+    pub fn finish(&self, buf: &mut Buffer) {
+        if !self.ascii {
+            return;
+        }
+        for cell in buf.content.iter_mut() {
+            if !cell.symbol().is_ascii() {
+                let plain = ascii_of(cell.symbol());
+                cell.set_symbol(plain);
+            }
+        }
+    }
+
+    /// Whether weight and a mark must say what color or reverse video would: where there is no
+    /// color, or nothing but ASCII, the cursor line and the open tab get a mark in the text.
+    pub fn marks(&self) -> bool {
+        self.mono || self.ascii
     }
 
     pub fn block<'a>(&self, title: impl Into<ratatui::text::Line<'a>>) -> Block<'a> {
@@ -107,6 +178,39 @@ impl Theme {
             .border_type(BorderType::Rounded)
             .border_style(self.faint())
             .title(title.into())
+    }
+}
+
+/// What stands for a mark that is not ASCII, when only ASCII can be drawn.
+fn ascii_of(symbol: &str) -> &'static str {
+    match symbol {
+        "│" | "▏" => "|",
+        "─" => "-",
+        "╭" | "╮" | "╰" | "╯" | "┌" | "┐" | "└" | "┘" | "├" | "┤" | "┬" | "┴" | "┼" => {
+            "+"
+        }
+        "◆" | "●" => "*",
+        "·" => ".",
+        "…" => "~",
+        "✓" => "+",
+        "✗" | "×" => "x",
+        "↑" => "^",
+        "↓" => "v",
+        "→" => ">",
+        "←" => "<",
+        "“" | "”" => "\"",
+        "‘" | "’" => "'",
+        "–" | "—" => "-",
+        // The chart of uses per minute, from none to the most.
+        "▁" => "_",
+        "▂" => ".",
+        "▃" => ":",
+        "▄" => "-",
+        "▅" => "=",
+        "▆" => "+",
+        "▇" => "*",
+        "█" => "#",
+        _ => "?",
     }
 }
 

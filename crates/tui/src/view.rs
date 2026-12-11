@@ -1,19 +1,27 @@
 //! Drawing: the frame around the tabs (header, tab bar, footer, help) and the helpers the tabs share.
-//! It reads the [`App`] and changes nothing, so a test draws it into a buffer and reads the screen
-//! (ADR 0051). Every string that came from a file was cleaned when it was loaded.
-use crate::state::{App, Prompt};
+//! It reads the [`App`] and changes nothing but the record of where things are on the screen
+//! ([`Hits`], for the mouse), so a test draws it into a buffer and reads the screen (ADR 0051).
+//! Every string that came from a file was cleaned when it was loaded.
+use crate::fmt::{clean, clip, wrap};
+use crate::state::{App, Hits, Pick, Prompt};
 use crate::tabs::{self, Tab};
 use crate::theme::Theme;
 use ratatui::Frame;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 
-/// The smallest terminal the tabs are laid out for; a smaller one gets a note, not a broken frame.
-pub const MIN: (u16, u16) = (60, 12);
+/// The smallest terminal the dashboard draws in; a smaller one gets a note, not a broken frame. Up
+///
+pub const MIN: (u16, u16) = (30, 8);
+
+/// Below this many lines a tab keeps only its list.
+pub const SHORT: u16 = 20;
 
 pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
     let area = f.area();
+    app.hits.replace(Hits::default());
     if area.width < MIN.0 || area.height < MIN.1 {
         let text = format!(
             "ssoxy: the terminal is {}x{}; the dashboard needs at least {}x{}.",
@@ -33,7 +41,7 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
     tabs::draw(f, body, app, t);
     footer(f, foot, app, t);
     if let Some(pick) = &app.pick {
-        pick_list(f, area, pick, t);
+        pick_list(f, area, app, pick, t);
     }
     if let Some(confirm) = &app.confirm {
         question(f, area, &confirm.question(), t);
@@ -41,49 +49,58 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
     if app.help {
         help(f, area, app, t);
     }
+    t.finish(f.buffer_mut());
 }
 
 /// A question in a box in the middle of the screen, wrapped, so that it is read whole at any width.
 fn question(f: &mut Frame, area: Rect, text: &str, t: &Theme) {
     let w = area.width.min(72);
     let inner = usize::from(w.saturating_sub(2)).max(1);
-    let rows = text.chars().count().div_ceil(inner) as u16 + 1;
-    let h = (rows + 2).min(area.height);
-    let rect = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    };
+    let lines: Vec<Line> = wrap(&clean(text), inner)
+        .into_iter()
+        .map(Line::raw)
+        .collect();
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let rect = centered(area, w, h);
     f.render_widget(Clear, rect);
     f.render_widget(
-        Paragraph::new(crate::fmt::clean(text))
-            .wrap(Wrap { trim: true })
+        Paragraph::new(lines)
             .style(t.warn())
             .block(t.block(" Confirm ")),
         rect,
     );
 }
 
+/// A `w` by `h` box in the middle of `area`.
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let (w, h) = (w.min(area.width), h.min(area.height));
+    Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    }
+}
+
 /// The values of a key, in a box in the middle of the screen, with the cursor on one.
-fn pick_list(f: &mut Frame, area: Rect, pick: &crate::state::Pick, t: &Theme) {
-    let labels: Vec<String> = pick.options.iter().map(crate::state::Pick::label).collect();
-    let title = format!(" {} ", crate::fmt::clean(&pick.title));
+fn pick_list(f: &mut Frame, area: Rect, app: &App, pick: &Pick, t: &Theme) {
+    let labels: Vec<String> = pick.options.iter().map(Pick::label).collect();
+    let title = format!(
+        " {} ",
+        clip(
+            &clean(&pick.title),
+            usize::from(area.width).saturating_sub(4)
+        )
+    );
     let wide = labels
         .iter()
         .map(|l| l.chars().count() + 4)
         .max()
         .unwrap_or(0);
-    let w = (wide.max(title.chars().count() + 2) as u16).min(area.width);
-    let h = (labels.len() as u16 + 2).min(area.height);
-    let rect = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    };
-    let rows = usize::from(h.saturating_sub(2));
-    let from = crate::view::window(pick.sel, labels.len(), rows);
+    let w = wide.max(title.chars().count() + 2) as u16;
+    let rect = centered(area, w, labels.len() as u16 + 2);
+    let rows = usize::from(rect.height.saturating_sub(2));
+    let from = window(pick.sel, labels.len(), rows);
     let lines: Vec<Line> = labels
         .iter()
         .enumerate()
@@ -94,13 +111,33 @@ fn pick_list(f: &mut Frame, area: Rect, pick: &crate::state::Pick, t: &Theme) {
             false => Line::raw(format!("  {l}")),
         })
         .collect();
+    let mut hits = app.hits.borrow_mut();
+    hits.popup = Some(rect);
+    for r in 0..lines.len() {
+        let line = Rect::new(
+            rect.x + 1,
+            rect.y + 1 + r as u16,
+            rect.width.saturating_sub(2),
+            1,
+        );
+        hits.pick_rows.push((line, from + r));
+    }
+    drop(hits);
     f.render_widget(Clear, rect);
     f.render_widget(Paragraph::new(lines).block(t.block(title)), rect);
 }
 
 fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let version = env!("CARGO_PKG_VERSION");
-    let now = app.snap.at.map(crate::fmt::stamp).unwrap_or_default();
+    // The date goes first on a narrow screen: the time is what changes.
+    let now = app
+        .snap
+        .at
+        .map(|at| match area.width >= 60 {
+            true => crate::fmt::stamp(at),
+            false => crate::fmt::clock(at),
+        })
+        .unwrap_or_default();
     let line = Line::from(vec![
         Span::styled(
             "◆ ssoxy ",
@@ -116,10 +153,14 @@ fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         ),
     ]);
     f.render_widget(Paragraph::new(line), area);
-    f.render_widget(
-        Paragraph::new(Span::styled(format!("{now} UTC"), t.faint())).alignment(Alignment::Right),
-        area,
-    );
+    // Where the clock would run into the version, it is left out.
+    if usize::from(area.width) >= 24 + now.len() {
+        f.render_widget(
+            Paragraph::new(Span::styled(format!("{now} UTC"), t.faint()))
+                .alignment(Alignment::Right),
+            area,
+        );
+    }
 }
 
 fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
@@ -131,19 +172,77 @@ fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         .sum();
     let short = usize::from(area.width) < full;
     let mut spans = Vec::new();
+    let mut hits = app.hits.borrow_mut();
+    let mut x = area.x;
     for (i, tab) in Tab::ALL.iter().enumerate() {
         let on = *tab == app.tab;
         let label = match (short, on) {
             (true, false) => format!(" {} ", i + 1),
+            // Where there is no color the open tab is in brackets, the width of the spaces.
+            (_, true) if t.marks() => format!("[{} {}]", i + 1, tab.title()),
             _ => format!(" {} {} ", i + 1, tab.title()),
         };
+        let width = label.chars().count() as u16;
+        if x < area.right() {
+            let rect = Rect::new(x, area.y, width.min(area.right() - x), 1);
+            hits.tabs.push((rect, *tab));
+        }
+        // A bar that is short on room has no gap between the labels.
+        x = x.saturating_add(width + u16::from(!short));
         spans.push(match on {
             true => Span::styled(label, t.selected()),
             false => Span::styled(label, t.faint()),
         });
-        spans.push(Span::raw(" "));
+        if !short {
+            spans.push(Span::raw(" "));
+        }
     }
+    drop(hits);
     f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The key a footer label names, for a click on it.
+fn key_code(label: &str) -> Option<KeyCode> {
+    let mut chars = label.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(KeyCode::Char(c)),
+        _ => match label {
+            "Enter" => Some(KeyCode::Enter),
+            "Esc" => Some(KeyCode::Esc),
+            "Tab" => Some(KeyCode::Tab),
+            _ => None,
+        },
+    }
+}
+
+/// The keys of the tab in the footer, with what each does, as many as the width holds: the keys
+/// that matter least go first (`q`, then `Tab`, then the last of the tab's), and `?` stays.
+fn footer_keys(app: &App, width: usize) -> Vec<(&'static str, &'static str)> {
+    let mut keys: Vec<(&'static str, &'static str)> = app.tab.keys().to_vec();
+    keys.extend([("Tab", "next"), ("?", "help"), ("q", "quit")]);
+    let wide = |keys: &[(&str, &str)]| -> usize {
+        keys.iter()
+            .map(|(k, what)| k.chars().count() + what.chars().count() + 3)
+            .sum()
+    };
+    let help = |keys: &[(&str, &str)]| keys.iter().position(|(k, _)| *k == "?");
+    while wide(&keys) > width && keys.len() > 1 {
+        // Drop the last key that is not `?`.
+        let at = match keys.iter().rposition(|(k, _)| *k != "?") {
+            Some(at) => at,
+            None => break,
+        };
+        // `Tab` and `q` are given up before the keys the tab has of its own.
+        let at = ["q", "Tab"]
+            .iter()
+            .find_map(|name| keys.iter().position(|(k, _)| k == name))
+            .unwrap_or(at);
+        keys.remove(at);
+        if help(&keys).is_none() {
+            break;
+        }
+    }
+    keys
 }
 
 fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
@@ -158,11 +257,16 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             Prompt::AllowHost => "Enter allows it, Esc cancels",
             Prompt::Setting => "Enter saves it, Esc cancels (`d` unsets a key)",
         };
-        Line::from(vec![
+        let mut spans = vec![
             Span::styled(format!("{what}: "), t.accent()),
-            Span::raw(format!("{}▏", input.text)),
-            Span::styled(format!("   {hint}"), t.faint()),
-        ])
+            Span::raw(format!("{}▏", clean(&input.text))),
+        ];
+        if input.prompt == Prompt::Filter {
+            let (shown, all) = tabs::counts(app);
+            spans.push(Span::styled(format!("  {shown} of {all}"), t.bold()));
+        }
+        spans.push(Span::styled(format!("   {hint}"), t.faint()));
+        Line::from(spans)
     } else if app.pick.is_some() {
         Line::from(vec![
             Span::styled(" ↑↓ ", t.selected()),
@@ -186,10 +290,18 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         )
     } else {
         let mut spans = Vec::new();
-        let global: &[(&str, &str)] = &[("Tab", "next"), ("?", "help"), ("q", "quit")];
-        for (k, what) in app.tab.keys().iter().chain(global) {
-            spans.push(Span::styled(format!(" {k} "), t.selected()));
-            spans.push(Span::styled(format!("{what} "), t.faint()));
+        let mut hits = app.hits.borrow_mut();
+        let mut x = area.x;
+        for (k, what) in footer_keys(app, usize::from(area.width)) {
+            let (key, label) = (format!(" {k} "), format!("{what} "));
+            let width = (key.chars().count() + label.chars().count()) as u16;
+            if let (Some(code), true) = (key_code(k), x < area.right()) {
+                hits.keys
+                    .push((Rect::new(x, area.y, width.min(area.right() - x), 1), code));
+            }
+            x = x.saturating_add(width);
+            spans.push(Span::styled(key, t.selected()));
+            spans.push(Span::styled(label, t.faint()));
         }
         Line::from(spans)
     };
@@ -232,53 +344,253 @@ pub fn window(sel: usize, len: usize, height: usize) -> usize {
     sel.saturating_sub(height / 2).min(len - height)
 }
 
+/// A column of a table: how wide it is where there is room, and how long it stays as the screen
+/// narrows (the column with the lowest `keep` goes first).
+#[derive(Clone, Copy)]
+pub struct Column {
+    pub head: &'static str,
+    pub width: usize,
+    /// The narrowest it is worth showing.
+    pub min: usize,
+    pub keep: u8,
+    pub right: bool,
+}
+
+pub const fn col(head: &'static str, width: usize, min: usize, keep: u8) -> Column {
+    Column {
+        head,
+        width,
+        min,
+        keep,
+        right: false,
+    }
+}
+
+impl Column {
+    pub const fn right(mut self) -> Column {
+        self.right = true;
+        self
+    }
+}
+
+/// How wide each column is in `width` characters, and `0` for the ones left out. Columns are left
+/// out, the lowest `keep` first, until the rest fit at their narrowest (`min`); then the widest of
+/// those that stay give up width until the line fits.
+pub fn plan(cols: &[Column], width: usize) -> Vec<usize> {
+    let least = |c: &Column| c.min.min(c.width);
+    let mut kept: Vec<usize> = (0..cols.len()).collect();
+    let need = |kept: &[usize]| kept.iter().map(|i| least(&cols[*i]) + 1).sum::<usize>();
+    while kept.len() > 1 && need(&kept) > width {
+        let gone = (0..kept.len())
+            .min_by_key(|n| (cols[kept[*n]].keep, std::cmp::Reverse(*n)))
+            .unwrap_or(0);
+        kept.remove(gone);
+    }
+    let mut at = vec![0; cols.len()];
+    for i in &kept {
+        at[*i] = cols[*i].width;
+    }
+    let mut excess = at
+        .iter()
+        .filter(|w| **w > 0)
+        .map(|w| w + 1)
+        .sum::<usize>()
+        .saturating_sub(width);
+    while excess > 0 {
+        let widest = kept
+            .iter()
+            .copied()
+            .filter(|i| at[*i] > least(&cols[*i]))
+            .max_by_key(|i| at[*i]);
+        match widest {
+            Some(i) => {
+                at[i] -= 1;
+                excess -= 1;
+            }
+            // Only one column is left and it is still too wide: the line is cut where it ends.
+            None => break,
+        }
+    }
+    at
+}
+
+/// The line of column heads for the columns `plan` kept.
+pub fn heads<'a>(cols: &[Column], plan: &[usize], t: &Theme) -> Line<'a> {
+    let spans = cols
+        .iter()
+        .zip(plan)
+        .filter(|(_, w)| **w > 0)
+        .map(|(c, w)| {
+            let text = clip(c.head, *w);
+            let text = match c.right {
+                true => format!("{text:>w$} "),
+                false => format!("{text:<w$} "),
+            };
+            Span::styled(text, t.faint())
+        })
+        .collect::<Vec<_>>();
+    Line::from(spans)
+}
+
+/// The cells of one row, in the columns `plan` kept: each text is cut and padded to its column.
+pub fn cells<'a>(
+    cols: &[Column],
+    plan: &[usize],
+    texts: Vec<(String, ratatui::style::Style)>,
+) -> Vec<Span<'a>> {
+    cols.iter()
+        .zip(plan)
+        .zip(texts)
+        .filter(|((_, w), _)| **w > 0)
+        .map(|((c, w), (text, style))| {
+            let text = clip(&text, *w);
+            let text = match c.right {
+                true => format!("{text:>w$} "),
+                false => format!("{text:<w$} "),
+            };
+            Span::styled(text, style)
+        })
+        .collect()
+}
+
+/// A list to draw in a box: the lines of it, which of them the cursor is on, and what item each
+/// line is (`None` for a heading), which the mouse needs.
+pub struct Listing<'a> {
+    pub title: String,
+    pub lines: Vec<Line<'a>>,
+    /// The line the cursor is on, which the window keeps in view.
+    pub at: usize,
+    /// For each line, the item it is, as the tab numbers its items.
+    pub items: Vec<Option<usize>>,
+    /// The item the cursor is on, and how many items the list has, for the corner of the box.
+    pub sel: usize,
+    pub total: usize,
+}
+
+/// Draws `list` in `area`, as much of it as fits with the cursor in view, and notes where its rows
+/// are for the mouse. The filter that is kept shows in the title.
+pub fn list(f: &mut Frame, area: Rect, app: &App, list: Listing<'_>, t: &Theme) {
+    let height = usize::from(area.height.saturating_sub(2));
+    let start = window(list.at, list.lines.len(), height);
+    let mut title = list.title.trim_end().to_owned();
+    let filter = app.filter();
+    if !filter.is_empty() {
+        title.push_str(&format!(", “{}”", clip(&clean(filter), 24)));
+    }
+    title.push(' ');
+    let shown: Vec<Line> = list.lines.into_iter().skip(start).take(height).collect();
+    {
+        let mut hits = app.hits.borrow_mut();
+        for (r, _) in shown.iter().enumerate() {
+            if let Some(Some(item)) = list.items.get(start + r) {
+                let row = Rect::new(
+                    area.x + 1,
+                    area.y + 1 + r as u16,
+                    area.width.saturating_sub(2),
+                    1,
+                );
+                hits.rows.push((row, *item));
+            }
+        }
+    }
+    let position = match list.total {
+        0 => String::new(),
+        n => format!(" {}/{n} ", list.sel.min(n - 1) + 1),
+    };
+    f.render_widget(
+        Paragraph::new(shown).block(
+            t.block(title)
+                .title_bottom(Line::styled(position, t.faint()).right_aligned()),
+        ),
+        area,
+    );
+    // Where the cursor line can't be told by color, a `>` in the border points at it.
+    if t.marks() {
+        let hits = app.hits.borrow();
+        if let Some((row, _)) = hits.rows.iter().find(|(_, item)| *item == list.sel) {
+            f.buffer_mut()[(area.x, row.y)].set_symbol(">");
+        }
+    }
+}
+
 /// The keys of the tab that is open, and those of every tab, from the one table the docs page is
-/// checked against ([`crate::keys`]).
+/// checked against ([`crate::keys`]). It scrolls where it is taller than the screen.
 fn help(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let plain = |keys: &str| keys.replace('`', "");
-    let mut lines: Vec<Line> = vec![Line::styled("Every tab", t.bold())];
-    for (keys, what) in crate::keys::every() {
-        lines.push(Line::from(vec![
-            Span::styled(format!("  {}  ", plain(&keys)), t.accent()),
-            Span::raw(what),
-        ]));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::styled(
-        format!("{}: {}", app.tab.title(), tabs::about(app.tab)),
-        t.bold(),
-    ));
-    for (keys, what) in crate::keys::of(app.tab) {
-        lines.push(Line::from(vec![
-            Span::styled(format!("  {}  ", plain(&keys)), t.accent()),
-            Span::raw(what),
-        ]));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::styled(
-        "It reads ssoxy's own files and changes only what a key above says, the way the commands do, logging each change as a `tui` line.",
-        t.faint(),
-    ));
     let w = area.width.min(100);
-    // Lines wrap inside the box: count the rows they take.
-    let rows: usize = lines
-        .iter()
-        .map(|l| (l.width().max(1)).div_ceil(usize::from(w.saturating_sub(2)).max(1)))
-        .sum();
-    let h = (rows as u16 + 2).min(area.height);
-    let rect = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
+    let inner = usize::from(w.saturating_sub(2)).max(1);
+    let mut lines: Vec<Line> = Vec::new();
+    let section = |lines: &mut Vec<Line>, title: String, rows: Vec<crate::keys::Row>| {
+        lines.push(Line::styled(title, t.bold()));
+        for (keys, what) in rows {
+            let keys = plain(&keys);
+            let text = plain(what);
+            // The keys on a line of their own when the two do not fit side by side.
+            let side = inner >= 50 && keys.chars().count() <= 24;
+            match side {
+                true => {
+                    let col = keys.chars().count() + 4;
+                    for (i, part) in wrap(&text, inner - col).into_iter().enumerate() {
+                        lines.push(match i {
+                            0 => Line::from(vec![
+                                Span::styled(format!("  {keys}  "), t.accent()),
+                                Span::raw(part),
+                            ]),
+                            _ => Line::raw(format!("{:col$}{part}", "")),
+                        });
+                    }
+                }
+                false => {
+                    lines.push(Line::styled(format!("  {keys}"), t.accent()));
+                    lines.extend(
+                        wrap(&text, inner - 4)
+                            .into_iter()
+                            .map(|p| Line::raw(format!("    {p}"))),
+                    );
+                }
+            }
+        }
     };
-    f.render_widget(Clear, rect);
-    f.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(t.block(" Help (any key closes) ")),
-        rect,
+    section(&mut lines, "Every tab".to_owned(), crate::keys::every());
+    lines.push(Line::raw(""));
+    section(
+        &mut lines,
+        format!("{}: {}", app.tab.title(), tabs::about(app.tab)),
+        crate::keys::of(app.tab),
     );
+    lines.push(Line::raw(""));
+    section(&mut lines, "The mouse".to_owned(), crate::keys::mouse());
+    lines.push(Line::raw(""));
+    lines.extend(
+        wrap(
+            "It reads ssoxy's own files and changes only what a key above says, the way the commands do, logging each change as a `tui` line.",
+            inner,
+        )
+        .into_iter()
+        .map(|l| Line::styled(l, t.faint())),
+    );
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let rect = centered(area, w, h);
+    let height = usize::from(rect.height.saturating_sub(2));
+    let max = lines.len().saturating_sub(height);
+    {
+        let mut hits = app.hits.borrow_mut();
+        hits.popup = Some(rect);
+        hits.help_max = max;
+        hits.help_height = height;
+    }
+    let from = app.help_scroll.min(max);
+    let title = match max {
+        0 => " Help (any key closes) ".to_owned(),
+        _ => format!(
+            " Help {}/{} (↑↓ scroll, any other key closes) ",
+            from + 1,
+            max + 1
+        ),
+    };
+    let shown: Vec<Line> = lines.into_iter().skip(from).take(height).collect();
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(shown).block(t.block(title)), rect);
 }
 
 /// The screen as text, one line per row: what a test reads.
@@ -451,10 +763,13 @@ mod tests {
             (120, 40),
             (200, 60),
             (60, 12),
+            (40, 12),
+            (60, 16),
+            (30, 8),
             (40, 10),
             (1, 1),
             (10, 3),
-            (59, 11),
+            (29, 7),
         ] {
             for tab in Tab::ALL {
                 a.tab = tab;
@@ -466,7 +781,8 @@ mod tests {
             }
         }
         a.tab = Tab::Services;
-        assert!(screen(&a, 40, 10, &theme()).contains("needs at least 60x12"));
+        let note = screen(&a, 29, 7, &theme());
+        assert!(note.contains("29x7") && note.contains("30x8"), "{note}");
     }
 
     #[test]
@@ -692,10 +1008,24 @@ mod tests {
                 .any(|c| !matches!(c.fg, Color::Reset) || !matches!(c.bg, Color::Reset));
             assert_eq!(colored, any_color, "mono {mono}");
         }
-        assert_eq!(
-            screen(&a, 120, 40, &Theme::new(true, true)),
-            screen(&a, 120, 40, &Theme::new(false, true))
+        // The text is the same but for the marks that stand in for what color and reverse video
+        // say: the open tab in brackets and a `>` in the border of the cursor line.
+        let mono = screen(&a, 120, 40, &Theme::new(true, true));
+        let colored = screen(&a, 120, 40, &Theme::new(false, true));
+        assert!(
+            mono.contains("[1 Services]") && mono.contains(">www.gog.com"),
+            "{mono}"
         );
+        assert_eq!(mono.lines().count(), colored.lines().count());
+        for (m, c) in mono.lines().zip(colored.lines()) {
+            assert_eq!(m.chars().count(), c.chars().count());
+            for (x, y) in m.chars().zip(c.chars()) {
+                assert!(
+                    x == y || (matches!(x, '>' | '[' | ']') && matches!(y, ' ' | '│')),
+                    "{m}\n{c}"
+                );
+            }
+        }
     }
 
     #[test]

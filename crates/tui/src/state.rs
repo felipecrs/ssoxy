@@ -4,8 +4,13 @@
 use crate::data::{Env, Loader, Snapshot};
 use crate::edit::Scope;
 use crate::tabs::{self, Tab, actions, catalog, extension, health, log, services, settings, sites};
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -106,12 +111,37 @@ fn shared(also: &[String], what: &str) -> String {
     }
 }
 
+/// Where the last frame put what the mouse can reach. The drawing fills it as it goes (it draws
+/// from `&App`, so it is a `RefCell`), and a click is looked up in it: what is under the pointer
+/// is what the person saw, with no second layout to keep in step.
+#[derive(Default, Clone, Debug)]
+pub struct Hits {
+    /// Each tab's label in the bar.
+    pub tabs: Vec<(Rect, Tab)>,
+    /// Each key shown in the footer, which a click presses.
+    pub keys: Vec<(Rect, KeyCode)>,
+    /// The rows of the list of the open tab, with the item each is.
+    pub rows: Vec<(Rect, usize)>,
+    /// The box of a list of values or of the help, when one is open.
+    pub popup: Option<Rect>,
+    /// The lines of the list of values.
+    pub pick_rows: Vec<(Rect, usize)>,
+    /// How far the help can scroll, and how many lines it shows at once.
+    pub help_max: usize,
+    pub help_height: usize,
+}
+
 pub struct App {
     pub env: Env,
     pub snap: Snapshot,
     pub tab: Tab,
     pub help: bool,
+    /// The first line of the help that shows.
+    pub help_scroll: usize,
     pub quit: bool,
+    /// Whether the mouse is the dashboard's (it is by default); off, the terminal selects text.
+    pub mouse: bool,
+    pub hits: RefCell<Hits>,
     pub input: Option<Input>,
     pub pick: Option<Pick>,
     pub confirm: Option<Confirm>,
@@ -175,7 +205,10 @@ impl App {
             snap,
             tab: Tab::Services,
             help: false,
+            help_scroll: 0,
             quit: false,
+            mouse: true,
+            hits: RefCell::default(),
             input: None,
             pick: None,
             confirm: None,
@@ -213,7 +246,7 @@ impl App {
             Tab::Services => &self.services.filter,
             Tab::Sites => &self.sites.filter,
             Tab::Log => &self.log.filter,
-            Tab::Health => "",
+            Tab::Health => &self.health.filter,
             Tab::Settings => &self.settings.filter,
             Tab::Extension => &self.ext.filter,
             Tab::Catalog => &self.catalog.filter,
@@ -230,7 +263,7 @@ impl App {
             Tab::Extension => self.ext.filter = text,
             Tab::Catalog => self.catalog.filter = text,
             Tab::Actions => self.actions.filter = text,
-            Tab::Health => {}
+            Tab::Health => self.health.filter = text,
         }
     }
 
@@ -277,8 +310,7 @@ impl App {
             return;
         }
         if self.help {
-            self.help = false;
-            return;
+            return self.help_key(k);
         }
         if self.pick.is_some() {
             return self.pick_key(k);
@@ -294,7 +326,27 @@ impl App {
         }
         match k.code {
             KeyCode::Char('q') => self.quit = true,
-            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('?') => {
+                self.help = true;
+                self.help_scroll = 0;
+            }
+            KeyCode::Char('M') => {
+                self.mouse = !self.mouse;
+                let said = match self.mouse {
+                    true => {
+                        "The mouse is the dashboard's: click and scroll. `M` gives it back for selecting text."
+                    }
+                    false => "The mouse is the terminal's: select text. `M` takes it again.",
+                };
+                self.say(said, false);
+            }
+            // Esc drops the filter that was kept with Enter, once the line of the Log is closed.
+            KeyCode::Esc
+                if !self.filter().is_empty() && !(self.tab == Tab::Log && self.log.detail) =>
+            {
+                self.set_filter(String::new());
+                tabs::filtered(self);
+            }
             KeyCode::Tab => self.tab = self.tab.at(1),
             KeyCode::BackTab => self.tab = self.tab.at(-1),
             KeyCode::Char(c @ '1'..='9') => {
@@ -325,7 +377,9 @@ impl App {
             return;
         };
         let line = text.split(['\n', '\r']).next().unwrap_or_default();
-        input.text.extend(line.chars().filter(|c| !c.is_control()));
+        input
+            .text
+            .extend(line.chars().filter(|c| crate::fmt::plain(*c)));
         self.sync_filter();
     }
 
@@ -363,6 +417,102 @@ impl App {
         }
     }
 
+    /// A key while the help is open: the keys that move scroll it, any other closes it.
+    fn help_key(&mut self, k: KeyEvent) {
+        let page = self.hits.borrow().help_height.max(1) as isize;
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.scroll_help(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll_help(1),
+            KeyCode::PageUp => self.scroll_help(-page),
+            KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_help(page),
+            KeyCode::Home | KeyCode::Char('g') => self.help_scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => self.help_scroll = usize::MAX,
+            _ => self.help = false,
+        }
+        self.scroll_help(0);
+    }
+
+    /// Moves the help `by` lines, inside what it has.
+    fn scroll_help(&mut self, by: isize) {
+        let max = self.hits.borrow().help_max;
+        self.help_scroll = self.help_scroll.saturating_add_signed(by).min(max);
+    }
+
+    /// A mouse event: a click on a tab, a key of the footer, a row, or a line of a list of values,
+    /// and the wheel, which scrolls what is under it. Each does what the key for it does, through
+    /// the same functions; the rest of the mouse (moving, dragging, the other buttons) does nothing.
+    pub fn mouse(&mut self, m: MouseEvent) {
+        if !self.mouse {
+            return;
+        }
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.click(Position::new(m.column, m.row)),
+            MouseEventKind::ScrollUp => self.wheel(-1),
+            MouseEventKind::ScrollDown => self.wheel(1),
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, at: Position) {
+        let hits = self.hits.borrow().clone();
+        // A click answers the question or closes the help as a key does; it never says yes.
+        if self.help {
+            self.help = false;
+            return;
+        }
+        if self.confirm.is_some() {
+            self.confirm = None;
+            return;
+        }
+        if let Some(pick) = &self.pick {
+            match hits.pick_rows.iter().find(|(r, _)| r.contains(at)) {
+                // The line under the cursor again is Enter: it writes the value.
+                Some((_, i)) if *i == pick.sel => self.key(synth(KeyCode::Enter)),
+                Some((_, i)) => {
+                    let i = *i;
+                    if let Some(pick) = self.pick.as_mut() {
+                        pick.sel = i;
+                    }
+                }
+                None if hits.popup.is_some_and(|p| p.contains(at)) => {}
+                None => self.pick = None,
+            }
+            return;
+        }
+        // Typing in the footer goes on until Enter or Esc.
+        if self.input.is_some() {
+            return;
+        }
+        if let Some((_, tab)) = hits.tabs.iter().find(|(r, _)| r.contains(at)) {
+            self.tab = *tab;
+            tabs::opened(self);
+        } else if let Some((_, code)) = hits.keys.iter().find(|(r, _)| r.contains(at)) {
+            self.key(synth(*code));
+        } else if let Some((_, i)) = hits.rows.iter().find(|(r, _)| r.contains(at)) {
+            match tabs::cursor(self) == *i {
+                true => tabs::key(self, synth(KeyCode::Enter)),
+                false => tabs::select(self, *i),
+            }
+        }
+    }
+
+    /// The wheel: three lines of the help, the list of values or the tab.
+    fn wheel(&mut self, dir: isize) {
+        if self.help {
+            return self.scroll_help(3 * dir);
+        }
+        if self.confirm.is_some() || self.input.is_some() {
+            return;
+        }
+        let code = if dir < 0 { KeyCode::Up } else { KeyCode::Down };
+        for _ in 0..3 {
+            match self.pick.is_some() {
+                true => self.pick_key(synth(code)),
+                false => tabs::key(self, synth(code)),
+            }
+        }
+    }
+
     fn input_key(&mut self, k: KeyEvent) {
         let Some(input) = self.input.as_mut() else {
             return;
@@ -383,7 +533,10 @@ impl App {
                 input.text.pop();
                 self.sync_filter();
             }
-            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+            // What is typed shows in the footer: no control character, no bidi override.
+            KeyCode::Char(c)
+                if !k.modifiers.contains(KeyModifiers::CONTROL) && crate::fmt::plain(c) =>
+            {
                 input.text.push(c);
                 self.sync_filter();
             }
@@ -402,6 +555,16 @@ impl App {
             self.set_filter(text);
             tabs::filtered(self);
         }
+    }
+}
+
+/// A press of `code`: what a click or the wheel does is what that key does.
+fn synth(code: KeyCode) -> KeyEvent {
+    KeyEvent {
+        code,
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
     }
 }
 
@@ -528,10 +691,15 @@ mod tests {
         a.key(press(KeyCode::Char('/')));
         a.key(press(KeyCode::Esc));
         assert!(a.input.is_none() && a.log.filter.is_empty());
-        // Health has nothing to filter.
+        // Health filters its checks and its report too.
         a.key(press(KeyCode::Char('4')));
         a.key(press(KeyCode::Char('/')));
-        assert!(a.input.is_none());
+        typed(&mut a, "allow");
+        assert_eq!(a.health.filter, "allow");
+        let shown = crate::tabs::health::checks(&a).len();
+        assert!((1..a.snap.checks.len()).contains(&shown), "{shown}");
+        a.key(press(KeyCode::Esc));
+        assert!(a.input.is_none() && a.health.filter.is_empty());
     }
 
     #[test]

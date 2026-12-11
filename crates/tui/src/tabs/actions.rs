@@ -4,15 +4,16 @@
 //! has its own confirmation (ADR 0019), so the tab shows the exact command to run in a shell, where
 //! the confirmation is asked, and changes nothing.
 use crate::data::Event;
-use crate::fmt::{ago, clean, clip};
+use crate::fmt::{ago, clean};
 use crate::state::{App, Nav};
 use crate::tabs::catalog::{ActionRow, EntryRow};
 use crate::theme::Theme;
-use crate::view::{empty, split, window};
+use crate::view::{Listing, cells, col, empty, plan, split, window};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use ssoxy_core::log::Timestamp;
 use std::sync::Arc;
@@ -167,43 +168,54 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let (list, detail) = split(area);
     let sel = app.actions.sel.min(rows.len() - 1);
     let now = app.snap.at.unwrap_or(Timestamp::UNIX_EPOCH);
-    let lines: Vec<Line> = rows
-        .iter()
-        .enumerate()
-        .map(|(n, r)| {
-            let last = runs(&app.snap.events, r, 1);
-            let last = match last.first() {
-                Some(e) => Span::styled(
-                    format!(
-                        "{} {} ago",
-                        e.outcome,
-                        e.at.map_or(String::new(), |at| ago(now, at))
-                    ),
-                    t.outcome(&e.outcome),
-                ),
-                None => Span::styled("never run", t.faint()),
-            };
-            let line = Line::from(vec![
-                Span::raw(format!(
-                    "{:<12} {:<24} ",
-                    clip(&r.entry.id, 12),
-                    clip(&r.action.id, 24)
-                )),
-                last,
-            ]);
-            if n == sel {
-                line.style(t.selected())
-            } else {
-                line
-            }
-        })
-        .collect();
+    let cols = [
+        col("ENTRY", 12, 6, 8),
+        col("ACTION", 24, 10, 9),
+        col("LAST", 24, 10, 7),
+    ];
+    let plan = plan(&cols, usize::from(list.width.saturating_sub(2)));
     let height = usize::from(list.height.saturating_sub(2));
-    let start = window(sel, lines.len(), height);
-    let shown: Vec<Line> = lines.into_iter().skip(start).take(height).collect();
-    f.render_widget(
-        Paragraph::new(shown).block(t.block(format!(" Actions: {} ", rows.len()))),
+    let from = window(sel, rows.len(), height);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut items: Vec<Option<usize>> = Vec::new();
+    // Only the rows on the screen look their last run up in the log.
+    for (n, r) in rows.iter().enumerate().skip(from).take(height) {
+        let last = runs(&app.snap.events, r, 1);
+        let (last, last_style) = match last.first() {
+            Some(e) => (
+                format!(
+                    "{} {} ago",
+                    e.outcome,
+                    e.at.map_or(String::new(), |at| ago(now, at))
+                ),
+                t.outcome(&e.outcome),
+            ),
+            None => ("never run".to_owned(), t.faint()),
+        };
+        let on = n == sel;
+        let style = |own| if on { t.selected() } else { own };
+        let texts = vec![
+            (r.entry.id.clone(), style(Style::new())),
+            (r.action.id.clone(), style(Style::new())),
+            (last, style(last_style)),
+        ];
+        let line = Line::from(cells(&cols, &plan, texts));
+        lines.push(if on { line.style(t.selected()) } else { line });
+        items.push(Some(n));
+    }
+    crate::view::list(
+        f,
         list,
+        app,
+        Listing {
+            title: format!(" Actions: {} ", rows.len()),
+            lines,
+            at: 0,
+            items,
+            sel,
+            total: rows.len(),
+        },
+        t,
     );
     if let Some(detail) = detail {
         let lines = detail_lines(app, &rows[sel], now, t);

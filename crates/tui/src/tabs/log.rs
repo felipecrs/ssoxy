@@ -3,14 +3,15 @@
 //! line shown is the one the log holds, with anything that looks like a secret taken out again
 //! ([`crate::data::scrub`]): the log is written without them, and the dashboard does not trust it.
 use crate::data::Event;
-use crate::fmt::{clip, clock, stamp, took};
+use crate::fmt::{clock, stamp, took};
 use crate::state::{App, Nav};
 use crate::theme::Theme;
-use crate::view::{empty, split, window};
+use crate::view::{Listing, cells, col, empty, heads, plan, split, window};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 pub const KEYS: &[(&str, &str)] = &[
@@ -94,6 +95,12 @@ pub fn resync(app: &mut App) {
     app.log.sel_key = key;
 }
 
+/// Puts the cursor on line `at`: a click on it.
+pub fn select(app: &mut App, at: usize) {
+    app.log.sel = at;
+    moved(app);
+}
+
 fn moved(app: &mut App) {
     let list = shown(app);
     let sel = app.log.sel.min(list.len().saturating_sub(1));
@@ -159,9 +166,6 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     if let Some(k) = &s.kind {
         title.push_str(&format!(", kind {k}"));
     }
-    if !s.filter.is_empty() {
-        title.push_str(&format!(", “{}”", clip(&s.filter, 24)));
-    }
     if s.follow {
         title.push_str(", following");
     }
@@ -196,51 +200,56 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         },
         false => (area, None),
     };
+    // The columns the screen has room for; the heads are a line of the list.
+    let cols = [
+        col("TIME", 8, 8, 5),
+        col("KIND", 8, 4, 3),
+        col("WHAT", 22, 6, 7),
+        col("HOST", 28, 6, 6),
+        col("RESULT", 30, 10, 9),
+        col("TOOK", 6, 4, 2).right(),
+    ];
+    let plan = plan(&cols, usize::from(main.width.saturating_sub(2)));
     let height = usize::from(main.height.saturating_sub(3));
-    let start = window(sel, list.len(), height);
-    let mut rows = vec![Line::styled(
-        format!(
-            "  {:<8} {:<8} {:<22} {:<28} {:<30} {}",
-            "TIME", "KIND", "WHAT", "HOST", "RESULT", "TOOK"
-        ),
-        t.faint(),
-    )];
-    for (i, e) in list.iter().enumerate().skip(start).take(height) {
+    let from = window(sel, list.len(), height);
+    let mut lines = vec![heads(&cols, &plan, t)];
+    let mut items = vec![None];
+    for (i, e) in list.iter().enumerate().skip(from).take(height) {
         let result = match e.error.is_empty() {
             true => e.outcome.clone(),
             false => format!("{} ({})", e.outcome, e.error),
         };
         let time = e.at.map_or_else(|| "?".to_owned(), clock);
         let ms = e.took_ms.map(took).unwrap_or_default();
-        rows.push(if i == sel {
-            Line::styled(
-                format!(
-                    "  {:<8} {:<8} {:<22} {:<28} {:<30} {}",
-                    time,
-                    clip(&e.kind, 8),
-                    clip(&e.what, 22),
-                    clip(&e.host, 28),
-                    clip(&result, 30),
-                    ms
-                ),
-                t.selected(),
-            )
-        } else {
-            Line::from(vec![
-                Span::styled(format!("  {time:<8} "), t.faint()),
-                Span::raw(format!(
-                    "{:<8} {:<22} {:<28} ",
-                    clip(&e.kind, 8),
-                    clip(&e.what, 22),
-                    clip(&e.host, 28)
-                )),
-                Span::styled(format!("{:<30} ", clip(&result, 30)), t.outcome(&e.outcome)),
-                Span::styled(ms, t.faint()),
-            ])
-        });
+        let on = i == sel;
+        let style = |own| if on { t.selected() } else { own };
+        let texts = vec![
+            (time, style(t.faint())),
+            (e.kind.clone(), style(Style::new())),
+            (e.what.clone(), style(Style::new())),
+            (e.host.clone(), style(Style::new())),
+            (result, style(t.outcome(&e.outcome))),
+            (ms, style(t.faint())),
+        ];
+        let line = Line::from(cells(&cols, &plan, texts));
+        lines.push(if on { line.style(t.selected()) } else { line });
+        items.push(Some(i));
     }
     if main.width > 0 {
-        f.render_widget(Paragraph::new(rows).block(t.block(title)), main);
+        crate::view::list(
+            f,
+            main,
+            app,
+            Listing {
+                title,
+                at: 0,
+                lines,
+                items,
+                sel,
+                total: list.len(),
+            },
+            t,
+        );
     }
     if let Some(side) = side {
         let e = list[sel];

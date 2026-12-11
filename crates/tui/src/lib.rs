@@ -131,6 +131,7 @@ fn handle(app: &mut App, event: Event) {
     match event {
         Event::Key(k) if k.kind == KeyEventKind::Press => app.key(k),
         Event::Paste(text) => app.paste(&text),
+        Event::Mouse(m) => app.mouse(m),
         _ => {}
     }
 }
@@ -155,6 +156,18 @@ pub fn run(cli: fn() -> clap::Command) -> Result<Opened> {
     };
     // Not every terminal has it: the burst of keys of a paste is caught in `coalesce`.
     let _ = ratatui::crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), event::EnableMouseCapture);
+    // `ratatui` puts the screen back when the dashboard panics, but not the mouse and the paste.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = ratatui::crossterm::execute!(
+            std::io::stdout(),
+            event::DisableMouseCapture,
+            event::DisableBracketedPaste
+        );
+        hook(info);
+    }));
+    let mut captured = true;
     stop_on_signals();
     // A warning written under the dashboard would tear its frame: it is said in the footer.
     ssoxy_core::hold_stderr();
@@ -185,6 +198,18 @@ pub fn run(cli: fn() -> clap::Command) -> Result<Opened> {
             for event in coalesce(read_events()?) {
                 handle(&mut app, event);
             }
+            // `M` gives the mouse to the terminal, for selecting text, and takes it back.
+            if app.mouse != captured {
+                captured = app.mouse;
+                match captured {
+                    true => {
+                        ratatui::crossterm::execute!(std::io::stdout(), event::EnableMouseCapture)
+                    }
+                    false => {
+                        ratatui::crossterm::execute!(std::io::stdout(), event::DisableMouseCapture)
+                    }
+                }?;
+            }
             while let Ok(m) = rx.try_recv() {
                 app.msg(m);
             }
@@ -195,7 +220,11 @@ pub fn run(cli: fn() -> clap::Command) -> Result<Opened> {
     tabs::health::stop(&mut app);
     tabs::extension::stop(&mut app);
     drop(worker);
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        event::DisableMouseCapture,
+        event::DisableBracketedPaste
+    );
     ratatui::restore();
     ssoxy_core::release_stderr();
     result?;

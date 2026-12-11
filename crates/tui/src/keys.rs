@@ -25,11 +25,38 @@ pub fn every() -> Vec<Row> {
         ),
         row(
             "`/`",
-            "Filter the list of the tab by words; `Enter` keeps the filter, `Esc` drops it. Not on Health.",
+            "Filter the list of the tab by words, which all must be in the line (the footer says how many lines match); `Enter` keeps the filter, `Esc` drops it, and `Esc` again outside the prompt does too.",
         ),
         row("`r`", "Read the files again."),
-        row("`?`", "Help for the tab that is open."),
+        row(
+            "`?`",
+            "Help for the tab that is open: `↑` `↓`, `PgUp` `PgDn` scroll it, any other key closes it.",
+        ),
+        row(
+            "`M`",
+            "Give the mouse to the terminal to select text, and take it back. Shift with a drag selects in most terminals without that.",
+        ),
         row("`q`, `Ctrl-C`", "Quit."),
+    ]
+}
+
+/// What the mouse does, which is what the keys do.
+pub fn mouse() -> Vec<Row> {
+    vec![
+        row("click a tab", "Open it."),
+        row(
+            "click a row",
+            "Move the cursor to it; a click on the row the cursor is on is `Enter`.",
+        ),
+        row("click a key in the footer", "Press it."),
+        row(
+            "wheel",
+            "Move the cursor three rows, or scroll the help or a list of values.",
+        ),
+        row(
+            "click in a list of values",
+            "Choose the line; click the chosen line again to write it. A click outside the list, or in the help or a question, closes it.",
+        ),
     ]
 }
 

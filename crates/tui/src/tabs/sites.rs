@@ -7,7 +7,7 @@ use crate::edit::{self, Key};
 use crate::fmt::{ago, clean, clip};
 use crate::state::{App, Confirm, Nav};
 use crate::theme::Theme;
-use crate::view::{empty, split, window};
+use crate::view::{Listing, empty, split};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -357,6 +357,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let sel = app.sites.sel.min(all.len() - 1);
     // One line per item, and a header line where a section begins.
     let mut lines: Vec<Line> = Vec::new();
+    let mut line_items: Vec<Option<usize>> = Vec::new();
     let mut at = 0;
     let mut last: Option<std::mem::Discriminant<Item>> = None;
     for (n, item) in all.iter().enumerate() {
@@ -371,17 +372,29 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
                 title,
                 t.accent().add_modifier(ratatui::style::Modifier::BOLD),
             ));
+            line_items.push(None);
             last = Some(kind);
         }
         if n == sel {
             at = lines.len();
         }
         lines.push(row_line(item, d, n == sel, t, list.width.saturating_sub(2)));
+        line_items.push(Some(n));
     }
-    let height = usize::from(list.height.saturating_sub(2));
-    let start = window(at, lines.len(), height);
-    let shown: Vec<Line> = lines.into_iter().skip(start).take(height).collect();
-    f.render_widget(Paragraph::new(shown).block(t.block(" Sites ")), list);
+    crate::view::list(
+        f,
+        list,
+        app,
+        Listing {
+            title: " Sites ".into(),
+            lines,
+            at,
+            items: line_items,
+            sel,
+            total: all.len(),
+        },
+        t,
+    );
     if let Some(detail) = detail {
         let lines = detail_lines(all[sel], d, app.snap.at.unwrap_or(Timestamp::UNIX_EPOCH), t);
         f.render_widget(

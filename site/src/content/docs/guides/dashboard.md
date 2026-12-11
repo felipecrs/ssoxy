@@ -31,9 +31,10 @@ in them.
 |-----|--------------|
 | `1`-`8`, `Tab`, `Shift-Tab` | Switch tab. |
 | `↑` `↓`, `j` `k`, `PgUp` `PgDn`, `g` `G` | Move the cursor. |
-| `/` | Filter the list of the tab by words; `Enter` keeps the filter, `Esc` drops it. Not on Health. |
+| `/` | Filter the list of the tab by words, which all must be in the line (the footer says how many lines match); `Enter` keeps the filter, `Esc` drops it, and `Esc` again outside the prompt does too. |
 | `r` | Read the files again. |
-| `?` | Help for the tab that is open. |
+| `?` | Help for the tab that is open: `↑` `↓`, `PgUp` `PgDn` scroll it, any other key closes it. |
+| `M` | Give the mouse to the terminal to select text, and take it back. Shift with a drag selects in most terminals without that. |
 | `q`, `Ctrl-C` | Quit. |
 <!-- /keys -->
 

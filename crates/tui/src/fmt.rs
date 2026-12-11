@@ -10,20 +10,67 @@ pub fn clean(text: &str) -> String {
         match c {
             '\n' | '\t' => out.push(' '),
             // Bidirectional overrides and isolates would reorder what is drawn around them.
-            c if c.is_control()
-                || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') =>
-            {
-                out.extend(c.escape_unicode());
-            }
+            c if c.is_control() || is_bidi(c) => out.extend(c.escape_unicode()),
             c => out.push(c),
         }
     }
     out
 }
 
+/// Whether `c` may be typed or pasted into a prompt: not a control character, and not one that
+/// reorders what is drawn around it.
+pub fn plain(c: char) -> bool {
+    !c.is_control() && !is_bidi(c)
+}
+
+fn is_bidi(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// `text` cut to `max` characters, with `…`.
 pub fn clip(text: &str, max: usize) -> String {
     ssoxy_core::log::clip(text, max)
+}
+
+/// `text` broken into lines of at most `width` characters, at spaces where it can be and in the
+/// middle of a word that is longer than a line. What the help and the questions are drawn from, so
+/// that the number of lines is known and the last one is never cut.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut len = 0;
+    for word in text.split_whitespace() {
+        let mut word = word;
+        loop {
+            let n = word.chars().count();
+            let gap = usize::from(len > 0);
+            if len + gap + n <= width {
+                if gap > 0 {
+                    line.push(' ');
+                }
+                line.push_str(word);
+                len += gap + n;
+                break;
+            }
+            if len > 0 {
+                lines.push(std::mem::take(&mut line));
+                len = 0;
+                continue;
+            }
+            // A word longer than a line, which is cut where the line ends.
+            let at = word
+                .char_indices()
+                .nth(width)
+                .map_or(word.len(), |(i, _)| i);
+            lines.push(word[..at].to_owned());
+            word = &word[at..];
+        }
+    }
+    if len > 0 || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// `5s`, `3m`, `2h` or `4d`: how long before `now` it was.
@@ -59,6 +106,20 @@ pub fn stamp(at: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_wrapped_to_the_width_and_nothing_is_lost() {
+        assert_eq!(wrap("a bb ccc dddd", 6), ["a bb", "ccc", "dddd"]);
+        assert_eq!(wrap("", 5), [""]);
+        assert_eq!(wrap("abcdefghij kl", 4), ["abcd", "efgh", "ij", "kl"]);
+        let text = "Take the host under the cursor out of allow, after a y (Enter also confirms)";
+        for width in 1..40 {
+            let lines = wrap(text, width);
+            assert!(lines.iter().all(|l| l.chars().count() <= width), "{width}");
+            let joined: String = lines.concat().split_whitespace().collect();
+            assert_eq!(joined, text.split_whitespace().collect::<String>());
+        }
+    }
 
     #[test]
     fn short_forms() {

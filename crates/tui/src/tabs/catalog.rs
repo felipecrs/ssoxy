@@ -9,11 +9,12 @@ use crate::edit;
 use crate::fmt::{ago, clean, clip};
 use crate::state::{App, Nav};
 use crate::theme::Theme;
-use crate::view::{empty, split, window};
+use crate::view::{Listing, cells, col, empty, plan, split, window};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use ssoxy_core::allow;
 use ssoxy_core::log::Timestamp;
@@ -343,57 +344,73 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let (list, detail) = split(area);
     let sel = app.catalog.sel.min(all.len() - 1);
     let now = app.snap.at.unwrap_or(Timestamp::UNIX_EPOCH);
-    let width = usize::from(list.width.saturating_sub(4));
-    let lines: Vec<Line> = all
-        .iter()
-        .enumerate()
-        .map(|(n, i)| {
-            let e = &d.entries.list[*i];
-            let allowed = match (&d.allowed_by[*i], &e.host) {
-                (Some(_), _) => Span::styled("allowed     ", t.ok()),
-                (None, Some(_)) => Span::styled("not allowed ", t.warn()),
-                (None, None) => Span::raw(""),
-            };
-            let last = match &d.last[*i] {
-                Some(l) => Span::styled(
-                    format!("{} {}", l.outcome, ago(now, l.at)),
-                    t.outcome(&l.outcome),
-                ),
-                None => Span::styled("never used", t.faint()),
-            };
-            let from = match &e.source {
-                Some(_) => "  yours",
-                None => "",
-            };
-            let line = Line::from(vec![
-                Span::raw(format!("{:<16} ", clip(&e.id, 16))),
-                Span::raw(format!(
-                    "{:<24} ",
-                    clip(e.host.as_deref().unwrap_or("-"), 24.min(width / 3))
-                )),
-                allowed,
-                last,
-                Span::styled(from, t.faint()),
-            ]);
-            if n == sel {
-                line.style(t.selected())
-            } else {
-                line
-            }
-        })
-        .collect();
+    let cols = [
+        col("ID", 16, 8, 9),
+        col("HOST", 24, 10, 4),
+        col("ACCESS", 12, 11, 8),
+        col("LAST", 18, 10, 6),
+        col("FROM", 6, 5, 2),
+    ];
+    let plan = plan(&cols, usize::from(list.width.saturating_sub(2)));
     let height = usize::from(list.height.saturating_sub(2));
-    let start = window(sel, lines.len(), height);
-    let shown: Vec<Line> = lines.into_iter().skip(start).take(height).collect();
-    f.render_widget(
-        Paragraph::new(shown).block(t.block(match d.entries.warnings.len() {
-            0 => format!(" Catalog: {} entries ", all.len()),
-            n => format!(
-                " Catalog: {} entries, {n} left out (see the detail) ",
-                all.len()
+    let from = window(sel, all.len(), height);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut items: Vec<Option<usize>> = Vec::new();
+    for (n, i) in all.iter().enumerate().skip(from).take(height) {
+        let e = &d.entries.list[*i];
+        let on = n == sel;
+        let style = |own| if on { t.selected() } else { own };
+        let (access, access_style) = match (&d.allowed_by[*i], &e.host) {
+            (Some(_), _) => ("allowed", t.ok()),
+            (None, Some(_)) => ("not allowed", t.warn()),
+            (None, None) => ("", t.faint()),
+        };
+        let (last, last_style) = match &d.last[*i] {
+            Some(l) => (
+                format!("{} {}", l.outcome, ago(now, l.at)),
+                t.outcome(&l.outcome),
             ),
-        })),
+            None => ("never used".to_owned(), t.faint()),
+        };
+        let texts = vec![
+            (e.id.clone(), style(Style::new())),
+            (
+                e.host.clone().unwrap_or_else(|| "-".to_owned()),
+                style(Style::new()),
+            ),
+            (access.to_owned(), style(access_style)),
+            (last, style(last_style)),
+            (
+                match &e.source {
+                    Some(_) => "yours".to_owned(),
+                    None => String::new(),
+                },
+                style(t.faint()),
+            ),
+        ];
+        let line = Line::from(cells(&cols, &plan, texts));
+        lines.push(if on { line.style(t.selected()) } else { line });
+        items.push(Some(n));
+    }
+    crate::view::list(
+        f,
         list,
+        app,
+        Listing {
+            title: match d.entries.warnings.len() {
+                0 => format!(" Catalog: {} entries ", all.len()),
+                n => format!(
+                    " Catalog: {} entries, {n} left out (see the detail) ",
+                    all.len()
+                ),
+            },
+            lines,
+            at: 0,
+            items,
+            sel,
+            total: all.len(),
+        },
+        t,
     );
     if let Some(detail) = detail {
         let lines = detail_lines(app, all[sel], now, t);

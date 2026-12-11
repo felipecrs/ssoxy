@@ -8,10 +8,11 @@ use crate::fmt::{ago, clip};
 use crate::state::{App, Nav};
 use crate::tabs::Tab;
 use crate::theme::Theme;
-use crate::view::{empty, window};
+use crate::view::{Listing, SHORT, cells, col, empty, heads, plan, window};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ssoxy_core::log::Timestamp;
@@ -69,13 +70,26 @@ fn is_that_process(env: &Env, pid: u32, at: Timestamp) -> bool {
         && (env.started)(pid).is_none_or(|started| same_process(started, at))
 }
 
-/// A command that is running now.
+/// A command that is running now, or that is waiting for something.
 #[derive(Clone, Debug)]
 pub struct Proc {
     pub command: String,
     pub host: String,
     pub since: Timestamp,
     pub pid: u32,
+    /// What it waits for, when it is a wait: `allow`, `sign_in`, or the words its line says.
+    pub reason: String,
+}
+
+impl Proc {
+    /// What the wait is for, in words.
+    pub fn waits_for(&self) -> String {
+        match self.reason.as_str() {
+            "allow" => "you to allow the site in the extension".to_owned(),
+            "sign_in" => "you to sign in".to_owned(),
+            other => other.replace('_', " "),
+        }
+    }
 }
 
 /// What one host did lately.
@@ -109,6 +123,9 @@ pub struct MethodRow {
 #[derive(Clone, Default)]
 pub struct Data {
     pub running: Vec<Proc>,
+    /// The commands that wait for the person now (a sign-in, an allow), from their lines in the
+    /// log: those with a `waiting` field. The strip "Waiting now" shows them.
+    pub waiting: Vec<Proc>,
     /// `log.enabled` is `false`: nothing new is written, so nothing can be said to be running.
     pub log_off: bool,
     pub ext: Vec<Ext>,
@@ -157,6 +174,11 @@ fn rate_line(rate: &[u32], width: usize, t: &Theme) -> Line<'static> {
     ])
 }
 
+/// Whether the line only says that something has begun or is waiting: it is not a use yet.
+fn begun(e: &Event) -> bool {
+    matches!(e.outcome.as_str(), "running" | "waiting" | "acting")
+}
+
 /// The kinds of line that say a site or a client used ssoxy.
 const USES: &[&str] = &["run", "mcp", "request", "cookies", "web", "tool", "action"];
 
@@ -164,12 +186,12 @@ const USES: &[&str] = &["run", "mcp", "request", "cookies", "web", "tool", "acti
 pub fn unended(events: &[Arc<Event>]) -> Vec<Proc> {
     let ended: HashSet<(&str, &str, Option<Timestamp>)> = events
         .iter()
-        .filter(|e| e.outcome != "running" && e.pid.is_none())
+        .filter(|e| !matches!(e.outcome.as_str(), "running" | "waiting") && e.pid.is_none())
         .map(|e| (e.kind.as_str(), e.what.as_str(), e.at))
         .collect();
     events
         .iter()
-        .filter(|e| e.outcome == "running")
+        .filter(|e| matches!(e.outcome.as_str(), "running" | "waiting"))
         .filter_map(|e| Some((e, e.pid?, e.at?)))
         .filter(|(e, ..)| !ended.contains(&(e.kind.as_str(), e.what.as_str(), e.at)))
         .map(|(e, pid, since)| Proc {
@@ -177,6 +199,7 @@ pub fn unended(events: &[Arc<Event>]) -> Vec<Proc> {
             host: e.host.clone(),
             since,
             pid,
+            reason: e.reason.clone(),
         })
         .collect()
 }
@@ -203,20 +226,21 @@ pub fn load(
         if ago >= RATE_MINUTES {
             break; // newest first: the rest is older
         }
-        if USES.contains(&e.kind.as_str()) && !matches!(e.outcome.as_str(), "running" | "acting") {
+        if USES.contains(&e.kind.as_str()) && !begun(e) {
             data.rate[RATE_MINUTES - 1 - ago] += 1;
         }
     }
     // A command is running while its `running` line has no ending and its process is there.
     for c in unended {
         // Written again after a rotation of the log: one entry for each.
+        let list = match c.reason.is_empty() {
+            true => &mut data.running,
+            false => &mut data.waiting,
+        };
         if is_that_process(env, c.pid, c.since)
-            && !data
-                .running
-                .iter()
-                .any(|p| p.pid == c.pid && p.since == c.since)
+            && !list.iter().any(|p| p.pid == c.pid && p.since == c.since)
         {
-            data.running.push(c.clone());
+            list.push(c.clone());
         }
     }
     // How each site's session is read, and `ssoxy web`'s: one row for each browser and method.
@@ -261,7 +285,7 @@ pub fn load(
         if age > longest {
             break; // newest first: the rest is older
         }
-        if !USES.contains(&e.kind.as_str()) || matches!(e.outcome.as_str(), "running" | "acting") {
+        if !USES.contains(&e.kind.as_str()) || begun(e) {
             continue;
         }
         let host = if e.host.is_empty() {
@@ -379,21 +403,12 @@ pub fn key(app: &mut App, k: KeyEvent) {
     }
 }
 
-pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
-    let d = &app.snap.services;
-    let now = app.snap.at.unwrap_or(Timestamp::UNIX_EPOCH);
-    let running_h = (d.running.len().clamp(1, 4) + 2) as u16;
-    let [top, middle, bottom] = Layout::vertical([
-        Constraint::Length(running_h),
-        Constraint::Length(7),
-        Constraint::Min(4),
-    ])
-    .areas(area);
-    // In use now.
+/// The lines of what is in use now, at most `room` of them: the commands that run through ssoxy.
+fn running_lines<'a>(d: &'a Data, now: Timestamp, room: usize, t: &Theme) -> Vec<Line<'a>> {
     let mut lines: Vec<Line> = d
         .running
         .iter()
-        .take(4)
+        .take(room)
         .map(|p| {
             Line::from(vec![
                 Span::styled("● ", t.accent()),
@@ -406,6 +421,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             ])
         })
         .collect();
+    let more = d.running.len().saturating_sub(room);
+    if more > 0 && room > 0 {
+        let last = lines.len() - 1;
+        lines[last] = Line::styled(format!("● and {} more running", more + 1), t.accent());
+    }
     if d.log_off {
         lines.push(Line::styled(
             "The log is off (`log.enabled` in the config file): ssoxy can't say what is in use.",
@@ -417,8 +437,86 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             t.faint(),
         ));
     }
-    f.render_widget(Paragraph::new(lines).block(t.block(" In use now ")), top);
-    // The extension, and how each session is read.
+    lines
+}
+
+/// The strip of what waits for the person now.
+fn waiting_lines<'a>(d: &'a Data, now: Timestamp, room: usize, t: &Theme) -> Vec<Line<'a>> {
+    let mut lines: Vec<Line> = d
+        .waiting
+        .iter()
+        .take(room)
+        .map(|p| {
+            Line::from(vec![
+                Span::styled("◆ ", t.warn()),
+                Span::styled(format!("{} ", clip(&p.host, 28)), t.bold()),
+                Span::raw(format!("waits for {}", clip(&p.waits_for(), 48))),
+                Span::styled(
+                    format!(
+                        "  {} for {}, pid {}",
+                        clip(&p.command, 14),
+                        ago(now, p.since),
+                        p.pid
+                    ),
+                    t.faint(),
+                ),
+            ])
+        })
+        .collect();
+    let more = d.waiting.len().saturating_sub(room);
+    if more > 0 && room > 0 {
+        let last = lines.len() - 1;
+        lines[last] = Line::styled(format!("◆ and {} more waiting", more + 1), t.warn());
+    }
+    lines
+}
+
+pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let d = &app.snap.services;
+    let now = app.snap.at.unwrap_or(Timestamp::UNIX_EPOCH);
+    // Where there is room: what runs, what waits for the person, the extension and how each
+    // session is read, and what was used. A shorter screen keeps what runs and what was used.
+    let tall = area.height >= SHORT;
+    let running_room = match (tall, area.height >= 12) {
+        (true, _) => 4,
+        (false, true) => 2,
+        (false, false) => 1,
+    };
+    let running_h = (d.running.len().clamp(1, running_room) + 2) as u16;
+    let waiting_room = if tall { 3 } else { 1 };
+    let waiting_h = match d.waiting.len() {
+        0 => 0,
+        n => (n.min(waiting_room) + 2) as u16,
+    };
+    let middle_h = if tall { 7 } else { 0 };
+    let [top, strip, middle, bottom] = Layout::vertical([
+        Constraint::Length(running_h),
+        Constraint::Length(waiting_h),
+        Constraint::Length(middle_h),
+        Constraint::Min(4),
+    ])
+    .areas(area);
+    // In use now.
+    f.render_widget(
+        Paragraph::new(running_lines(d, now, running_room, t)).block(t.block(" In use now ")),
+        top,
+    );
+    if waiting_h > 0 {
+        f.render_widget(
+            Paragraph::new(waiting_lines(d, now, waiting_room, t))
+                .block(t.block(" Waiting now: ssoxy needs you "))
+                .style(t.warn()),
+            strip,
+        );
+    }
+    if middle_h > 0 {
+        extension_and_methods(f, middle, d, t);
+    }
+    used_list(f, bottom, app, now, t);
+}
+
+/// The extension in each browser, and how each session is read.
+fn extension_and_methods(f: &mut Frame, middle: Rect, d: &Data, t: &Theme) {
     let [ext_area, methods_area] =
         Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(middle);
     let mut ext: Vec<Line> = d
@@ -471,7 +569,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Paragraph::new(methods).block(t.block(" How each session is read ")),
         methods_area,
     );
-    // What was used lately.
+}
+
+/// What was used lately: the chart, and a row for each site.
+fn used_list(f: &mut Frame, bottom: Rect, app: &App, now: Timestamp, t: &Theme) {
+    let d = &app.snap.services;
     let w = app.services.window.min(2);
     let title = format!(" Used in the last {} ", WINDOWS[w].0);
     let list = used(app);
@@ -493,50 +595,61 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let sel = app.services.sel.min(list.len() - 1);
     let chart = usize::from(bottom.height >= 9);
     let height = usize::from(left.height.saturating_sub(3)).saturating_sub(chart);
-    let start = window(sel, list.len(), height);
-    let mut rows = Vec::new();
+    let from = window(sel, list.len(), height);
+    let mut lines = Vec::new();
+    let mut items = Vec::new();
     if bottom.height >= 9 {
-        rows.push(rate_line(
+        lines.push(rate_line(
             &d.rate,
             usize::from(left.width.saturating_sub(2)),
             t,
         ));
+        items.push(None);
     }
-    rows.push(Line::styled(
-        format!(
-            "  {:<30} {:>5} {:>8}  {:<8} {}",
-            "SITE", "USES", "PROBLEMS", "LAST", "HOW IT ENDED"
-        ),
-        t.faint(),
-    ));
-    for (i, u) in list.iter().enumerate().skip(start).take(height) {
-        let text = format!(
-            "  {:<30} {:>5} {:>8}  {:<8} {} {}",
-            clip(&u.host, 30),
-            u.count,
-            u.problems,
-            format!("{} ago", ago(now, u.last)),
-            clip(&u.last_what, 18),
-            u.last_outcome
-        );
-        rows.push(match i == sel {
-            true => Line::styled(text, t.selected()),
-            false => Line::from(vec![
-                Span::raw(format!("  {:<30} {:>5} ", clip(&u.host, 30), u.count)),
-                Span::styled(
-                    format!("{:>8}", u.problems),
-                    if u.problems > 0 { t.warn() } else { t.faint() },
-                ),
-                Span::styled(
-                    format!("  {:<8} ", format!("{} ago", ago(now, u.last))),
-                    t.faint(),
-                ),
-                Span::raw(format!("{} ", clip(&u.last_what, 18))),
-                Span::styled(u.last_outcome.clone(), t.outcome(&u.last_outcome)),
-            ]),
-        });
+    let cols = [
+        col("SITE", 30, 12, 9),
+        col("USES", 5, 4, 8).right(),
+        col("PROBLEMS", 8, 8, 4).right(),
+        col("LAST", 8, 6, 5),
+        col("WHAT", 18, 8, 3),
+        col("RESULT", 12, 8, 7),
+    ];
+    let plan = plan(&cols, usize::from(left.width.saturating_sub(2)));
+    lines.push(heads(&cols, &plan, t));
+    items.push(None);
+    for (i, u) in list.iter().enumerate().skip(from).take(height) {
+        let on = i == sel;
+        let style = |own| if on { t.selected() } else { own };
+        let texts = vec![
+            (u.host.clone(), style(Style::new())),
+            (u.count.to_string(), style(Style::new())),
+            (
+                u.problems.to_string(),
+                style(if u.problems > 0 { t.warn() } else { t.faint() }),
+            ),
+            (format!("{} ago", ago(now, u.last)), style(t.faint())),
+            (u.last_what.clone(), style(Style::new())),
+            (u.last_outcome.clone(), style(t.outcome(&u.last_outcome))),
+        ];
+        let line = Line::from(cells(&cols, &plan, texts));
+        lines.push(if on { line.style(t.selected()) } else { line });
+        items.push(Some(i));
     }
-    f.render_widget(Paragraph::new(rows).block(t.block(title)), left);
+    crate::view::list(
+        f,
+        left,
+        app,
+        Listing {
+            title,
+            lines,
+            // Only the lines that fit were made.
+            at: 0,
+            items,
+            sel,
+            total: list.len(),
+        },
+        t,
+    );
     if right.width > 0 {
         let mut lines: Vec<Line> = vec![Line::styled(
             format!("{:<18} {:>5}  LAST", "CLIENT", "CALLS"),

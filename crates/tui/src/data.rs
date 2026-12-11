@@ -86,12 +86,15 @@ pub struct Event {
     pub host: String,
     /// The MCP client's name, when it gave one.
     pub client: String,
-    /// `done`, `failed`, `needs_user`, `declined`, `exited`, `running` or `acting`.
+    /// `done`, `failed`, `needs_user`, `declined`, `exited`, `running`, `waiting` or `acting`.
     pub outcome: String,
     /// The error code of a failure.
     pub error: String,
     pub took_ms: Option<u64>,
     pub pid: Option<u32>,
+    /// What a command that is waiting waits for (`allow`, `sign_in`, or its own words), from the
+    /// `waiting` field of its line; empty for a line that is not a wait.
+    pub reason: String,
     /// Where the line is in the files, to put lines with the same time in the order they were
     /// written ([`crate::logcache`]).
     pub seq: u64,
@@ -106,7 +109,10 @@ impl Event {
     /// Whether it ended in something that wants a look: not `done`, and not a line that only says
     /// something has begun.
     pub fn is_problem(&self) -> bool {
-        !matches!(self.outcome.as_str(), "" | "done" | "running" | "acting")
+        !matches!(
+            self.outcome.as_str(),
+            "" | "done" | "running" | "acting" | "waiting"
+        )
     }
 }
 
@@ -210,6 +216,7 @@ impl Event {
             error: s("error"),
             took_ms: v.get("duration_ms").and_then(Value::as_u64),
             seq: 0,
+            reason: clip(&s("waiting"), 40),
             pid: v
                 .get("pid")
                 .and_then(Value::as_u64)
@@ -333,6 +340,7 @@ impl Loader {
         services.log_off = (*config).as_ref().is_ok_and(|c| !c.log_enabled());
         if services.log_off {
             services.running.clear();
+            services.waiting.clear();
         }
         Snapshot {
             at: Some(now),
