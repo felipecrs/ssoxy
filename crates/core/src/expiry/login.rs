@@ -1162,6 +1162,8 @@ mod tests {
         );
         assert_eq!(guided, Guide::Shown);
         assert_eq!(reads.get(), 3);
+        // What the user did with an earlier card of this site is dropped before the new wait.
+        crate::overlay::tests::with(|o| assert_eq!(o.forgotten, [card()]));
         assert!(asked().is_empty(), "no dialog: {:?}", asked());
         let shown = phases();
         assert_eq!(shown.first(), Some(&Phase::WaitingSignIn));

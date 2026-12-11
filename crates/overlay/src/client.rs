@@ -28,6 +28,18 @@ const START_WITHIN: Duration = Duration::from_millis(1500);
 /// is as good as gone: the wait goes on without a card.
 pub const IO_WITHIN: Duration = Duration::from_secs(2);
 
+/// What became of a card [`Client::offer`] was given.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// The overlay has it.
+    Yes,
+    /// Not sent, and the connection is fine: the card has an id the overlay would not know again, or
+    /// this client has [`MAX_CARDS_PER_CONNECTION`] waits on screen and none of them is over.
+    Refused,
+    /// The overlay is gone or did not take the message in time.
+    Down,
+}
+
 pub type Handler = Arc<dyn Fn(FromOverlay) + Send + Sync>;
 
 /// A connection to the overlay.
@@ -113,12 +125,16 @@ impl Client {
         self.timed_out.load(Ordering::Relaxed)
     }
 
-    /// Shows `card`, or replaces the card with its id. False when the overlay did not take it: it
-    /// is gone, it did not answer in time, the card has too many companions or an id the overlay
-    /// would not know again.
+    /// Shows `card`, or replaces the card with its id. False when the overlay did not take it, for
+    /// whichever reason [`Client::offer`] tells.
     pub fn show(&self, card: &Card) -> bool {
+        self.offer(card) == Shown::Yes
+    }
+
+    /// Shows `card`, or replaces the card with its id, and says why not when it could not.
+    pub fn offer(&self, card: &Card) -> Shown {
         if !plain_id(&card.id) {
-            return false;
+            return Shown::Refused;
         }
         let card = card.clone().fitted(MAX_LINE);
         let evict = {
@@ -133,7 +149,7 @@ impl Client {
                     let evict = if open.len() >= MAX_CARDS_PER_CONNECTION {
                         // A card that says how a wait ended makes room: the oldest of them goes.
                         let Some(old) = open.iter().position(|(_, done)| *done) else {
-                            return false;
+                            return Shown::Refused;
                         };
                         Some(open.remove(old).0)
                     } else {
@@ -147,7 +163,11 @@ impl Client {
         if let Some(old) = evict {
             self.send(&ToOverlay::Close { id: old });
         }
-        self.send(&ToOverlay::Show { card })
+        if self.send(&ToOverlay::Show { card }) {
+            Shown::Yes
+        } else {
+            Shown::Down
+        }
     }
 
     pub fn close(&self, id: &str) -> bool {

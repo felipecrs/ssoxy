@@ -295,8 +295,13 @@ pub fn no_open() -> bool {
     }
     #[cfg(not(test))]
     {
-        HELD.load(std::sync::atomic::Ordering::SeqCst) || no_open_env()
+        no_open_when(&HELD, no_open_env)
     }
+}
+
+/// [`no_open`], with what it reads given: `--no-open` alone is enough, whatever the environment says.
+fn no_open_when(held: &std::sync::atomic::AtomicBool, env: impl Fn() -> bool) -> bool {
+    held.load(std::sync::atomic::Ordering::SeqCst) || env()
 }
 
 /// Whether [`NO_OPEN_ENV`] is set, read with the parser `--no-open` reads it with. It also keeps the
@@ -655,6 +660,16 @@ mod running_tests {
 
 #[cfg(all(test, windows))]
 mod tests {
+    #[test]
+    fn no_open_alone_keeps_the_windows_off_whatever_the_environment_says() {
+        use std::sync::atomic::AtomicBool;
+        let flag = AtomicBool::new(false);
+        assert!(!super::no_open_when(&flag, || false));
+        assert!(super::no_open_when(&flag, || true));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(super::no_open_when(&flag, || false), "--no-open alone");
+    }
+
     use super::*;
     use std::ffi::OsStr;
     use std::io::{ErrorKind, Read, Write};
