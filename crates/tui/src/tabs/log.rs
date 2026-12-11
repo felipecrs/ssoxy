@@ -149,6 +149,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let s = &app.log;
     let list = shown(app);
     let mut title = format!(" Log: {} of {} lines", list.len(), app.snap.events.len());
+    if app.snap.services.log_off {
+        title.push_str(", the log is off");
+    }
     if s.errors {
         title.push_str(", errors only");
     }

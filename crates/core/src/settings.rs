@@ -110,6 +110,9 @@ pub struct Config {
     /// What `ssoxy hook` does for the agent plugin (ADR 0046).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<Hook>,
+    /// What ssoxy keeps in its local log, `log.jsonl` in its data folder (ADR 0042, ADR 0044).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<LogSettings>,
     /// The language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR` or
     /// `en-US,en`. Default: the browser's own, from the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,6 +161,27 @@ pub struct Web {
     /// The browser `ssoxy web` uses; see the top-level `browser`. Default: the top-level one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
+}
+
+/// The local log's settings: `ssoxy log` shows it.
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct LogSettings {
+    /// Whether ssoxy writes to its local log. Default: `true`. `false` stops every line but an
+    /// action's, which the daily limit of an action counts; lines already written stay until you
+    /// delete them or `keep-days` ages them out. `ssoxy log` and the dashboard's "In use now" have
+    /// nothing new to show while it is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// How many days a line is kept at least, from 1 to 3650. A line goes within three times that:
+    /// the log is set aside whole once its first line is older, when no file is set aside yet, and
+    /// the file set aside is deleted once its last line is. Without it the log keeps its newest 4
+    /// to 8 MiB, however old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 3650)))]
+    pub keep_days: Option<u32>,
 }
 
 /// What the agent plugin's hook steers to ssoxy: the host's own page fetch and web search.
@@ -709,6 +733,15 @@ impl Config {
                 );
             }
         }
+        if let Some(days) = config.log.as_ref().and_then(|l| l.keep_days)
+            && !(1..=3650).contains(&days)
+        {
+            let at = places.at(&["log", "keep-days"]);
+            bail!(
+                "`log.keep-days`{at} is {days}: it is how many days the log keeps a line, from 1 \
+                 to 3650"
+            );
+        }
         config.warnings = unknown
             .iter()
             .map(|keys| {
@@ -724,6 +757,16 @@ impl Config {
             })
             .collect();
         Ok(config)
+    }
+
+    /// Whether the local log is on: `log.enabled`, on by default.
+    pub fn log_enabled(&self) -> bool {
+        self.log.as_ref().and_then(|l| l.enabled).unwrap_or(true)
+    }
+
+    /// `log.keep-days`, when set.
+    pub fn log_keep_days(&self) -> Option<u32> {
+        self.log.as_ref().and_then(|l| l.keep_days)
     }
 
     /// The keys reading the file skipped, each as a sentence that says where it is.
@@ -2876,6 +2919,50 @@ mod tests {
         assert_eq!(config.allow, ["a.test", "*.b.test"]);
         assert_eq!(config.lang.as_deref(), Some("pt-BR"));
         assert!(config.warnings.is_empty());
+    }
+
+    /// Not run by default: what `log::start` costs every command, which reads the config file.
+    /// `cargo test -p ssoxy-core --release config_read_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn config_read_timing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.jsonc");
+        let sites: Vec<String> = (0..20)
+            .map(|n| {
+                format!(r#""s{n}": {{"url": "https://s{n}.example.org/", "method": "extension"}}"#)
+            })
+            .collect();
+        let text = format!(
+            r#"{{"allow": ["a.example.org", "*.example.com"], "sites": {{{}}}, "log": {{"keep-days": 30}}}}"#,
+            sites.join(",")
+        );
+        std::fs::write(&file, &text).unwrap();
+        let runs = 200;
+        let t = std::time::Instant::now();
+        for _ in 0..runs {
+            Config::load(&file).unwrap();
+        }
+        println!("{} bytes: {:?} per read", text.len(), t.elapsed() / runs);
+    }
+
+    #[test]
+    fn the_log_is_on_by_default_and_keeps_days_from_1_to_3650() {
+        let none = Config::parse("{}").unwrap();
+        assert!(none.log_enabled());
+        assert_eq!(none.log_keep_days(), None);
+        let set = Config::parse(r#"{"log": {"enabled": false, "keep-days": 30}}"#).unwrap();
+        assert!(!set.log_enabled());
+        assert_eq!(set.log_keep_days(), Some(30));
+        for bad in ["0", "3651", "-1", "1.5", "\"30\""] {
+            let text = format!(r#"{{"log": {{"keep-days": {bad}}}}}"#);
+            assert!(Config::parse(&text).is_err(), "{bad}");
+        }
+        let e = Config::parse(r#"{"log": {"keep-days": 0}}"#).unwrap_err();
+        assert!(e.to_string().contains("`log.keep-days`"), "{e}");
+        // A typo is skipped with a warning, as everywhere in the file, and the log stays on.
+        let typo = Config::parse(r#"{"log": {"enable": false}}"#).unwrap();
+        assert!(typo.log_enabled() && typo.warnings()[0].contains("log.enable"));
     }
 
     #[test]
