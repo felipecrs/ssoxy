@@ -145,6 +145,7 @@ ssoxy web search "melhor air fryer 2026"
 ssoxy web fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --max-length 5000
 ssoxy web website en.wikipedia.org "html to markdown"
 ssoxy web probe https://store.example/search?q=mouse --select "li.card" --request /api/search
+ssoxy web catalog new "https://store.example/search?q=mouse" --query mouse --dry-run
 ssoxy web products "ssd nvme 1tb" --source amazon --source aliexpress --sort price
 ssoxy web stays "Belo Horizonte" --checkin 2026-12-30 --checkout 2027-01-02 --sort price
 ssoxy web flights CNF GRU --depart 2027-01-15 --return 2027-01-20 --sort price

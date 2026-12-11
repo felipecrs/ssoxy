@@ -7,6 +7,7 @@ pub mod case;
 pub mod check;
 pub mod cli;
 mod dom;
+pub mod draft;
 mod embedded;
 pub mod failure;
 pub mod hook;

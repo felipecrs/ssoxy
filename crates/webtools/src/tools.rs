@@ -19,6 +19,7 @@ use url::Url;
 
 pub mod actions;
 mod check;
+mod draft;
 mod flights;
 mod probe;
 mod promos;
@@ -33,8 +34,11 @@ pub(crate) fn late() -> Option<String> {
 }
 
 mod stays;
+pub use check::saved;
+pub use draft::{Drafted, Written};
 pub use flights::{Flown, journey};
 pub use probe::{Probed, SELECTS};
+pub(crate) use probe::{mask_path as probe_mask, opaque as probe_opaque};
 pub use promos::Promos;
 pub use stays::{SiteAnswer, Stayed, trip};
 

@@ -243,7 +243,7 @@ fn clean(text: &str, max: usize) -> String {
 
 /// Whether `s` looks like a token, not a name: 24 or more characters of hex, base64, or an id
 /// (letters, digits and `-_+/=.`) with a digit among them.
-fn opaque(s: &str) -> bool {
+pub(crate) fn opaque(s: &str) -> bool {
     s.chars().count() >= 24
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_+/=.".contains(c))
@@ -508,7 +508,7 @@ impl Structure {
 /// What the browser reported of the page, bounded: the requests, the files by kind, the blobs and
 /// the cookie names. `None` when it reported nothing, which an extension without the step does.
 /// An answer that says why it could not is its `Err`.
-fn reported(page: &Page) -> Option<Result<Reported, String>> {
+pub(super) fn reported(page: &Page) -> Option<Result<Reported, String>> {
     let v = page.probe.as_ref()?;
     // What went wrong may quote an address: cut as the log cuts them.
     let said = |s: &str| ssoxy_core::log::redact_urls(&clean(s, TEXT));
@@ -600,11 +600,11 @@ fn reported(page: &Page) -> Option<Result<Reported, String>> {
 
 /// What the browser reported of a page's own side, bounded.
 #[derive(Default)]
-struct Reported {
-    requests: Vec<Request>,
-    requests_total: usize,
+pub(super) struct Reported {
+    pub(super) requests: Vec<Request>,
+    pub(super) requests_total: usize,
     files: BTreeMap<String, usize>,
-    data: Vec<Blob>,
+    pub(super) data: Vec<Blob>,
     cookies: Vec<String>,
     truncated: bool,
 }

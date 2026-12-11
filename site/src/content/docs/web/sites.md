@@ -13,6 +13,9 @@ one `.jsonc` file per site, read in file-name order. They use the format of the
 commands and MCP servers `run` and `mcp` take in place of a URL; both kinds of id follow
 [one rule](#ids).
 
+To start an entry for a site that isn't in the catalog, let ssoxy draft one from a results page:
+[Draft an entry for a new site](/web/new/).
+
 To add an entry someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
 it, shows which hosts will load with your signed-in session, which hosts its actions act on
 when it has any, the marks it adds for
