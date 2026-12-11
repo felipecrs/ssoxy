@@ -1723,6 +1723,13 @@ async fn disguise_windows(mux: &Arc<Mux>, disguise: Arc<Value>) -> Result<()> {
             if ev["method"] != "Target.attachedToTarget" {
                 continue;
             }
+            // Only a target the browser paused for ssoxy. A session ssoxy attached itself (a tab
+            // it opened, or `follow` to a window) is announced the same way, with the target's
+            // `openerId` but nothing paused: taken for a new window, it would replace what the
+            // first session learned of this one, including why it couldn't take the disguise.
+            if p["waitingForDebugger"] != true {
+                continue;
+            }
             let info = &p["targetInfo"];
             let target = info["targetId"].as_str().unwrap_or_default().to_owned();
             let opened = info["openerId"].as_str().is_some_and(|o| !o.is_empty());
