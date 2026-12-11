@@ -633,15 +633,19 @@ fn extension_and_methods(f: &mut Frame, middle: Rect, d: &Data, t: &Theme) {
     };
     let room = rows.saturating_sub(overlay.len());
     let mut ext: Vec<Line> = Vec::new();
-    let mut hidden = 0;
-    for b in browsers {
-        match ext.len() + b.len() <= room {
-            true => ext.extend(b),
-            false => hidden += 1,
+    if browsers.iter().map(Vec::len).sum::<usize>() <= room {
+        ext.extend(browsers.into_iter().flatten());
+    } else if room > 0 {
+        // Some do not fit: the row that counts them is kept, the browsers go in order into the
+        // rest, and the first that does not fit and all after it are counted, never a part of one.
+        let keep = room - 1;
+        let mut hidden = 0;
+        for b in browsers {
+            match hidden == 0 && ext.len() + b.len() <= keep {
+                true => ext.extend(b),
+                false => hidden += 1,
+            }
         }
-    }
-    if hidden > 0 && room > 0 {
-        ext.truncate(room - 1);
         ext.push(Line::styled(format!("… and {hidden} more"), t.faint()));
     }
     ext.extend(overlay);
@@ -1243,11 +1247,15 @@ mod tests {
         a.reload();
         assert_eq!(a.snap.services.overlay, Overlay::Running);
         a.env.overlay = || false;
-        // The variable beats the file, and an empty one is no variable.
+        // The variable beats the file.
         a.env.var = |k| (k == "SSOXY_NOTIFY").then(|| "always".to_owned());
         a.reload();
         assert_eq!(a.snap.services.overlay, Overlay::Idle);
+        // So does an empty one, as for clap: the file's `never` does not apply. A run would stop on it.
         a.env.var = |k| (k == "SSOXY_NOTIFY").then(String::new);
+        a.reload();
+        assert_eq!(a.snap.services.overlay, Overlay::Idle);
+        a.env.var = |_| None;
         a.reload();
         assert_eq!(a.snap.services.overlay, Overlay::Off("notify is never"));
         // The rest of what keeps a card off, worded by its reason.
@@ -1258,6 +1266,77 @@ mod tests {
         // On a screen with no room for the box, the extension and overlay are not drawn at all.
         let short = crate::view::screen(&a, 120, 20, &theme);
         assert!(!short.contains("overlay"), "{short}");
+    }
+
+    /// The Extension box at 120 columns, where the overlay's line is one row and the box has five:
+    /// room for four rows of browsers. A browser is a row, or two with the note of a protocol that
+    /// differs.
+    fn extension_box(browsers: &[(&str, bool)], overlay: Overlay) -> String {
+        let (_d, mut a) = app();
+        a.snap.services.ext = browsers
+            .iter()
+            .map(|&(name, speaks)| Ext {
+                browser: Some(name.into()),
+                version: Some("0.11.0".into()),
+                speaks,
+            })
+            .collect();
+        a.snap.services.overlay = overlay;
+        crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true))
+    }
+
+    #[test]
+    fn browsers_that_fill_the_box_exactly_say_nothing_is_hidden() {
+        let text = extension_box(
+            &[("B1", true), ("B2", true), ("B3", true), ("B4", true)],
+            Overlay::Idle,
+        );
+        for want in ["B1, extension", "B4, extension", "overlay idle"] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        assert!(!text.contains("more"), "{text}");
+    }
+
+    #[test]
+    fn what_does_not_fit_is_counted_with_the_row_that_counts_it_kept() {
+        // Five one-row browsers in four rows: three, the row that counts, and two are counted.
+        let five = [
+            ("B1", true),
+            ("B2", true),
+            ("B3", true),
+            ("B4", true),
+            ("B5", true),
+        ];
+        let text = extension_box(&five, Overlay::Idle);
+        for want in [
+            "B1, extension",
+            "B3, extension",
+            "… and 2 more",
+            "overlay idle",
+        ] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        assert!(!text.contains("B4, extension"), "{text}");
+        // A browser of two rows is shown whole or counted, and one that is smaller after it
+        // does not jump the order: B3 would fit the row that is left, and is counted.
+        let text = extension_box(&[("B1", false), ("B2", false), ("B3", true)], Overlay::Idle);
+        assert_eq!(text.matches("update it)").count(), 1, "{text}");
+        for want in ["B1, extension", "… and 2 more", "overlay idle"] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        assert!(!text.contains("B3, extension"), "{text}");
+    }
+
+    #[test]
+    fn with_no_room_for_a_browser_the_overlay_line_is_all_the_box_has() {
+        // A reason so long that it takes every row of the box.
+        let long: &'static str = Box::leak(format!("a {}", "reason ".repeat(60)).into_boxed_str());
+        let text = extension_box(&[("B1", true)], Overlay::Off(long));
+        assert!(text.contains("overlay off: a reason"), "{text}");
+        assert!(
+            !text.contains("B1, extension") && !text.contains("more"),
+            "{text}"
+        );
     }
 
     #[test]
