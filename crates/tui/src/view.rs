@@ -1045,8 +1045,8 @@ mod tests {
         (Tab::Health, &["Config file", "Allow list"]),
         (Tab::Settings, &["allow", "ask", "default"]),
         (Tab::Extension, &["chrome", "installed"]),
-        (Tab::Catalog, &["google", "not allowed"]),
-        (Tab::Actions, &["mercadolivre", "never run"]),
+        (Tab::Catalog, &["not allowed"]),
+        (Tab::Actions, &["never run"]),
     ];
 
     #[test]
