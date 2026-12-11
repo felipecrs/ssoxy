@@ -307,9 +307,25 @@ break every script and config for no gain; its help and the docs change in phase
 
 - A user sees one card that follows the wait, rather than a toast and then a dialog. The card can say
   "still waiting" and "no cookie yet" because the wait loop in `expiry/` has those facts.
-- The binary grows by what the pull request's CI build job measured on each of the six release
-  targets (the pull request carries the table; the stand-alone estimate was 3.4 MB, egui 2.6 MB of it),
-  and drops what the toast backends cost (`notify-rust` and its D-Bus stack, WinRT's toast features).
+- The binary grows by 1.5 to 3.3 MB, measured in the pull request's CI build job against the last
+  master build (the stand-alone estimate was 3.4 MB, egui 2.6 MB of it). The toast backends it
+  replaces (`notify-rust` and its D-Bus stack, WinRT's toast features) are already out of that number.
+
+  | Target | master | overlay | Delta |
+  |---|---|---|---|
+  | x86_64 Linux | 17.17 MB | 20.47 MB | +3.31 MB |
+  | aarch64 Linux | 14.30 MB | 16.11 MB | +1.81 MB |
+  | x86_64 Windows | 13.79 MB | 16.97 MB | +3.18 MB |
+  | aarch64 Windows | 12.90 MB | 14.89 MB | +1.99 MB |
+  | x86_64 macOS | 12.83 MB | 16.04 MB | +3.20 MB |
+  | aarch64 macOS | 10.30 MB | 11.76 MB | +1.46 MB |
+
+  The release build jobs took 1 minute longer on Linux and 4 to 4.5 minutes longer on Windows and
+  macOS than master's, with the new dependencies not in the build cache yet.
+- The binaries built on a runner whose glibc is newer than the one they run on bind `acosf` and
+  `atan2f` (egui's) to symbol versions that only glibc 2.43 has: the Linux e2e jobs that run a binary
+  built on the runner in a container run on `ubuntu-24.04` for that. The release binaries link
+  against glibc 2.28 as before.
 - The overlay's window code can only be shown to work on a screen, which this work could not use. The
   three backends compile on their OS, and the loopback and serve tests run the process, the protocol
   and the endpoint end to end with a surface that opens no window. The window itself runs only in the
