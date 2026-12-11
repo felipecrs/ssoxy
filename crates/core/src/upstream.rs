@@ -119,10 +119,10 @@ pub trait Upstream: Send + Sync + 'static {
         None
     }
 
-    /// Whether the last read failed because ssoxy can't reach the extension it reads through
-    /// ([`crate::cookie::NotConnected`]), which is the user's to fix and no sign-in.
-    fn unreachable(&self) -> bool {
-        false
+    /// What the user does, when the last read failed because ssoxy can't use the extension it
+    /// reads through ([`crate::cookie::NotConnected`]): the user's to fix, and no sign-in.
+    fn unreachable(&self) -> Option<String> {
+        None
     }
 }
 
@@ -187,7 +187,7 @@ impl CookieReplayUpstream {
             seen: Arc::new(Mutex::new(Seen {
                 cookies: seed.clone(),
                 failure: None,
-                unreachable: false,
+                unreachable: None,
             })),
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
@@ -199,9 +199,9 @@ impl CookieReplayUpstream {
         })
     }
 
-    /// The startup read found the extension it reads through unreachable.
-    pub(crate) fn unreachable_at_start(self) -> Self {
-        self.seen.lock().unwrap().unreachable = true;
+    /// The startup read found the extension it reads through unusable, and what to do about it.
+    pub(crate) fn unreachable_at_start(self, ask: String) -> Self {
+        self.seen.lock().unwrap().unreachable = Some(ask);
         self
     }
 
@@ -362,8 +362,8 @@ impl Upstream for CookieReplayUpstream {
         crate::cookie::anonymous_note(&self.target_origin, &seen.cookies, flags)
     }
 
-    fn unreachable(&self) -> bool {
-        self.seen.lock().unwrap().unreachable
+    fn unreachable(&self) -> Option<String> {
+        self.seen.lock().unwrap().unreachable.clone()
     }
 }
 
@@ -429,8 +429,9 @@ struct Seen {
     /// Why the reads since then failed, printed once: a client that retries, or `serve`'s sign-in
     /// page, reads every few seconds.
     failure: Option<String>,
-    /// The last read failed for want of the extension ([`crate::cookie::NotConnected`]).
-    unreachable: bool,
+    /// What to do when the last read failed for want of the extension
+    /// ([`crate::cookie::NotConnected`]).
+    unreachable: Option<String>,
 }
 
 /// Reads the session from `source` again and reseeds `jar` with it. `seen` holds what the source
@@ -450,7 +451,7 @@ async fn read_session(
         Ok(Ok(found)) => {
             let mut seen = seen.lock().unwrap();
             seen.failure = None;
-            seen.unreachable = false;
+            seen.unreachable = None;
             if new_only && found.cookies == seen.cookies {
                 eprintln!("ssoxy: the browser still holds the session for {origin} that expired");
                 return Refresh::LoggedOut;
@@ -469,7 +470,8 @@ async fn read_session(
         Ok(Err(e)) => {
             let why = format!("could not re-read the session for {origin}: {e:#}");
             let mut seen = seen.lock().unwrap();
-            seen.unreachable = e.is::<crate::cookie::NotConnected>();
+            let down = e.downcast_ref::<crate::cookie::NotConnected>();
+            seen.unreachable = down.map(|n| n.ask.clone());
             if seen.failure.as_ref() != Some(&why) {
                 eprintln!("ssoxy: {why}");
                 seen.failure = Some(why);
@@ -479,6 +481,10 @@ async fn read_session(
                 Refresh::LoggedOut
             } else if e.is::<Declined>() {
                 Refresh::Declined(e.to_string())
+            } else if let Some(down) = down {
+                // Not the source's own words, which hold a path: the 401 and the notification say
+                // what to do, and stderr (printed above) why.
+                Refresh::Failed(down.ask.clone())
             } else {
                 Refresh::Failed(notify::first_line(&e))
             }
@@ -515,6 +521,35 @@ mod tests {
         // Kept, so the same failure on the next read is not printed again.
         let failure = logged_out.seen.lock().unwrap().failure.clone();
         assert!(failure.is_some_and(|f| f.ends_with(": log in")));
+    }
+
+    /// A read that can't use the extension says what to do, even for a command that stopped for
+    /// it at the start: its 401 and its notification hold no path or OS text, which are on stderr.
+    #[tokio::test]
+    async fn a_read_the_extension_cannot_serve_says_what_to_do_not_what_the_os_said() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let upstream = CookieReplayUpstream::new(
+            target,
+            vec![],
+            Arc::new(Failing(|| {
+                crate::cookie::NotConnected {
+                    why: "read /home/someone/.ssoxy/host.sock (os error 13)".into(),
+                    ask: "Run ssoxy as the user who runs the browser".into(),
+                    stops: true,
+                }
+                .into()
+            })),
+        )
+        .unwrap();
+        forget_startup(&upstream).await;
+        assert_eq!(
+            upstream.refresh(Instant::now()).await,
+            Refresh::Failed("Run ssoxy as the user who runs the browser".into())
+        );
+        assert_eq!(
+            upstream.unreachable().as_deref(),
+            Some("Run ssoxy as the user who runs the browser")
+        );
     }
 
     #[tokio::test]

@@ -341,6 +341,7 @@ fn renewing_answer<U: Upstream>(state: &State<U>, json: Json) -> Response<RespBo
         json,
         StatusCode::UNAUTHORIZED,
         "session_expired",
+        None,
         &msg,
     )
 }
@@ -404,6 +405,8 @@ fn sign_in_answer<U: Upstream>(
     json: Json,
     status: StatusCode,
     code: &str,
+    // What to do, for `extension_not_connected`: the source's fixed words, read once with the code.
+    ask: Option<&str>,
     msg: &str,
 ) -> Response<RespBody> {
     // An expired session of a jar with no login in it: say that too, for the caller to act on.
@@ -418,22 +421,22 @@ fn sign_in_answer<U: Upstream>(
         return answer(json, status, code, msg);
     };
     // A session that can't be read is no sign-in to ask for. What the host is told is fixed, with
-    // the host only: the source's own words (a path, a profile) stay on stderr and in the log, and
-    // on ssoxy's page (ADR 0043).
+    // the host only: the source's own words (a path, a profile) stay on stderr, and, for a
+    // click, on ssoxy's page (ADR 0043).
     let message = match code {
         SESSION_UNREADABLE => format!(
             "ssoxy can't read your session for {} yet. If the ssoxy extension lists {} under \
-             \"Requested by ssoxy\", click its icon and click Allow there; else ssoxy's log and \
-             stderr say why",
+             \"Requested by ssoxy\", click its icon and click Allow there; else ssoxy's stderr says \
+             why",
             state.target_origin,
             state.target.host_str().unwrap_or_default()
         ),
+        // `ask` is the source's fixed words for what the user does, as it knows the cause.
         EXTENSION_NOT_CONNECTED => format!(
-            "ssoxy can't reach its extension in your browser, to read your session for {}. Start \
-             the browser that has the ssoxy extension, and if it is running, click the extension's \
-             icon: it reconnects. If ssoxy isn't set up there, `ssoxy setup` says how; ssoxy's log \
-             and stderr say why",
-            state.target_origin
+            "ssoxy can't use its extension to read your session for {} yet. {}. ssoxy's stderr says \
+             why",
+            state.target_origin,
+            ask.unwrap_or_default().trim_end_matches('.')
         ),
         _ => format!(
             "Sign in to {} so that ssoxy can use your browser session there",
@@ -1153,14 +1156,16 @@ async fn handle<U: Upstream>(
             return Ok(build_response(&state, &base, &method, resp));
         }
         if let Some(msg) = failed {
+            let ask = state.upstream.unreachable();
             return Ok(sign_in_answer(
                 &state,
                 json,
                 StatusCode::UNAUTHORIZED,
-                match state.upstream.unreachable() {
-                    true => EXTENSION_NOT_CONNECTED,
-                    false => SESSION_UNREADABLE,
+                match ask {
+                    Some(_) => EXTENSION_NOT_CONNECTED,
+                    None => SESSION_UNREADABLE,
                 },
+                ask.as_deref(),
                 // Not "expired": with the browser not running, ssoxy may never have read one.
                 &format!("ssoxy {msg}"),
             ));
@@ -1218,6 +1223,7 @@ async fn handle<U: Upstream>(
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_expired",
+                None,
                 &format!(
                     "ssoxy: the session for {} expired; sign in at {login_url} as ssoxy's dialog \
                      asks, then retry",
@@ -1270,6 +1276,7 @@ async fn handle<U: Upstream>(
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_expired",
+                None,
                 &msg,
             );
             return Ok(retry_after(resp));
@@ -1378,6 +1385,7 @@ async fn handle<U: Upstream>(
             json,
             StatusCode::UNAUTHORIZED,
             "session_expired",
+            None,
             &expired,
         );
         return Ok(retry_after(resp));

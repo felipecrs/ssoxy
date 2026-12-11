@@ -1806,7 +1806,12 @@ mod tests {
         fn load(&self, target: &Url) -> Result<Found> {
             match self.0.0.load(SeqCst) {
                 true => self.0.load(target),
-                false => Err(crate::cookie::NotConnected(CLOSED.into()).into()),
+                false => Err(crate::cookie::NotConnected {
+                    why: CLOSED.into(),
+                    ask: format!("{START}, and if it is running, click the extension's icon"),
+                    stops: false,
+                }
+                .into()),
             }
         }
         fn reads_silently(&self) -> bool {
@@ -1830,7 +1835,7 @@ mod tests {
         assert_eq!(first["result"]["serverInfo"]["name"], "ssoxy", "{first}");
         let call = |id: u64| {
             json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-                "params": {"name": "where", "arguments": {}}})
+                "params": {"name": "echo", "arguments": {"text": "hello"}}})
         };
         let lines = format!("{INITIALIZED}\n{}\n{}\n", list(2), call(3));
         host.write_all(lines.as_bytes()).await.unwrap();
@@ -1870,9 +1875,12 @@ mod tests {
         let checked: Value = serde_json::from_str(&checked).unwrap();
         assert_eq!(checked["signed_in"], false, "{checked}");
         assert_eq!(checked["unreadable"], true, "{checked}");
-        // The page is the user's own, on the loopback: it shows what the source said.
+        // The page and the 401 say what to do, never the source's path: that is on stderr.
         let shown = checked["message"].as_str().unwrap();
-        assert!(shown.contains("Start Chrome"), "{checked}");
+        assert!(
+            shown.contains(START) && !shown.contains(DETAIL),
+            "{checked}"
+        );
 
         login.0.store(true, SeqCst);
         // The watch checks again after a wait that doubles up to 30 seconds: a ceiling for a slow
@@ -1886,7 +1894,11 @@ mod tests {
             .await
             .unwrap();
         let (_, answered) = skip_to(&mut answers, slow, |v| v["id"] == 4).await;
-        assert!(answered["error"]["code"] != -32042, "{answered}");
+        // The server's own answer to the call, not another failure.
+        assert_eq!(
+            answered["result"]["content"][0]["text"], "hello",
+            "{answered}"
+        );
     }
 
     #[test]

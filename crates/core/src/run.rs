@@ -169,7 +169,7 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     }
     let mut sign_in = None;
     let mut startup = None;
-    let mut unreachable = false;
+    let mut unreachable = None;
     let seed = {
         let s = source.clone();
         let t = target.clone();
@@ -220,10 +220,18 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             // The browser is not running yet, as when ssoxy starts with the desktop session before
             // it. Logging in is not the fix, so open nothing: a request reads again, and until the
             // browser is up its 401 says to start it.
-            Err(e) if e.is::<NotReady>() || e.is::<NotConnected>() => {
+            Err(e)
+                if e.is::<NotReady>()
+                    || e.downcast_ref::<NotConnected>().is_some_and(|n| !n.stops) =>
+            {
                 eprintln!("ssoxy: {e:#}. {MEANWHILE}");
-                unreachable = e.is::<NotConnected>();
-                startup = Some(Refresh::Failed(notify::first_line(&e)));
+                // What to do, not the source's own words (a path, the OS's error), which are on
+                // stderr above: the 401 and the notification carry the first.
+                unreachable = e.downcast_ref::<NotConnected>().map(|n| n.ask.clone());
+                let said = unreachable
+                    .clone()
+                    .unwrap_or_else(|| notify::first_line(&e));
+                startup = Some(Refresh::Failed(said));
                 Vec::new()
             }
             Err(e) => return Err(e),
@@ -236,8 +244,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     if let Some(outcome) = startup {
         upstream = upstream.started(Some(outcome)).await;
     }
-    if unreachable {
-        upstream = upstream.unreachable_at_start();
+    if let Some(ask) = unreachable {
+        upstream = upstream.unreachable_at_start(ask);
     }
     serve(args, upstream, sign_in).await
 }
