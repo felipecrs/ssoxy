@@ -8,11 +8,12 @@ use crate::fields::{self, Field, Kind};
 use crate::fmt::{clean, clip};
 use crate::state::{App, Nav, Prompt};
 use crate::theme::Theme;
-use crate::view::{empty, split, window};
+use crate::view::{Listing, cells, col, empty, plan, split};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use serde_json::Value;
 use ssoxy_core::settings::{Config, Method, WebFrom};
@@ -27,14 +28,21 @@ pub const KEYS: &[(&str, &str)] = &[
 /// The environment variable that overrides a key of the file, for the keys that have one: the
 /// flag of `run` with that name reads it, and it beats the file, a site's and the top level's
 /// alike. The commands' own parser says which, so no list is kept here.
-fn env_var(env: &Env, name: &str) -> Option<String> {
+/// Every key of `run` that has one, by the key's name: asked of the parser once for all the rows of
+/// a load, not once for each.
+fn env_vars(env: &Env) -> std::collections::HashMap<String, String> {
     let cli = (env.cli)();
-    let run = cli.find_subcommand("run")?;
-    let var = run
-        .get_arguments()
-        .find(|a| a.get_long() == Some(name))?
-        .get_env()?;
-    Some(var.to_string_lossy().into_owned())
+    let Some(run) = cli.find_subcommand("run") else {
+        return Default::default();
+    };
+    run.get_arguments()
+        .filter_map(|a| {
+            Some((
+                a.get_long()?.to_owned(),
+                a.get_env()?.to_string_lossy().into_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The keys a site takes from the top level of the file when it has none of its own.
@@ -101,14 +109,15 @@ fn show(field: &Field, v: &Value) -> String {
 /// them all, as a flag's own default does.
 fn effective(
     env: &Env,
+    vars: &std::collections::HashMap<String, String>,
     config: &Config,
     scope: &Scope,
     field: &Field,
     file: &Option<Value>,
 ) -> (String, String) {
     let name = field.name();
-    if let Some(var) = env_var(env, &name)
-        && let Some(v) = (env.var)(&var)
+    if let Some(var) = vars.get(&name)
+        && let Some(v) = (env.var)(var)
     {
         // Set but empty counts as set, as `settings::expand` has it.
         let shown = if v.is_empty() {
@@ -196,15 +205,22 @@ fn note(config: &Config, scope: &Scope, field: &Field) -> Option<String> {
     })
 }
 
-fn rows(env: &Env, config: &Config, scope: &Scope, fields: &'static [Field]) -> Vec<Row> {
-    let file_has = |f: &Field| edit::current(config, scope, &f.path);
+fn rows(
+    env: &Env,
+    vars: &std::collections::HashMap<String, String>,
+    config: &Config,
+    raw: &Option<Value>,
+    scope: &Scope,
+    fields: &'static [Field],
+) -> Vec<Row> {
+    let file_has = |f: &Field| edit::current_in(raw.as_ref(), scope, &f.path);
     fields
         .iter()
         .map(|field| {
             let file = file_has(field);
             let (effective, source) = match field.kind {
                 Kind::Hidden => ("(never shown)".to_owned(), "file".to_owned()),
-                _ => effective(env, config, scope, field, &file),
+                _ => effective(env, vars, config, scope, field, &file),
             };
             Row {
                 field,
@@ -227,14 +243,17 @@ pub fn load(env: &Env, config: &anyhow::Result<Config>) -> Data {
         Ok(config) => {
             data.found = config.found;
             data.skipped = config.warnings().iter().map(|w| clean(w)).collect();
+            // The file is parsed and the parser asked once, not once for each of the rows.
+            let raw = config.raw();
+            let vars = env_vars(env);
             data.scopes.push(ScopeData {
                 scope: Scope::Global,
-                rows: rows(env, config, &Scope::Global, fields::global()),
+                rows: rows(env, &vars, config, &raw, &Scope::Global, fields::global()),
             });
             for name in config.sites.keys() {
                 let scope = Scope::Site(name.clone());
                 data.scopes.push(ScopeData {
-                    rows: rows(env, config, &scope, fields::site()),
+                    rows: rows(env, &vars, config, &raw, &scope, fields::site()),
                     scope,
                 });
             }
@@ -261,7 +280,7 @@ pub enum Item {
     Skipped(usize),
 }
 
-fn scope_of<'a>(snap: &'a Snapshot, st: &State) -> Option<&'a ScopeData> {
+pub fn scope_of<'a>(snap: &'a Snapshot, st: &State) -> Option<&'a ScopeData> {
     snap.settings
         .scopes
         .get(st.scope.min(snap.settings.scopes.len().saturating_sub(1)))
@@ -442,6 +461,7 @@ pub fn open_pick(
         .position(|o| o.as_ref() == current)
         .unwrap_or(0);
     app.pick = Some(crate::state::Pick {
+        clicked: None,
         title: path.join("."),
         scope,
         path,
@@ -528,7 +548,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         return empty(f, area, " Settings ", "No settings were read.", t);
     };
     let title = match &sc.scope {
+        Scope::Global if area.width < 60 => " Settings: the file's top ".to_owned(),
         Scope::Global => " Settings: the top of the file (`s` for a site) ".to_owned(),
+        Scope::Site(n) if area.width < 60 => format!(" Settings: {} ", clip(&clean(n), 20)),
         Scope::Site(n) => format!(" Settings: site {} (`s` for the next) ", clean(n)),
     };
     let all = items(app);
@@ -549,14 +571,20 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         (d, _) => (list, d),
     };
     let sel = app.settings.sel.min(all.len() - 1);
-    let width = usize::from(list.width.saturating_sub(4));
-    let name_w = 20.min(width / 3);
+    let cols = [
+        col("KEY", 20, 12, 9),
+        col("VALUE", 24, 8, 8),
+        col("FROM", 22, 6, 3),
+    ];
+    let plan = plan(&cols, usize::from(list.width.saturating_sub(2)));
     let mut lines: Vec<Line> = Vec::new();
+    let mut line_items: Vec<Option<usize>> = Vec::new();
     if !d.found {
         lines.push(Line::styled(
             "No config file yet: a change writes one.",
             t.faint(),
         ));
+        line_items.push(None);
     }
     let skip = lines.len();
     for (n, item) in all.iter().enumerate() {
@@ -565,24 +593,39 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             Item::Row(i) => {
                 let r = &sc.rows[*i];
                 let set = r.file.is_some();
-                let value = Span::styled(
-                    format!("{:<w$}", clip(&r.effective, 24), w = 24.min(width / 3)),
-                    if set { t.bold() } else { t.faint() },
-                );
-                Line::from(vec![
-                    Span::raw(format!("{:<name_w$} ", clip(&r.field.name(), name_w))),
-                    value,
-                    Span::styled(format!(" {}", r.source), t.faint()),
-                ])
+                let style = |own| if on { t.selected() } else { own };
+                let texts = vec![
+                    (r.field.name(), style(Style::new())),
+                    (
+                        r.effective.clone(),
+                        style(if set { t.bold() } else { t.faint() }),
+                    ),
+                    (r.source.clone(), style(t.faint())),
+                ];
+                Line::from(cells(&cols, &plan, texts))
             }
-            Item::Skipped(i) => Line::styled(clip(&d.skipped[*i], width), t.warn()),
+            Item::Skipped(i) => Line::styled(
+                clip(&d.skipped[*i], usize::from(list.width.saturating_sub(4))),
+                t.warn(),
+            ),
         };
         lines.push(if on { line.style(t.selected()) } else { line });
+        line_items.push(Some(n));
     }
-    let height = usize::from(list.height.saturating_sub(2));
-    let start = window(sel + skip, lines.len(), height);
-    let shown: Vec<Line> = lines.into_iter().skip(start).take(height).collect();
-    f.render_widget(Paragraph::new(shown).block(t.block(title)), list);
+    crate::view::list(
+        f,
+        list,
+        app,
+        Listing {
+            title,
+            lines,
+            at: sel + skip,
+            items: line_items,
+            sel,
+            total: all.len(),
+        },
+        t,
+    );
     if let Some(detail) = detail {
         f.render_widget(
             Paragraph::new(detail_lines(app, all[sel], t))
@@ -846,7 +889,7 @@ pub mod tests {
         let (_d, a) = open();
         let mut found = Vec::new();
         for f in fields::global() {
-            if let Some(var) = env_var(&a.env, &f.name()) {
+            if let Some(var) = env_vars(&a.env).remove(&f.name()) {
                 assert!(f.doc.contains(&var), "{}: {}", f.name(), f.doc);
                 found.push(f.name());
             }

@@ -45,7 +45,12 @@ fn check(status: Status, name: &'static str, detail: impl Into<String>) -> Check
 }
 
 /// The checks that only read files, from what the snapshot already holds and the log's size.
-pub fn quick(env: &Env, sites: &sites::Data, events: &[Event], unreadable: usize) -> Vec<Check> {
+pub fn quick(
+    env: &Env,
+    sites: &sites::Data,
+    events: &[Arc<Event>],
+    unreadable: usize,
+) -> Vec<Check> {
     let mut out = Vec::new();
     match (&sites.error, sites.found) {
         (Some(e), _) => out.push(check(
@@ -201,6 +206,7 @@ pub struct State {
     pub ran: bool,
     pub report: Option<Result<Report, String>>,
     pub scroll: usize,
+    pub filter: String,
     /// Stops the check that is running.
     job: Option<Arc<crate::child::Job>>,
 }
@@ -256,12 +262,63 @@ pub fn done(app: &mut App, r: Result<Report, String>) {
     app.health.scroll = 0;
 }
 
+/// The words the filter wants in a line, in lowercase.
+fn words(app: &App) -> Vec<String> {
+    app.health
+        .filter
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn passes(words: &[String], text: &str) -> bool {
+    let text = text.to_lowercase();
+    words.iter().all(|w| text.contains(w))
+}
+
+/// The quick checks the filter lets through.
+pub fn checks(app: &App) -> Vec<&Check> {
+    let words = words(app);
+    app.snap
+        .checks
+        .iter()
+        .filter(|c| passes(&words, &format!("{} {}", c.name, c.detail)))
+        .collect()
+}
+
+/// The lines of the report of `ssoxy setup` the filter lets through, and what it says is missing.
+fn report_lines(app: &App) -> (Vec<&str>, Vec<&str>) {
+    let words = words(app);
+    match &app.health.report {
+        Some(Ok(r)) => (
+            r.missing
+                .iter()
+                .map(String::as_str)
+                .filter(|m| passes(&words, m))
+                .collect(),
+            r.report.lines().filter(|l| passes(&words, l)).collect(),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// How many lines of the checks and the report the filter lets through, and how many there are.
+pub fn counts(app: &App) -> (usize, usize) {
+    let (missing, report) = report_lines(app);
+    let all = match &app.health.report {
+        Some(Ok(r)) => r.missing.len() + r.report.lines().count(),
+        _ => 0,
+    };
+    (
+        checks(app).len() + missing.len() + report.len(),
+        app.snap.checks.len() + all,
+    )
+}
+
 pub fn key(app: &mut App, k: KeyEvent) {
     if let Some(nav) = Nav::of(&k) {
-        let len = app.health.report.as_ref().map_or(0, |r| match r {
-            Ok(r) => r.report.lines().count(),
-            Err(_) => 0,
-        });
+        let len = report_lines(app).1.len();
         app.health.scroll = nav.apply(app.health.scroll, len);
         return;
     }
@@ -272,14 +329,22 @@ pub fn key(app: &mut App, k: KeyEvent) {
 }
 
 pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
-    let checks = &app.snap.checks;
+    let checks = checks(app);
+    // Where there is room the checks have their own lines, up to ten; where not, half of what is.
+    let inner = usize::from(area.height.saturating_sub(4));
+    let rows = match area.height >= 24 {
+        true => checks.len().min(10),
+        false => checks.len().min(inner.div_ceil(2)),
+    };
     let [top, bottom] = Layout::vertical([
-        Constraint::Length((checks.len().min(10) + 2) as u16),
-        Constraint::Min(4),
+        Constraint::Length(rows.max(1) as u16 + 2),
+        Constraint::Min(3),
     ])
     .areas(area);
-    let lines: Vec<Line> = checks
+    let width = usize::from(top.width.saturating_sub(4));
+    let mut lines: Vec<Line> = checks
         .iter()
+        .take(rows)
         .map(|c| {
             let (mark, style) = match c.status {
                 Status::Ok => ("✓", t.ok()),
@@ -287,27 +352,39 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
                 Status::Warn => ("!", t.warn()),
                 Status::Bad => ("✗", t.err()),
             };
+            // The name takes less of a narrow screen, so that what the check found shows.
+            let name_w = 15.min(width / 3);
             Line::from(vec![
                 Span::styled(format!("{mark} "), style),
-                Span::styled(format!("{:<15}", c.name), t.bold()),
-                Span::raw(c.detail.clone()),
+                Span::styled(format!("{:<name_w$} ", clip(c.name, name_w)), t.bold()),
+                Span::raw(clip(&c.detail, width.saturating_sub(name_w + 3))),
             ])
         })
         .collect();
-    f.render_widget(Paragraph::new(lines).block(t.block(" Files ")), top);
+    if lines.is_empty() {
+        lines.push(Line::styled("No check matches the filter.", t.faint()));
+    }
+    let hidden = checks.len().saturating_sub(rows);
+    let files = match hidden {
+        0 => " Files ".to_owned(),
+        n => format!(" Files: {n} more not shown "),
+    };
+    f.render_widget(Paragraph::new(lines).block(t.block(files)), top);
     let title = " ssoxy setup: the extension and the sites it may read ";
+    let (missing, report) = report_lines(app);
     let body: Vec<Line> = match (&app.health.report, app.health.running) {
         (_, true) => vec![Line::styled("Running `ssoxy setup --json` …", t.accent())],
         (None, false) => vec![Line::styled("Not run yet. `r` runs it.", t.faint())],
         (Some(Err(e)), false) => vec![Line::styled(clean(e), t.err())],
         (Some(Ok(r)), false) => {
             let mut v = Vec::new();
-            match r.missing.is_empty() {
-                true => v.push(Line::styled("✓ Everything is in place.", t.ok())),
-                false => {
+            match (r.missing.is_empty(), missing.is_empty()) {
+                (true, _) => v.push(Line::styled("✓ Everything is in place.", t.ok())),
+                (false, true) => {}
+                (false, false) => {
                     v.push(Line::styled("Missing, in the order to fix it:", t.warn()));
                     v.extend(
-                        r.missing
+                        missing
                             .iter()
                             .enumerate()
                             .map(|(i, m)| Line::raw(format!("  {}. {}", i + 1, clean(m)))),
@@ -316,8 +393,8 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             }
             v.push(Line::raw(""));
             v.extend(
-                r.report
-                    .lines()
+                report
+                    .iter()
                     .skip(app.health.scroll)
                     .map(|l| Line::styled(clean(l), t.faint())),
             );

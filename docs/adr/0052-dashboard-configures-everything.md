@@ -1,6 +1,8 @@
 # ADR 0052: The dashboard shows and changes every setting, and reads the catalog
 
-Status: accepted (2026-12-10). Builds on [ADR 0051](0051-terminal-dashboard.md), which opened the
+Status: accepted (2026-12-10); amended by
+[ADR 0059](0059-dashboard-is-cheap-live-clickable-and-narrow-safe.md), which adds the mouse that
+"Not done on purpose" below leaves out. Builds on [ADR 0051](0051-terminal-dashboard.md), which opened the
 dashboard with four tabs and wrote only the allow list and a site's `method` and `browser`. It
 changes one decision of 0051: the crate now depends on `ssoxy-webtools` (see "The catalog").
 

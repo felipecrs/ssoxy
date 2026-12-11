@@ -4632,6 +4632,7 @@ dependencies = [
  "ssoxy-extension",
  "ssoxy-webtools",
  "tempfile",
+ "unicode-width",
  "url",
 ]
 
