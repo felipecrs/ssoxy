@@ -68,19 +68,16 @@ pub(crate) fn in_use() -> bool {
         "ALL_PROXY",
         "all_proxy",
     ];
-    if vars
+    let set = vars
         .iter()
-        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()))
-    {
-        return true;
-    }
+        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()));
     #[cfg(any(target_os = "macos", windows))]
     {
-        system().is_some()
+        set || system().is_some()
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        false
+        set
     }
 }
 
