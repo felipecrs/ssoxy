@@ -18,6 +18,8 @@ pub const SPIN: Duration = Duration::from_millis(1100);
 pub const PULSE: Duration = Duration::from_millis(1600);
 /// How long a finished card stays before it leaves.
 pub const DONE_STAYS: Duration = Duration::from_millis(2000);
+/// How long a notice stays: long enough to read a sentence.
+pub const NOTICE_STAYS: Duration = Duration::from_secs(8);
 
 /// 0 to 1 as `since` goes from `delay` to `delay + length`, clamped.
 pub fn progress(since: Duration, delay: Duration, length: Duration) -> f32 {

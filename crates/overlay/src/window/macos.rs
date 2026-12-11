@@ -1,0 +1,230 @@
+//! The macOS window: a borderless, non-activating `NSPanel` above everything, clear so the card's
+//! alpha shows, at the top right of the screen. It never activates ssoxy, so the user keeps typing
+//! where they were. The overlay runs its loop on the main thread, which AppKit needs.
+//!
+//! The panel is not an `NSView` subclass: the pointer is read from `NSEvent` and the button and Esc
+//! from the events the panel receives. A borderless panel cannot become the key window, so Esc works
+//! only where macOS gives it the keys; the card's × always works.
+use super::{Env, Input, Surface, Waker};
+use crate::Frame;
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBitmapFormat,
+    NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventType, NSImage,
+    NSImageView, NSPanel, NSScreen, NSStatusWindowLevel, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace,
+};
+use objc2_foundation::{
+    NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
+};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+/// The key code of Esc, the same on every Mac keyboard.
+const KEY_ESCAPE: u16 = 53;
+
+pub fn display_available() -> bool {
+    // A login session has a window server; an ssh session without one cannot make an NSPanel.
+    MainThreadMarker::new().is_some()
+}
+
+pub struct Window {
+    mtm: MainThreadMarker,
+    app: Retained<NSApplication>,
+    panel: Retained<NSPanel>,
+    view: Retained<NSImageView>,
+    size: NSSize,
+    shown: bool,
+    pointer: Option<(f32, f32)>,
+    env: (Env, Instant),
+}
+
+impl Window {
+    pub fn new() -> io::Result<Self> {
+        let mtm = MainThreadMarker::new().ok_or_else(|| {
+            io::Error::other("the overlay window must be made on the main thread")
+        })?;
+        let app = NSApplication::sharedApplication(mtm);
+        // An accessory app has no Dock icon and no menu bar, and never becomes the active app by itself.
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.finishLaunching();
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(mtm),
+            rect,
+            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        panel.setLevel(NSStatusWindowLevel);
+        panel.setHidesOnDeactivate(false);
+        panel.setFloatingPanel(true);
+        panel.setAcceptsMouseMovedEvents(true);
+        // SAFETY: the panel is ours and nothing else holds it, so it is not released twice.
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        let view = NSImageView::initWithFrame(NSImageView::alloc(mtm), rect);
+        panel.setContentView(Some(&view));
+        let env = (read_env(mtm), Instant::now());
+        Ok(Self {
+            mtm,
+            app,
+            panel,
+            view,
+            size: NSSize::new(1.0, 1.0),
+            shown: false,
+            pointer: None,
+            env,
+        })
+    }
+
+    /// The pointer in the card's own coordinates (points from its top left), if it is over it.
+    fn pointer_in_card(&self) -> Option<(f32, f32)> {
+        let at = NSEvent::mouseLocation();
+        let frame = self.panel.frame();
+        let (x, y) = (
+            at.x - frame.origin.x,
+            frame.origin.y + frame.size.height - at.y,
+        );
+        (self.shown && x >= 0.0 && y >= 0.0 && x < frame.size.width && y < frame.size.height)
+            .then_some((x as f32, y as f32))
+    }
+}
+
+fn read_env(mtm: MainThreadMarker) -> Env {
+    let scale = NSScreen::mainScreen(mtm).map_or(1.0, |s| s.backingScaleFactor() as f32);
+    // "Dark" only when set: a light Mac has no such key.
+    let style = NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str("AppleInterfaceStyle"));
+    let dark = style.is_some_and(|s| s.to_string() == "Dark");
+    let reduce_motion = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    Env {
+        scale,
+        dark,
+        reduce_motion,
+    }
+}
+
+impl Surface for Window {
+    fn env(&mut self) -> Env {
+        if self.env.1.elapsed() > Duration::from_secs(5) {
+            self.env = (read_env(self.mtm), Instant::now());
+        }
+        self.env.0
+    }
+
+    fn waker(&self) -> Waker {
+        // The loop looks again every 50 ms on its own, which is quick enough for a card to appear.
+        Box::new(|| {})
+    }
+
+    fn wait(&mut self, timeout: Duration) -> Vec<Input> {
+        let mut out = Vec::new();
+        let until = NSDate::dateWithTimeIntervalSinceNow(timeout.as_secs_f64());
+        let mut date = Some(&*until);
+        let past = NSDate::distantPast();
+        // SAFETY: the default run loop mode constant is valid for the life of the process.
+        let mode = unsafe { NSDefaultRunLoopMode };
+        // The first event may wait; then take what else is already there.
+        while let Some(event) = self.app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask::Any,
+            date,
+            mode,
+            true,
+        ) {
+            date = Some(&past);
+            match event.r#type() {
+                NSEventType::LeftMouseDown => {
+                    out.push(Input::Moved(self.pointer_in_card()));
+                    out.push(Input::Button(true));
+                }
+                NSEventType::LeftMouseUp => out.push(Input::Button(false)),
+                NSEventType::KeyDown if event.keyCode() == KEY_ESCAPE => out.push(Input::Escape),
+                _ => {}
+            }
+            self.app.sendEvent(&event);
+        }
+        let now = self.pointer_in_card();
+        if now != self.pointer {
+            self.pointer = now;
+            out.insert(0, Input::Moved(now));
+        }
+        out
+    }
+
+    fn present(&mut self, frame: &Frame) {
+        if frame.width <= 1 && frame.height <= 1 {
+            if self.shown {
+                self.panel.orderOut(None::<&AnyObject>);
+                self.shown = false;
+            }
+            return;
+        }
+        let scale = f64::from(self.env.0.scale.max(1.0));
+        let size = NSSize::new(
+            f64::from(frame.width) / scale,
+            f64::from(frame.height) / scale,
+        );
+        // SAFETY: no planes are given, so AppKit allocates the bitmap; the arguments describe 8-bit RGBA
+        // rows of `width` pixels, premultiplied (the default format).
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                frame.width as isize,
+                frame.height as isize,
+                8,
+                4,
+                true,
+                false,
+                NSDeviceRGBColorSpace,
+                NSBitmapFormat::empty(),
+                (frame.width * 4) as isize,
+                32,
+            )
+        };
+        let Some(rep) = rep else { return };
+        let data = rep.bitmapData();
+        if data.is_null() {
+            return;
+        }
+        // SAFETY: the bitmap is `width * height * 4` bytes, and `pixels` has that many pixels.
+        unsafe {
+            let dst = std::slice::from_raw_parts_mut(data, frame.pixels.len() * 4);
+            for (i, p) in frame.pixels.iter().enumerate() {
+                dst[i * 4..i * 4 + 4].copy_from_slice(p);
+            }
+        }
+        let image = NSImage::initWithSize(NSImage::alloc(), size);
+        image.addRepresentation(&rep);
+        self.view.setImage(Some(&image));
+        self.size = size;
+        let area = NSScreen::mainScreen(self.mtm)
+            .map(|s| s.visibleFrame())
+            .unwrap_or(NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(1440.0, 900.0),
+            ));
+        // The top right corner of the screen without the menu bar and the Dock.
+        let origin = NSPoint::new(
+            area.origin.x + area.size.width - size.width,
+            area.origin.y + area.size.height - size.height,
+        );
+        self.panel.setFrame_display(NSRect::new(origin, size), true);
+        if !self.shown {
+            // Without activating ssoxy: the user's app keeps the keyboard.
+            self.panel.orderFrontRegardless();
+            self.shown = true;
+        }
+    }
+}

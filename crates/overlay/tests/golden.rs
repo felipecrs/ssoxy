@@ -136,6 +136,14 @@ fn each_state_dark() {
             },
         ),
         ("timed_out", Phase::TimedOut),
+        ("renewing", Phase::Renewing),
+        (
+            "notice",
+            Phase::Notice {
+                title: "Allowed for 10 minutes".into(),
+                text: "ssoxy will read example.com without asking until then.".into(),
+            },
+        ),
     ];
     for (name, phase) in states {
         matches_golden(

@@ -68,6 +68,31 @@ pub fn decode<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
     serde_json::from_str(line.trim_end()).map_err(|e| e.to_string())
 }
 
+/// The next line of `reader`, without its newline, or `None` at the end. A line over [`MAX_LINE`]
+/// is an error: it is never read whole, so a peer cannot make the reader allocate without limit.
+pub fn read_line(reader: &mut impl std::io::BufRead) -> std::io::Result<Option<String>> {
+    use std::io::{BufRead, Read};
+    let mut line = Vec::new();
+    let n = reader
+        .by_ref()
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut line)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if line.last() != Some(&b'\n') && line.len() > MAX_LINE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "a line that is too long",
+        ));
+    }
+    String::from_utf8(line)
+        .map(|l| Some(l.trim_end().to_owned()))
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "a line that is not UTF-8")
+        })
+}
+
 impl From<crate::scene::Action> for FromOverlay {
     fn from(a: crate::scene::Action) -> Self {
         use crate::scene::Action::*;
@@ -125,6 +150,16 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_line_is_read_whole_and_a_huge_one_is_refused() {
+        let mut ok = std::io::Cursor::new(b"one\ntwo\n".to_vec());
+        assert_eq!(read_line(&mut ok).unwrap().as_deref(), Some("one"));
+        assert_eq!(read_line(&mut ok).unwrap().as_deref(), Some("two"));
+        assert_eq!(read_line(&mut ok).unwrap(), None);
+        let mut huge = std::io::Cursor::new(vec![b'x'; MAX_LINE * 3]);
+        assert!(read_line(&mut huge).is_err());
     }
 
     #[test]

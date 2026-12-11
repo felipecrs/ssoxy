@@ -491,7 +491,11 @@ fn line(p: &egui::Painter, pts: &[Pos2], width: f32, col: Color32) {
 fn icon(p: &egui::Painter, c: Pos2, phase: &Phase, since: Duration, opts: &Options, pal: &Palette) {
     let calm = opts.reduce_motion;
     let tone = match phase {
-        Phase::Opening | Phase::WaitingSignIn | Phase::AllowInExtension => pal.accent,
+        Phase::Opening
+        | Phase::Renewing
+        | Phase::WaitingSignIn
+        | Phase::AllowInExtension
+        | Phase::Notice { .. } => pal.accent,
         Phase::NoCookie { .. } | Phase::NeedsYou { .. } | Phase::TimedOut => pal.warn,
         Phase::Done { .. } => pal.ok,
         Phase::Failed { .. } => pal.bad,
@@ -499,7 +503,12 @@ fn icon(p: &egui::Painter, c: Pos2, phase: &Phase, since: Duration, opts: &Optio
     let white = color(pal.on_accent);
     let v = |x: f32, y: f32| c + Vec2::new(x, y);
     match phase {
-        Phase::Opening => spinner(p, c, tone, since, calm),
+        Phase::Opening | Phase::Renewing => spinner(p, c, tone, since, calm),
+        Phase::Notice { .. } => {
+            p.circle_filled(c, 14.0, color(tone));
+            p.circle_filled(v(0.0, -5.5), 1.6, white);
+            line(p, &[v(0.0, -1.5), v(0.0, 6.0)], 2.4, white);
+        }
         Phase::WaitingSignIn | Phase::NoCookie { .. } => {
             spinner(p, c, tone, since, calm);
             pulse(p, c, tone, since, calm);

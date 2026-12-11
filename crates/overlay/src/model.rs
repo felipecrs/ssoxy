@@ -10,6 +10,9 @@ use std::time::Duration;
 pub enum Phase {
     /// ssoxy is opening the browser (and the sign-in page in it).
     Opening,
+    /// ssoxy opened the site to let it renew the session by itself, and asks for the user only if
+    /// that does not work.
+    Renewing,
     /// The page is open and ssoxy watches for the session to show up.
     WaitingSignIn,
     /// The wait has gone on and no cookie looks like a login yet (ADR 0053). `looked_for` says in
@@ -25,6 +28,9 @@ pub enum Phase {
     Failed { why: String },
     /// The wait ended without the user.
     TimedOut,
+    /// Something ssoxy wants the user to know, with its own title: what its desktop notification
+    /// said before the overlay. It leaves by itself after a few seconds.
+    Notice { title: String, text: String },
 }
 
 /// What a card's buttons can be. A closed list with fixed labels: whoever shows a card cannot make
@@ -85,6 +91,8 @@ impl Card {
         let (host, browser) = (&self.host, &self.browser);
         match &self.phase {
             Phase::Opening => format!("Opening {browser}…"),
+            Phase::Renewing => format!("Renewing your session on {host}"),
+            Phase::Notice { title, .. } => title.clone(),
             Phase::WaitingSignIn => format!("Waiting for you to sign in to {host}"),
             Phase::NoCookie { .. } => format!("No sign-in cookie yet for {host}"),
             Phase::NeedsYou { .. } => format!("{host} needs you"),
@@ -101,6 +109,10 @@ impl Card {
         let clock = clock(waited);
         match &self.phase {
             Phase::Opening => format!("{host} opens there. ssoxy then waits for you to sign in."),
+            Phase::Renewing => format!(
+                "ssoxy opened {host} in {browser}. It asks you to sign in only if that does not work."
+            ),
+            Phase::Notice { text, .. } => text.clone(),
             Phase::WaitingSignIn => format!("{clock} · watching {browser} for your sign-in"),
             Phase::NoCookie { looked_for } => {
                 format!(
@@ -130,16 +142,29 @@ impl Card {
             Phase::NeedsYou { reason } => one(reason, 200),
             Phase::Done { note } => one(note, 120),
             Phase::Failed { why } => one(why, 200),
-            Phase::Opening | Phase::WaitingSignIn | Phase::AllowInExtension | Phase::TimedOut => {}
+            Phase::Notice { title, text } => {
+                one(title, 80);
+                one(text, 200);
+            }
+            Phase::Opening
+            | Phase::Renewing
+            | Phase::WaitingSignIn
+            | Phase::AllowInExtension
+            | Phase::TimedOut => {}
         }
         self.buttons.truncate(3);
         self.buttons.dedup();
         self
     }
 
-    /// Whether the card leaves by itself (a finished wait does).
-    pub fn is_final(&self) -> bool {
-        matches!(self.phase, Phase::Done { .. })
+    /// How long the card stays once shown, if it leaves by itself: a finished wait a moment, a notice
+    /// long enough to read.
+    pub fn stays(&self) -> Option<std::time::Duration> {
+        match self.phase {
+            Phase::Done { .. } => Some(crate::anim::DONE_STAYS),
+            Phase::Notice { .. } => Some(crate::anim::NOTICE_STAYS),
+            _ => None,
+        }
     }
 }
 
@@ -147,7 +172,7 @@ impl Phase {
     /// The buttons a phase has unless the sender chooses.
     pub fn default_buttons(&self) -> Vec<ButtonKind> {
         match self {
-            Self::Opening => vec![],
+            Self::Opening | Self::Renewing | Self::Notice { .. } => vec![],
             Self::WaitingSignIn => vec![ButtonKind::OpenSignIn, ButtonKind::StopWaiting],
             Self::NoCookie { .. } => vec![ButtonKind::OpenSignIn, ButtonKind::StopWaiting],
             Self::NeedsYou { .. } => vec![ButtonKind::OpenPage],

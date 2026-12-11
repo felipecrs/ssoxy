@@ -3,7 +3,7 @@
 //! started), so a test steps it as it likes.
 use crate::{
     ButtonKind, Card, Phase,
-    anim::{self, DONE_STAYS, ENTER, EXIT},
+    anim::{self, ENTER, EXIT},
     render::{Gui, MAX_CARDS},
 };
 use std::time::Duration;
@@ -52,7 +52,7 @@ impl Scene {
     /// Shows `card`, or replaces the card with the same id (it keeps its place and its clock).
     pub fn show(&mut self, card: Card, now: Duration) {
         let card = card.sanitized();
-        let leaves_at = card.is_final().then(|| now + DONE_STAYS);
+        let leaves_at = card.stays().map(|d| now + d);
         if let Some(e) = self.entries.iter_mut().find(|e| e.card.id == card.id) {
             if e.card.phase != card.phase {
                 e.phase_since = now;
@@ -163,7 +163,8 @@ impl Scene {
                 want(t.saturating_sub(now).max(SMOOTH));
             }
             let (animates, shows_clock) = match e.card.phase {
-                Phase::Opening | Phase::AllowInExtension => (true, false),
+                Phase::Opening | Phase::AllowInExtension | Phase::Renewing => (true, false),
+                Phase::Notice { .. } => (false, false),
                 Phase::WaitingSignIn | Phase::NoCookie { .. } => (true, true),
                 Phase::NeedsYou { .. } => (true, false),
                 Phase::Done { .. } => (
