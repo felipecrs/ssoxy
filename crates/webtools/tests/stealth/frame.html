@@ -1,0 +1,7 @@
+<!doctype html><script>
+// Another site's frame (`127.0.0.1` under the probe on `localhost`): what it reads, sent to the page.
+const n = navigator;
+parent.postMessage({ frame: true, webdriver: n.webdriver, ua: n.userAgent, platform: n.platform,
+  cores: n.hardwareConcurrency, memory: n.deviceMemory ?? null, languages: n.languages.join(),
+  brands: n.userAgentData?.brands.map(b => b.brand) ?? null }, '*');
+</script>
