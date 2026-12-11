@@ -111,6 +111,7 @@ fn fake_browser(dir: &Path, args: &[String]) -> ! {
             "Browser.getVersion" => json!({ "userAgent": "HeadlessChrome/1 Test" }),
             "Target.createTarget" => json!({ "targetId": "t1" }),
             "Target.attachToTarget" => json!({ "sessionId": "s1" }),
+            "Page.createIsolatedWorld" => json!({ "executionContextId": 1 }),
             "Runtime.evaluate"
                 if m["params"]["expression"]
                     .to_string()
