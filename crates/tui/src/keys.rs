@@ -30,11 +30,15 @@ pub fn every() -> Vec<Row> {
         row("`r`", "Read the files again."),
         row(
             "`?`",
-            "Help for the tab that is open: `↑` `↓`, `PgUp` `PgDn` scroll it, any other key closes it.",
+            "Help for the tab that is open: `↑` `↓`, `j` `k`, `PgUp` `PgDn`, `Space` scroll it, any other key closes it.",
         ),
         row(
             "`M`",
             "Give the mouse to the terminal to select text, and take it back. Shift with a drag selects in most terminals without that.",
+        ),
+        row(
+            "`y`, `Y`",
+            "Answer yes to a question in the footer (`Enter` too); any other key answers no.",
         ),
         row("`q`, `Ctrl-C`", "Quit."),
     ]
@@ -99,7 +103,10 @@ pub fn of(tab: Tab) -> Vec<Row> {
                 "`/`",
                 "Words that must all be in the line's kind, name, host, client, result or error.",
             ),
-            row("`f`", "Follow the newest line. Moving the cursor stops it."),
+            row(
+                "`f`, `Space`",
+                "Follow the newest line, or pause where the cursor is: the lines that arrive collect above it and the title counts them. Moving the cursor off the newest line pauses; going back to it, or pressing `f` again, follows.",
+            ),
         ],
         Tab::Health => vec![
             row(
@@ -214,5 +221,94 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The characters in backticks in `rows`: the keys the help names, in either column.
+    fn named(rows: &[Row]) -> Vec<char> {
+        let mut out = Vec::new();
+        for (keys, what) in rows {
+            for text in [keys.as_str(), what] {
+                for token in text.split('`').skip(1).step_by(2) {
+                    let mut chars = token.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) => out.push(c),
+                        _ => {
+                            if token == "Space" {
+                                out.push(' ');
+                            }
+                            // `Ctrl-C`: the letter after it.
+                            if let Some(letter) = token.strip_prefix("Ctrl-") {
+                                out.extend(letter.to_lowercase().chars());
+                            }
+                            // `1`-`8` names the digits between.
+                        }
+                    }
+                }
+            }
+        }
+        out.extend('1'..='9');
+        out
+    }
+
+    /// The characters a source file binds to keys: `KeyCode::Char('x')` and the alternatives in
+    /// `Char('x' | 'y')`, outside its tests.
+    fn bound(source: &str) -> Vec<char> {
+        let source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let mut out = Vec::new();
+        for part in source.split("KeyCode::Char(").skip(1) {
+            let head = part.split(')').next().unwrap_or_default();
+            // `Char(c)` and `Char(c @ '1'..='9')` bind a variable, not a key.
+            if head.starts_with(|c: char| c.is_alphabetic()) {
+                continue;
+            }
+            out.extend(head.split('|').filter_map(|alt| {
+                let alt = alt.trim().strip_prefix('\'')?.strip_suffix('\'')?;
+                alt.chars().next()
+            }));
+        }
+        out
+    }
+
+    /// A key a tab binds that the help does not name is a key nobody can find: the help is the
+    /// docs page's tables, so this is the test that the docs and the keys can't drift.
+    #[test]
+    fn every_key_the_dashboard_binds_is_in_the_help() {
+        let sources: [(Option<Tab>, &str); 9] = [
+            (None, include_str!("state.rs")),
+            (Some(Tab::Services), include_str!("tabs/services.rs")),
+            (Some(Tab::Sites), include_str!("tabs/sites.rs")),
+            (Some(Tab::Log), include_str!("tabs/log.rs")),
+            (Some(Tab::Health), include_str!("tabs/health.rs")),
+            (Some(Tab::Settings), include_str!("tabs/settings.rs")),
+            (Some(Tab::Extension), include_str!("tabs/extension.rs")),
+            (Some(Tab::Catalog), include_str!("tabs/catalog.rs")),
+            (Some(Tab::Actions), include_str!("tabs/actions.rs")),
+        ];
+        for (tab, source) in sources {
+            let mut rows = every();
+            rows.extend(mouse());
+            if let Some(tab) = tab {
+                rows.extend(of(tab));
+            }
+            let named = named(&rows);
+            let bound = bound(source);
+            assert!(
+                !bound.is_empty() || tab == Some(Tab::Actions),
+                "{tab:?}: no key found"
+            );
+            for c in bound {
+                assert!(
+                    named.contains(&c),
+                    "{}: the key `{c}` is bound and the help does not name it",
+                    tab.map_or("every tab", Tab::title)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_scan_for_bound_keys_reads_what_it_should() {
+        let source = "match k.code { KeyCode::Char('q') => 1, KeyCode::Char('y' | 'Y') | KeyCode::Enter => 2, KeyCode::Char(c @ '1'..='9') => 3, KeyCode::Char(c) => 4 }\n#[cfg(test)]\nmod tests { KeyCode::Char('z') }";
+        assert_eq!(bound(source), ['q', 'y', 'Y']);
     }
 }

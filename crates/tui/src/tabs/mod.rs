@@ -182,10 +182,7 @@ pub fn filtered(app: &mut App) {
     match app.tab {
         Tab::Services => app.services.sel = 0,
         Tab::Sites => app.sites.sel = 0,
-        Tab::Log => {
-            app.log.sel = 0;
-            app.log.sel_key = None;
-        }
+        Tab::Log => log::follow(app),
         Tab::Settings => app.settings.sel = 0,
         Tab::Extension => app.ext.sel = 0,
         Tab::Catalog => app.catalog.sel = 0,

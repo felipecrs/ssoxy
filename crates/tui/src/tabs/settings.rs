@@ -551,7 +551,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         return empty(f, area, " Settings ", "No settings were read.", t);
     };
     let title = match &sc.scope {
+        Scope::Global if area.width < 60 => " Settings: the file's top ".to_owned(),
         Scope::Global => " Settings: the top of the file (`s` for a site) ".to_owned(),
+        Scope::Site(n) if area.width < 60 => format!(" Settings: {} ", clip(&clean(n), 20)),
         Scope::Site(n) => format!(" Settings: site {} (`s` for the next) ", clean(n)),
     };
     let all = items(app);

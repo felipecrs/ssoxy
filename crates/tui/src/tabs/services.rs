@@ -390,12 +390,10 @@ pub fn key(app: &mut App, k: KeyEvent) {
                 if !host.starts_with('(') {
                     app.tab = Tab::Log;
                     app.log.filter = host;
-                    app.log.sel = 0;
-                    app.log.sel_key = None;
-                    app.log.follow = false;
                     // The filters of the Log tab would hide the host's lines.
                     app.log.errors = false;
                     app.log.kind = None;
+                    super::log::follow(app);
                 }
             }
         }

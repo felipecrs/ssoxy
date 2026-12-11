@@ -712,3 +712,226 @@ mod tests {
         assert_eq!(Nav::Down.apply(0, 0), 0);
     }
 }
+
+/// The mouse does what the keys do, through the same functions, on the places the last frame drew.
+#[cfg(test)]
+mod mouse_tests {
+    use super::tests_support::*;
+    use super::*;
+    use crate::theme::Theme;
+    use crate::view::screen;
+    use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+
+    fn event(kind: MouseEventKind, x: u16, y: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn click(a: &mut App, x: u16, y: u16) {
+        a.mouse(event(MouseEventKind::Down(MouseButton::Left), x, y));
+    }
+
+    /// Draws the app, so that the places of its parts are known, and returns the screen.
+    fn draw(a: &App) -> String {
+        screen(a, 120, 40, &Theme::new(true, true))
+    }
+
+    /// The middle of the first row of the open tab's list that is item `i`.
+    fn row(a: &App, i: usize) -> (u16, u16) {
+        let hits = a.hits.borrow();
+        let (r, _) = hits
+            .rows
+            .iter()
+            .find(|(_, item)| *item == i)
+            .expect("a row");
+        (r.x + 3, r.y)
+    }
+
+    fn log_tab() -> (tempfile::TempDir, App) {
+        let (d, mut a) = app();
+        a.key(press(KeyCode::Char('3')));
+        draw(&a);
+        (d, a)
+    }
+
+    #[test]
+    fn a_click_on_a_tab_opens_it_and_one_on_a_key_of_the_footer_presses_it() {
+        let (_d, mut a) = app();
+        draw(&a);
+        let (rect, _) = *a
+            .hits
+            .borrow()
+            .tabs
+            .iter()
+            .find(|(_, t)| *t == Tab::Sites)
+            .unwrap();
+        click(&mut a, rect.x + 2, rect.y);
+        assert_eq!(a.tab, Tab::Sites);
+        // Health runs its check when it is opened, as with the key.
+        let (rect, _) = *a
+            .hits
+            .borrow()
+            .tabs
+            .iter()
+            .find(|(_, t)| *t == Tab::Health)
+            .unwrap();
+        click(&mut a, rect.x, rect.y);
+        assert_eq!(a.tab, Tab::Health);
+        assert!(a.health.ran);
+        // The footer of Services has `w`: a click on it is the key.
+        a.tab = Tab::Services;
+        draw(&a);
+        let window = a.services.window;
+        let (rect, _) = *a
+            .hits
+            .borrow()
+            .keys
+            .iter()
+            .find(|(_, k)| *k == KeyCode::Char('w'))
+            .unwrap();
+        click(&mut a, rect.x + 1, rect.y);
+        assert_ne!(a.services.window, window);
+    }
+
+    #[test]
+    fn a_click_on_a_row_moves_the_cursor_there_and_a_second_click_on_it_is_enter() {
+        let (_d, mut a) = log_tab();
+        let (x, y) = row(&a, 3);
+        click(&mut a, x, y);
+        assert_eq!(a.log.sel, 3);
+        // Off the newest line the log is paused, as when the keys move the cursor.
+        assert!(!a.log.follow && !a.log.detail);
+        draw(&a);
+        click(&mut a, x, y);
+        assert!(a.log.detail, "a click on the row the cursor is on is Enter");
+        // A click on the border, on the heading, or on nothing does nothing.
+        let sel = a.log.sel;
+        draw(&a);
+        for (x, y) in [(0, 0), (0, 4), (119, 39), (50, 2)] {
+            click(&mut a, x, y);
+        }
+        assert_eq!(a.log.sel, sel);
+    }
+
+    #[test]
+    fn the_wheel_moves_three_rows_like_the_keys_do_and_scrolls_a_list_of_values() {
+        let (_d, mut a) = log_tab();
+        a.mouse(event(MouseEventKind::ScrollDown, 10, 10));
+        assert_eq!(a.log.sel, 3);
+        a.mouse(event(MouseEventKind::ScrollUp, 10, 10));
+        assert_eq!(a.log.sel, 0);
+        assert!(a.log.follow);
+        // A list of values: the wheel moves in it, and nothing is written.
+        a.key(press(KeyCode::Char('5')));
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        // `ask` is a choice; the row above it, `allow`, is a list.
+        a.key(press(KeyCode::Down));
+        a.key(press(KeyCode::Enter));
+        assert!(a.pick.is_some());
+        a.mouse(event(MouseEventKind::ScrollDown, 10, 10));
+        assert!(a.pick.as_ref().is_some_and(|p| p.sel > 0));
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+    }
+
+    #[test]
+    fn a_list_of_values_is_chosen_with_a_click_and_written_with_a_second_one() {
+        let (_d, mut a) = app();
+        a.key(press(KeyCode::Char('2')));
+        a.sites.sel = 1; // the `wiki` site, which has no method of its own
+        a.key(press(KeyCode::Char('m')));
+        assert!(a.pick.is_some());
+        draw(&a);
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        let (rect, line) = a.hits.borrow().pick_rows[1];
+        assert_eq!(line, 1);
+        click(&mut a, rect.x + 2, rect.y);
+        assert_eq!(a.pick.as_ref().unwrap().sel, 1);
+        assert_eq!(
+            std::fs::read_to_string(&a.env.config).unwrap(),
+            before,
+            "choosing writes nothing"
+        );
+        draw(&a);
+        click(&mut a, rect.x + 2, rect.y);
+        assert!(a.pick.is_none());
+        assert_ne!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        // A click outside the list closes it and writes nothing.
+        let written = std::fs::read_to_string(&a.env.config).unwrap();
+        a.key(press(KeyCode::Char('m')));
+        draw(&a);
+        click(&mut a, 0, 0);
+        assert!(a.pick.is_none());
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), written);
+    }
+
+    #[test]
+    fn a_click_never_answers_yes_and_never_leaves_a_prompt() {
+        let (_d, mut a) = app();
+        a.key(press(KeyCode::Char('2')));
+        a.sites.sel = crate::tabs::sites::items(&a)
+            .iter()
+            .position(|i| matches!(i, crate::tabs::sites::Item::Allow(_)))
+            .unwrap();
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        // The `x` of the footer asks; it does not remove.
+        draw(&a);
+        let (rect, _) = *a
+            .hits
+            .borrow()
+            .keys
+            .iter()
+            .find(|(_, k)| *k == KeyCode::Char('x'))
+            .unwrap();
+        click(&mut a, rect.x + 1, rect.y);
+        assert!(a.confirm.is_some());
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        // Any click says no.
+        click(&mut a, 10, 10);
+        assert!(a.confirm.is_none());
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        // A prompt stays open: a click is not what ends it.
+        a.key(press(KeyCode::Char('a')));
+        typed(&mut a, "wiki.example.com");
+        draw(&a);
+        click(&mut a, 10, 5);
+        assert_eq!(
+            a.input.as_ref().map(|i| i.text.as_str()),
+            Some("wiki.example.com")
+        );
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+    }
+
+    #[test]
+    fn m_gives_the_mouse_to_the_terminal_and_the_help_scrolls_and_closes() {
+        let (_d, mut a) = log_tab();
+        let (x, y) = row(&a, 2);
+        a.key(press(KeyCode::Char('M')));
+        assert!(!a.mouse);
+        click(&mut a, x, y);
+        a.mouse(event(MouseEventKind::ScrollDown, 10, 10));
+        assert_eq!(a.log.sel, 0, "the mouse is the terminal's");
+        a.key(press(KeyCode::Char('M')));
+        assert!(a.mouse);
+        // The help on a screen too short for it scrolls with the wheel and the keys.
+        a.key(press(KeyCode::Char('?')));
+        screen(&a, 60, 16, &Theme::new(true, true));
+        assert!(a.hits.borrow().help_max > 0);
+        a.mouse(event(MouseEventKind::ScrollDown, 10, 10));
+        assert_eq!(a.help_scroll, 3);
+        a.key(press(KeyCode::Down));
+        assert_eq!(a.help_scroll, 4);
+        a.key(press(KeyCode::End));
+        assert_eq!(a.help_scroll, a.hits.borrow().help_max);
+        let end = screen(&a, 60, 16, &Theme::new(true, true));
+        assert!(end.contains("It reads ssoxy's own files"), "{end}");
+        a.key(press(KeyCode::Home));
+        assert_eq!(a.help_scroll, 0);
+        assert!(a.help);
+        click(&mut a, 10, 10);
+        assert!(!a.help);
+    }
+}

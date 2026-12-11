@@ -7,7 +7,7 @@ use crate::edit::{self, Key};
 use crate::fmt::{ago, clean, clip};
 use crate::state::{App, Confirm, Nav};
 use crate::theme::Theme;
-use crate::view::{Listing, empty, split};
+use crate::view::{Listing, cells, col, empty, plan, split};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -417,20 +417,26 @@ fn row_line<'a>(item: &Item, d: &'a Data, on: bool, t: &Theme, width: u16) -> Li
                 .as_deref()
                 .or(d.default_browser.as_deref())
                 .unwrap_or("auto");
-            (
-                format!(
-                    "{mark} {:<14} {:<10} {:<8} {}",
-                    clip(&s.name, 14),
-                    s.method,
-                    browser,
-                    s.host
-                ),
-                if s.allowed_by.is_some() {
-                    t.bold()
-                } else {
-                    t.warn()
-                },
-            )
+            let cols = [
+                col("", 1, 1, 9),
+                col("", 14, 6, 8),
+                col("", 10, 9, 6),
+                col("", 8, 5, 3),
+                col("", 40, 10, 7),
+            ];
+            let plan = plan(&cols, width);
+            let own = if on {
+                t.selected()
+            } else if s.allowed_by.is_some() {
+                t.bold()
+            } else {
+                t.warn()
+            };
+            let texts = [mark, &s.name, &s.method, browser, &s.host]
+                .map(|text| (text.to_owned(), own))
+                .to_vec();
+            let line = Line::from(cells(&cols, &plan, texts));
+            return if on { line.style(t.selected()) } else { line };
         }
         Item::Allow(i) => (
             format!("  {}", d.allow[i]),

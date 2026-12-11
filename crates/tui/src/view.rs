@@ -145,10 +145,11 @@ fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         ),
         Span::styled(format!("{version}  "), t.faint()),
         Span::styled(
-            crate::fmt::clip(
-                &app.snap.sites.path,
-                usize::from(area.width).saturating_sub(40),
-            ),
+            // The path of the config file, where there is room for more than a mark of it.
+            match usize::from(area.width).saturating_sub(50) {
+                n if n >= 12 => crate::fmt::clip(&app.snap.sites.path, n),
+                _ => String::new(),
+            },
             t.faint(),
         ),
     ]);

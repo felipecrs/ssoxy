@@ -13,26 +13,35 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
+use ssoxy_core::log::Timestamp;
 
 pub const KEYS: &[(&str, &str)] = &[
     ("Enter", "detail"),
     ("e", "errors only"),
     ("t", "type of line"),
-    ("f", "follow"),
+    ("f", "follow/pause"),
     ("/", "filter"),
 ];
+
+/// What identifies a line between two reads of the log: when it was, where it is in the files,
+/// and what it says, which finds it again when the first two are not the same any more (the log
+/// was read again from the start after a rotation).
+type LineKey = (Option<Timestamp>, u64, String);
 
 pub struct State {
     /// The cursor among the lines the filters let through, newest first.
     pub sel: usize,
-    /// Stay on the newest line as new ones arrive.
+    /// Stay on the newest line as new ones arrive. Off, the cursor stays on its line and the new
+    /// ones collect above it: the log is paused.
     pub follow: bool,
     pub errors: bool,
     pub kind: Option<String>,
     pub filter: String,
     pub detail: bool,
     /// What the cursor is on, to find it again when lines are added above it.
-    pub sel_key: Option<String>,
+    pub sel_key: Option<LineKey>,
+    /// The newest line when the log was paused, to count the lines that came after it.
+    pub mark: Option<LineKey>,
 }
 
 impl Default for State {
@@ -45,12 +54,24 @@ impl Default for State {
             filter: String::new(),
             detail: false,
             sel_key: None,
+            mark: None,
         }
     }
 }
 
-fn key_of(e: &Event) -> String {
-    format!("{:?}|{}|{}|{}|{}", e.at, e.kind, e.what, e.host, e.outcome)
+fn key_of(e: &Event) -> LineKey {
+    (
+        e.at,
+        e.seq,
+        format!("{}|{}|{}|{}", e.kind, e.what, e.host, e.outcome),
+    )
+}
+
+/// Where the line `key` is in `list`: the very line, or the first that says the same.
+fn find(list: &[&Event], key: &LineKey) -> Option<usize> {
+    list.iter()
+        .position(|e| key_of(e) == *key)
+        .or_else(|| list.iter().position(|e| key_of(e).2 == key.2))
 }
 
 /// The lines the filters let through, newest first.
@@ -85,13 +106,38 @@ pub fn resync(app: &mut App) {
     let list = shown(app);
     let sel = match (&app.log.sel_key, app.log.follow) {
         (_, true) | (None, _) => 0,
-        (Some(key), false) => list
-            .iter()
-            .position(|e| &key_of(e) == key)
-            .unwrap_or(app.log.sel.min(list.len().saturating_sub(1))),
+        (Some(key), false) => {
+            find(&list, key).unwrap_or(app.log.sel.min(list.len().saturating_sub(1)))
+        }
     };
     let key = list.get(sel).map(|e| key_of(e));
     app.log.sel = sel;
+    app.log.sel_key = key;
+}
+
+/// How many lines came after the newest one the log was paused at.
+fn arrived(app: &App) -> usize {
+    match (&app.log.mark, app.log.follow) {
+        (Some(mark), false) => find(&shown(app), mark).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Pauses at the line the cursor is on; the newest is the one the new ones are counted from.
+fn pause(app: &mut App) {
+    if app.log.follow {
+        let newest = shown(app).first().map(|e| key_of(e));
+        app.log.follow = false;
+        app.log.mark = newest;
+    }
+}
+
+/// Goes to the newest line and follows it.
+pub fn follow(app: &mut App) {
+    app.log.follow = true;
+    app.log.mark = None;
+    let key = shown(app).first().map(|e| key_of(e));
+    app.log.sel = 0;
     app.log.sel_key = key;
 }
 
@@ -107,7 +153,11 @@ fn moved(app: &mut App) {
     let key = list.get(sel).map(|e| key_of(e));
     app.log.sel = sel;
     app.log.sel_key = key;
-    app.log.follow = sel == 0;
+    // On the newest line the log follows again; off it, it waits there.
+    match sel {
+        0 => follow(app),
+        _ => pause(app),
+    }
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
@@ -120,17 +170,13 @@ pub fn key(app: &mut App, k: KeyEvent) {
         KeyCode::Esc => app.log.detail = false,
         KeyCode::Char('e') => {
             app.log.errors = !app.log.errors;
-            app.log.sel = 0;
-            moved(app);
-            app.log.follow = true;
+            follow(app);
         }
-        KeyCode::Char('f') => {
-            app.log.follow = !app.log.follow;
-            if app.log.follow {
-                app.log.sel = 0;
-                moved(app);
-            }
-        }
+        // Follow the newest line, or stop where the cursor is while lines go on arriving.
+        KeyCode::Char('f' | ' ') => match app.log.follow {
+            true => pause(app),
+            false => follow(app),
+        },
         KeyCode::Char('t') => {
             let all = kinds(app);
             app.log.kind = match &app.log.kind {
@@ -141,9 +187,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
                     .and_then(|i| all.get(i + 1))
                     .cloned(),
             };
-            app.log.sel = 0;
-            moved(app);
-            app.log.follow = true;
+            follow(app);
         }
         KeyCode::Char('r') => {
             app.reload();
@@ -166,8 +210,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     if let Some(k) = &s.kind {
         title.push_str(&format!(", kind {k}"));
     }
-    if s.follow {
-        title.push_str(", following");
+    match (s.follow, arrived(app)) {
+        (true, _) => title.push_str(", following"),
+        (false, 0) => title.push_str(", paused"),
+        (false, n) => title.push_str(&format!(", paused, {n} new")),
     }
     if app.snap.unreadable > 0 {
         title.push_str(&format!(", {} unreadable", app.snap.unreadable));
@@ -339,6 +385,70 @@ mod tests {
         // `f` goes back to the newest and follows it.
         a.key(press(KeyCode::Char('f')));
         assert!(a.log.follow && a.log.sel == 0);
+    }
+
+    /// Appends `n` lines of `host` to the log, one second apart from second `from` of the minute after
+    /// the fixture's last, and reads the files again.
+    fn arrive(dir: &tempfile::TempDir, a: &mut App, host: &str, from: u32, n: u32) {
+        let path = dir.path().join("log.jsonl");
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        for i in 0..n {
+            text.push_str(&format!(
+                "{{\"event\":\"run\",\"at\":\"2026-12-10T12:01:{:02}Z\",\"command\":\"run\",\"host\":\"{host}\",\"outcome\":\"done\"}}\n",
+                from + i
+            ));
+        }
+        std::fs::write(&path, text).unwrap();
+        a.reload();
+    }
+
+    fn title(a: &App) -> String {
+        let screen = crate::view::screen(a, 120, 30, &crate::theme::Theme::new(true, true));
+        screen
+            .lines()
+            .find(|l| l.contains("Log:"))
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_paused_log_stays_on_its_line_counts_what_arrived_and_follows_again_on_f_or_space() {
+        let (dir, mut a) = log_tab();
+        assert!(title(&a).contains("following"));
+        // New lines show at the top while following, and the cursor stays on the newest.
+        arrive(&dir, &mut a, "one.example", 0, 2);
+        assert!(a.log.follow && a.log.sel == 0);
+        assert_eq!(shown(&a)[0].host, "one.example");
+        // `f` pauses on the line the cursor is on, which is the newest at that moment.
+        a.key(press(KeyCode::Char('f')));
+        assert!(
+            !a.log.follow && title(&a).contains("paused"),
+            "{}",
+            title(&a)
+        );
+        assert!(!title(&a).contains(" new"), "{}", title(&a));
+        let line = key_of(shown(&a)[a.log.sel]);
+        // Three lines arrive: the cursor is on the same line, three further down, and says so.
+        arrive(&dir, &mut a, "two.example", 10, 3);
+        assert_eq!(a.log.sel, 3);
+        assert_eq!(key_of(shown(&a)[a.log.sel]), line);
+        assert!(title(&a).contains("paused, 3 new"), "{}", title(&a));
+        // Lines the filter hides are not counted as new.
+        a.log.filter = "one.example".into();
+        assert!(!title(&a).contains(" new"), "{}", title(&a));
+        a.log.filter.clear();
+        // Moving on while paused keeps pausing; Space resumes: newest line, following.
+        a.key(press(KeyCode::Down));
+        assert!(!a.log.follow);
+        a.key(press(KeyCode::Char(' ')));
+        assert!(a.log.follow && a.log.sel == 0);
+        assert_eq!(shown(&a)[0].host, "two.example");
+        assert!(title(&a).contains("following"));
+        // Going to the top with `g` follows too.
+        a.key(press(KeyCode::Char('j')));
+        assert!(!a.log.follow);
+        a.key(press(KeyCode::Char('g')));
+        assert!(a.log.follow);
     }
 
     #[test]

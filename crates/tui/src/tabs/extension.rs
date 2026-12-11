@@ -278,7 +278,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         col("BROWSER", 10, 6, 9),
         col("INSTALLED", 14, 13, 5),
         col("HOST", 34, 16, 4),
-        col("EXTENSION", 26, 12, 8),
+        col("EXTENSION", 24, 13, 8),
     ];
     let plan = plan(&cols, usize::from(list.width.saturating_sub(2)));
     let height = usize::from(list.height.saturating_sub(2));
@@ -290,10 +290,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         let up = connected(ext, b);
         let version = match up {
             Some(e) => format!(
-                "extension {}",
+                "connected {}",
                 e.version.as_deref().unwrap_or("(no version)")
             ),
-            None => "extension not connected".to_owned(),
+            None => "not connected".to_owned(),
         };
         let host = match b.manifests.len() {
             0 => "host not registered".to_owned(),
