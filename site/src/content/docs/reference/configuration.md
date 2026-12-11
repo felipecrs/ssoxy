@@ -72,6 +72,8 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
 - `hook` sets what the [agent plugin's hook](/guides/agent-plugin/) stops: `"fetch": false` leaves the
   host's own page fetch alone, and `"search": true` sends its web search to ssoxy too.
+- `log` sets what ssoxy keeps in [its local log](/reference/log/#settings): `"enabled": false` stops
+  writing to it, and `"keep-days": 30` ages lines out.
 - `lang` is the language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR`: see
   [Which browser loads the pages](/web/browsers/).
 - `points-value` says what 1,000 points or miles of each program are worth in reais, as Brazil

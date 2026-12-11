@@ -108,6 +108,8 @@ pub struct MethodRow {
 #[derive(Clone, Default)]
 pub struct Data {
     pub running: Vec<Proc>,
+    /// `log.enabled` is `false`: nothing new is written, so nothing can be said to be running.
+    pub log_off: bool,
     pub ext: Vec<Ext>,
     pub methods: Vec<MethodRow>,
     pub default_method: String,
@@ -376,7 +378,12 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             ])
         })
         .collect();
-    if lines.is_empty() {
+    if d.log_off {
+        lines.push(Line::styled(
+            "The log is off (`log.enabled` in the config file): ssoxy can't say what is in use.",
+            t.warn(),
+        ));
+    } else if lines.is_empty() {
         lines.push(Line::styled(
             "Nothing is running through ssoxy right now.",
             t.faint(),

@@ -25,6 +25,8 @@ ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
   --env 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}' -- mcp-grafana
 ```
 
+<img src="site/src/assets/how-it-works.svg" width="640" alt="Claude Code asks about a Grafana dashboard. The Grafana MCP server sends its request to ssoxy on 127.0.0.1 with a random token. ssoxy takes the session from your browser, sends the request to Grafana with it, and the answer flows back. The cookie never reaches the MCP server or Claude Code.">
+
 - `{url}` becomes the proxy's address, and `{token}` a random token the command must send.
 - The ssoxy browser extension hands ssoxy the cookies of the sites you allowed, from your running
   browser, and only for sites in your `allow` list (`ssoxy allow add <host>`). ssoxy can also read the browser's cookie store directly, Firefox's included.
