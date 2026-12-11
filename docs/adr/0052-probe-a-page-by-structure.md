@@ -146,6 +146,17 @@ dashboard run. `.cargo/config.toml` now links Windows MSVC builds with `/STACK:8
 Linux and macOS give the main thread: the same code runs on the same thread, and the margin is no
 longer a few fields wide.
 
+The cause was found later, when `ssoxy web actions list --json` overflowed in a debug build
+without that flag (one that sets `RUSTFLAGS` replaces the config's). It reads no page, yet needed
+about 1.4 MiB on a thread (`catalog list`, 450 KiB), measured by running `cli::run` on threads of
+decreasing stack size. `serve`'s poll frame held the future of each of its 14 arms, and `actions`'
+that of its three: a debug build gives every `.await`'s future its own slot, none shared between
+arms. Boxing the awaited future was not enough, because the future is built on the stack before it
+moves to the heap. Each arm is now `Box::pin(async move { ... })` around futures that are boxed
+too, so a frame holds the active arm only: `actions list` and `catalog list` now fit in 256 KiB,
+and `crates/webtools/tests/small_stack.rs` runs them on 512 KiB. The 8 MB link flag stays: it
+costs nothing, and the next command to grow has the same room as on Linux.
+
 ### The log
 
 The command is recorded as `web probe`, and an MCP call as `tool: probe`, with the host of the
