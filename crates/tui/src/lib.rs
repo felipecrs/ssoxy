@@ -21,11 +21,11 @@ mod view;
 
 use anyhow::Result;
 use data::{Env, Loader};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use state::{App, Msg};
 use std::io::IsTerminal;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 /// How the dashboard ended.
@@ -65,7 +65,10 @@ fn raw_mode_failed(e: &std::io::Error) -> String {
     )
 }
 
-/// Set by SIGTERM and SIGHUP (Unix): the loop closes the dashboard, which puts the terminal back.
+/// Set by SIGINT, SIGTERM and SIGHUP (Unix), and by Ctrl-Break and the closing of the console
+/// (Windows): the loop closes the dashboard, which puts the terminal back. A kill that cannot be
+/// caught (SIGKILL, the task manager) leaves the mouse reporting on: the docs page says how to
+/// turn it off.
 static STOP: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -73,13 +76,33 @@ fn stop_on_signals() {
     extern "C" fn on_signal(_: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
     }
-    for signal in [libc::SIGTERM, libc::SIGHUP] {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic, which a signal handler may do.
         unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn stop_on_signals() {
+    // Declared here so that the dashboard needs no crate for the one call.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+    unsafe extern "system" fn on_ctrl(_: u32) -> i32 {
+        STOP.store(true, Ordering::Relaxed);
+        // Handled: the loop ends within 200 ms and puts the console back. Closing the console
+        // gives the process a few seconds.
+        1
+    }
+    // SAFETY: the handler only stores to an atomic.
+    unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) };
+}
+
+#[cfg(not(any(unix, windows)))]
 fn stop_on_signals() {}
 
 /// Reads what the terminal has ready: waits up to 200 ms for the first event, then takes the rest
@@ -92,7 +115,13 @@ fn read_events() -> std::io::Result<Vec<Event>> {
     while batch.len() < 4096 && event::poll(Duration::ZERO)? {
         batch.push(event::read()?);
     }
-    Ok(batch)
+    Ok(without_moves(batch))
+}
+
+/// `events` without the moves of the mouse: capture reports every one, and none does anything.
+fn without_moves(mut events: Vec<Event>) -> Vec<Event> {
+    events.retain(|e| !matches!(e, Event::Mouse(m) if m.kind == MouseEventKind::Moved));
+    events
 }
 
 /// Fewer key presses than this in one read are typing; as many or more, all of text, are a paste
@@ -100,7 +129,9 @@ fn read_events() -> std::io::Result<Vec<Event>> {
 const PASTE_KEYS: usize = 8;
 
 /// `events`, with a run of typed characters and Enters that is too long to be typing made one
-/// `Paste`: it must not act as keys, where `m` and `b` change the config.
+/// `Paste`: it must not act as keys, where `m` and `b` change the config. Only key presses count
+/// for that: the mouse, a resize, the focus and the release of a key may come among them, and are
+/// not what was typed.
 fn coalesce(events: Vec<Event>) -> Vec<Event> {
     let text = |e: &Event| match e {
         Event::Key(k)
@@ -110,18 +141,47 @@ fn coalesce(events: Vec<Event>) -> Vec<Event> {
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
         {
             match k.code {
-                KeyCode::Char(c) => Some(c),
-                KeyCode::Enter => Some('\n'),
+                KeyCode::Char(c) => Some(Some(c)),
+                KeyCode::Enter => Some(Some('\n')),
                 _ => None,
             }
         }
-        _ => None,
+        Event::Key(k) if k.kind != KeyEventKind::Press => Some(None),
+        Event::Key(_) => None,
+        Event::Paste(_) => None,
+        _ => Some(None),
     };
-    let chars: Option<String> = events.iter().map(text).collect();
+    let chars: Option<Vec<Option<char>>> = events.iter().map(text).collect();
     match chars {
-        Some(chars) if events.len() >= PASTE_KEYS => vec![Event::Paste(chars)],
-        _ => events,
+        Some(chars) => {
+            let chars: String = chars.into_iter().flatten().collect();
+            match chars.chars().count() >= PASTE_KEYS {
+                true => vec![Event::Paste(chars)],
+                false => events,
+            }
+        }
+        None => events,
     }
+}
+
+/// What a batch of events changed, and the drawing of the screen the next click is aimed at: a
+/// click is resolved against the screen the person saw, so the screen is drawn again before a
+/// mouse event that follows another event of the batch.
+fn apply(
+    app: &mut App,
+    events: Vec<Event>,
+    draw: &mut dyn FnMut(&App) -> std::io::Result<()>,
+) -> std::io::Result<bool> {
+    let any = !events.is_empty();
+    let mut stale = false;
+    for event in events {
+        if stale && matches!(event, Event::Mouse(_)) {
+            draw(app)?;
+        }
+        handle(app, event);
+        stale = true;
+    }
+    Ok(any)
 }
 
 /// What the dashboard does with one event: a key press is a key (Windows also reports the release
@@ -171,10 +231,13 @@ pub fn run(cli: fn() -> clap::Command) -> Result<Opened> {
     stop_on_signals();
     // A warning written under the dashboard would tear its frame: it is said in the footer.
     ssoxy_core::hold_stderr();
-    let mut loader = Loader::default();
-    let first = loader.load(&env, (env.now)());
+    // One loader, and so one copy of the log in memory: the worker reads with it every second, and
+    // the dashboard reads with it after a change of its own.
+    let loader = Arc::new(Mutex::new(Loader::default()));
+    let first = state::lock(&loader).load(&env, (env.now)());
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(env.clone(), first, tx.clone());
+    app.share(loader.clone());
     let done = Arc::new(AtomicBool::new(false));
     let worker = {
         let done = done.clone();
@@ -184,7 +247,7 @@ pub fn run(cli: fn() -> clap::Command) -> Result<Opened> {
                 if done.load(Ordering::Relaxed) {
                     return;
                 }
-                let snap = loader.load(&env, (env.now)());
+                let snap = state::lock(&loader).load(&env, (env.now)());
                 if tx.send(Msg::Snapshot(Box::new(snap))).is_err() {
                     return;
                 }
@@ -193,25 +256,34 @@ pub fn run(cli: fn() -> clap::Command) -> Result<Opened> {
     };
     let theme = theme::Theme::detect();
     let result = (|| -> std::io::Result<()> {
+        // The screen is drawn again when something changed: a key, a click, a resize, or a
+        // snapshot that came in. Nothing else (the mouse moving, a timeout) redraws it.
+        let mut dirty = true;
         while !app.quit && !STOP.load(Ordering::Relaxed) {
-            terminal.draw(|f| view::draw(f, &app, &theme))?;
-            for event in coalesce(read_events()?) {
-                handle(&mut app, event);
+            if dirty {
+                terminal.draw(|f| view::draw(f, &app, &theme))?;
+                dirty = false;
             }
-            // `M` gives the mouse to the terminal, for selecting text, and takes it back.
+            let events = coalesce(read_events()?);
+            dirty |= apply(&mut app, events, &mut |app| {
+                terminal.draw(|f| view::draw(f, app, &theme)).map(|_| ())
+            })?;
+            // `M` gives the mouse to the terminal, for selecting text, and takes it back. Failing
+            // to is not worth ending the dashboard for, as at the start.
             if app.mouse != captured {
                 captured = app.mouse;
-                match captured {
+                let _ = match captured {
                     true => {
                         ratatui::crossterm::execute!(std::io::stdout(), event::EnableMouseCapture)
                     }
                     false => {
                         ratatui::crossterm::execute!(std::io::stdout(), event::DisableMouseCapture)
                     }
-                }?;
+                };
             }
             while let Ok(m) = rx.try_recv() {
                 app.msg(m);
+                dirty = true;
             }
         }
         Ok(())
@@ -312,6 +384,134 @@ mod tests {
             .collect();
         mixed.push(key(KeyCode::Down, KeyEventKind::Press));
         assert_eq!(coalesce(mixed).len(), 11);
+    }
+
+    fn mouse_event(kind: MouseEventKind, x: u16, y: u16) -> Event {
+        Event::Mouse(ratatui::crossterm::event::MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn moves_of_the_mouse_and_other_events_do_not_break_a_paste_and_the_moves_are_dropped() {
+        let moved = || mouse_event(MouseEventKind::Moved, 5, 5);
+        let mut burst: Vec<Event> = Vec::new();
+        for c in "wiki.example.com".chars() {
+            burst.push(key(KeyCode::Char(c), KeyEventKind::Press));
+            burst.push(moved());
+            burst.push(key(KeyCode::Char(c), KeyEventKind::Release));
+        }
+        burst.push(Event::Resize(80, 24));
+        burst.push(key(KeyCode::Enter, KeyEventKind::Press));
+        burst.extend(
+            "mbxyq"
+                .chars()
+                .map(|c| key(KeyCode::Char(c), KeyEventKind::Press)),
+        );
+        let burst = without_moves(burst);
+        assert!(!burst.iter().any(|e| matches!(e, Event::Mouse(_))));
+        match coalesce(burst).as_slice() {
+            [Event::Paste(text)] => assert_eq!(text, "wiki.example.com\nmbxyq"),
+            other => panic!("{} events", other.len()),
+        }
+        // Even with a click in it the keys are a paste: they do not act as commands.
+        let mut with_click: Vec<Event> = "mbxyqmbxyq"
+            .chars()
+            .map(|c| key(KeyCode::Char(c), KeyEventKind::Press))
+            .collect();
+        with_click.insert(
+            3,
+            mouse_event(
+                MouseEventKind::Down(ratatui::crossterm::event::MouseButton::Left),
+                1,
+                1,
+            ),
+        );
+        assert!(matches!(coalesce(with_click).as_slice(), [Event::Paste(_)]));
+        // Typing is still typing, with moves between the keys.
+        let typing = without_moves(vec![
+            key(KeyCode::Char('a'), KeyEventKind::Press),
+            moved(),
+            key(KeyCode::Char('b'), KeyEventKind::Press),
+        ]);
+        assert_eq!(coalesce(typing).len(), 2);
+    }
+
+    #[test]
+    fn a_batch_with_a_paste_of_commands_changes_nothing_and_a_batch_of_moves_is_not_a_change() {
+        let (_d, mut a) = app();
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        a.key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+        let mut burst: Vec<Event> = Vec::new();
+        for c in "wiki.example.com".chars() {
+            burst.push(mouse_event(MouseEventKind::Moved, 3, 3));
+            burst.push(key(KeyCode::Char(c), KeyEventKind::Press));
+        }
+        burst.push(key(KeyCode::Enter, KeyEventKind::Press));
+        burst.extend(
+            "mbxyq"
+                .chars()
+                .map(|c| key(KeyCode::Char(c), KeyEventKind::Press)),
+        );
+        let events = coalesce(without_moves(burst));
+        let changed = apply(&mut a, events, &mut |_| Ok(())).unwrap();
+        assert!(changed && !a.quit && a.input.is_none() && a.pick.is_none() && a.confirm.is_none());
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        // Only moves: nothing to redraw for.
+        let events = without_moves(vec![mouse_event(MouseEventKind::Moved, 1, 1); 5]);
+        assert!(!apply(&mut a, events, &mut |_| panic!("no draw")).unwrap());
+    }
+
+    #[test]
+    fn a_click_that_follows_another_event_is_aimed_at_the_screen_drawn_after_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::crossterm::event::MouseButton;
+        let (_d, mut a) = app();
+        let theme = theme::Theme::new(true, true);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| view::draw(f, &a, &theme)).unwrap();
+        // A click on the tab bar's `3 Log` and then, in the same batch, one on the row that is the
+        // Log tab's second line: that row does not exist on the Services screen drawn first.
+        let log_tab = a
+            .hits
+            .borrow()
+            .tabs
+            .iter()
+            .find(|(_, t)| *t == Tab::Log)
+            .map(|(r, _)| *r)
+            .unwrap();
+        let first = mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            log_tab.x + 1,
+            log_tab.y,
+        );
+        let row = {
+            let mut b = App::new(a.env.clone(), a.snap.clone(), std::sync::mpsc::channel().0);
+            b.tab = Tab::Log;
+            let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            t.draw(|f| view::draw(f, &b, &theme)).unwrap();
+            let hits = b.hits.borrow();
+            hits.rows
+                .iter()
+                .find(|(_, i)| *i == 2)
+                .map(|(r, _)| *r)
+                .unwrap()
+        };
+        let second = mouse_event(MouseEventKind::Down(MouseButton::Left), row.x + 3, row.y);
+        let mut draws = 0;
+        apply(&mut a, vec![first, second], &mut |app| {
+            draws += 1;
+            terminal.draw(|f| view::draw(f, app, &theme)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(draws, 1);
+        assert_eq!(a.tab, Tab::Log);
+        assert_eq!(a.log.sel, 2, "the click was aimed at the Log screen");
     }
 
     /// Not a test of anything: with `SSOXY_TUI_PREVIEW` set to a file, writes the screen of every

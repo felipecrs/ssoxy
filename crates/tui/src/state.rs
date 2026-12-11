@@ -12,6 +12,7 @@ use ratatui::layout::{Position, Rect};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What a worker thread sends back.
@@ -51,6 +52,10 @@ pub struct Input {
 #[derive(Clone, Debug)]
 pub struct Pick {
     pub title: String,
+    /// The line a click chose last: a click on it again writes it. The line the cursor starts on
+    /// is not chosen by that: a click on it chooses it first, so a double click never writes a
+    /// value the person did not point at (a key that is not set starts on its first line).
+    pub clicked: Option<usize>,
     pub scope: Scope,
     pub path: Vec<String>,
     /// What each line writes; `None` takes the key out of the file.
@@ -156,7 +161,8 @@ pub struct App {
     pub actions: actions::State,
     pub tx: Sender<Msg>,
     /// Reads again right after a change, so that the screen shows what the file now holds.
-    loader: Loader,
+    /// Shared with the worker that reads every second, so the log is in memory once.
+    loader: Arc<Mutex<Loader>>,
 }
 
 /// How a key moves a cursor.
@@ -198,6 +204,11 @@ impl Nav {
     }
 }
 
+/// The loader, whether or not a thread panicked holding it: what it keeps is only a cache.
+pub fn lock(loader: &Mutex<Loader>) -> MutexGuard<'_, Loader> {
+    loader.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl App {
     pub fn new(env: Env, snap: Snapshot, tx: Sender<Msg>) -> App {
         App {
@@ -222,8 +233,13 @@ impl App {
             catalog: catalog::State::default(),
             actions: actions::State::default(),
             tx,
-            loader: Loader::quiet(),
+            loader: Arc::new(Mutex::new(Loader::quiet())),
         }
+    }
+
+    /// Reads with `loader`, which the worker reads with too.
+    pub fn share(&mut self, loader: Arc<Mutex<Loader>>) {
+        self.loader = loader;
     }
 
     pub fn say(&mut self, text: impl Into<String>, error: bool) {
@@ -269,8 +285,11 @@ impl App {
 
     /// Reads the files again now, as after a change.
     pub fn reload(&mut self) {
-        self.loader.forget();
-        let mut snap = self.loader.load(&self.env, (self.env.now)());
+        let mut snap = {
+            let mut loader = lock(&self.loader);
+            loader.forget();
+            loader.load_quiet(&self.env, (self.env.now)())
+        };
         // The extension is the worker's to ask: it is another process.
         snap.services.ext = self.snap.services.ext.clone();
         self.msg(Msg::Snapshot(Box::new(snap)));
@@ -466,12 +485,15 @@ impl App {
         }
         if let Some(pick) = &self.pick {
             match hits.pick_rows.iter().find(|(r, _)| r.contains(at)) {
-                // The line under the cursor again is Enter: it writes the value.
-                Some((_, i)) if *i == pick.sel => self.key(synth(KeyCode::Enter)),
+                // The line a click chose, clicked again, is Enter: it writes the value.
+                Some((_, i)) if pick.clicked == Some(*i) && *i == pick.sel => {
+                    self.key(synth(KeyCode::Enter))
+                }
                 Some((_, i)) => {
                     let i = *i;
                     if let Some(pick) = self.pick.as_mut() {
                         pick.sel = i;
+                        pick.clicked = Some(i);
                     }
                 }
                 None if hits.popup.is_some_and(|p| p.contains(at)) => {}
@@ -929,6 +951,37 @@ mod mouse_tests {
         click(&mut a, 0, 0);
         assert!(a.pick.is_none());
         assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), written);
+    }
+
+    #[test]
+    fn a_double_click_on_a_list_never_writes_the_line_the_cursor_started_on() {
+        let (_d, mut a) = app();
+        a.key(press(KeyCode::Char('5')));
+        // `ask` is not in the file: its list starts on the line of what is in effect, which is
+        // not something the person pointed at.
+        crate::tabs::select(&mut a, 1);
+        a.key(press(KeyCode::Enter));
+        let start = a.pick.as_ref().expect("a list of values").sel;
+        assert_eq!(a.pick.as_ref().unwrap().clicked, None);
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        draw(&a);
+        let rows = a.hits.borrow().pick_rows.clone();
+        let (rect, line) = rows[start];
+        assert_eq!(line, start);
+        // The first click of a pair only chooses.
+        click(&mut a, rect.x + 2, rect.y);
+        assert!(a.pick.is_some(), "the first click keeps the list open");
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        // A click on another line chooses that one, and the one on the first again, afresh.
+        let other = (start + 1) % rows.len();
+        click(&mut a, rows[other].0.x + 2, rows[other].0.y);
+        click(&mut a, rect.x + 2, rect.y);
+        assert!(a.pick.is_some());
+        assert_eq!(a.pick.as_ref().map(|p| p.sel), Some(start));
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+        // The second click on the same line writes it.
+        click(&mut a, rect.x + 2, rect.y);
+        assert!(a.pick.is_none());
     }
 
     /// A click on a key of the footer asks, lists or opens a prompt, as the key does: no click writes

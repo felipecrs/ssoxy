@@ -92,8 +92,8 @@ pub struct Event {
     pub error: String,
     pub took_ms: Option<u64>,
     pub pid: Option<u32>,
-    /// What a command that is waiting waits for (`allow`, `sign_in`, or its own words), from the
-    /// `waiting` field of its line; empty for a line that is not a wait.
+    /// What a command that is waiting waits for (`allow` or `sign_in`), from the `waiting` field of
+    /// its line; empty for a line that is not a wait, and for any other word in the field.
     pub reason: String,
     /// Where the line is in the files, to put lines with the same time in the order they were
     /// written ([`crate::logcache`]).
@@ -216,7 +216,10 @@ impl Event {
             error: s("error"),
             took_ms: v.get("duration_ms").and_then(Value::as_u64),
             seq: 0,
-            reason: clip(&s("waiting"), 40),
+            // Only what the dashboard knows is shown: the field is the log's, which anyone can write.
+            reason: Some(s("waiting"))
+                .filter(|w| matches!(w.as_str(), "allow" | "sign_in"))
+                .unwrap_or_default(),
             pid: v
                 .get("pid")
                 .and_then(Value::as_u64)
@@ -300,14 +303,26 @@ impl Loader {
     }
 
     pub fn load(&mut self, env: &Env, now: Timestamp) -> Snapshot {
+        self.load_with(env, now, !self.quiet)
+    }
+
+    /// As [`Loader::load`], without asking the extension: for the dashboard's own reads, which keep
+    /// what the worker last heard from it.
+    pub fn load_quiet(&mut self, env: &Env, now: Timestamp) -> Snapshot {
+        self.load_with(env, now, false)
+    }
+
+    fn load_with(&mut self, env: &Env, now: Timestamp, ask: bool) -> Snapshot {
         let log = self.log.read(&env.log());
         if log.changed {
             self.unended = services::unended(&log.events);
         }
-        if self.ext_age == 0 && !self.quiet {
-            self.ext = (env.extension)();
+        if ask {
+            if self.ext_age == 0 {
+                self.ext = (env.extension)();
+            }
+            self.ext_age = (self.ext_age + 1) % 5;
         }
-        self.ext_age = (self.ext_age + 1) % 5;
         let files = catalog::stamp(&catalog::dir(env));
         if self.catalog.as_ref().is_none_or(|(was, _)| *was != files) {
             self.catalog = Some((files, Arc::new(catalog::read(env))));

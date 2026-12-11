@@ -77,7 +77,7 @@ pub struct Proc {
     pub host: String,
     pub since: Timestamp,
     pub pid: u32,
-    /// What it waits for, when it is a wait: `allow`, `sign_in`, or the words its line says.
+    /// What it waits for, when it is a wait: `allow` or `sign_in`.
     pub reason: String,
 }
 
@@ -87,7 +87,7 @@ impl Proc {
         match self.reason.as_str() {
             "allow" => "you to allow the site in the extension".to_owned(),
             "sign_in" => "you to sign in".to_owned(),
-            other => other.replace('_', " "),
+            _ => String::new(),
         }
     }
 }
@@ -182,16 +182,32 @@ fn begun(e: &Event) -> bool {
 /// The kinds of line that say a site or a client used ssoxy.
 const USES: &[&str] = &["run", "mcp", "request", "cookies", "web", "tool", "action"];
 
-/// The commands whose `running` line has no ending line: they ran, or still run.
+/// The commands whose `running` line has no ending line: they ran, or still run. A wait is a line
+/// with a `waiting` field, and it lasts until the same process writes another line, since a
+/// command that keeps running (`mcp`) may wait for you and then go on; a line with outcome
+/// `waiting` and no field is not a wait at all.
 pub fn unended(events: &[Arc<Event>]) -> Vec<Proc> {
     let ended: HashSet<(&str, &str, Option<Timestamp>)> = events
         .iter()
         .filter(|e| !matches!(e.outcome.as_str(), "running" | "waiting") && e.pid.is_none())
         .map(|e| (e.kind.as_str(), e.what.as_str(), e.at))
         .collect();
+    // The newest line of each process, by place in the list (newest first).
+    let mut latest: HashMap<u32, usize> = HashMap::new();
+    for (i, e) in events.iter().enumerate() {
+        if let Some(pid) = e.pid {
+            latest.entry(pid).or_insert(i);
+        }
+    }
     events
         .iter()
-        .filter(|e| matches!(e.outcome.as_str(), "running" | "waiting"))
+        .enumerate()
+        .filter(|(_, e)| matches!(e.outcome.as_str(), "running" | "waiting"))
+        .filter(|(i, e)| match (e.reason.is_empty(), e.outcome.as_str()) {
+            (true, outcome) => outcome == "running",
+            (false, _) => e.pid.and_then(|p| latest.get(&p)) == Some(i),
+        })
+        .map(|(_, e)| e)
         .filter_map(|e| Some((e, e.pid?, e.at?)))
         .filter(|(e, ..)| !ended.contains(&(e.kind.as_str(), e.what.as_str(), e.at)))
         .map(|(e, pid, since)| Proc {
@@ -706,6 +722,62 @@ mod tests {
                 "\n",
             )
         )
+    }
+
+    #[test]
+    fn a_wait_needs_its_field_with_a_word_the_dashboard_knows_and_ends_with_the_next_line_of_its_process()
+     {
+        let line = |at: &str, outcome: &str, field: &str, host: &str, pid: u32| {
+            format!(
+                r#"{{"event":"web","at":"2026-12-10T{at}Z","command":"web fetch","host":"{host}","outcome":"{outcome}"{field},"pid":{pid}}}"#
+            ) + "\n"
+        };
+        let log = [
+            // Outcome `waiting` and no field: not a wait.
+            line("11:30:00", "waiting", "", "nofield.example", 6001),
+            // A word the dashboard does not know is not shown, and the line is not a wait.
+            line(
+                "11:30:00",
+                "waiting",
+                r#","waiting":"\u001b[2Jpay""#,
+                "odd.example",
+                6002,
+            ),
+            // A wait that is answered: the same process writes its next line.
+            line(
+                "11:30:00",
+                "running",
+                r#","waiting":"allow""#,
+                "answered.example",
+                6003,
+            ),
+            line("11:31:00", "running", "", "answered.example", 6003),
+            // A wait that is not.
+            line(
+                "11:32:00",
+                "running",
+                r#","waiting":"sign_in""#,
+                "open.example",
+                6004,
+            ),
+        ]
+        .concat();
+        let (_d, a) = app_with(CONFIG, &log);
+        let waits: Vec<_> = a
+            .snap
+            .services
+            .waiting
+            .iter()
+            .map(|p| (p.host.as_str(), p.waits_for()))
+            .collect();
+        assert_eq!(waits, [("open.example", "you to sign in".to_owned())]);
+        let running: Vec<_> = a.snap.services.running.iter().map(|p| p.pid).collect();
+        assert!(
+            running.contains(&6003) && !running.contains(&6001),
+            "{running:?}"
+        );
+        let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true));
+        assert!(!text.contains("pay") && !text.contains("nofield"), "{text}");
     }
 
     #[test]

@@ -23,10 +23,15 @@ pub const KEYS: &[(&str, &str)] = &[
     ("/", "filter"),
 ];
 
-/// What identifies a line between two reads of the log: when it was, where it is in the files,
-/// and what it says, which finds it again when the first two are not the same any more (the log
-/// was read again from the start after a rotation).
-type LineKey = (Option<Timestamp>, u64, String);
+/// What identifies a line between two reads of the log: when it was and what it says, and which of
+/// the lines that say the same at the same moment it is. Nothing of where it is in the files: a
+/// rotation or a prune reads them again from the start and numbers the lines anew.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineKey {
+    at: Option<Timestamp>,
+    text: String,
+    nth: usize,
+}
 
 pub struct State {
     /// The cursor among the lines the filters let through, newest first.
@@ -42,6 +47,9 @@ pub struct State {
     pub sel_key: Option<LineKey>,
     /// The newest line when the log was paused, to count the lines that came after it.
     pub mark: Option<LineKey>,
+    /// How many lines came after `mark`: worked out when the lines or the filters change, not at
+    /// every frame.
+    pub new: usize,
 }
 
 impl Default for State {
@@ -55,23 +63,46 @@ impl Default for State {
             detail: false,
             sel_key: None,
             mark: None,
+            new: 0,
         }
     }
 }
 
-fn key_of(e: &Event) -> LineKey {
-    (
-        e.at,
-        e.seq,
-        format!("{}|{}|{}|{}", e.kind, e.what, e.host, e.outcome),
+/// What a line says, apart from when.
+fn content(e: &Event) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{:?}",
+        e.kind, e.what, e.host, e.client, e.outcome, e.error, e.took_ms
     )
 }
 
-/// Where the line `key` is in `list`: the very line, or the first that says the same.
+/// The key of line `i` of `list`.
+fn key_of(list: &[&Event], i: usize) -> LineKey {
+    let e = list[i];
+    let text = content(e);
+    let nth = list[..i]
+        .iter()
+        .rev()
+        .take_while(|o| o.at == e.at)
+        .filter(|o| content(o) == text)
+        .count();
+    LineKey {
+        at: e.at,
+        text,
+        nth,
+    }
+}
+
+/// Where the line `key` is in `list`: the very line, or the last of those that say the same at the
+/// same moment when fewer are left.
 fn find(list: &[&Event], key: &LineKey) -> Option<usize> {
-    list.iter()
-        .position(|e| key_of(e) == *key)
-        .or_else(|| list.iter().position(|e| key_of(e).2 == key.2))
+    let same: Vec<usize> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.at == key.at && content(e) == key.text)
+        .map(|(i, _)| i)
+        .collect();
+    same.get(key.nth).or(same.last()).copied()
 }
 
 /// The lines the filters let through, newest first.
@@ -101,7 +132,8 @@ fn kinds(app: &App) -> Vec<String> {
     kinds
 }
 
-/// Puts the cursor back where it was after the lines changed.
+/// Puts the cursor back where it was after the lines changed, and counts what arrived while the
+/// log is paused.
 pub fn resync(app: &mut App) {
     let list = shown(app);
     let sel = match (&app.log.sel_key, app.log.follow) {
@@ -110,33 +142,34 @@ pub fn resync(app: &mut App) {
             find(&list, key).unwrap_or(app.log.sel.min(list.len().saturating_sub(1)))
         }
     };
-    let key = list.get(sel).map(|e| key_of(e));
+    let key = (!list.is_empty()).then(|| key_of(&list, sel));
+    let new = match (&app.log.mark, app.log.follow) {
+        (Some(mark), false) => find(&list, mark).unwrap_or(0),
+        _ => 0,
+    };
     app.log.sel = sel;
     app.log.sel_key = key;
-}
-
-/// How many lines came after the newest one the log was paused at.
-fn arrived(app: &App) -> usize {
-    match (&app.log.mark, app.log.follow) {
-        (Some(mark), false) => find(&shown(app), mark).unwrap_or(0),
-        _ => 0,
-    }
+    app.log.new = new;
 }
 
 /// Pauses at the line the cursor is on; the newest is the one the new ones are counted from.
 fn pause(app: &mut App) {
     if app.log.follow {
-        let newest = shown(app).first().map(|e| key_of(e));
+        let list = shown(app);
+        let newest = (!list.is_empty()).then(|| key_of(&list, 0));
         app.log.follow = false;
         app.log.mark = newest;
+        app.log.new = 0;
     }
 }
 
 /// Goes to the newest line and follows it.
 pub fn follow(app: &mut App) {
+    let list = shown(app);
+    let key = (!list.is_empty()).then(|| key_of(&list, 0));
     app.log.follow = true;
     app.log.mark = None;
-    let key = shown(app).first().map(|e| key_of(e));
+    app.log.new = 0;
     app.log.sel = 0;
     app.log.sel_key = key;
 }
@@ -150,7 +183,7 @@ pub fn select(app: &mut App, at: usize) {
 fn moved(app: &mut App) {
     let list = shown(app);
     let sel = app.log.sel.min(list.len().saturating_sub(1));
-    let key = list.get(sel).map(|e| key_of(e));
+    let key = (!list.is_empty()).then(|| key_of(&list, sel));
     app.log.sel = sel;
     app.log.sel_key = key;
     // On the newest line the log follows again; off it, it waits there.
@@ -210,7 +243,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     if let Some(k) = &s.kind {
         title.push_str(&format!(", kind {k}"));
     }
-    match (s.follow, arrived(app)) {
+    match (s.follow, s.new) {
         (true, _) => title.push_str(", following"),
         (false, 0) => title.push_str(", paused"),
         (false, n) => title.push_str(&format!(", paused, {n} new")),
@@ -370,7 +403,7 @@ mod tests {
         a.key(press(KeyCode::Down));
         a.key(press(KeyCode::Down));
         assert!(!a.log.follow && a.log.sel == 2);
-        let before = key_of(shown(&a)[2]);
+        let before = key_of(&shown(&a), 2);
         // Two lines arrive: the cursor stays on the same line, two further down.
         let mut text = std::fs::read_to_string(dir.path().join("log.jsonl")).unwrap();
         for at in ["12:00:01", "12:00:02"] {
@@ -381,7 +414,7 @@ mod tests {
         std::fs::write(dir.path().join("log.jsonl"), text).unwrap();
         a.reload();
         assert_eq!(a.log.sel, 4);
-        assert_eq!(key_of(shown(&a)[4]), before);
+        assert_eq!(key_of(&shown(&a), 4), before);
         // `f` goes back to the newest and follows it.
         a.key(press(KeyCode::Char('f')));
         assert!(a.log.follow && a.log.sel == 0);
@@ -427,16 +460,18 @@ mod tests {
             title(&a)
         );
         assert!(!title(&a).contains(" new"), "{}", title(&a));
-        let line = key_of(shown(&a)[a.log.sel]);
+        let line = key_of(&shown(&a), a.log.sel);
         // Three lines arrive: the cursor is on the same line, three further down, and says so.
         arrive(&dir, &mut a, "two.example", 10, 3);
         assert_eq!(a.log.sel, 3);
-        assert_eq!(key_of(shown(&a)[a.log.sel]), line);
+        assert_eq!(key_of(&shown(&a), a.log.sel), line);
         assert!(title(&a).contains("paused, 3 new"), "{}", title(&a));
         // Lines the filter hides are not counted as new.
         a.log.filter = "one.example".into();
+        resync(&mut a);
         assert!(!title(&a).contains(" new"), "{}", title(&a));
         a.log.filter.clear();
+        resync(&mut a);
         // Moving on while paused keeps pausing; Space resumes: newest line, following.
         a.key(press(KeyCode::Down));
         assert!(!a.log.follow);
@@ -449,6 +484,46 @@ mod tests {
         assert!(!a.log.follow);
         a.key(press(KeyCode::Char('g')));
         assert!(a.log.follow);
+    }
+
+    #[test]
+    fn a_paused_cursor_stays_on_its_line_when_the_files_are_read_again_from_the_start() {
+        let (dir, mut a) = log_tab();
+        a.key(press(KeyCode::Down));
+        a.key(press(KeyCode::Down));
+        assert!(!a.log.follow);
+        let (at, host) = {
+            let e = shown(&a)[a.log.sel];
+            (e.at, e.host.clone())
+        };
+        // The oldest line is pruned: the files are read again and every line is numbered anew.
+        let path = dir.path().join("log.jsonl");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (_, rest) = text.split_once('\n').unwrap();
+        std::fs::write(&path, rest).unwrap();
+        a.reload();
+        let e = shown(&a)[a.log.sel];
+        assert_eq!((e.at, &e.host), (at, &host));
+        // Lines of one moment that say the same keep their own places.
+        let twin = r#"{"event":"run","at":"2026-12-10T12:00:30Z","command":"run","host":"twin.example","outcome":"done"}"#;
+        std::fs::write(&path, format!("{rest}{twin}\n{twin}\n{twin}\n")).unwrap();
+        a.reload();
+        follow(&mut a);
+        a.key(press(KeyCode::Char('j')));
+        a.key(press(KeyCode::Char('j')));
+        assert_eq!(a.log.sel, 2);
+        let before = a.log.sel_key.clone();
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{twin}\n{twin}\n{twin}\n",
+                rest.lines().skip(1).collect::<Vec<_>>().join("\n")
+            ),
+        )
+        .unwrap();
+        a.reload();
+        assert_eq!(a.log.sel, 2);
+        assert_eq!(a.log.sel_key, before);
     }
 
     #[test]

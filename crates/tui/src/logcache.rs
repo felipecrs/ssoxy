@@ -22,6 +22,11 @@ pub const READ_CAP: u64 = log::MAX_BYTES + 64 * 1024;
 /// How many bytes of a file identify it between two reads.
 const PRINT: u64 = 32;
 
+/// How many lines are kept at most. A log that ssoxy wrote has far fewer (it is set aside at 4 MiB);
+/// this is for one that grows another way while the dashboard is open, which would otherwise grow
+/// its memory with it.
+pub const MAX_EVENTS: usize = 100_000;
+
 pub type Stamp = Option<(u64, SystemTime)>;
 
 pub fn stamp(path: &Path) -> Stamp {
@@ -49,6 +54,8 @@ pub struct Cache {
     /// The next line's place in the order of the files.
     seq: u64,
     primed: bool,
+    /// How many lines are kept at most; 0 is [`MAX_EVENTS`].
+    max: usize,
     /// Every byte read from the log files so far, for the test that a tick costs little.
     pub bytes_read: u64,
 }
@@ -63,6 +70,15 @@ pub struct Log {
 }
 
 impl Cache {
+    /// A cache that keeps `max` lines at most.
+    #[cfg(test)]
+    pub fn capped(max: usize) -> Cache {
+        Cache {
+            max,
+            ..Cache::default()
+        }
+    }
+
     /// The log at `path` and its older half, read again only as far as they changed.
     pub fn read(&mut self, path: &Path) -> Log {
         let older = stamp(&log::older(path));
@@ -125,6 +141,7 @@ impl Cache {
     fn full(&mut self, path: &Path) {
         *self = Cache {
             bytes_read: self.bytes_read,
+            max: self.max,
             ..Cache::default()
         };
         let mut found = Vec::new();
@@ -197,6 +214,11 @@ impl Cache {
             merged.push(Arc::new(e));
         }
         merged.extend(old.cloned());
+        // The oldest go: the lines are newest first.
+        merged.truncate(match self.max {
+            0 => MAX_EVENTS,
+            n => n,
+        });
         let mut texts = 0;
         for e in &mut merged {
             if e.text.is_empty() {
@@ -344,6 +366,29 @@ mod tests {
         let log = cache.read(&path);
         assert_eq!(hosts(&log), ["c", "b", "a"]);
         assert_eq!(cache.bytes_read, first + added.len() as u64);
+    }
+
+    #[test]
+    fn a_log_that_keeps_growing_keeps_only_the_newest_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let mut cache = Cache::capped(5);
+        for i in 0..12 {
+            append(
+                &path,
+                &format!("{}\n", line(&format!("11:00:{i:02}"), &format!("h{i}"))),
+            );
+            let log = cache.read(&path);
+            assert!(log.events.len() <= 5);
+        }
+        let log = cache.read(&path);
+        assert_eq!(hosts(&log), ["h11", "h10", "h9", "h8", "h7"]);
+        // The cap holds across a read from the start too.
+        append(&path, "\n");
+        std::fs::write(&path, std::fs::read(&path).unwrap()[40..].to_vec()).unwrap();
+        assert!(cache.read(&path).events.len() <= 5);
+        // The cap a log gets without asking is the one of the constant.
+        assert_eq!(Cache::default().max, 0);
     }
 
     #[test]

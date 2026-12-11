@@ -461,6 +461,7 @@ pub fn open_pick(
         .position(|o| o.as_ref() == current)
         .unwrap_or(0);
     app.pick = Some(crate::state::Pick {
+        clicked: None,
         title: path.join("."),
         scope,
         path,
