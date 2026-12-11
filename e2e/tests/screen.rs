@@ -12,6 +12,8 @@ use std::time::Duration;
 /// The cases sit in a subfolder so Cargo does not build them as a second test binary.
 #[path = "screen/capture.rs"]
 mod capture;
+#[path = "screen/overlay.rs"]
+mod overlay;
 
 /// The screen read steals global keyboard focus, so only one read can run at a time. cargo runs
 /// tests in parallel by default; this serializes them whatever the invocation.

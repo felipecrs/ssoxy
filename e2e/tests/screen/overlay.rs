@@ -1,0 +1,483 @@
+//! The overlay's window on a real desktop (ADR 0057). The only place it may open: the Windows VM, the
+//! macOS runner and the Wayland containers, where nobody sits at the screen. The test is ssoxy's
+//! stand-in: it connects with the real client, which starts the real `ssoxy overlay`, shows a card for
+//! each phase, and looks at what the desktop says about the window without a human:
+//!
+//! - the window exists, with the card's width, and the platform's own flags that make it topmost and
+//!   keep it out of the taskbar;
+//! - showing it did not move the keyboard focus;
+//! - a click on its button, sent as the OS's own synthetic input, comes back as a `click`;
+//! - a finished card leaves, and the overlay ends after it has been idle.
+//!
+//! What a platform could not check, it says in the output as `NOT ASSERTED: ...`; the pull request
+//! lists them. Nothing here compares pixels with the golden images: those run in the normal suite
+//! (`crates/overlay/tests/golden.rs`), and a screenshot of a layered window is no assertion a desktop
+//! with a wallpaper can make exactly.
+use super::{SCREEN_LOCK, require_harness};
+use ssoxy_overlay::{ButtonKind, Card, Phase, client::Client, ipc, protocol::FromOverlay};
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+/// The width of the card's window at 100%, in pixels ([`ssoxy_overlay`]'s `WINDOW_W`).
+const WINDOW_W: f64 = 380.0;
+/// Where the card's "Open sign-in page" button is, from the window's top left at 100%
+/// (`crates/overlay/tests/interaction.rs`).
+const OPEN: (f64, f64) = (130.0, 97.0);
+
+/// Where xtask put the `ssoxy` binary under test.
+fn bin() -> PathBuf {
+    std::env::var_os("SSOXY_BIN")
+        .map(PathBuf::from)
+        .expect("SSOXY_BIN is not set; run the e2e via `mise run e2e`")
+}
+
+/// What the desktop says about the overlay's window.
+#[derive(Debug)]
+struct Seen {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+impl Seen {
+    /// How many pixels a point of the card is, from the window's width.
+    fn scale(&self) -> f64 {
+        (f64::from(self.width) / WINDOW_W).round().max(1.0)
+    }
+}
+
+fn say_not_asserted(what: &str) {
+    println!("NOT ASSERTED: {what}");
+}
+
+/// Polls `f` for up to `within`.
+fn until<T>(within: Duration, what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + within;
+    loop {
+        if let Some(t) = f() {
+            return t;
+        }
+        assert!(Instant::now() < end, "waited {within:?} for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() {
+    if !require_harness() {
+        return;
+    }
+    let _screen = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !platform::prepare() {
+        return;
+    }
+    let focus_before = platform::focus();
+    let (tx, rx) = mpsc::channel();
+    let client = Client::connect(
+        &bin(),
+        Arc::new(move |e| {
+            let _ = tx.send(e);
+        }),
+    )
+    .expect("connect to the overlay, starting `ssoxy overlay` if none runs");
+    let card = |phase| Card::new("signin-app.test", "app.test", "Chrome", phase);
+
+    assert!(client.show(&card(Phase::Renewing)));
+    let seen = until(
+        Duration::from_secs(15),
+        "the overlay's window",
+        platform::window,
+    );
+    assert!(
+        (seen.scale() * WINDOW_W - f64::from(seen.width)).abs() <= 2.0,
+        "the window is as wide as the card: {seen:?}"
+    );
+    assert!(seen.height > 60, "{seen:?}");
+    assert_eq!(
+        platform::focus(),
+        focus_before,
+        "showing the card moved the focus"
+    );
+    platform::assert_not_activated();
+
+    // Each phase replaces the last one on the same window.
+    for phase in [
+        Phase::WaitingSignIn,
+        Phase::NoCookie {
+            looked_for: "cookies of app.test in Chrome".into(),
+        },
+        Phase::NeedsYou {
+            reason: "A captcha is in the way.".into(),
+        },
+        Phase::AllowInExtension,
+        Phase::TimedOut,
+        Phase::Failed {
+            why: "The browser has to be closed first.".into(),
+        },
+        Phase::WaitingSignIn,
+    ] {
+        assert!(client.show(&card(phase.clone())));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(
+            platform::window().is_some(),
+            "the window went away on {phase:?}"
+        );
+    }
+    assert_eq!(platform::focus(), focus_before, "a phase moved the focus");
+
+    // A click on "Open sign-in page", sent as the OS's own input, comes back as a click.
+    std::thread::sleep(Duration::from_millis(800));
+    let seen = until(Duration::from_secs(5), "the window", platform::window);
+    let s = seen.scale();
+    let at = (seen.x + (OPEN.0 * s) as i32, seen.y + (OPEN.1 * s) as i32);
+    match platform::click(at) {
+        Ok(()) => match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(FromOverlay::Click { id, button }) => {
+                assert_eq!(
+                    (id.as_str(), button),
+                    ("signin-app.test", ButtonKind::OpenSignIn)
+                );
+            }
+            other if platform::click_is_soft() => say_not_asserted(&format!(
+                "a click sent as synthetic input did not come back ({other:?}): this compositor may not deliver it"
+            )),
+            other => panic!("expected a click, got {other:?}"),
+        },
+        Err(why) => say_not_asserted(&format!("could not send a click: {why}")),
+    }
+
+    // A finished card turns green and leaves by itself.
+    assert!(client.show(&card(Phase::Done {
+        note: "Cookies found. Carrying on.".into()
+    })));
+    until(
+        Duration::from_secs(10),
+        "the finished card to leave",
+        || platform::window().is_none().then_some(()),
+    );
+
+    // The overlay quits ten seconds after its last card and connection.
+    drop(client);
+    until(
+        Duration::from_secs(30),
+        "the overlay to exit when idle",
+        || ipc::connect().is_err().then_some(()),
+    );
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use windows::{
+        Win32::{
+            Foundation::{HWND, RECT},
+            UI::{
+                Input::KeyboardAndMouse::{
+                    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+                    MOUSEINPUT, SendInput,
+                },
+                WindowsAndMessaging::{
+                    FindWindowW, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW,
+                    GetWindowRect, IsWindowVisible, SetCursorPos, WS_EX_APPWINDOW, WS_EX_LAYERED,
+                    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                },
+            },
+        },
+        core::w,
+    };
+
+    pub fn prepare() -> bool {
+        true
+    }
+
+    fn hwnd() -> Option<HWND> {
+        // SAFETY: both names are static NUL-terminated strings.
+        let hwnd = unsafe { FindWindowW(w!("ssoxy-overlay"), w!("ssoxy overlay")) }.ok()?;
+        // SAFETY: a window handle just found.
+        unsafe { IsWindowVisible(hwnd) }.as_bool().then_some(hwnd)
+    }
+
+    pub fn window() -> Option<Seen> {
+        let hwnd = hwnd()?;
+        let mut r = RECT::default();
+        // SAFETY: the handle is valid for the call and `r` is a RECT.
+        unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+        // SAFETY: as above.
+        let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        assert!(ex & WS_EX_TOPMOST.0 != 0, "the window is topmost: {ex:#x}");
+        assert!(ex & WS_EX_LAYERED.0 != 0, "the window is layered: {ex:#x}");
+        assert!(
+            ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0,
+            "the window has no taskbar button: {ex:#x}"
+        );
+        let mut class = [0u16; 64];
+        // SAFETY: as above.
+        let n = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+        assert_eq!(String::from_utf16_lossy(&class[..n]), "ssoxy-overlay");
+        Some(Seen {
+            x: r.left,
+            y: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        })
+    }
+
+    pub fn focus() -> String {
+        // SAFETY: no arguments.
+        format!("{:?}", unsafe { GetForegroundWindow() }.0)
+    }
+
+    /// The card was shown without activating it: it is not the foreground window.
+    pub fn assert_not_activated() {
+        // SAFETY: no arguments.
+        let front = unsafe { GetForegroundWindow() };
+        assert_ne!(Some(front), hwnd(), "the card is the foreground window");
+    }
+
+    pub fn click_is_soft() -> bool {
+        false
+    }
+
+    pub fn click(at: (i32, i32)) -> Result<(), String> {
+        // SAFETY: plain input calls with well-formed INPUTs sized as SendInput expects.
+        unsafe {
+            SetCursorPos(at.0, at.1).map_err(|e| e.to_string())?;
+            std::thread::sleep(Duration::from_millis(150));
+            for flag in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+                let input = INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dwFlags: flag,
+                            ..Default::default()
+                        },
+                    },
+                };
+                if SendInput(&[input], size_of::<INPUT>() as i32) != 1 {
+                    return Err("SendInput refused".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::*;
+    use x11rb::{
+        connection::Connection,
+        protocol::{
+            xproto::{AtomEnum, ConnectionExt as _, MapState},
+            xtest::ConnectionExt as _,
+        },
+    };
+
+    /// The sessions of the Wayland containers export `WAYLAND_DISPLAY` and no `DISPLAY`: the overlay
+    /// draws through XWayland, as it does on a real GNOME or KDE session, where `DISPLAY` is set.
+    pub fn prepare() -> bool {
+        if std::env::var_os("DISPLAY").is_none() {
+            let socket = std::path::Path::new("/tmp/.X11-unix/X0");
+            if socket.exists() {
+                // SAFETY: this test runs alone (SCREEN_LOCK), before it starts any thread of its own.
+                unsafe { std::env::set_var("DISPLAY", ":0") };
+            } else {
+                say_not_asserted("this session has no X server (XWayland) to draw the overlay on");
+                return false;
+            }
+        }
+        true
+    }
+
+    fn atom(c: &impl Connection, name: &str) -> u32 {
+        c.intern_atom(false, name.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom
+    }
+
+    pub fn window() -> Option<Seen> {
+        let (c, n) = x11rb::connect(None).ok()?;
+        let root = c.setup().roots[n].root;
+        for w in c.query_tree(root).ok()?.reply().ok()?.children {
+            let name = c
+                .get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 32)
+                .ok()?
+                .reply()
+                .ok()?
+                .value;
+            if name != b"ssoxy overlay" {
+                continue;
+            }
+            let attrs = c.get_window_attributes(w).ok()?.reply().ok()?;
+            if attrs.map_state != MapState::VIEWABLE {
+                return None;
+            }
+            let geometry = c.get_geometry(w).ok()?.reply().ok()?;
+            assert_eq!(geometry.depth, 32, "an ARGB window");
+            assert!(attrs.override_redirect, "no window manager places it");
+            let state = c
+                .get_property(false, w, atom(&c, "_NET_WM_STATE"), AtomEnum::ATOM, 0, 16)
+                .ok()?
+                .reply()
+                .ok()?;
+            let above = atom(&c, "_NET_WM_STATE_ABOVE");
+            assert!(
+                state.value32().is_some_and(|mut s| s.any(|a| a == above)),
+                "it asks to be above"
+            );
+            let kind = c
+                .get_property(
+                    false,
+                    w,
+                    atom(&c, "_NET_WM_WINDOW_TYPE"),
+                    AtomEnum::ATOM,
+                    0,
+                    4,
+                )
+                .ok()?
+                .reply()
+                .ok()?;
+            let notification = atom(&c, "_NET_WM_WINDOW_TYPE_NOTIFICATION");
+            assert!(
+                kind.value32()
+                    .is_some_and(|mut s| s.any(|a| a == notification)),
+                "it is typed as a notification"
+            );
+            return Some(Seen {
+                x: i32::from(geometry.x),
+                y: i32::from(geometry.y),
+                width: i32::from(geometry.width),
+                height: i32::from(geometry.height),
+            });
+        }
+        None
+    }
+
+    pub fn focus() -> String {
+        let Ok((c, _)) = x11rb::connect(None) else {
+            return String::new();
+        };
+        format!("{:?}", c.get_input_focus().unwrap().reply().unwrap().focus)
+    }
+
+    /// An override-redirect window is never given the focus by a window manager, so no focus check
+    /// beyond [`focus`] is needed.
+    pub fn assert_not_activated() {}
+
+    /// XTEST through XWayland reaches an XWayland window on some compositors and not on others.
+    pub fn click_is_soft() -> bool {
+        true
+    }
+
+    pub fn click(at: (i32, i32)) -> Result<(), String> {
+        let (c, n) = x11rb::connect(None).map_err(|e| e.to_string())?;
+        let root = c.setup().roots[n].root;
+        let fake = |kind: u8, detail: u8| {
+            c.xtest_fake_input(kind, detail, 0, root, at.0 as i16, at.1 as i16, 0)
+                .map_err(|e| e.to_string())
+        };
+        // MotionNotify, ButtonPress, ButtonRelease.
+        fake(6, 0)?;
+        c.flush().map_err(|e| e.to_string())?;
+        std::thread::sleep(Duration::from_millis(150));
+        fake(4, 1)?;
+        c.flush().map_err(|e| e.to_string())?;
+        std::thread::sleep(Duration::from_millis(100));
+        fake(5, 1)?;
+        c.flush().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use std::process::Command;
+
+    pub fn prepare() -> bool {
+        true
+    }
+
+    /// The overlay's windows, from the window server: owner, layer, bounds and whether it is on
+    /// screen. The window's name needs the Screen Recording permission, which a runner may not
+    /// give, so the owner and the layer say which window it is.
+    fn windows() -> Vec<serde_json::Value> {
+        const SCRIPT: &str = r#"
+            ObjC.import('CoreGraphics');
+            const all = ObjC.deepUnwrap(ObjC.castRefToObject(
+                $.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID)));
+            JSON.stringify(all.filter(w => /ssoxy/i.test(w.kCGWindowOwnerName || '')).map(w => ({
+                layer: w.kCGWindowLayer, onscreen: !!w.kCGWindowIsOnscreen, alpha: w.kCGWindowAlpha,
+                x: w.kCGWindowBounds.X, y: w.kCGWindowBounds.Y,
+                width: w.kCGWindowBounds.Width, height: w.kCGWindowBounds.Height })));
+        "#;
+        let out = Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", SCRIPT])
+            .output()
+            .expect("run osascript");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("the window list as JSON")
+    }
+
+    pub fn window() -> Option<Seen> {
+        let w = windows()
+            .into_iter()
+            .find(|w| w["onscreen"] == true && w["width"].as_f64() > Some(100.0))?;
+        // NSStatusWindowLevel: above the other apps' windows, below the screen saver.
+        assert_eq!(
+            w["layer"], 25,
+            "the panel is at the status window level: {w}"
+        );
+        Some(Seen {
+            x: w["x"].as_f64()? as i32,
+            y: w["y"].as_f64()? as i32,
+            width: w["width"].as_f64()? as i32,
+            height: w["height"].as_f64()? as i32,
+        })
+    }
+
+    /// The app in front, as Launch Services says: a card that took the focus would be it.
+    pub fn focus() -> String {
+        let run = |args: &[&str]| {
+            let out = Command::new("lsappinfo").args(args).output().ok()?;
+            String::from_utf8(out.stdout).ok()
+        };
+        run(&["front"])
+            .map(|front| front.trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn assert_not_activated() {}
+
+    pub fn click_is_soft() -> bool {
+        false
+    }
+
+    pub fn click(at: (i32, i32)) -> Result<(), String> {
+        use objc2_core_foundation::CGPoint;
+        use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton};
+        let to = CGPoint::new(f64::from(at.0), f64::from(at.1));
+        for (kind, pause) in [
+            (CGEventType::MouseMoved, 150),
+            (CGEventType::LeftMouseDown, 100),
+            (CGEventType::LeftMouseUp, 100),
+        ] {
+            let event = CGEvent::new_mouse_event(None, kind, to, CGMouseButton::Left)
+                .ok_or("could not make a mouse event")?;
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        Ok(())
+    }
+}
