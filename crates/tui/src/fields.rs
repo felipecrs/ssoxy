@@ -10,6 +10,21 @@ const SCHEMA: &str = include_str!("../../../schema/config.schema.json");
 /// Keys the dashboard never draws or edits: their values are secrets or commands (AGENTS.md).
 const HIDDEN: &[&str] = &["env", "command"];
 
+/// The keys the dashboard shows and does not change with a key press, and where the person does: a
+/// list or a map of the file, or something that must never be drawn. Every field of the schema is a
+/// row that a press changes or one of these, and a test fails on a field that is neither, so that a
+/// key added to the config names itself as a gap here, never silently missing from the tab.
+pub const READ_ONLY: &[(&str, &str)] = &[
+    ("allow", "the Sites tab (`a`, `x`)"),
+    ("points-value", "the file"),
+    ("login-cookie", "the file"),
+    (
+        "env",
+        "the file: it holds a command's variables, which can be secrets",
+    ),
+    ("command", "the file: it is what the shim runs"),
+];
+
 /// What a field holds, and so how it is edited.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -41,6 +56,12 @@ impl Field {
     /// `web.method`.
     pub fn name(&self) -> String {
         self.path.join(".")
+    }
+
+    /// Where a key the dashboard does not change is changed, if this is one ([`READ_ONLY`]).
+    pub fn edited_in(&self) -> Option<&'static str> {
+        let name = self.name();
+        READ_ONLY.iter().find(|(n, _)| *n == name).map(|(_, w)| *w)
     }
 
     /// The value the schema's description gives as the default (`Default: `true``), if it does.
@@ -201,6 +222,89 @@ mod tests {
         assert_eq!(find(s, "capture.attach").kind, Kind::Bool);
         assert_eq!(find(s, "env").kind, Kind::Hidden);
         assert_eq!(find(s, "command").kind, Kind::Hidden);
+    }
+
+    /// The property paths of the schema, written another way from [`parse`]: any schema that has
+    /// properties is a container and each of its properties a path, whatever keyword leads to it.
+    fn leaves(schema: &Value, root: &Value, prefix: &str, out: &mut Vec<String>) {
+        let resolve = |s: &Value| -> Vec<Value> {
+            let mut found = vec![s.clone()];
+            for key in ["anyOf", "oneOf", "allOf"] {
+                found.extend(s[key].as_array().cloned().unwrap_or_default());
+            }
+            found
+                .into_iter()
+                .map(|f| match f["$ref"].as_str() {
+                    Some(r) => root["definitions"][r.trim_start_matches("#/definitions/")].clone(),
+                    None => f,
+                })
+                .collect()
+        };
+        for part in resolve(schema) {
+            let Some(props) = part["properties"].as_object() else {
+                continue;
+            };
+            for (name, inner) in props {
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                if resolve(inner).iter().any(|p| p["properties"].is_object()) {
+                    leaves(inner, root, &path, out);
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_of_the_config_is_a_row_or_says_why_it_is_not_changed_here() {
+        let root: Value = serde_json::from_str(SCHEMA).unwrap();
+        let (mut top, mut inside) = (Vec::new(), Vec::new());
+        leaves(&root, &root, "", &mut top);
+        leaves(&root["definitions"]["Site"], &root, "", &mut inside);
+        // What the tab has no row for, by design: the schema's own pointer, and the sites, each of
+        // which is a scope of the tab with the rows of `site()`.
+        let outside: Vec<&str> = top
+            .iter()
+            .map(String::as_str)
+            .filter(|k| !global().iter().any(|f| f.name() == *k))
+            .collect();
+        assert_eq!(outside, ["$schema", "sites"], "a key with no row");
+        for (scope, keys, rows) in [("top", &top, global()), ("site", &inside, site())] {
+            for key in keys.iter().filter(|k| *k != "$schema" && *k != "sites") {
+                assert!(
+                    rows.iter().any(|f| f.name() == *key),
+                    "{key} is in the {scope} of the schema and has no row in the tab"
+                );
+            }
+            for row in rows {
+                assert!(
+                    keys.contains(&row.name()),
+                    "{} is a row the schema does not have",
+                    row.name()
+                );
+            }
+        }
+        // A key a press cannot change names where it is changed, and only those do.
+        for f in global().iter().chain(site()) {
+            let read_only = matches!(f.kind, Kind::Summary | Kind::Hidden);
+            assert_eq!(
+                f.edited_in().is_some(),
+                read_only,
+                "{} ({:?}) must be in READ_ONLY exactly when a press cannot change it",
+                f.name(),
+                f.kind
+            );
+        }
+        for (name, _) in READ_ONLY {
+            assert!(
+                global().iter().chain(site()).any(|f| f.name() == *name),
+                "{name} is in READ_ONLY and in no field of the schema"
+            );
+        }
     }
 
     #[test]

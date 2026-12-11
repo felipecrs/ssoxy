@@ -30,6 +30,8 @@ pub struct Env {
     pub extension: fn() -> Vec<services::Ext>,
     /// What `setup` can see of each browser: its host manifests and extension copy.
     pub browsers: fn() -> Vec<ssoxy_extension::BrowserStatus>,
+    /// Whether the overlay process (the cards that say what ssoxy waits for) is running now.
+    pub overlay: fn() -> bool,
     /// The time.
     pub now: fn() -> Timestamp,
     /// An environment variable that is set, an empty one included, as `settings::expand` counts it
@@ -52,6 +54,7 @@ impl Env {
             started: ssoxy_core::browser::process_started,
             extension: services::connected,
             browsers: ssoxy_extension::browsers,
+            overlay: ssoxy_core::overlay::running,
             now: Timestamp::now,
             var: |k| ssoxy_core::settings::env_value(k),
             cli,
@@ -283,6 +286,8 @@ struct Parsed {
     stamp: logcache::Stamp,
     config: Arc<anyhow::Result<ssoxy_core::settings::Config>>,
     settings: Arc<settings::Data>,
+    /// The top-level `notify`, when the file has one: whether the overlay can ever show.
+    notify: Option<String>,
 }
 
 impl Loader {
@@ -335,22 +340,31 @@ impl Loader {
         let stamp = logcache::stamp(&env.config);
         let parsed = match &self.config {
             Some(p) if stamp.is_some() && p.stamp == stamp => {
-                (p.config.clone(), p.settings.clone())
+                (p.config.clone(), p.settings.clone(), p.notify.clone())
             }
             _ => {
                 let config = Arc::new(ssoxy_core::settings::Config::load(&env.config));
                 let settings = Arc::new(settings::load(env, &config));
+                let notify = (*config).as_ref().ok().and_then(|c| {
+                    let notify = c.settings(None).get("notify")?.as_str()?.to_owned();
+                    Some(notify)
+                });
                 self.config = Some(Parsed {
                     stamp,
                     config: config.clone(),
                     settings: settings.clone(),
+                    notify: notify.clone(),
                 });
-                (config, settings)
+                (config, settings, notify)
             }
         };
-        let (config, settings) = parsed;
+        let (config, settings, notify) = parsed;
         let sites = sites::load(env, now, &log.events, &config);
         let mut services = services::load(env, now, &log.events, &self.unended, &sites, &self.ext);
+        services.overlay = services::Overlay::of(
+            (env.var)("SSOXY_NOTIFY").or(notify).as_deref(),
+            (env.overlay)(),
+        );
         // With the log off the lines of what is running are old: don't show them as current.
         services.log_off = (*config).as_ref().is_ok_and(|c| !c.log_enabled());
         if services.log_off {
@@ -391,6 +405,7 @@ pub mod tests {
             started: |_| "2026-12-10T11:30:00Z".parse().ok(),
             extension: Vec::new,
             browsers: sample_browsers,
+            overlay: || false,
             // The time of the fixture's log.
             now: || "2026-12-10T12:00:00Z".parse().unwrap(),
             var: |_| None,

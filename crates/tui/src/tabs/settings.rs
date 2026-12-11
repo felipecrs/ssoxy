@@ -185,7 +185,10 @@ fn web_from(from: WebFrom, key: &str) -> String {
 /// Why `field` would do nothing for `site`, or what its edit is refused for.
 fn note(config: &Config, scope: &Scope, field: &Field) -> Option<String> {
     let Scope::Site(name) = scope else {
-        return None;
+        // The quiet fetch is a tier of ssoxy's own browser: the extension loads pages in yours.
+        return (field.name() == "web.quiet" && config.web_method() == Method::Extension).then(
+            || "no effect under the extension method: pages always load in your browser".to_owned(),
+        );
     };
     let (_, site) = config.site(name)?;
     let method = Method::of(config, site);
@@ -413,11 +416,7 @@ fn change(app: &mut App, row: &Row) {
             });
         }
         Kind::Summary => {
-            let tab = if field.path == ["allow"] {
-                "the Sites tab (`a`, `x`)"
-            } else {
-                "the file"
-            };
+            let tab = field.edited_in().unwrap_or("the file");
             app.say(
                 format!("{} is a list: change it in {tab}", field.name()),
                 true,
@@ -1105,6 +1104,109 @@ pub mod tests {
                 .any(|s| s.contains("futurekey"))
         );
         assert!(items(&a).iter().any(|i| matches!(i, Item::Skipped(_))));
+    }
+
+    #[test]
+    fn every_row_answers_enter_and_a_read_only_one_says_where_it_is_changed() {
+        let (_d, mut a) = open();
+        let before = std::fs::read_to_string(&a.env.config).unwrap();
+        for scope in 0..a.snap.settings.scopes.len() {
+            a.settings.scope = scope;
+            a.settings.filter.clear();
+            let rows: Vec<(String, Option<&str>)> = scope_of(&a.snap, &a.settings)
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| (r.field.name(), r.field.edited_in()))
+                .collect();
+            assert!(rows.len() >= 12, "{scope}: {rows:?}");
+            for (name, read_only) in rows {
+                on(&mut a, &name);
+                (a.pick, a.input, a.toast) = (None, None, None);
+                a.key(press(KeyCode::Enter));
+                match read_only {
+                    Some(place) => {
+                        let said = a.toast().unwrap_or_else(|| panic!("{name} said nothing"));
+                        assert!(
+                            said.error && said.text.contains(&name),
+                            "{name}: {}",
+                            said.text
+                        );
+                        // `env` and `command` are never shown, so they don't say where either.
+                        if !matches!(row(&a, &name).field.kind, Kind::Hidden) {
+                            assert!(said.text.contains(place), "{name}: {}", said.text);
+                        }
+                        assert!(a.pick.is_none() && a.input.is_none(), "{name}");
+                    }
+                    None => assert!(
+                        a.pick.is_some() || a.input.is_some(),
+                        "Enter on {name} opened nothing"
+                    ),
+                }
+            }
+        }
+        (a.pick, a.input, a.settings.editing) = (None, None, None);
+        assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
+    }
+
+    #[test]
+    fn the_quiet_fetch_and_the_overlay_are_rows_in_the_words_of_the_docs() {
+        let (_d, a) = open();
+        // `web.quiet` is on unless the file says no, and does nothing under the extension.
+        let q = row(&a, "web.quiet");
+        assert_eq!(
+            (q.effective.as_str(), q.source.as_str()),
+            ("true", "default")
+        );
+        assert!(q.note.as_deref().unwrap().contains("extension method"));
+        assert!(matches!(q.field.kind, Kind::Bool));
+        let n = row(&a, "notify");
+        assert_eq!(
+            (n.effective.as_str(), n.source.as_str()),
+            ("auto", "default")
+        );
+        // The key keeps its name; what it switches is the overlay card, as the schema says.
+        assert!(n.field.doc.contains("overlay card"), "{}", n.field.doc);
+        assert!(!n.field.doc.to_lowercase().contains("toast"));
+        for site in &a.snap.settings.scopes[1..] {
+            let n = site
+                .rows
+                .iter()
+                .find(|r| r.field.name() == "notify")
+                .unwrap();
+            assert!(n.field.doc.contains("overlay card"), "{}", n.field.doc);
+        }
+        // Under a method that uses ssoxy's browser it is a plain switch.
+        for (config, effective, source, note) in [
+            (r#"{"method":"cookies"}"#, "true", "default", false),
+            (
+                r#"{"web":{"method":"cookies","quiet":false}}"#,
+                "false",
+                "file",
+                false,
+            ),
+            (r#"{"web":{"quiet":false}}"#, "false", "file", true),
+        ] {
+            let (_d, mut a) = app_with(config, "");
+            a.tab = crate::tabs::Tab::Settings;
+            let q = row(&a, "web.quiet");
+            assert_eq!(
+                (q.effective.as_str(), q.source.as_str()),
+                (effective, source),
+                "{config}"
+            );
+            assert_eq!(q.note.is_some(), note, "{config}");
+        }
+        // And the key walks true, false and not set like any switch, writing the nested key.
+        let (_d, mut a) = open();
+        on(&mut a, "web.quiet");
+        choose(&mut a, Some("false"));
+        assert_eq!(row(&a, "web.quiet").file, Some(Value::Bool(false)));
+        let text = std::fs::read_to_string(&a.env.config).unwrap();
+        assert!(
+            text.contains(r#""quiet": false"#) && text.contains(r#""web""#),
+            "{text}"
+        );
     }
 
     #[test]

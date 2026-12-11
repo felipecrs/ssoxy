@@ -240,6 +240,9 @@ struct Waiting {
     /// The overlay card that says the host waits to be allowed, when this call is the one that
     /// told the user. It goes away with the wait, unless the host got allowed.
     card: Option<AllowCard>,
+    /// The log's line that this process waits for the user (ADR 0059), for as long as the wait
+    /// lasts, with or without a card. None when the answer was known: nothing waits then.
+    _logged: Option<ssoxy_core::log::Wait>,
 }
 
 /// The card for a host that waits to be allowed in the extension (ADR 0049, ADR 0057): it says what
@@ -1677,6 +1680,8 @@ impl<B: Browse> Web<B> {
             cached,
             reported: None,
             card,
+            _logged: (!cached)
+                .then(|| ssoxy_core::log::wait(ssoxy_core::log::WaitFor::Allow, host)),
         }
     }
 

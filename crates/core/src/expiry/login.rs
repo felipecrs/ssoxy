@@ -212,6 +212,10 @@ pub fn guide(
         .then(|| renew(target, login_url, dir, how, &mut reread));
     settled();
     let host = target.host_str().unwrap_or_default();
+    // From here on the process waits for you to sign in, as a card or a dialog asks, until this
+    // returns: the log says so for the dashboard (ADR 0059). A site that renewed by itself asks no one.
+    let _waiting = (waited != Some(Renew::Back) && !was_renewed())
+        .then(|| crate::log::wait(crate::log::WaitFor::SignIn, host));
     // Where the session can be read with nobody there and no screen taken, the card watches for the
     // sign-in itself and no one has to click Continue. Elsewhere the dialog asks.
     // Not under `--no-open` or `SSOXY_NO_OPEN`: `overlay::available()` is false then, and nothing of

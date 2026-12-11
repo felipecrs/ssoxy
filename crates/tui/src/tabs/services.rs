@@ -92,6 +92,40 @@ impl Proc {
     }
 }
 
+/// The overlay: the process that draws the cards that say what ssoxy waits for (ADR 0057). ssoxy
+/// starts it when a card is due and it leaves after ten seconds with nothing to show, so it is
+/// mostly not running, and that is how it should be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overlay {
+    Running,
+    /// Not running now; the next card starts it.
+    #[default]
+    Idle,
+    /// `notify` is `never`: no card is ever shown.
+    Off,
+}
+
+impl Overlay {
+    /// From the effective top-level `notify` (`SSOXY_NOTIFY` or the file's) and whether the process
+    /// is there. A site's own `notify` can differ; this is the default.
+    pub fn of(notify: Option<&str>, running: bool) -> Overlay {
+        match (notify, running) {
+            (Some("never"), _) => Overlay::Off,
+            (_, true) => Overlay::Running,
+            (_, false) => Overlay::Idle,
+        }
+    }
+
+    /// What the Services tab says, with what that means.
+    pub fn says(self) -> &'static str {
+        match self {
+            Overlay::Running => "overlay running: a card is on screen or just was",
+            Overlay::Idle => "overlay idle: the next card starts it",
+            Overlay::Off => "overlay off: `notify` is never",
+        }
+    }
+}
+
 /// What one host did lately.
 #[derive(Clone, Debug)]
 pub struct Used {
@@ -126,6 +160,7 @@ pub struct Data {
     /// The commands that wait for the person now (a sign-in, an allow), from their lines in the
     /// log: those with a `waiting` field. The strip "Waiting now" shows them.
     pub waiting: Vec<Proc>,
+    pub overlay: Overlay,
     /// `log.enabled` is `false`: nothing new is written, so nothing can be said to be running.
     pub log_off: bool,
     pub ext: Vec<Ext>,
@@ -569,10 +604,19 @@ fn extension_and_methods(f: &mut Frame, middle: Rect, d: &Data, t: &Theme) {
         ext.push(Line::styled("Connected in no browser.", t.faint()));
         ext.push(Line::styled("Health explains what is missing.", t.faint()));
     }
+    // The overlay keeps the last line of the box, whatever the number of browsers.
+    ext.truncate(usize::from(middle.height.saturating_sub(2)).saturating_sub(1));
+    ext.push(match d.overlay {
+        Overlay::Running => Line::from(vec![
+            Span::styled("● ", t.ok()),
+            Span::raw(d.overlay.says()),
+        ]),
+        _ => Line::styled(format!("· {}", d.overlay.says()), t.faint()),
+    });
     f.render_widget(
         Paragraph::new(ext)
             .wrap(Wrap { trim: false })
-            .block(t.block(" Extension ")),
+            .block(t.block(" Extension and overlay ")),
         ext_area,
     );
     let mut methods: Vec<Line> = vec![Line::styled(
@@ -1040,5 +1084,111 @@ mod tests {
                 .iter()
                 .all(|e| e.host == a.log.filter)
         );
+    }
+
+    #[test]
+    fn the_lines_ssoxy_writes_for_a_wait_are_the_ones_the_strip_reads() {
+        use ssoxy_core::log::{Command, Outcome, Running, WaitFor};
+        // Written with the types the commands write them with, not by hand: this is the contract
+        // between what a process says of itself and what the dashboard reads (ADR 0059).
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("log.jsonl");
+        let at: Timestamp = "2026-12-10T11:30:00Z".parse().unwrap();
+        let say = |command: &str, host: &str, outcome, waiting, pid| {
+            Running {
+                at,
+                command,
+                host: Some(host.to_owned()),
+                outcome,
+                pid,
+                waiting,
+            }
+            .write(&file)
+            .unwrap();
+        };
+        // Waits for an allow: `web fetch`, alone; `web mcp`, which then goes on.
+        say(
+            "web fetch",
+            "wiki.example.com",
+            Outcome::Waiting,
+            Some(WaitFor::Allow),
+            7001,
+        );
+        say(
+            "web mcp",
+            "docs.example.com",
+            Outcome::Waiting,
+            Some(WaitFor::Allow),
+            7002,
+        );
+        say("web mcp", "docs.example.com", Outcome::Running, None, 7002);
+        // Waits for a sign-in, and ends with the command's own line.
+        say(
+            "run",
+            "grafana.example.com",
+            Outcome::Waiting,
+            Some(WaitFor::SignIn),
+            7003,
+        );
+        Command {
+            at,
+            command: "run",
+            host: Some("grafana.example.com".to_owned()),
+            hosts: Vec::new(),
+            outcome: Outcome::Done,
+            error: None,
+            exit: 0,
+            duration_ms: 5000,
+        }
+        .write(&file)
+        .unwrap();
+        let (_d, a) = app_with(CONFIG, &std::fs::read_to_string(&file).unwrap());
+        let waits: Vec<_> = a
+            .snap
+            .services
+            .waiting
+            .iter()
+            .map(|p| (p.host.as_str(), p.reason.as_str(), p.pid))
+            .collect();
+        assert_eq!(waits, [("wiki.example.com", "allow", 7001)]);
+        let running: Vec<_> = a.snap.services.running.iter().map(|p| p.pid).collect();
+        assert_eq!(running, [7002], "the call that was allowed goes on");
+        let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true));
+        assert!(
+            text.contains("wiki.example.com waits for you to allow the site in the extension"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_overlay_is_running_idle_or_off_beside_the_extension() {
+        let theme = crate::theme::Theme::new(true, true);
+        let (_d, mut a) = app();
+        // A probe that finds none: the overlay starts when a card is due, and that is as it should be.
+        assert_eq!(a.snap.services.overlay, Overlay::Idle);
+        let text = crate::view::screen(&a, 120, 40, &theme);
+        assert!(text.contains("Extension and overlay"), "{text}");
+        assert!(
+            text.contains("overlay idle: the next card starts it"),
+            "{text}"
+        );
+        a.env.overlay = || true;
+        a.reload();
+        assert_eq!(a.snap.services.overlay, Overlay::Running);
+        let text = crate::view::screen(&a, 120, 40, &theme);
+        assert!(text.contains("overlay running"), "{text}");
+        // `notify: never` is no overlay, whatever the probe finds, and the variable beats the file.
+        let (_d, mut a) = app_with(r#"{"notify":"never"}"#, "");
+        a.env.overlay = || true;
+        a.reload();
+        assert_eq!(a.snap.services.overlay, Overlay::Off);
+        let text = crate::view::screen(&a, 120, 40, &theme);
+        assert!(text.contains("overlay off: `notify` is never"), "{text}");
+        a.env.var = |k| (k == "SSOXY_NOTIFY").then(|| "always".to_owned());
+        a.reload();
+        assert_eq!(a.snap.services.overlay, Overlay::Running);
+        // On a screen with no room for the box, the extension and overlay are not drawn at all.
+        let short = crate::view::screen(&a, 120, 20, &theme);
+        assert!(!short.contains("overlay"), "{short}");
     }
 }
