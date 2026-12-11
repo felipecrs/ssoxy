@@ -67,12 +67,13 @@ tempfile = "3.27.0"
 # The quiet tier (ADR 0058): an HTTP client with Chrome's TLS and HTTP/2 fingerprint, for the methods
 # that load pages in ssoxy's own browser (`cookies`, `capture`). Its TLS is BoringSSL (btls-sys), built
 # with cmake and, on Windows x86_64, NASM. `cookies`: the session's cookies, seeded as the browser's
-# are; `gzip`, `brotli`, `deflate` and `zstd` decode what Chrome's headers ask for; `stream` reads
+# are, kept off public suffixes (`cookies-psl`: the `psl` crate ssoxy has already, at the same
+# version); `gzip`, `brotli`, `deflate` and `zstd` decode what Chrome's headers ask for; `stream` reads
 # the body piece by piece, to stop at a cap.
 # TODO: wreq 0.16.5 depends on a release candidate of `wreq-rt` (0.2.2-rc.4). No issue about it
 # exists upstream (https://github.com/0x676e67/wreq/issues/1254 is the version numbering reset that
 # made it so). Move to a wreq whose `wreq-rt` is stable, once there is one.
-wreq = { version = "0.16.5", features = ["cookies", "gzip", "brotli", "deflate", "zstd", "stream"] }
+wreq = { version = "0.16.5", features = ["cookies", "cookies-psl", "gzip", "brotli", "deflate", "zstd", "stream"] }
 # The Chrome profiles (cipher suites, extensions, HTTP/2 settings and header order, per version).
 wreq-util = { version = "0.2.1", features = ["emulation-compression"] }
 # A quiet page's bytes as text, as a browser reads them (byte order mark, header, `<meta charset>`,

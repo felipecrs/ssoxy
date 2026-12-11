@@ -6943,6 +6943,21 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_shell_that_carries_a_bot_managements_cookie_is_a_check_and_not_loaded_again() {
+        // It asks for scripts, and it carries Akamai's cookie with no text: the safe side wins. A
+        // user whose site does this sets `web.quiet: false`.
+        let url = "https://shield.test/a";
+        let page = Page {
+            headers: "cookie _abck".into(),
+            ..shell(url)
+        };
+        let (got, tiers) = quiet_then("shield.test", page).await;
+        let e = got.err().expect("it is a check");
+        assert_eq!(Failure::of(&e).code, Code::NeedsUser, "{e:#}");
+        assert_eq!(tiers, [Tier::Quiet]);
+    }
+
+    #[tokio::test]
     async fn a_bot_check_in_the_quiet_tier_is_never_loaded_again_in_the_browser() {
         let check = Page {
             title: "Just a moment...".into(),

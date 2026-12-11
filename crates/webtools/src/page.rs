@@ -582,11 +582,15 @@ pub fn needs_scripts(
     if page.tier != Tier::Quiet || !(200..300).contains(&page.status) {
         return false;
     }
+    // A check, a sign-in, a consent page or a block vetoes it first, whatever the content type: a
+    // JSON answer that carries a bot-management cookie is a check as much as a page is.
+    if !matches!(verdict, Ok(()) | Err(Refusal::Unfinished { .. })) {
+        return false;
+    }
     if !page.content_type.contains("html") {
         return true;
     }
-    let open = matches!(verdict, Ok(()) | Err(Refusal::Unfinished { .. }));
-    open && found != &Ok(true) && asks_for_scripts(&page.html)
+    found != &Ok(true) && asks_for_scripts(&page.html)
 }
 
 /// Whether a response of the quiet tier is an HTML page that shows no text of its own.
@@ -760,6 +764,48 @@ mod tests {
             &Ok(true),
             &Ok(())
         ));
+        // Unless a mark calls it a check: that vetoes it, whatever the content type.
+        let json = Page {
+            headers: "cookie _abck".into(),
+            ..quiet(200, "application/json", "")
+        };
+        let marks = Marks {
+            captcha: Mark {
+                headers: vec!["cookie _abck".into()],
+                hosts: vec!["captcha.".into()],
+                ..Mark::default()
+            },
+            ..Marks::default()
+        };
+        let verdict = marks.check(&json, false);
+        assert!(
+            matches!(verdict, Err(Refusal::Challenge { .. })),
+            "{verdict:?}"
+        );
+        assert!(!needs_scripts(&json, &Ok(false), &verdict));
+        // The same from a captcha host, which is a check by its host.
+        let host = Page {
+            tier: Tier::Quiet,
+            ..Page::from_html("https://captcha.shop.test/x", "")
+        };
+        let verdict = marks.check(&host, false);
+        assert!(
+            matches!(verdict, Err(Refusal::Challenge { .. })),
+            "{verdict:?}"
+        );
+        assert!(!needs_scripts(&host, &Ok(false), &verdict));
+        // A shell that asks for scripts and carries the cookie is a check, not a shell: the false
+        // `needs_user` on the safe side, which `web.quiet: false` is the way out of.
+        let shell = Page {
+            headers: "cookie _abck".into(),
+            ..quiet(200, "text/html", SPA)
+        };
+        let verdict = marks.check(&shell, false);
+        assert!(
+            matches!(verdict, Err(Refusal::Challenge { .. })),
+            "{verdict:?}"
+        );
+        assert!(!needs_scripts(&shell, &Ok(false), &verdict));
         // A page the browser loaded is never loaded again by this rule.
         let rendered = Page {
             tier: Tier::Browser,

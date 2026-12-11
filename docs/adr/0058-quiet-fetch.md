@@ -41,7 +41,7 @@ second point:
   removed: under `extension` no other client loads a page. This ADR keeps that and tests it.
 
 What this ADR takes from it: the profile and platform choice, the "the caller judges the page"
-split, the shell and `<noscript>` cases as the ones that go to the browser, and an 8 to 16 MiB cap.
+split, the shell and `<noscript>` cases as the ones that go to the browser, and an 8 MiB cap.
 What it changes: wreq 0.16 (stable) in place of the 6.0.0 release candidates, the installed
 Chrome's version in place of a fixed 149, the browser's session in the jar (seeded when a site asks
 for it) in place of none, the same pace as the browser, and a test that keeps the extension out.
@@ -104,7 +104,7 @@ proxy is set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or the system's), the tie
 line on stderr says so and names `web.quiet`, and the browser, which uses the proxy, loads the pages.
 The whole load, redirects and body included, has 25 seconds; a redirect inside a host is not a new
 page load and isn't paced, and a hop to another host is. The body is read piece by piece, as the
-client decompresses it, and stops with an error at 16 MiB of what it unpacks to, so that neither an
+client decompresses it, and stops with an error at 8 MiB of what it unpacks to (the biggest page among the test fixtures is 195 KB), so that neither an
 archive that unpacks to more nor a page that never ends fills memory. It is decoded as a browser
 decodes it: byte order mark, then the header's charset, then a `<meta charset>` or
 `http-equiv` in the first 1,024 bytes, then UTF-8 when the bytes are, else windows-1252. A failure
@@ -249,6 +249,31 @@ x86_64 assembly objects on that runner (`LNK1181` on `aes-gcm-avx2-x86_64-apple.
 processor for cmake did not help, and building it with Ninja and clang-cl, which aws-lc-sys needs on
 that target too, does (a step of the `build` job, with a TODO to drop it). The Linux targets build
 with cargo-zigbuild at glibc 2.28 without a change.
+
+### What is left, said plainly
+
+- **A check page of a vendor nobody knows can still be loaded in the browser.** A 2xx page with a
+  `<noscript>` that asks for JavaScript (or an empty app root with scripts), under 200
+  characters of text, and no mark, header or cookie in the catalog that names it, looks like a
+  client-rendered shell, and is. That is inherent to deciding by what the page says of itself.
+  Every product the catalog knows is data in `challenges`, and a user who meets one it doesn't
+  adds its marks.
+- **The other side of the same rule is deliberate.** A shell that carries a bot-management cookie
+  or header and shows no text is a check (`needs_user`), though it may be an ordinary shell of a
+  protected site. The way out is `web.quiet: false`, which loads every page in the browser.
+- **Memory.** The body stops at 8 MiB of decoded bytes, but the client's decoder holds a window
+  while it unpacks (zstd's may be up to 128 MiB, transiently), and a page at the cap is copied
+  and parsed several times (the bytes, the text, the DOM). The limit is a few times 8 MiB for the
+  one load in flight, four at most. 8 MiB is 40 times the largest page among the fixtures.
+- **Not detected: a proxy set by a PAC file or WPAD, or by GNOME's settings.** The quiet fetch
+  then runs without it and fails with a message that names `web.quiet`. There is a TODO with what
+  to look for.
+- **The session jar** drops cookies for a public suffix (`cookies-psl`, the `psl` crate the
+  workspace already has, at the same version: no new code in the build). Its `Accept-Language` is
+  the config's `lang`, else the machine's language, and the profile's own `en-US` for the `C` and
+  `POSIX` locales. The client never retries a request itself (a refused stream or a GOAWAY would
+  send it again outside the pacing), and when it can't be built at all the command goes on with
+  the browser and says so.
 
 ## Alternatives
 

@@ -402,6 +402,11 @@ impl Browser {
                 "the quiet tier is for ssoxy's own browser: pages of the extension load in the user's"
             );
         };
+        // TODO: a proxy set by a PAC file or WPAD (Windows' "Use setup script" and "Automatically
+        // detect settings", macOS' "Auto Proxy Configuration") or by GNOME's `org.gnome.system.proxy`
+        // isn't detected, and the quiet client then fails with a message that names `web.quiet`.
+        // Look for the settings those write (the registry's `AutoConfigURL`, `scutil --proxy`'s
+        // `ProxyAutoConfigURLString`, `gsettings get org.gnome.system.proxy mode`) once someone hits it.
         // A proxy is the browser's to use: the quiet client has none, and a site only the proxy
         // reaches would fail it. One line, once; the browser loads the pages.
         if ssoxy_core::proxy_in_use() {

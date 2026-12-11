@@ -30,7 +30,7 @@ use wreq_util::{Emulation, Platform, Profile};
 const HOPS: usize = 10;
 /// The most of a response's body that is read, as the client hands it over: decoded, so a small
 /// archive that unpacks to more stops here. A page past it is no page to parse.
-const MAX_BODY: usize = 16 << 20;
+const MAX_BODY: usize = 8 << 20;
 /// How much of a page is read for its title, which is in its head.
 const TITLE_WITHIN: usize = 64 << 10;
 /// How long a connection has to be made.
@@ -135,6 +135,8 @@ impl Quiet {
                 .redirect(wreq::redirect::Policy::none())
                 // The proxy of a corporate network is the browser's to use: `web.quiet: false`.
                 .no_proxy()
+                // A refused stream or a GOAWAY is not sent again by the client, outside the pacing.
+                .retry(wreq::retry::Policy::never())
                 .connect_timeout(CONNECT);
             if let Some(roots) = &roots {
                 client = client.tls_cert_store(roots.clone());
@@ -153,7 +155,7 @@ impl Quiet {
             // The config's `--lang`, else the machine's own, as the browser's default is.
             language: lang
                 .map(str::to_owned)
-                .or_else(sys_locale::get_locale)
+                .or_else(|| sys_locale::get_locale().filter(|l| real_locale(l)))
                 .and_then(|l| accept_language(&l)),
             major,
         })
@@ -437,6 +439,13 @@ fn set_cookie(c: &Cookie) -> Option<String> {
         line.push_str(&format!("; Max-Age={}", expires - now));
     }
     Some(line)
+}
+
+/// Whether `locale` names a language: the machine's `C` and `POSIX` locales (`LANG=C.UTF-8`) don't,
+/// and the profile's own `en-US` is sent for them.
+fn real_locale(locale: &str) -> bool {
+    let name = locale.split(['.', '@']).next().unwrap_or_default().trim();
+    !matches!(name.to_ascii_uppercase().as_str(), "" | "C" | "POSIX")
 }
 
 /// `Accept-Language` for the browser's `--lang`: `pt-BR` is `pt-BR,pt;q=0.9`, as Chrome sends it.
@@ -725,6 +734,8 @@ mod tests {
         Bytes(Vec<u8>),
         /// Chunks of a page that never ends.
         Endless,
+        /// A byte every 20 ms for ever: no cap is near, only the deadline.
+        Drip,
     }
 
     async fn serve_raw(reply: impl Fn(&str) -> Raw + Send + Sync + 'static) -> u16 {
@@ -743,6 +754,14 @@ mod tests {
                     match reply(&path) {
                         Raw::Bytes(bytes) => {
                             let _ = tcp.write_all(&bytes).await;
+                        }
+                        Raw::Drip => {
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+                                        Transfer-Encoding: chunked\r\n\r\n";
+                            let _ = tcp.write_all(head.as_bytes()).await;
+                            while tcp.write_all(b"1\r\na\r\n").await.is_ok() {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
                         }
                         Raw::Endless => {
                             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
@@ -884,7 +903,7 @@ mod tests {
         assert!(page.html.contains("done"));
         assert!(start.elapsed() < PACE, "{:?}", start.elapsed());
         // A page that never ends ends with the deadline of the whole load.
-        let port = serve_raw(|_| Raw::Endless).await;
+        let port = serve_raw(|_| Raw::Drip).await;
         let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
         let said = q
             .fetch_within(
@@ -897,8 +916,9 @@ mod tests {
             .map(drop)
             .unwrap_err();
         let said = format!("{said:#}");
+        // The deadline, not the cap: a drip is nowhere near it.
         assert!(
-            said.contains("timed out") || said.contains("larger than"),
+            said.contains("timed out for the quiet client after"),
             "{said}"
         );
     }
@@ -940,6 +960,16 @@ mod tests {
         let said = format!("{e:#}");
         assert!(said.contains("Check the address"), "{said}");
         assert!(!said.contains("web.quiet"), "{said}");
+    }
+
+    #[test]
+    fn the_machines_c_locale_is_no_language() {
+        for c in ["C", "POSIX", "C.UTF-8", "POSIX.UTF-8", "", " "] {
+            assert!(!real_locale(c), "{c:?}");
+        }
+        for l in ["en-US", "pt-BR", "de_DE.UTF-8", "fr"] {
+            assert!(real_locale(l), "{l:?}");
+        }
     }
 
     #[test]

@@ -151,9 +151,11 @@ pub struct Site {
     pub browser: Backend,
     /// Whether the page needs its scripts to run before it shows its results, so that ssoxy's own
     /// browser loads it at once. Default: `false`: under the methods that use ssoxy's own
-    /// browser, a quiet HTTP request goes first, and the browser loads a page that came back
-    /// without what the site's `each`, `ready` or `page` read. For a site whose first response
-    /// holds some of its results, or something that looks like them, and not all.
+    /// browser, a quiet HTTP request goes first, and the browser loads the page again only when
+    /// the response says it needs scripts (a `<noscript>` that asks for JavaScript, or an empty app
+    /// root with scripts) and shows no text of its own. Set it for a client-rendered site whose
+    /// first response doesn't say so: one that holds some of its results, or something that looks
+    /// like them, and not all.
     #[serde(default)]
     pub render: bool,
     /// Searched when the agent names no site of this kind.
