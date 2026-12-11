@@ -31,10 +31,49 @@ pub fn probe_if_asked(args: &[std::ffi::OsString]) {
 #[cfg(unix)]
 static CRLF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The lines [`eprintln!`] kept while [`hold_stderr`] was on.
+static HELD: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// Keeps what [`eprintln!`] says, instead of writing it, until [`take_held`] hands it back: a
+/// full-screen dashboard owns the terminal, and a warning written under it would tear its frame.
+pub fn hold_stderr() {
+    *HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Vec::new());
+}
+
+/// Stops holding, and writes what is still held.
+pub fn release_stderr() {
+    let held = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    for line in held.into_iter().flatten() {
+        eprint_line(format!("{line}\n"));
+    }
+}
+
+/// What [`eprintln!`] said since [`hold_stderr`] (or the last call), one entry per line; it keeps
+/// holding.
+pub fn take_held() -> Vec<String> {
+    let mut held = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    held.as_mut().map(std::mem::take).unwrap_or_default()
+}
+
 /// What [`eprintln!`] writes: `line`, at once, with a `\r` before each `\n` while the terminal is
 /// raw.
 #[doc(hidden)]
 pub fn eprint_line(line: String) {
+    if let Some(held) = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        held.extend(line.lines().map(str::to_owned));
+        return;
+    }
     #[cfg(unix)]
     if CRLF.load(std::sync::atomic::Ordering::Relaxed) {
         return std::eprint!("{}", line.replace('\n', "\r\n"));
@@ -55,6 +94,7 @@ pub mod log;
 pub mod mcp_config;
 pub mod notify;
 pub mod output;
+pub mod packaged;
 pub mod policy;
 #[cfg(feature = "test-hooks")]
 pub mod probe;

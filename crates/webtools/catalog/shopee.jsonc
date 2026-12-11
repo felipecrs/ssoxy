@@ -6,15 +6,20 @@
 // automated. Measured 2026-12-05: two searches in the owner's own browser, signed out of
 // Shopee, both ended on the bot check.
 //
-// Measured 2026-12-10 in a browser signed in to Shopee, with the extension: a search returns only
-// the first few results (3 to 4). The extension reads in a background tab. Shopee draws the first
-// ~10 of 59 result cards at load (3 to 4 of them with a product link `-i.<shop>.<item>` when the
-// page is read), and the rest only when they scroll into view, which a hidden tab never does.
-// Waiting for 20 drawn cards (a `ready` chain) only added ~15 s, and scrolling can't draw them.
-// The cards read at load have no sold count: no `vendidos` text. A card drawn after a scroll
-// reads like "-52% Title R$ 23,99 8mil+ vendidos" (seen on the visible page; whether the count
-// only appears after the scroll is not known). Title and price read right live.
-// Fixing the count needs a read in a visible tab (an issue of its own).
+// Measured 2026-12-10 in a browser signed in to Shopee, with the extension (issue 239): the page
+// it reads in a background tab draws only the first few results. Shopee draws the first ~10 of
+// ~59 result cards at load (3 to 4 with a product link `-i.<shop>.<item>` when the page is read)
+// and the rest only when they scroll into view, which a hidden tab never does. Waiting for more
+// drawn cards (a `ready` chain) only added ~15 s, and scrolling can't draw them. The cards read
+// at load have no sold count either.
+//
+// So the results come from the data the page loads, not from the cards: `page_request`. At load
+// the page calls `GET /api/v4/search/search_items?...`, which its own code signs, and the answer
+// lists every result: 58 and 60 items for two searches, against 10 drawn cards. The extension
+// calls that request again, in the page, so the page's own `fetch` signs it, and hands over the
+// body. `price` is in 1/100000 of a real (`7836000` is R$ 78,36), hence `divide`. An extension
+// that doesn't know the step, or a page that made no such request, reads the cards as before, and
+// the answer says so in its warnings: expect 3 to 4 results then.
 {
   "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
   "entries": [
@@ -37,7 +42,29 @@
       "url": "https://shopee.com.br/search?keyword={query}",
       // Zero-based: `page=1` is the second page.
       "paging": { "param": "page", "first": 0, "step": 1 },
-      // The first product link: all a hidden tab ever draws (see the top).
+      // The page's own search request: every result of the page, with no card drawn.
+      "page_request": {
+        "path": "/api/v4/search/search_items",
+        "each": "/items",
+        "fields": {
+          // "<shop>.<item>", as in the card's link.
+          "id": { "template": "{/item_basic/shopid}.{/item_basic/itemid}" },
+          "title": "/item_basic/name",
+          // The product's link by its ids.
+          "url": { "template": "https://shopee.com.br/product/{/item_basic/shopid}/{/item_basic/itemid}" },
+          "price": { "pointer": "/item_basic/price", "divide": 100000 },
+          // 0 when there is no discount.
+          "was_price": { "pointer": "/item_basic/price_before_discount", "divide": 100000 },
+          // Every sale the item had, as the card's "vendidos" counts them (`sold` is a recent count).
+          "sold": "/item_basic/historical_sold",
+          "rating": "/item_basic/item_rating/rating_star",
+          "seller": "/item_basic/shop_name"
+          // No `sponsored`: `adsid`, `display_ad_tag` and the other ad fields did not match the
+          // page's own "Anúncio" labels when checked (2026-12-10), so none is a verified ad flag.
+        }
+      },
+      // What follows reads the page's HTML, for a browser that can't replay the request. The first
+      // product link is all a hidden tab ever draws (see the top).
       "ready": "a[href*='-i.']",
       // The card, or its link when the card is only that. The outer one comes first, and a
       // product both match is one.

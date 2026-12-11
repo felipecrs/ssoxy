@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 pub use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub mod view;
@@ -42,9 +42,51 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The event whose lines are state, not just record: an action's daily limit counts them
+/// (ADR 0042), so the off switch leaves them on.
+const ALWAYS: &str = "action";
+
+/// Whether the log is on (`log.enabled` in the config file, which [`start`] reads): on until it
+/// is told otherwise.
+static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets the log on or off for this process. Off, every event is dropped but `action`'s.
+pub fn enable(on: bool) {
+    OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the log is on.
+pub fn enabled() -> bool {
+    !OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reads `log` from the config file once, as a command starts: turns the log off if it says so,
+/// and applies the retention. A config that can't be read leaves the defaults; the command reports
+/// it itself.
+pub fn start() {
+    let config = Paths::get().and_then(|paths| {
+        let config = crate::settings::Config::load(&paths.config)?;
+        Ok((path(&paths), config))
+    });
+    let Ok((path, config)) = config else { return };
+    enable(config.log_enabled());
+    if let Some(days) = config.log_keep_days() {
+        prune(&path, days, Timestamp::now());
+    }
+}
+
 /// Appends one line to the log at `path`: the JSON object `fields` serialize to, with `event`
-/// first. `fields` must serialize as an object.
+/// first. `fields` must serialize as an object. Nothing is written while the log is off, but for
+/// the lines the daily limit of an action counts.
 pub fn append(path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
+    append_if(enabled(), path, event, fields)
+}
+
+/// [`append`] with the switch given, so a test needn't flip the one the process has.
+fn append_if(on: bool, path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
+    if !on && event != ALWAYS {
+        return Ok(());
+    }
     append_capped(path, event, fields, MAX_BYTES)
 }
 
@@ -111,17 +153,69 @@ fn rotate(path: &Path, max: u64) {
     if !big() {
         return;
     }
-    let Ok(lock) = std::fs::OpenOptions::new()
+    if let Some(_lock) = lock(path)
+        && big()
+    {
+        let _ = std::fs::rename(path, older(path));
+    }
+}
+
+/// The lock that rotation and pruning hold, so that two processes don't both set the log aside.
+fn lock(path: &Path) -> Option<std::fs::File> {
+    let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(sibling(path, ".lock"))
-    else {
+        .ok()?;
+    lock.lock().ok().map(|()| lock)
+}
+
+/// Applies a retention of `keep_days`: a line is kept at least that long, and goes within three
+/// times that. It costs a `stat` and a read of the first line, once per process, and rewrites
+/// nothing: the log is set aside when its first line is older than the retention, and the file set
+/// aside is deleted once its last line is. Lines written meanwhile are never touched.
+///
+/// A line's `at` is when its command began, not when it was written, so a command that ran longer
+/// than the retention can put an old line first in a fresh log. The log is therefore never set
+/// aside over a file that is still young: that would destroy lines inside the retention (and an
+/// action's lines, which its daily limit counts). It waits until the file set aside has aged out.
+pub fn prune(path: &Path, keep_days: u32, now: Timestamp) {
+    if !may_write(path) {
         return;
+    }
+    let cutoff = now.as_second() - i64::from(keep_days) * 86_400;
+    let first_old = || first_at(path).is_some_and(|at| at.as_second() < cutoff);
+    let older_old = || {
+        let modified = std::fs::metadata(older(path)).and_then(|m| m.modified());
+        modified.is_ok_and(|m| Timestamp::try_from(m).is_ok_and(|m| m.as_second() < cutoff))
     };
-    if lock.lock().is_ok() && big() {
+    if !first_old() && !older_old() {
+        return;
+    }
+    let Some(_lock) = lock(path) else { return };
+    if older_old() {
+        let _ = std::fs::remove_file(older(path));
+    }
+    if first_old() && !older(path).exists() {
         let _ = std::fs::rename(path, older(path));
     }
+}
+
+/// The `at` of the first line of the log at `path`.
+fn first_at(path: &Path) -> Option<Timestamp> {
+    use std::io::{BufRead, BufReader};
+    let mut line = String::new();
+    BufReader::new(std::fs::File::open(path).ok()?)
+        .take(8192)
+        .read_line(&mut line)
+        .ok()?;
+    serde_json::from_str::<Value>(&line)
+        .ok()?
+        .get("at")?
+        .as_str()?
+        .parse()
+        .ok()
 }
 
 /// The `event` of a log line, when it is a JSON object that has one.
@@ -201,6 +295,8 @@ pub enum Outcome {
     /// It ended with a code other than 0 and no error of ssoxy's: a command's own code, or a
     /// partial answer's 1.
     Exited,
+    /// It has begun and keeps running: the line of [`Running`], which the line of its end follows.
+    Running,
 }
 
 impl Outcome {
@@ -239,6 +335,28 @@ pub struct Command<'a> {
 }
 
 impl Command<'_> {
+    /// Writes the line, named after the command's first word.
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let name = self.command.split(' ').next().unwrap_or(self.command);
+        append(path, name, self)
+    }
+}
+
+/// The line a command that keeps running (`run`, `mcp`, `web mcp`) writes once it has begun, so
+/// that what is in use right now can be told from what ended: the same words and host as the line
+/// it writes when it ends, with the same `at`, and the process's id. A process that is gone and
+/// wrote no end line was killed.
+#[derive(Debug, Serialize)]
+pub struct Running<'a> {
+    pub at: Timestamp,
+    pub command: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub outcome: Outcome,
+    pub pid: u32,
+}
+
+impl Running<'_> {
     /// Writes the line, named after the command's first word.
     pub fn write(&self, path: &Path) -> Result<()> {
         let name = self.command.split(' ').next().unwrap_or(self.command);
@@ -343,6 +461,92 @@ mod tests {
         std::fs::write(&stuck, "x".repeat(200)).unwrap();
         append_capped(&stuck, "x", &line(1), 85).unwrap();
         assert!(read(&stuck).ends_with("\"n\":1}\n"));
+    }
+
+    fn put(path: &Path, at: &str) {
+        let line = serde_json::json!({"event": "run", "at": at});
+        std::fs::write(path, format!("{line}\n{line}\n")).unwrap();
+    }
+
+    fn age(path: &Path, at: &str) {
+        let t: Timestamp = at.parse().unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::try_from(t).unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn retention_sets_aside_a_log_whose_first_line_is_old_and_drops_an_old_set_aside_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
+        let exists = |p: &Path| p.exists();
+        // Nothing is old: nothing happens.
+        put(&file, "2026-12-05T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(exists(&file) && !exists(&older(&file)));
+        // The first line is past 30 days: the log is set aside whole, so that no line is rewritten.
+        put(&file, "2026-11-01T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(!exists(&file) && exists(&older(&file)));
+        // The set-aside file stays while its last write is within the retention...
+        age(&older(&file), "2026-11-20T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(exists(&older(&file)));
+        // ...and goes once that is older than it.
+        age(&older(&file), "2026-11-09T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(!exists(&older(&file)));
+        // A first line that can't be read, or has no time, sets nothing aside.
+        std::fs::write(&file, "{broken\n").unwrap();
+        prune(&file, 1, now);
+        assert!(exists(&file) && !exists(&older(&file)));
+        // A shorter retention reaches the same file the longer one left.
+        put(&file, "2026-12-05T00:00:00Z");
+        prune(&file, 3, now);
+        assert!(!exists(&file));
+    }
+
+    #[test]
+    fn off_drops_every_event_but_the_one_a_limit_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let line = serde_json::json!({"at": "t"});
+        for (on, event) in [
+            (false, "run"),
+            (false, "tool"),
+            (false, "action"),
+            (true, "run"),
+        ] {
+            append_if(on, &file, event, &line).unwrap();
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let events: Vec<String> = text.lines().filter_map(event).collect();
+        assert_eq!(events, ["action", "run"]);
+    }
+
+    #[test]
+    fn retention_never_sets_the_log_aside_over_a_file_that_is_still_young() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
+        // The log starts with a line of a command that began 40 days ago and ended just now,
+        // while the file set aside holds yesterday's lines.
+        put(&file, "2026-10-31T00:00:00Z");
+        put(&older(&file), "2026-12-09T00:00:00Z");
+        age(&older(&file), "2026-12-09T12:00:00Z");
+        let (log, set_aside) = (
+            std::fs::read_to_string(&file).unwrap(),
+            std::fs::read_to_string(older(&file)).unwrap(),
+        );
+        prune(&file, 30, now);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), log);
+        assert_eq!(std::fs::read_to_string(older(&file)).unwrap(), set_aside);
+        // Once the file set aside has aged out, it goes and the log takes its place.
+        age(&older(&file), "2026-11-01T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(older(&file)).unwrap(), log);
     }
 
     #[test]

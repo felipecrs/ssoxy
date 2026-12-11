@@ -1,0 +1,370 @@
+---
+title: The dashboard
+description: ssoxy with no command opens a terminal dashboard of what is in use, the sites, settings and allow list, the extension, the catalog and actions, the log and the health checks.
+sidebar:
+  order: 5.7
+---
+
+Run `ssoxy` with no command in a terminal and it opens a dashboard: what ssoxy is doing for you
+now, which sites may use your session, what it did, whether it is set up, and every setting of the
+config file. It is for you at a keyboard. In a pipe or a script `ssoxy` with no command prints its help, as it always did, and
+`ssoxy tui` without a terminal on stdin and stdout is a usage error (exit code 2). An
+[agent](/reference/for-agents/) that runs commands through pipes never gets the dashboard.
+
+```powershell
+ssoxy          # in a terminal: the dashboard
+ssoxy tui      # the same, by name
+```
+
+It reads the files ssoxy already writes (the [config file](/reference/configuration/) and the
+[local log](/reference/log/)) and asks the extension's host who is connected. It starts no browser,
+opens no page and needs no running ssoxy. It changes the allow list and the keys of the config file,
+the way [`ssoxy allow`](/reference/cli/) and editing the file do, and the extension's registration
+through `ssoxy setup` and `ssoxy uninstall`, and writes a `tui` line to the log for each change. A cookie is never in these files, so it is never on the screen; a
+site's `env` values and the arguments of its `command` are not shown either, since a token may be
+in them.
+
+## Keys
+
+<!-- keys: Every tab -->
+| Key | What it does |
+|-----|--------------|
+| `1`-`8`, `Tab`, `Shift-Tab` | Switch tab. |
+| `↑` `↓`, `j` `k`, `PgUp` `PgDn`, `g` `G` | Move the cursor. |
+| `/` | Filter the list of the tab by words; `Enter` keeps the filter, `Esc` drops it. Not on Health. |
+| `r` | Read the files again. |
+| `?` | Help for the tab that is open. |
+| `q`, `Ctrl-C` | Quit. |
+<!-- /keys -->
+
+`NO_COLOR` turns every color off; weight and underline then say what color would.
+
+A key with `Ctrl` or `Alt` does nothing, except `Ctrl-C`, so a terminal's own shortcuts never change a
+setting. The cost is that characters typed with `AltGr` (on some keyboard layouts) cannot be typed
+into a prompt; hosts are ASCII, so this only matters for a filter. A paste goes into the prompt that
+is open (its first line only) and is ignored anywhere else.
+
+## Services
+
+What is in use now and lately. The frames in this page are drawn by the dashboard's own tests, from
+a sample config file and log.
+
+```text
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
+ 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
+╭ In use now ────────────────────────────────────────────────────────────────────────────────────────────────╮
+│● mcp         mcp.example.com             for 30m    pid 4242                                               │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Extension ─────────────────────────────────────╮╭ How each session is read ────────────────────────────────╮
+│Connected in no browser.                        ││default: extension in the browser that answers            │
+│Health explains what is missing.                ││auto       extension  ssoxy web, wiki                     │
+│                                                ││brave      cookies    grafana                             │
+│                                                ││                                                          │
+│                                                ││                                                          │
+╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+╭ Used in the last hour ─────────────────────────────────────────────────────────────────────────────────────╮
+│  60m ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▅▁▁▁▁▁▁▁▁▁▅▁▁▁▁▅▁▁▅█▁ most 2/min                               │
+│  SITE                            USES PROBLEMS  LAST     HOW IT ENDED                                      │
+│  www.gog.com                        1        0  1m ago   gog claim_free_gam… done                          │
+│  www.example.com                    2        1  1m ago   web fetch failed                                  │
+│  nope.example                       1        1  5m ago   run needs_user                                    │
+│  grafana.example.com                1        0  10m ago  run done                                          │
+│  old.example.com                    1        1  20m ago  run exited                                        │
+│                                                                                                            │
+│                                                                                                            │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ w window 5m/1h/24h  Enter see it in the Log  / filter  Tab next  ? help  q quit
+```
+
+- **In use now** lists the commands that keep running (`run`, `mcp`, `web mcp`), with their host and
+  process id. They write a `running` line to the log once they have run for a second; a command that
+  was killed wrote no ending, and one whose process is gone (or was started at another time than the
+  line says, as when the system reuses its process id) is not listed.
+- **Extension** lists the browsers where the ssoxy extension is connected, with its version.
+- **How each session is read** groups the sites of the config file, and `ssoxy web`, by browser and
+  method.
+- **Used in the last…** counts, per site, the commands, tool calls and actions in the last 5
+  minutes, hour or 24 hours, with how many ended in something that wants a look and how the last one
+  ended. The MCP clients that made calls are listed beside it on a wide terminal.
+
+<!-- keys: Services -->
+| Key | What it does |
+|-----|--------------|
+| `w` | Window: 5 minutes, hour, 24 hours. |
+| `Enter` | Open the site's lines in the Log tab. |
+<!-- /keys -->
+
+## Sites
+
+Every site of the config file, the `allow` list, and the hosts turned away in the last 24 hours.
+
+```text
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                      2026-12-10 12:00:00 UTC
+ 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
+╭ Sites ───────────────────────────────────────────────────────────────────────────────────────────╮
+│Sites in the config file                                                                          │
+│✓ grafana        cookies    brave    grafana.example.com                                          │
+│✗ wiki           extension  auto     wiki.example.com                                             │
+│Allowed hosts (`allow`)                                                                           │
+│  grafana.example.com                                                                             │
+│  *.example.org                                                                                   │
+│Turned away in the last 24 hours (`a` allows one)                                                 │
+│  nope.example                             1×                                                     │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ a allow  x remove  m method  b browser  / filter  r reload  Tab next  ? help  q quit
+```
+
+A site with `✓` has a host that `allow` lets use your session; `✗` says every command for it fails
+with `site_not_allowed`.
+
+<!-- keys: Sites -->
+| Key | What it does |
+|-----|--------------|
+| `a` | Allow a host. A prompt takes a host, a `*.domain`, a URL or a site's name, as `ssoxy allow add` does; `Enter` allows it. On a host turned away, the prompt has it typed in. `*` is never added: write it in the file yourself. |
+| `x` | Take the host under the cursor out of `allow`, after a `y` (`Enter` also confirms; any other key cancels). |
+| `m` | List the values of the site's `method` (`cookies`, `extension`, `capture`, and not set, where the site follows the defaults): `↑` `↓` choose, `Enter` writes the one under the cursor, `Esc` cancels. A value the config refuses says why and writes nothing. |
+| `b` | List the values of the site's `browser` the same way. |
+<!-- /keys -->
+
+The config file keeps its comments and layout. A value it would refuse, such as a `profile` on a site
+that no longer reads cookies, is refused with the reason and the file is not touched.
+
+## Log
+
+Every line of `log.jsonl`, newest first, as [the local log](/reference/log/) describes them. The
+detail pane shows the line with anything that looks like a secret taken out again, since the log is
+a file anyone can write to.
+
+<!-- keys: Log -->
+| Key | What it does |
+|-----|--------------|
+| `Enter` | Show or hide the line. |
+| `e` | Only lines that ended in something that wants a look: `failed`, `needs_user`, `declined`, `exited`. |
+| `t` | Only one kind of line (`run`, `mcp`, `web`, `tool`, `action`, `allow`, `tui`, …); press again for the next. |
+| `/` | Words that must all be in the line's kind, name, host, client, result or error. |
+| `f` | Follow the newest line. Moving the cursor stops it. |
+<!-- /keys -->
+
+## Health
+
+Whether ssoxy is set up. The first part reads files: the config file parses, `allow` is not empty,
+no site would fail, the log's size, and which Chromium browsers have a profile folder for the
+`cookies` method. The second part is `ssoxy setup --json` run in a hidden child, which asks each
+browser's host whether the extension is connected and may read your sites; it runs when you first
+open the tab and again on `r`. It only checks: to register a browser, run
+`ssoxy setup --browser <name>`.
+
+<!-- keys: Health -->
+| Key | What it does |
+|-----|--------------|
+| `r` | Read the files again and run the check of `ssoxy setup` again. |
+| `↑` `↓` | Scroll the report. |
+<!-- /keys -->
+
+## Settings
+
+Every key of the [config file](/reference/configuration/), at the top and for each site, read from
+the file's own JSON Schema, so a key added in a later version shows here without a change to the
+dashboard. For each key the tab says what the file holds, what is in effect and where it comes
+from: the file, the site, the top-level key it follows, an environment variable such as
+`SSOXY_ASK` (which beats the file) or the default. `s` goes from the top of the file to each site
+in turn.
+
+```text
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
+ 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
+╭ Settings: the top of the file (`s` for a site) ──────────────────╮╭ Detail ────────────────────────────────╮
+│allow                2 entries             file                   ││allow                                   │
+│ask                  auto                  default                ││The hosts whose pages may use your      │
+│browser              not set               default                ││session: the one answer to "may this    │
+│hook.fetch           true                  default                ││site use my session", read by `run`,    │
+│hook.search          false                 default                ││`mcp`, `request`, `cookies` and `web`   │
+│lang                 not set               default                ││for every method. A host is written as a│
+│method               extension             file                   ││URL writes it, `www.example.com` or     │
+│notify               auto                  default                ││`*.example.com` for a domain and its    │
+│points-value         not set               default                ││subdomains; `*` allows every host, and  │
+│quiet                false                 default                ││no command adds it: write it yourself.  │
+│web.browser          not set               default                ││`ssoxy allow add` and **Always allow**  │
+│web.method           extension             top-level `method`     ││in `ssoxy web` write the list. A catalog│
+│                                                                  ││entry's `session` hosts never give it   │
+│                                                                  ││your session. A host that isn't allowed │
+│                                                                  ││fails with `site_not_allowed`, except in│
+│                                                                  ││`ssoxy web`, where its page loads in a  │
+│                                                                  ││private browser context with no cookies,│
+│                                                                  ││or, with the `extension` method, in your│
+│                                                                  ││running browser if you allowed its site │
+│                                                                  ││in the extension. Read when a command   │
+│                                                                  ││starts. A host is a name (`wiki`,       │
+│                                                                  ││`xn--caf-dma.com.br` for `café.com.br`),│
+│                                                                  ││an IPv4 address or `[::1]`, with no     │
+╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
+ Enter change  d unset  s scope  / filter  Tab next  ? help  q quit
+```
+
+A value is written when you press `Enter` on it in the list of values or in the prompt, and not
+before: a command that starts while you choose never sees a value you walked past. The write keeps
+the file's comments and layout, and is checked first on a copy with the code the commands run when
+they read the file (`ssoxy run`, `mcp`, `request`, `cookies` for each site, and `ssoxy web`): what
+they would refuse, such as a `profile` on a site that no longer reads cookies, Firefox with the
+extension or Vivaldi with it, or a port out of range, is refused with the reason and the file is
+not touched. A key set to `false` in the file shows as `false`, not as unset. Each change
+is a `tui set <key>` or `tui site set <key>` line in the log, with the key and never the value. A
+list (`allow`, edited in the Sites tab) or a map (`points-value`) is read only here, a site's `env`
+and `command` are never shown, and a key this version skips reading the file is listed at the bottom
+with where it is.
+
+<!-- keys: Settings -->
+| Key | What it does |
+|-----|--------------|
+| `Enter`, `→`, `Space` | Change the key under the cursor: a list of its values (a choice, or true, false and not set; `↑` `↓` choose, `Enter` writes the one under the cursor, `Esc` cancels), or a prompt for text and numbers, which says why a value is refused. Nothing typed changes nothing. |
+| `d`, `Delete`, `Backspace` | Take the key out of the file, so the default or the top-level value applies again. |
+| `s`, `S` | Switch between the top of the file and each site. |
+<!-- /keys -->
+
+## Extension
+
+For each browser the ssoxy extension runs in: whether it is installed here, whether ssoxy's native
+messaging host is registered for it (for you, or for every user), where its manifest is and which
+other browser reads the same file, whether the extension is connected and which version, and how it
+has the extension, from a store or unpacked. Brave reads Chrome's folder for the host on macOS,
+and the tab says so.
+
+```text
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
+ 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
+╭ Extension ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+│chrome    installed     host registered (your user)       extension not connected                           │
+│edge      not installed host not registered               extension not connected                           │
+│brave     installed     host not registered               extension not connected                           │
+│chromium  installed     host not registered               extension not connected                           │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Detail ────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│Chrome                                                                                                      │
+│host registered; the extension is not connected (browser closed, or no extension)                           │
+│Extension copy: none seen (add it from the store, or `ssoxy setup --unpacked`)                              │
+│                                                                                                            │
+│Host registered for your user                                                                               │
+│/home/me/.config/google-chrome/NativeMessagingHosts/ssoxy.json                                              │
+│starts /home/me/ssoxy                                                                                       │
+│also read by Brave                                                                                          │
+│                                                                                                            │
+│What ssoxy may use a session for                                                                            │
+│2 hosts in `allow` (the Sites tab edits it)                                                                 │
+│turned away 1x: nope.example                                                                                │
+│Which sites the extension itself allows is kept in the extension.                                           │
+│                                                                                                            │
+│                                                                                                            │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ i set up  u uninstall  / filter  r reload  Tab next  ? help  q quit
+```
+
+`i` and `u` register and remove the host after a `y`. The question says what the command writes (a
+manifest outside ssoxy's folders, and a registry key on Windows) and which other browsers read the
+same file, then the Health report runs again. They run `ssoxy setup --browser` and
+`ssoxy uninstall --browser` in a hidden child: the same code as the commands, with a 30 second limit.
+Which sites the extension itself allows is kept inside the extension and nothing hands it to ssoxy,
+so the tab shows what ssoxy can see: the `allow` list and the hosts turned away lately.
+
+<!-- keys: Extension -->
+| Key | What it does |
+|-----|--------------|
+| `i` | Register ssoxy's native messaging host for the browser under the cursor, after a `y`: it runs `ssoxy setup --browser`, which writes a manifest outside ssoxy's folders (the question names the browsers that read the same file), and the Health report runs again. |
+| `u` | Remove that registration, after a `y`: it runs `ssoxy uninstall --browser`, and the Health report runs again. |
+<!-- /keys -->
+
+## Catalog
+
+The sites `ssoxy web` knows how to read, built in and the ones in your catalog folder (the
+`catalog` folder next to the config file, where `ssoxy web catalog add` puts them): what each is,
+the host it loads, whether that host is in `allow`, and what the log last says about it. The detail
+pane holds the file an entry came from, whether it replaces a built-in one, its session hosts and
+whether it needs you signed in.
+
+```text
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
+ 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
+╭ Catalog: 21 entries ─────────────────────────────────────────────╮╭ Detail ────────────────────────────────╮
+│google           www.google.com           not allowed never used  ││Google (google)                         │
+│bing             www.bing.com             not allowed never used  ││A search engine                         │
+│duckduckgo       html.duckduckgo.com      not allowed never used  ││Built in                                │
+│mercadolivre     lista.mercadolivre.co…   not allowed never used  ││www.google.com: not in `allow`, so its  │
+│amazon           www.amazon.com.br        not allowed never used  ││pages load without your session (`a`    │
+│aliexpress       www.aliexpress.com       not allowed never used  ││allows it)                              │
+│kabum            www.kabum.com.br         not allowed never used  ││                                        │
+│magalu           www.magazineluiza.com…   not allowed never used  ││Not used yet, as far as the log says.   │
+│casasbahia       www.casasbahia.com.br    not allowed never used  ││                                        │
+│shopee           shopee.com.br            not allowed never used  ││                                        │
+│google_shopping  www.google.com           not allowed never used  ││                                        │
+│comparemania     www.comparemania.com.…   not allowed never used  ││                                        │
+│comparemania_pro… www.comparemania.com.…   not allowed never used ││                                        │
+│booking          www.booking.com          not allowed never used  ││                                        │
+│google_flights   www.google.com           not allowed never used  ││                                        │
+│google_hotels    www.google.com           not allowed never used  ││                                        │
+│epic             store.epicgames.com      not allowed never used  ││                                        │
+│gog              www.gog.com              not allowed done 1m     ││                                        │
+│indiegala        www.indiegala.com        not allowed never used  ││                                        │
+│luna             luna.amazon.com          not allowed never used  ││                                        │
+│meliuz           www.meliuz.com.br        not allowed never used  ││                                        │
+│                                                                  ││                                        │
+│                                                                  ││                                        │
+╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
+ a allow host  / filter  r reload  Tab next  ? help  q quit
+```
+
+It changes one thing: `a` allows the host of the entry after a `y`, as `ssoxy allow add` does, since
+a catalog file may be one you did not write. A catalog file
+is never edited here.
+
+<!-- keys: Catalog -->
+| Key | What it does |
+|-----|--------------|
+| `a` | Allow the host of the entry under the cursor, after a `y` (a catalog file may be one you did not write), as `ssoxy allow add` does. |
+<!-- /keys -->
+
+## Actions
+
+What ssoxy can do for you on a site, from the catalog: each action's title, what it changes on your
+account, its params, the origins it may act on, its daily limit, and its last runs in the log.
+
+```text
+◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
+ 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
+╭ Actions: 6 ──────────────────────────────────────────────────────╮╭ Detail ────────────────────────────────╮
+│mercadolivre activate_coupons         never run                   ││Activate the coupons on Mercado Livre   │
+│epic         claim_free_games         never run                   ││On Mercado Livre (mercadolivre)         │
+│gog          claim_free_games         done 1m ago                 ││                                        │
+│indiegala    spin_wheel               never run                   ││What it changes                         │
+│luna         claim_free_games         never run                   ││Activates each coupon on your Mercado   │
+│meliuz       activate_cashback        never run                   ││Livre account. Mercado Livre then       │
+│                                                                  ││applies an active coupon by itself at   │
+│                                                                  ││checkout, to the products it covers,    │
+│                                                                  ││until it expires.                       │
+│                                                                  ││                                        │
+│                                                                  ││Acts only on                            │
+│                                                                  ││https://www.mercadolivre.com.br/        │
+│                                                                  ││                                        │
+│                                                                  ││To run it, in a shell (ssoxy asks you   │
+│                                                                  ││there)                                  │
+│                                                                  ││ssoxy web actions run mercadolivre      │
+│                                                                  ││activate_coupons                        │
+│                                                                  ││To see what it would act on (loads the  │
+│                                                                  ││page):                                  │
+│                                                                  ││ssoxy web actions list mercadolivre     │
+│                                                                  ││activate_coupons                        │
+│                                                                  ││                                        │
+│                                                                  ││Never run, as far as the log says.      │
+╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
+ / filter  r reload  Tab next  ? help  q quit
+```
+
+Nothing runs from here. An action clicks on a real site and asks you to confirm in a dialog or in
+the terminal ([ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-site-actions.md)),
+so the detail pane shows the command to copy and run in a shell, with a placeholder for each param.
+
+## What it does not do
+
+It has no mouse support: capturing the mouse would stop the terminal's own selection, which is how
+you copy a host or the command of an action. It does not write a catalog entry, run an action or
+open a page.

@@ -43,9 +43,11 @@ command reads ssoxy's stdin itself. See [Links show the site's URL](/concepts/ho
 When you're signed out at start, ssoxy starts the server anyway and asks you to sign in, so the host
 lists it as connected instead of failed (see
 [When you're signed out](/guides/connect-a-tool/#when-youre-signed-out)). It does the same when you
-haven't allowed the site in the [extension](/getting-started/extension/) yet (`run --mcp`; `ssoxy mcp`
-still stops): the server runs, its requests answer with the click to make ("Allow" on the site, in
-the extension's popup), and they work as soon as you have made it, with no restart.
+haven't allowed the site in the [extension](/getting-started/extension/) yet (`run --mcp` and
+`ssoxy mcp`): the server runs, its requests answer with the click to make ("Allow" on the site, in
+the extension's popup), and they work as soon as you have made it, with no restart. A host that
+opens URLs shows `ssoxy mcp`'s answer as a question that opens ssoxy's page, which shows the click,
+and tells the server's tools are back once you have made it.
 
 ## Tested servers
 

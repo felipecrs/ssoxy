@@ -38,11 +38,12 @@ macro_rules! page {
     };
 }
 
-/// The tested recipes and the guide to install what they run: `(page, its text, path in the skill)`.
+/// The recipes (tested, or saying where they are not) and the guide to install what they run: `(page, its text, path in the skill)`.
 /// A test fails when a recipe page is missing here.
 const PAGES: &[(&str, &str, &str)] = &[
     page!("guides/install-tools.md" => "references/install-tools.md"),
     page!("guides/mcpproxy.md" => "references/mcpproxy.md"),
+    page!("recipes/apis/youtrack.md" => "references/apis/youtrack.md"),
     page!("recipes/cli/grafanactl.md" => "references/cli/grafanactl.md"),
     page!("recipes/cli/teamcity.md" => "references/cli/teamcity.md"),
     page!("recipes/cli/vault.md" => "references/cli/vault.md"),
@@ -275,7 +276,7 @@ mod tests {
     fn every_recipe_is_in_the_skill() {
         let docs = root().join("site/src/content/docs");
         let mut found = Vec::new();
-        for kind in ["cli", "mcp-servers"] {
+        for kind in ["apis", "cli", "mcp-servers"] {
             on_disk(&docs.join("recipes").join(kind), &docs, &mut found);
         }
         found.retain(|p| !p.ends_with("/index.md"));

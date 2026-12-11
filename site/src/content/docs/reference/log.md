@@ -30,12 +30,28 @@ the same thing as the file does. See [its flags](/reference/cli/).
   site that puts a secret in a path puts it in the log.
 - **How long:** past 4 MiB the file is set aside as `log.jsonl.1`, which replaces the one before.
   The log holds at most about 8 MiB, always the newest lines, and no line is lost to a rotation.
-  Delete the files whenever you like. An action's daily limit counts only today's lines of both
-  files: deleting them gives it back.
+  Set [`log.keep-days`](#settings) to also age lines out. Delete the files whenever you like. An
+  action's daily limit counts only today's lines of both files: deleting them gives it back.
 - **Not as root:** on Linux and macOS a command run as root (`sudo ssoxy setup --system`) writes no line: it is the machine's, not yours, and a file it made in your data folder would belong to root.
 - **When:** a command writes its one line when it ends, with the time it began. A command that is
   killed (`kill -9`, a host that stops a stdio server) writes none; its `tool` and `action` lines
   were written as each call ended or before each click.
+
+## Settings
+
+In [the config file](/reference/configuration/):
+
+```jsonc
+{ "log": { "enabled": true, "keep-days": 30 } }
+```
+
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `log.enabled` | `true` | `false` stops ssoxy writing to the log: no `run`, `mcp`, `tool`, `running` or other line. Lines already there stay (`ssoxy log` still shows them) until you delete them or `keep-days` ages them out. [The dashboard's](/reference/cli/) "In use now" says the log is off, because it can only tell what is running from the log. **Not turned off:** the `action` lines. An action's daily limit counts them, and without them a loop could claim past it. |
+| `log.keep-days` | not set | How many days a line is kept, from 1 to 3650. A line is kept **at least** that long and goes within **three times** that: once the first line of `log.jsonl` is older than the retention the file is set aside whole, but only when no file is already set aside, and the file set aside is deleted once its last line is older. Nothing is rewritten, so a line written meanwhile is never lost. A line that can't be read as the first one means nothing is set aside. It is checked once, as a command starts. Without it, only the size limit applies. |
+
+A value out of range is refused, naming the key. The log is read as `log.enabled` was when the
+command started: a long-running `mcp` or the dashboard keeps what it read.
 
 ## Lines
 
@@ -51,24 +67,36 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `cookies` | `ssoxy cookies` | the same |
 | `web` | every `ssoxy web …` command that does something (not `web catalog list`) | the same; `host` for `web fetch` and `web website`, else none |
 | `allow` | `ssoxy allow add` and `remove`, and "Allow always" in a dialog | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
+| `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui set <key>` for a key at the top of the config file (`tui set web.method`) and `tui site set <key>` for a site's (`tui site set browser`): the key, never the value | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tool` | each call of an MCP tool of `ssoxy web mcp` | `tool`, `client`, `host`, `site`, `outcome`, `error`, `duration_ms` |
 | `action` | [an action](/web/actions/) | see below |
 
-`ssoxy log`, `schema`, `allow list`, `shim list`, `mcp config` and `web catalog list` only read
-ssoxy's own state and write nothing, and neither does `hook`, which only answers the agent's host.
+`ssoxy log`, `schema`, `tui`, `allow list`, `shim list`, `mcp config` and `web catalog list` only
+read ssoxy's own state and write nothing (what the dashboard changes it writes as `tui` lines), and
+neither does `hook`, which only answers the agent's host.
+
+A command that keeps running (`run`, `mcp` and `web mcp`; `mcp --port` is `mcp` too) also writes a
+line with `outcome: "running"` and its `pid`, with the same `command`, `host` and `at` as the line
+it writes when it ends. It writes it only after it has lived for a second, so a short `run` writes
+one line, as before. A long-lived command writes it again if the log was rotated since, so the file
+it is in always has it. `ssoxy log --json` lists these lines like any other, with `outcome:
+"running"`: one without an ending line is a command that is still running or that was killed.
+[The dashboard](/guides/dashboard/) tells them apart by the process: the process id must be alive as
+you, and must have started when the line says.
 
 | Field | What it holds |
 |-------|---------------|
 | `command` | The command's words: `web search`, `allow add`. |
-| `host` | The site's host the command used your session for (`run`, `mcp`, `request`, `cookies`), the page's (`web fetch`, `tool` with a `url`), always a host and never an address. |
+| `host` | The site's host the command used your session for (`run`, `mcp`, `request`, `cookies`), the page's (`web fetch`, `web probe`, `web catalog new`, `tool` with a `url`), always a host and never an address. |
 | `hosts` | The hosts `allow` added or removed, as `allow` has them: `www.example.com`, `*.example.com`. |
 | `client` | Your MCP host's name, when it gave one. |
 | `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |
-| `outcome` | `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
+| `outcome` | `running` (see below); `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
 | `error` | The [error code](/web/errors/) of a failure, such as `site_not_allowed`: never its message. |
 | `exit` | The exit code, as [exit codes](/reference/exit-codes/) lists them. |
 | `duration_ms` | How long it took. |
+| `pid` | The process id, on a `running` line only. |
 
 ### `action`
 

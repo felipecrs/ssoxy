@@ -1,0 +1,545 @@
+//! What the dashboard remembers between frames and what each key does. No drawing in here.
+//! The keys that every tab shares are handled by [`App::key`]; the rest go to the tab
+//! ([`crate::tabs`]).
+use crate::data::{Env, Loader, Snapshot};
+use crate::edit::Scope;
+use crate::tabs::{self, Tab, actions, catalog, extension, health, log, services, settings, sites};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde_json::Value;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+/// What a worker thread sends back.
+pub enum Msg {
+    Snapshot(Box<Snapshot>),
+    /// The answer of the Health tab's slow check, or why it gave none.
+    Health(Result<health::Report, String>),
+    /// A `setup` or `uninstall` of the Extension tab ended: what it was, and what it said.
+    Child(String, Result<String, String>),
+}
+
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    at: Instant,
+}
+
+/// What a line of text typed in the footer is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prompt {
+    /// Narrows the list of the tab, live.
+    Filter,
+    /// A host for the allow list.
+    AllowHost,
+    /// A value for a key of the config file (the Settings tab).
+    Setting,
+}
+
+pub struct Input {
+    pub prompt: Prompt,
+    pub text: String,
+}
+
+/// The values a key can have, listed when Enter is pressed on its row. Moving in the list writes
+/// nothing: a value goes to the file only on Enter, so that a command that reads the file at that
+/// moment never sees a value the person walked past on the way to another.
+#[derive(Clone, Debug)]
+pub struct Pick {
+    pub title: String,
+    pub scope: Scope,
+    pub path: Vec<String>,
+    /// What each line writes; `None` takes the key out of the file.
+    pub options: Vec<Option<Value>>,
+    pub sel: usize,
+}
+
+impl Pick {
+    pub fn label(option: &Option<Value>) -> String {
+        match option {
+            None => "not set (the default applies)".to_owned(),
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+        }
+    }
+}
+
+/// A change waiting for `y`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Confirm {
+    /// Take this pattern out of the allow list.
+    RemoveHost(String),
+    /// Allow this host, the one a catalog entry loads (`entry` says which, and it may be a file the
+    /// person wrote or got from someone).
+    AllowHost { host: String, entry: String },
+    /// Register the native messaging host for this browser (`ssoxy setup --browser`). `also` names
+    /// the other browsers that read the same manifest file.
+    Setup { id: String, also: Vec<String> },
+    /// Remove it (`ssoxy uninstall --browser`).
+    Uninstall { id: String, also: Vec<String> },
+}
+
+impl Confirm {
+    /// The question the footer asks.
+    pub fn question(&self) -> String {
+        match self {
+            Confirm::RemoveHost(host) => format!("Take {host} out of `allow`? "),
+            Confirm::AllowHost { host, entry } => format!(
+                "Allow {host}, the host of catalog entry {entry}? Commands may then use your session there. "
+            ),
+            Confirm::Setup { id, also } => format!(
+                "Run `ssoxy setup --browser {id}`? It writes the native messaging host's manifest (and on Windows a registry key) outside ssoxy's folders{}",
+                shared(also, "which they read as well")
+            ),
+            Confirm::Uninstall { id, also } => format!(
+                "Run `ssoxy uninstall --browser {id}`? It deletes the native messaging host's manifest (and on Windows its registry key) outside ssoxy's folders{}",
+                shared(also, "so they lose the host too")
+            ),
+        }
+    }
+}
+
+/// ", and the file is the one that X read too" for the browsers that share a manifest, then `?`.
+fn shared(also: &[String], what: &str) -> String {
+    match also.is_empty() {
+        true => "? ".to_owned(),
+        false => format!(": {} use the same file, {what}? ", also.join(", ")),
+    }
+}
+
+pub struct App {
+    pub env: Env,
+    pub snap: Snapshot,
+    pub tab: Tab,
+    pub help: bool,
+    pub quit: bool,
+    pub input: Option<Input>,
+    pub pick: Option<Pick>,
+    pub confirm: Option<Confirm>,
+    pub toast: Option<Toast>,
+    pub services: services::State,
+    pub sites: sites::State,
+    pub log: log::State,
+    pub health: health::State,
+    pub settings: settings::State,
+    pub ext: extension::State,
+    pub catalog: catalog::State,
+    pub actions: actions::State,
+    pub tx: Sender<Msg>,
+    /// Reads again right after a change, so that the screen shows what the file now holds.
+    loader: Loader,
+}
+
+/// How a key moves a cursor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Nav {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+}
+
+impl Nav {
+    pub fn of(k: &KeyEvent) -> Option<Nav> {
+        Some(match k.code {
+            KeyCode::Up | KeyCode::Char('k') => Nav::Up,
+            KeyCode::Down | KeyCode::Char('j') => Nav::Down,
+            KeyCode::PageUp => Nav::PageUp,
+            KeyCode::PageDown => Nav::PageDown,
+            KeyCode::Home | KeyCode::Char('g') => Nav::Top,
+            KeyCode::End | KeyCode::Char('G') => Nav::Bottom,
+            _ => return None,
+        })
+    }
+
+    /// Where a cursor at `at` in a list of `len` goes.
+    pub fn apply(self, at: usize, len: usize) -> usize {
+        let last = len.saturating_sub(1);
+        let to = match self {
+            Nav::Up => at.saturating_sub(1),
+            Nav::Down => at.saturating_add(1),
+            Nav::PageUp => at.saturating_sub(10),
+            Nav::PageDown => at.saturating_add(10),
+            Nav::Top => 0,
+            Nav::Bottom => last,
+        };
+        to.min(last)
+    }
+}
+
+impl App {
+    pub fn new(env: Env, snap: Snapshot, tx: Sender<Msg>) -> App {
+        App {
+            env,
+            snap,
+            tab: Tab::Services,
+            help: false,
+            quit: false,
+            input: None,
+            pick: None,
+            confirm: None,
+            toast: None,
+            services: services::State::default(),
+            sites: sites::State::default(),
+            log: log::State::default(),
+            health: health::State::default(),
+            settings: settings::State::default(),
+            ext: extension::State::default(),
+            catalog: catalog::State::default(),
+            actions: actions::State::default(),
+            tx,
+            loader: Loader::quiet(),
+        }
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, error: bool) {
+        self.toast = Some(Toast {
+            text: crate::fmt::clean(&text.into()),
+            error,
+            at: Instant::now(),
+        });
+    }
+
+    pub fn toast(&self) -> Option<&Toast> {
+        self.toast
+            .as_ref()
+            .filter(|t| t.at.elapsed() < Duration::from_secs(8))
+    }
+
+    /// The filter of the tab that is showing, as typed.
+    pub fn filter(&self) -> &str {
+        match self.tab {
+            Tab::Services => &self.services.filter,
+            Tab::Sites => &self.sites.filter,
+            Tab::Log => &self.log.filter,
+            Tab::Health => "",
+            Tab::Settings => &self.settings.filter,
+            Tab::Extension => &self.ext.filter,
+            Tab::Catalog => &self.catalog.filter,
+            Tab::Actions => &self.actions.filter,
+        }
+    }
+
+    fn set_filter(&mut self, text: String) {
+        match self.tab {
+            Tab::Services => self.services.filter = text,
+            Tab::Sites => self.sites.filter = text,
+            Tab::Log => self.log.filter = text,
+            Tab::Settings => self.settings.filter = text,
+            Tab::Extension => self.ext.filter = text,
+            Tab::Catalog => self.catalog.filter = text,
+            Tab::Actions => self.actions.filter = text,
+            Tab::Health => {}
+        }
+    }
+
+    /// Reads the files again now, as after a change.
+    pub fn reload(&mut self) {
+        let mut snap = self.loader.load(&self.env, (self.env.now)());
+        // The extension is the worker's to ask: it is another process.
+        snap.services.ext = self.snap.services.ext.clone();
+        self.msg(Msg::Snapshot(Box::new(snap)));
+    }
+
+    pub fn msg(&mut self, m: Msg) {
+        match m {
+            Msg::Snapshot(s) => {
+                self.snap = *s;
+                // What a config or an events change did to the cursors.
+                log::resync(self);
+                sites::resync(self);
+                settings::resync(self);
+                extension::resync(self);
+                catalog::resync(self);
+                actions::resync(self);
+                for line in ssoxy_core::take_held() {
+                    self.say(crate::fmt::clean(&line), true);
+                }
+            }
+            Msg::Health(r) => health::done(self, r),
+            Msg::Child(what, r) => extension::done(self, &what, r),
+        }
+    }
+
+    pub fn key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && k.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        // Ctrl and Alt keys are not the dashboard's: only Ctrl-C, above, quits.
+        if self.input.is_none()
+            && k.modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return;
+        }
+        if self.help {
+            self.help = false;
+            return;
+        }
+        if self.pick.is_some() {
+            return self.pick_key(k);
+        }
+        if self.input.is_some() {
+            return self.input_key(k);
+        }
+        if let Some(c) = self.confirm.take() {
+            if matches!(k.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter) {
+                tabs::confirmed(self, c);
+            }
+            return;
+        }
+        match k.code {
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Tab => self.tab = self.tab.at(1),
+            KeyCode::BackTab => self.tab = self.tab.at(-1),
+            KeyCode::Char(c @ '1'..='9') => {
+                if let Some(t) = Tab::ALL.get(usize::from(c as u8 - b'1')) {
+                    self.tab = *t;
+                    tabs::opened(self);
+                }
+            }
+            KeyCode::Char('/') if self.tab.filters() => {
+                let text = self.filter().to_owned();
+                self.input = Some(Input {
+                    prompt: Prompt::Filter,
+                    text,
+                });
+            }
+            _ => tabs::key(self, k),
+        }
+        if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
+            tabs::opened(self);
+        }
+    }
+
+    /// Text pasted into the terminal: the first line of it goes into the prompt that is open, with
+    /// no control characters, and nothing else is done with it. A paste that acted as keys would
+    /// press Enter in the prompt and `m` and `b` outside it.
+    pub fn paste(&mut self, text: &str) {
+        let Some(input) = self.input.as_mut() else {
+            return;
+        };
+        let line = text.split(['\n', '\r']).next().unwrap_or_default();
+        input.text.extend(line.chars().filter(|c| !c.is_control()));
+        self.sync_filter();
+    }
+
+    /// Opens the prompt for a host to allow, with `text` typed in already.
+    pub fn ask_host(&mut self, text: &str) {
+        self.input = Some(Input {
+            prompt: Prompt::AllowHost,
+            text: text.to_owned(),
+        });
+    }
+
+    /// A key in the list of values: it moves, Enter writes the one under the cursor, Esc closes.
+    fn pick_key(&mut self, k: KeyEvent) {
+        let Some(pick) = self.pick.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc => self.pick = None,
+            KeyCode::Enter => {
+                let Pick {
+                    scope,
+                    path,
+                    mut options,
+                    sel,
+                    ..
+                } = self.pick.take().expect("pick");
+                let value = options.swap_remove(sel);
+                settings::set(self, &scope, &path, value);
+            }
+            _ => {
+                if let Some(n) = Nav::of(&k) {
+                    pick.sel = n.apply(pick.sel, pick.options.len());
+                }
+            }
+        }
+    }
+
+    fn input_key(&mut self, k: KeyEvent) {
+        let Some(input) = self.input.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc => {
+                // Esc drops the filter altogether; for a host it just closes the prompt.
+                if input.prompt == Prompt::Filter {
+                    self.set_filter(String::new());
+                }
+                self.input = None;
+            }
+            KeyCode::Enter => {
+                let Input { prompt, text } = self.input.take().expect("input");
+                tabs::submitted(self, prompt, &text);
+            }
+            KeyCode::Backspace => {
+                input.text.pop();
+                self.sync_filter();
+            }
+            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                input.text.push(c);
+                self.sync_filter();
+            }
+            _ => {}
+        }
+    }
+
+    /// The filter follows what is typed.
+    fn sync_filter(&mut self) {
+        if let Some(Input {
+            prompt: Prompt::Filter,
+            text,
+        }) = &self.input
+        {
+            let text = text.clone();
+            self.set_filter(text);
+            tabs::filtered(self);
+        }
+    }
+}
+
+/// Test helpers shared with the views' tests.
+#[cfg(test)]
+pub mod tests_support {
+    use super::*;
+    use crate::data::tests::{LOG, env_in};
+    use ratatui::crossterm::event::{KeyEventKind, KeyEventState};
+
+    pub fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        }
+    }
+
+    pub fn typed(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.key(press(KeyCode::Char(c)));
+        }
+    }
+
+    /// An app over a temp folder holding `config` and `log`, with a snapshot read from them at
+    /// 2026-12-10T12:00:00Z.
+    pub fn app_with(config: &str, log: &str) -> (tempfile::TempDir, App) {
+        let (dir, env) = env_in(config);
+        std::fs::write(dir.path().join("log.jsonl"), log).unwrap();
+        let snap = Loader::quiet().load(&env, (env.now)());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        (dir, App::new(env, snap, tx))
+    }
+
+    /// As [`app_with`], with the files of a user catalog folder written first.
+    pub fn app_with_catalog(
+        config: &str,
+        log: &str,
+        catalog: &[(&str, &str)],
+    ) -> (tempfile::TempDir, App) {
+        let (dir, env) = env_in(config);
+        std::fs::write(dir.path().join("log.jsonl"), log).unwrap();
+        std::fs::create_dir(dir.path().join("catalog")).unwrap();
+        for (name, text) in catalog {
+            std::fs::write(dir.path().join("catalog").join(name), text).unwrap();
+        }
+        let snap = Loader::quiet().load(&env, (env.now)());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        (dir, App::new(env, snap, tx))
+    }
+
+    pub const CONFIG: &str = r#"{
+  "method": "extension",
+  "allow": ["grafana.example.com", "*.example.org"],
+  "sites": {
+    "grafana": { "url": "https://grafana.example.com", "method": "cookies", "browser": "brave" },
+    "wiki": { "url": "https://wiki.example.com" }
+  }
+}
+"#;
+
+    pub fn app() -> (tempfile::TempDir, App) {
+        app_with(CONFIG, LOG)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::*;
+    use super::*;
+
+    #[test]
+    fn numbers_and_tab_keys_switch_tabs_and_q_quits() {
+        let (_dir, mut a) = app();
+        assert_eq!(a.tab, Tab::Services);
+        a.key(press(KeyCode::Char('3')));
+        assert_eq!(a.tab, Tab::Log);
+        a.key(press(KeyCode::Tab));
+        assert_eq!(a.tab, Tab::Health);
+        // Tab wraps round the whole bar, and Shift-Tab goes back.
+        for _ in 0..Tab::ALL.len() {
+            a.key(press(KeyCode::Tab));
+        }
+        assert_eq!(a.tab, Tab::Health);
+        a.key(press(KeyCode::BackTab));
+        assert_eq!(a.tab, Tab::Log);
+        // A number past the last tab does nothing.
+        a.key(press(KeyCode::Char('9')));
+        assert_eq!(a.tab, Tab::Log);
+        a.key(press(KeyCode::Char('q')));
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn ctrl_c_quits_even_in_a_prompt_and_help_takes_any_key_to_close() {
+        let (_dir, mut a) = app();
+        a.key(press(KeyCode::Char('?')));
+        assert!(a.help);
+        a.key(press(KeyCode::Char('x')));
+        assert!(!a.help && !a.quit);
+        a.key(press(KeyCode::Char('3')));
+        a.key(press(KeyCode::Char('/')));
+        assert!(a.input.is_some());
+        let mut c = press(KeyCode::Char('c'));
+        c.modifiers = KeyModifiers::CONTROL;
+        a.key(c);
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn a_filter_follows_what_is_typed_and_escape_drops_it() {
+        let (_dir, mut a) = app();
+        a.key(press(KeyCode::Char('3')));
+        a.key(press(KeyCode::Char('/')));
+        typed(&mut a, "grafana");
+        assert_eq!(a.log.filter, "grafana");
+        // The keys of the tab are text while typing.
+        assert!(!a.quit);
+        a.key(press(KeyCode::Backspace));
+        assert_eq!(a.log.filter, "grafan");
+        a.key(press(KeyCode::Enter));
+        assert!(a.input.is_none() && a.log.filter == "grafan");
+        a.key(press(KeyCode::Char('/')));
+        a.key(press(KeyCode::Esc));
+        assert!(a.input.is_none() && a.log.filter.is_empty());
+        // Health has nothing to filter.
+        a.key(press(KeyCode::Char('4')));
+        a.key(press(KeyCode::Char('/')));
+        assert!(a.input.is_none());
+    }
+
+    #[test]
+    fn a_cursor_stays_inside_its_list() {
+        assert_eq!(Nav::Down.apply(2, 3), 2);
+        assert_eq!(Nav::Up.apply(0, 3), 0);
+        assert_eq!(Nav::PageDown.apply(0, 30), 10);
+        assert_eq!(Nav::Bottom.apply(0, 30), 29);
+        assert_eq!(Nav::Top.apply(7, 30), 0);
+        assert_eq!(Nav::Down.apply(0, 0), 0);
+    }
+}

@@ -1,0 +1,344 @@
+//! **Log**: the audit. Every line of `log.jsonl` (ADR 0042, 0044), newest first, with a filter by
+//! word, by kind and by how it ended, a follow mode, and a detail pane with the line itself. The
+//! line shown is the one the log holds, with anything that looks like a secret taken out again
+//! ([`crate::data::scrub`]): the log is written without them, and the dashboard does not trust it.
+use crate::data::Event;
+use crate::fmt::{clip, clock, stamp, took};
+use crate::state::{App, Nav};
+use crate::theme::Theme;
+use crate::view::{empty, split, window};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+pub const KEYS: &[(&str, &str)] = &[
+    ("Enter", "detail"),
+    ("e", "errors only"),
+    ("t", "type of line"),
+    ("f", "follow"),
+    ("/", "filter"),
+];
+
+pub struct State {
+    /// The cursor among the lines the filters let through, newest first.
+    pub sel: usize,
+    /// Stay on the newest line as new ones arrive.
+    pub follow: bool,
+    pub errors: bool,
+    pub kind: Option<String>,
+    pub filter: String,
+    pub detail: bool,
+    /// What the cursor is on, to find it again when lines are added above it.
+    pub sel_key: Option<String>,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            sel: 0,
+            follow: true,
+            errors: false,
+            kind: None,
+            filter: String::new(),
+            detail: false,
+            sel_key: None,
+        }
+    }
+}
+
+fn key_of(e: &Event) -> String {
+    format!("{:?}|{}|{}|{}|{}", e.at, e.kind, e.what, e.host, e.outcome)
+}
+
+/// The lines the filters let through, newest first.
+pub fn shown(app: &App) -> Vec<&Event> {
+    let s = &app.log;
+    let words: Vec<String> = s
+        .filter
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    app.snap
+        .events
+        .iter()
+        .filter(|e| !s.errors || e.is_problem())
+        .filter(|e| s.kind.as_ref().is_none_or(|k| &e.kind == k))
+        .filter(|e| words.iter().all(|w| e.hay.contains(w)))
+        .collect()
+}
+
+/// The kinds of line the log has, for the `t` key.
+fn kinds(app: &App) -> Vec<String> {
+    let mut kinds: Vec<String> = app.snap.events.iter().map(|e| e.kind.clone()).collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
+/// Puts the cursor back where it was after the lines changed.
+pub fn resync(app: &mut App) {
+    let list = shown(app);
+    let sel = match (&app.log.sel_key, app.log.follow) {
+        (_, true) | (None, _) => 0,
+        (Some(key), false) => list
+            .iter()
+            .position(|e| &key_of(e) == key)
+            .unwrap_or(app.log.sel.min(list.len().saturating_sub(1))),
+    };
+    let key = list.get(sel).map(|e| key_of(e));
+    app.log.sel = sel;
+    app.log.sel_key = key;
+}
+
+fn moved(app: &mut App) {
+    let list = shown(app);
+    let sel = app.log.sel.min(list.len().saturating_sub(1));
+    let key = list.get(sel).map(|e| key_of(e));
+    app.log.sel = sel;
+    app.log.sel_key = key;
+    app.log.follow = sel == 0;
+}
+
+pub fn key(app: &mut App, k: KeyEvent) {
+    if let Some(nav) = Nav::of(&k) {
+        app.log.sel = nav.apply(app.log.sel, shown(app).len());
+        return moved(app);
+    }
+    match k.code {
+        KeyCode::Enter => app.log.detail = !app.log.detail,
+        KeyCode::Esc => app.log.detail = false,
+        KeyCode::Char('e') => {
+            app.log.errors = !app.log.errors;
+            app.log.sel = 0;
+            moved(app);
+            app.log.follow = true;
+        }
+        KeyCode::Char('f') => {
+            app.log.follow = !app.log.follow;
+            if app.log.follow {
+                app.log.sel = 0;
+                moved(app);
+            }
+        }
+        KeyCode::Char('t') => {
+            let all = kinds(app);
+            app.log.kind = match &app.log.kind {
+                None => all.first().cloned(),
+                Some(k) => all
+                    .iter()
+                    .position(|x| x == k)
+                    .and_then(|i| all.get(i + 1))
+                    .cloned(),
+            };
+            app.log.sel = 0;
+            moved(app);
+            app.log.follow = true;
+        }
+        KeyCode::Char('r') => {
+            app.reload();
+            app.say("Read the log again", false);
+        }
+        _ => {}
+    }
+}
+
+pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let s = &app.log;
+    let list = shown(app);
+    let mut title = format!(" Log: {} of {} lines", list.len(), app.snap.events.len());
+    if app.snap.services.log_off {
+        title.push_str(", the log is off");
+    }
+    if s.errors {
+        title.push_str(", errors only");
+    }
+    if let Some(k) = &s.kind {
+        title.push_str(&format!(", kind {k}"));
+    }
+    if !s.filter.is_empty() {
+        title.push_str(&format!(", “{}”", clip(&s.filter, 24)));
+    }
+    if s.follow {
+        title.push_str(", following");
+    }
+    if app.snap.unreadable > 0 {
+        title.push_str(&format!(", {} unreadable", app.snap.unreadable));
+    }
+    title.push(' ');
+    if list.is_empty() {
+        let text = match (
+            app.snap.events.is_empty(),
+            s.errors || s.kind.is_some() || !s.filter.is_empty(),
+        ) {
+            (true, _) => "The log is empty: nothing has used ssoxy yet, or the log was deleted.",
+            (false, _) => {
+                "No line matches the filters. `/` changes the word, `e` and `t` the rest."
+            }
+        };
+        return empty(f, area, &title, text, t);
+    }
+    let sel = s.sel.min(list.len() - 1);
+    let (main, side) = match s.detail {
+        true => match split(area) {
+            (main, Some(side)) => (main, Some(side)),
+            // No room beside the list: the line takes the whole area until Esc.
+            (_, None) => (Rect::default(), Some(area)),
+        },
+        false => (area, None),
+    };
+    let height = usize::from(main.height.saturating_sub(3));
+    let start = window(sel, list.len(), height);
+    let mut rows = vec![Line::styled(
+        format!(
+            "  {:<8} {:<8} {:<22} {:<28} {:<30} {}",
+            "TIME", "KIND", "WHAT", "HOST", "RESULT", "TOOK"
+        ),
+        t.faint(),
+    )];
+    for (i, e) in list.iter().enumerate().skip(start).take(height) {
+        let result = match e.error.is_empty() {
+            true => e.outcome.clone(),
+            false => format!("{} ({})", e.outcome, e.error),
+        };
+        let time = e.at.map_or_else(|| "?".to_owned(), clock);
+        let ms = e.took_ms.map(took).unwrap_or_default();
+        rows.push(if i == sel {
+            Line::styled(
+                format!(
+                    "  {:<8} {:<8} {:<22} {:<28} {:<30} {}",
+                    time,
+                    clip(&e.kind, 8),
+                    clip(&e.what, 22),
+                    clip(&e.host, 28),
+                    clip(&result, 30),
+                    ms
+                ),
+                t.selected(),
+            )
+        } else {
+            Line::from(vec![
+                Span::styled(format!("  {time:<8} "), t.faint()),
+                Span::raw(format!(
+                    "{:<8} {:<22} {:<28} ",
+                    clip(&e.kind, 8),
+                    clip(&e.what, 22),
+                    clip(&e.host, 28)
+                )),
+                Span::styled(format!("{:<30} ", clip(&result, 30)), t.outcome(&e.outcome)),
+                Span::styled(ms, t.faint()),
+            ])
+        });
+    }
+    if main.width > 0 {
+        f.render_widget(Paragraph::new(rows).block(t.block(title)), main);
+    }
+    if let Some(side) = side {
+        let e = list[sel];
+        let mut lines = vec![Line::styled(
+            e.at.map_or_else(String::new, stamp) + " UTC",
+            t.bold(),
+        )];
+        match e.text.is_empty() {
+            true => lines.push(Line::styled(
+                "Older than the newest lines: the detail is not kept.",
+                t.faint(),
+            )),
+            false => lines.extend(e.text.lines().map(|l| Line::raw(l.to_owned()))),
+        }
+        f.render_widget(Paragraph::new(lines).block(t.block(" Line ")), side);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::tests_support::*;
+
+    fn log_tab() -> (tempfile::TempDir, App) {
+        let (d, mut a) = app();
+        a.key(press(KeyCode::Char('3')));
+        (d, a)
+    }
+
+    #[test]
+    fn lines_are_newest_first_and_the_cursor_follows_the_newest() {
+        let (_d, a) = log_tab();
+        let list = shown(&a);
+        assert_eq!(list.len(), 8);
+        assert_eq!(list[0].kind, "action");
+        assert!(a.log.follow && a.log.sel == 0);
+    }
+
+    #[test]
+    fn errors_only_and_kind_and_words_narrow_the_list() {
+        let (_d, mut a) = log_tab();
+        a.key(press(KeyCode::Char('e')));
+        let bad = shown(&a);
+        assert!(bad.iter().all(|e| e.is_problem()));
+        assert_eq!(
+            bad.len(),
+            3,
+            "{:?}",
+            bad.iter()
+                .map(|e| (&e.kind, &e.outcome))
+                .collect::<Vec<_>>()
+        );
+        a.key(press(KeyCode::Char('e')));
+        a.key(press(KeyCode::Char('t')));
+        // The kinds sort: action, mcp, run, tool, web.
+        assert_eq!(a.log.kind.as_deref(), Some("action"));
+        assert_eq!(shown(&a).len(), 1);
+        a.key(press(KeyCode::Char('t')));
+        assert_eq!(a.log.kind.as_deref(), Some("mcp"));
+        for _ in 0..4 {
+            a.key(press(KeyCode::Char('t')));
+        }
+        assert_eq!(a.log.kind, None);
+        a.key(press(KeyCode::Char('/')));
+        typed(&mut a, "needs_user nope");
+        assert_eq!(shown(&a).len(), 1);
+    }
+
+    #[test]
+    fn moving_off_the_newest_stops_following_and_the_cursor_stays_on_its_line() {
+        let (dir, mut a) = log_tab();
+        a.key(press(KeyCode::Down));
+        a.key(press(KeyCode::Down));
+        assert!(!a.log.follow && a.log.sel == 2);
+        let before = key_of(shown(&a)[2]);
+        // Two lines arrive: the cursor stays on the same line, two further down.
+        let mut text = std::fs::read_to_string(dir.path().join("log.jsonl")).unwrap();
+        for at in ["12:00:01", "12:00:02"] {
+            text.push_str(&format!(
+                "{{\"event\":\"run\",\"at\":\"2026-12-10T{at}Z\",\"command\":\"run\",\"host\":\"new.example\",\"outcome\":\"done\"}}\n"
+            ));
+        }
+        std::fs::write(dir.path().join("log.jsonl"), text).unwrap();
+        a.reload();
+        assert_eq!(a.log.sel, 4);
+        assert_eq!(key_of(shown(&a)[4]), before);
+        // `f` goes back to the newest and follows it.
+        a.key(press(KeyCode::Char('f')));
+        assert!(a.log.follow && a.log.sel == 0);
+    }
+
+    #[test]
+    fn the_detail_shows_the_line_without_what_looked_like_a_secret() {
+        let (_d, mut a) = log_tab();
+        a.key(press(KeyCode::Char('e')));
+        // The newest problem is the failed fetch with the cookie-looking field.
+        let e = shown(&a)[0];
+        assert!(
+            e.text.contains("\"cookie\": \"…\"") && !e.text.contains("hunter2"),
+            "{}",
+            e.text
+        );
+        a.key(press(KeyCode::Enter));
+        assert!(a.log.detail);
+        a.key(press(KeyCode::Esc));
+        assert!(!a.log.detail);
+    }
+}

@@ -177,3 +177,43 @@ fn allow_logs_the_hosts_it_accepted_and_never_what_was_typed() {
             .contains("SECRET")
     );
 }
+
+#[test]
+fn ssoxy_log_says_when_the_log_is_off() {
+    let home = Home::new();
+    std::fs::write(
+        home.dir.path().join("config.jsonc"),
+        r#"{ "log": { "enabled": false } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.log(),
+        concat!(
+            r#"{"event":"run","at":"2026-12-01T00:00:00Z","command":"run"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    // The warning is in the envelope, and on stderr in text; the old line is still shown.
+    let out = home.ssoxy(&["log", "--json"]);
+    let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        got["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("The log is off"),
+        "{got}"
+    );
+    assert_eq!(got["data"]["entries_total"], 1);
+    let out = home.ssoxy(&["log"]);
+    assert!(
+        text(&out.stderr).contains("The log is off"),
+        "{}",
+        text(&out.stderr)
+    );
+    // And this very command wrote nothing new.
+    assert_eq!(
+        std::fs::read_to_string(home.log()).unwrap().lines().count(),
+        1
+    );
+}

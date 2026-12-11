@@ -18,6 +18,7 @@ ssoxy-cookies = { path = "../cookies" }
 ssoxy-extension = { path = "../extension" }
 ssoxy-capture = { path = "../capture" }
 ssoxy-webtools = { path = "../webtools" }
+ssoxy-tui = { path = "../tui" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"
@@ -25,7 +26,7 @@ url = "2.5.9"
 # through ssoxy-webtools.
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.156"
 
 [features]
 # The hooks tests drive the binary with (`--seed-cookie`, `SSOXY_ENDPOINT`, `probe`). Off in release

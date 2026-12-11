@@ -4,6 +4,7 @@
     "missing": [
       "Allow the site in the extension's popup."
     ],
+    "next": [],
     "report": "Chrome\n  native messaging host: registered\n"
   },
   "warnings": []

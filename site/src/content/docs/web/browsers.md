@@ -16,8 +16,8 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   A site you haven't allowed in the extension fails with `site_not_allowed`, which names the host
   and the click ("Allow"), and when the extension doesn't answer the error is
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
-  extension versions. When the extension runs in more than one browser, `--browser` or the config
-  file's `browser` picks one.
+  extension versions. When the extension runs in more than one browser, `--browser`, the config
+  file's `web.browser` or its `browser` picks one.
   The one plain request left is an action's list that is a public JSON endpoint (ADR 0019): data, not
   a page, and nothing falls back to it.
 - `cookies` or `capture`: **ssoxy's own browser**,
@@ -31,6 +31,11 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   Magazine Luiza, Casas Bahia, Shopee, Booking.com) never load in it: searches leave them out and list each under
   `skipped`, and an agent that names one gets a `extension_required` error that says how to
   switch to `extension`.
+
+`ssoxy web` takes its own method and browser: `web.method` and `web.browser` in the config file, else
+the top-level `method` and `browser`, with `--method` and `--browser` over both. That keeps `ssoxy run`
+and `ssoxy mcp` on another method and browser without a line on each site, as in
+`{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and
@@ -50,7 +55,8 @@ With `extension`, the extension's own permission is the gate. Your browser is yo
 with the session it holds, and only on a site you allowed in the extension: for a site outside the
 catalog, the tab may roam that site's own domain and its subdomains and nothing else, and a redirect
 to another site loads as a page of its own, which needs its own permission. A link shortener or a
-tracker in front of a page works that way, through up to five other sites; past that, the call
+tracker in front of a page works that way, through up to five other sites; past that, or when the
+chain has gone on for five minutes (each page may wait that long for a check or for you), the call
 fails. If your browser doesn't say where the tab went (you didn't allow that site), the call fails
 as `site_not_allowed` and says which site sent it on. `allow` changes nothing there but
 where a tab may go.

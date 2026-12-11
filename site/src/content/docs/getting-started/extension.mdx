@@ -34,6 +34,14 @@ extension once per browser profile.
      starts. On Windows and macOS it adds the extension turned off and asks first: open the
      browser's menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave
      and Chromium read the same entry, so each of them that is installed offers the extension.
+   - Brave on macOS reads native messaging hosts from Chrome's folder
+     (`~/Library/Application Support/Google/Chrome/NativeMessagingHosts`), not its own, and on Linux
+     it reads machine-wide hosts from Chrome's `/etc/opt/chrome/native-messaging-hosts`
+     ([brave-core](https://github.com/brave/brave-core/blob/18ab535/app/brave_main_delegate.cc#L142-L164),
+     [brave-browser#5272](https://github.com/brave/brave-browser/issues/5272)). So `setup --browser
+     brave` writes the manifest there, says so, and Chrome finds it too; `ssoxy uninstall --browser
+     brave` removes it for both. Brave on Linux reads its own `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts`,
+     and on Windows the registry key it always did.
    - Google Chrome on Linux adds extensions only from folders root owns, and a snap browser keeps
      its profile in `~/snap`, so for those `setup` prints the extension's store page, where you
      click "Add to Chrome".
@@ -87,11 +95,21 @@ Missing:
   1. tc: open the site in Chrome, click the ssoxy icon in the toolbar (under the puzzle piece) and allow it
 ```
 
+When nothing is missing it says `Everything works.` and, if the first step is still open, what to
+do next: allow your first site (`run`, `mcp`, `request` and `cookies` refuse every host until
+one is in `allow`), try a command, or, if `ssoxy web` uses the extension and the log shows you never
+ran it, try `ssoxy web fetch`. It says nothing more once you have. With `--json`, `data.missing` and `data.next` hold the same
+sentences, so a script or an agent reads the same answer. A config file that can't be read is
+missing too, with the parser's message. `ssoxy` in a terminal shows the same check on the
+dashboard's Health tab.
+
 For each browser it says whether the native messaging host is registered and whether the extension
 is added and connected (and new enough to speak ssoxy's protocol), and for each site in your config file that uses the extension whether it
 may read it (it counts the cookies it can send and prints none). A site with `"method": "cookies"`
 or `"capture"`, its own or the top-level one, never asks the extension, so `setup` leaves it out. When
-no site of your config file uses the extension, a missing host or extension is no problem, and
+`ssoxy web` loads pages through the extension (`web.method`, else the top-level `method`, else the
+default), `setup` wants the host and the extension too, in the browser `web.browser` names. When
+neither a site nor `ssoxy web` uses the extension, a missing host or extension is no problem, and
 `setup` says so instead of listing it. It ends with what is missing, in order, and exits `0` when
 nothing is and `1` when something is. With `--browser` it registers first, as above, then
 checks, and exits `0` after registering.
@@ -105,7 +123,15 @@ and changes nothing. `ssoxy uninstall --browser <browser> --dry-run` does the sa
 The popup says whether ssoxy is connected, and when it isn't, why and what to run. For the site in
 the current tab it offers one button to allow it, with the parent domains below its public suffix as the other
 choices, and
-it lists the sites you allowed, each with a Remove button. When you add the extension, it opens a
+it lists the sites you allowed, each with a Remove button. At the top it also lists the sites that
+`ssoxy web` asked for and the extension refused, under **Requested by ssoxy**, newest first, each with
+**Allow**, so one click is enough without opening the site first. A request leaves the list when you allow the site (or goes unlisted once the browser says it is allowed), and after a day. The list is kept in memory
+only (it is gone when the browser restarts), holds site names and never an address, and keeps the
+latest twenty. Anything that can run `ssoxy` can add a name to it, so allow only the sites you
+expect; nothing is allowed until you click. `ssoxy web` waits for your click and goes on by itself:
+see [a site the extension isn't allowed on](/web/errors/#a-site-the-extension-isnt-allowed-on). When
+the popup can't connect, it shows the browser's own error text under the command, and says where
+else the browser may be looking for the host. When you add the extension, it opens a
 welcome page that checks the connection and says what to do next. The pages follow your system's
 light or dark setting.
 

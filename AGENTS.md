@@ -24,6 +24,10 @@ build, test and release details for everyone.
 - Set `SSOXY_NO_OPEN=1` for every ssoxy binary or test you run. Without it, ssoxy opens login pages
   in the user's browser. `mise run test` sets it, with its own `SSOXY_HOME`, `SSOXY_CONFIG` and
   extension endpoint.
+- Never start the dashboard (`ssoxy` with no command at a terminal, `ssoxy tui`, `crates/tui`'s
+  `run`): it takes the terminal. Its tests draw it into a buffer. It must keep refusing without a
+  terminal on stdin and stdout, so that an agent that runs ssoxy through pipes gets no screen to
+  drive (a pseudo-terminal it controls could, as it could run `ssoxy allow add`: ADR 0051).
 - Don't run anything that opens a window, a dialog or a browser tab on the user's desktop. Pass
   `--ask never --notify never` when you must run ssoxy by hand.
 - Never run the capture method's end-to-end tests outside CI or the VM and containers that
@@ -46,7 +50,12 @@ build, test and release details for everyone.
   0029, "The binary and the extension update apart").
 - The main browser extension (`crates/extension/extension`) never gets the `debugger` permission
   and declares no content scripts. A company's IT review must be able to approve it.
-- Cookie values never go to disk, logs, error messages or the child command.
+- Cookie values never go to disk, logs, error messages or the child command, and never to the
+  dashboard's screen. What the dashboard shows from a file goes through `crates/tui/src/fmt.rs`
+  (control characters escaped) and, from the log, `data::scrub`; it never draws a site's `env` or
+  the arguments of its `command`. It writes the config file and the allow list only through `crates/tui/src/edit.rs`, which calls the
+  functions of the commands, and a browser's registration only by running `ssoxy setup` and
+  `ssoxy uninstall` as a child after a question.
 - ssoxy is before 1.0: prefer the better design over compatibility. No migrations are owed.
 - A decision a later contributor would question gets an ADR in `docs/adr/`, with its evidence.
 

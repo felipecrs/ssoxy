@@ -84,6 +84,8 @@ families are new, and one field is renamed.
   not as two lines. A `kill -9`, a power cut or a host that kills a stdio server leaves none; for
   `mcp` and `web mcp`, which an MCP host may stop that way, the `tool` lines and the
   `action` lines are the record, and they are written as each call ends or before each click.
+  [ADR 0051](0051-terminal-dashboard.md) amends this for `run`, `mcp` and `web mcp`: a command that
+  has lived for a second also writes a `running` line.
 
 ### A root run writes no log
 

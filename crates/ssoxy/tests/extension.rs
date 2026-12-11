@@ -243,6 +243,85 @@ fn an_mcp_server_starts_while_the_extension_may_not_read_the_site() {
     ext.disconnect();
 }
 
+/// The bridge of `ssoxy mcp` starts too, and answers its host's `initialize` itself, naming the
+/// click: it stays up for the host to ask again once the user has allowed the site (ADR 0043).
+#[test]
+fn an_mcp_bridge_starts_while_the_extension_may_not_read_the_site() {
+    use std::io::BufRead;
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let FakeExtension {
+        mut host,
+        mut to_host,
+        mut from_host,
+    } = FakeExtension::connect(&ep, Some("edge"));
+    // Whatever the bridge reads, the extension answers that the site isn't allowed.
+    let answering = std::thread::spawn(move || {
+        while let Ok(Some(body)) = read_frame(&mut from_host) {
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            if req["type"] == "ready" {
+                continue;
+            }
+            let said = json!({ "type": "error", "id": req["id"], "code": "site_not_allowed",
+                "error": "click Allow 127.0.0.1 in the ssoxy extension" });
+            let _ = to_host.write_all(&encode(said.to_string().as_bytes()));
+            let _ = to_host.flush();
+        }
+    });
+    let mut bridge = Command::new(BIN)
+        .args(["mcp", &format!("{}/mcp", up.origin())])
+        .args(["--method", "extension", "--no-open"])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never")
+        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_HOME", dir.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(dir.path(), &["127.0.0.1"]),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ssoxy mcp");
+    let mut stdin = bridge.stdin.take().unwrap();
+    // Read, so that a full pipe never holds the bridge.
+    let mut err = bridge.stderr.take().unwrap();
+    let drain = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(&mut err, &mut said);
+        said
+    });
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}});
+    writeln!(stdin, "{init}").unwrap();
+    stdin.flush().unwrap();
+    let mut out = std::io::BufReader::new(bridge.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let answer: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+    assert_eq!(answer["result"]["serverInfo"]["name"], "ssoxy", "{answer}");
+    // Still running: the host would have shown a server that exited as failed.
+    assert!(bridge.try_wait().unwrap().is_none());
+    drop(stdin);
+    // The bridge ends with its input, or the test stops here: a hang must not stall CI.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bridge.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = bridge.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = host.kill();
+    let _ = host.wait();
+    answering.join().unwrap();
+    // The extension's own words, with the detail, are for stderr.
+    assert!(drain.join().unwrap().contains("click Allow 127.0.0.1"));
+}
+
 /// `ssoxy setup` asks the extension about a site only once the site is in `allow`: ssoxy would
 /// not use its session otherwise, so "allowed in Chrome" would be no answer to "what is missing".
 #[test]
@@ -322,6 +401,55 @@ fn setup_asks_the_extension_only_about_sites_in_allow() {
     assert!(said.contains("app: allowed in Chrome (1 cookie)"), "{said}");
     assert!(!said.contains("sid-value"), "no value is printed: {said}");
     ext.disconnect();
+}
+
+/// `ssoxy setup` counts `ssoxy web` as a user of the extension, in the browser `web` names: with
+/// every site on the cookies method it still wants the host there, and with `web` on the cookies
+/// method too it says the extension isn't needed (#247).
+#[test]
+fn setup_wants_the_extension_for_web_in_the_browser_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let setup = |config: Value| {
+        let file = dir.path().join("web.jsonc");
+        std::fs::write(&file, config.to_string()).unwrap();
+        let out = Command::new(BIN)
+            .args(["setup", "--json"])
+            .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_NO_OPEN", "1")
+            .env("SSOXY_ENDPOINT", endpoint(&dir))
+            .env("SSOXY_HOME", dir.path())
+            .env("SSOXY_CONFIG", &file)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_DATA_HOME", dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), said)
+    };
+    let sites =
+        json!({ "app": { "url": "https://app.test", "method": "cookies", "browser": "chrome" } });
+    let (code, said) = setup(json!({
+        "web": { "method": "extension", "browser": "brave" }, "sites": sites }));
+    let report = said["data"]["report"].as_str().unwrap();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        report.contains("`ssoxy web` loads pages through the extension, in Brave."),
+        "{report}"
+    );
+    assert!(!report.contains("None of your sites"), "{report}");
+    let missing = said["data"]["missing"].to_string();
+    assert!(missing.contains("ssoxy setup --browser brave"), "{missing}");
+    let (code, said) = setup(json!({
+        "web": { "method": "cookies" }, "sites": sites }));
+    let report = said["data"]["report"].as_str().unwrap();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        report.contains("not `ssoxy web`, uses the extension"),
+        "{report}"
+    );
+    assert_eq!(said["data"]["missing"], json!([]), "{said}");
 }
 
 #[test]

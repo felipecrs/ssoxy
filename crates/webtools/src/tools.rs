@@ -19,7 +19,9 @@ use url::Url;
 
 pub mod actions;
 mod check;
+mod draft;
 mod flights;
+mod probe;
 mod promos;
 mod rewards;
 
@@ -32,7 +34,11 @@ pub(crate) fn late() -> Option<String> {
 }
 
 mod stays;
+pub use check::saved;
+pub use draft::{Drafted, Written};
 pub use flights::{Flown, journey};
+pub use probe::{Probed, SELECTS};
+pub(crate) use probe::{mask_path as probe_mask, opaque as probe_opaque};
 pub use promos::Promos;
 pub use stays::{SiteAnswer, Stayed, trip};
 
@@ -196,13 +202,41 @@ impl<T: Clone> Kept<T> {
 type Sharing = Arc<OnceCell<Result<Arc<Rendered>, Failure>>>;
 
 /// One question about allowing a host in the extension, and its answer once given: `Err` says why not.
-type Asking = Arc<OnceCell<Result<(), NotAllowed>>>;
+type Asking = Arc<OnceCell<bool>>;
 
-/// Why the user did not allow a site in the extension.
-#[derive(Clone, Copy)]
-enum NotAllowed {
-    No,
-    Silence,
+/// What a call that waits for the user to allow a host in the extension does next.
+enum Wait {
+    /// Load the page again: the user has had [`POLL`] more to allow it.
+    Again,
+    /// The user said they did it: load once more, and if the extension still refuses, stop.
+    Said,
+    /// Stop with the failure, adding this to it (nothing, when nobody was asked).
+    Stop(String),
+}
+
+/// How long a load waited for the user to allow its host in the extension, on the error of a
+/// page that then redirected: `visit_on` leaves that out of its chain's time.
+#[derive(Debug)]
+struct Waited(Duration);
+
+impl std::fmt::Display for Waited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "after waiting {} s for the user", self.0.as_secs())
+    }
+}
+
+/// One call's wait for the user to allow a host in the extension (ADR 0049).
+struct Waiting {
+    deadline: tokio::time::Instant,
+    /// The question every load of the host shares, ended by the user's answer (`true`: they did
+    /// it; `false`: no), never by a clock: each load keeps its own `deadline`. Only polled while
+    /// the call waits, so it ends with the call. Pends for good when no host asks.
+    question: Pin<Box<dyn Future<Output = bool> + Send>>,
+    cell: Option<Asking>,
+    /// Whether the question was answered (no) before this wait began, in this run.
+    cached: bool,
+    /// When the MCP host was last told that the wait goes on.
+    reported: Option<tokio::time::Instant>,
 }
 
 /// A call's hold on a load in `loading`. Let go, done or cancelled, the last call holding a load
@@ -424,6 +458,12 @@ pub struct Web<B> {
     /// asks it: a load meanwhile waits for its answer instead of asking again. An answer of yes
     /// leaves the map, so a later refusal asks anew; a no stays for the run.
     extension_asks: Mutex<HashMap<String, Asking>>,
+    /// Hosts whose wait for the user ended with no answer, this run: not waited on again.
+    extension_silent: Mutex<HashSet<String>>,
+    /// When the user was last told that a host waits to be allowed in the extension.
+    extension_told: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// `--ask never`: no wait for the user in a terminal or a notification (ADR 0049).
+    ask_never: bool,
     /// Where the user's own cookies come from, to copy into ssoxy's browser.
     cookies: Option<Arc<dyn CookieSource>>,
     /// Whether somebody is there to answer a page in the user's browser that needs them: at a
@@ -716,6 +756,9 @@ impl<B: Browse> Web<B> {
             save_allow: None,
             not_allowed: Mutex::default(),
             extension_asks: Mutex::default(),
+            extension_silent: Mutex::default(),
+            extension_told: Mutex::default(),
+            ask_never: false,
             cookies: None,
             attended: false,
             told: Mutex::default(),
@@ -795,6 +838,14 @@ impl<B: Browse> Web<B> {
     /// call stops at once as `needs_user`, naming the site. It never looks for another way.
     pub fn attended(mut self, attended: bool) -> Self {
         self.attended = attended;
+        self
+    }
+
+    /// `--ask never`: a site the extension isn't allowed on fails at once, even at a terminal or
+    /// where notifications show, unless the MCP host asks. A terminal is not a person who agreed
+    /// to be asked (ADR 0049).
+    pub fn ask_never(mut self, never: bool) -> Self {
+        self.ask_never = never;
         self
     }
 
@@ -957,14 +1008,20 @@ impl<B: Browse> Web<B> {
         *session = Scope::new(patterns.chain([host.to_owned()]));
     }
 
-    /// Loads `url` for `site` and reads its results, its page fields, and where it ended up; a
-    /// page that turned the browser away is an error that says so.
-    async fn read(&self, site: &Site, url: &Url, query: &str) -> Result<(Vec<Item>, Item, Url)> {
-        let ((items, about), page) = self
+    /// Loads `url` for `site` and reads its results, its page fields, where it ended up, and
+    /// whether the results come from the page's own request ([`Site::style_for`]); a page that
+    /// turned the browser away is an error that says so.
+    async fn read(
+        &self,
+        site: &Site,
+        url: &Url,
+        query: &str,
+    ) -> Result<(Vec<Item>, Item, Url, bool)> {
+        let (got, page) = self
             .visit(url, site.load(), site.browser, |p| {
-                match site.read(p, query) {
+                match site.read_page(p, query) {
                     Ok(got) => {
-                        let found = !got.0.is_empty();
+                        let found = !got.items.is_empty();
                         (got, Ok(found))
                     }
                     Err(why) => (Default::default(), Err(crate::page::unread(p, why))),
@@ -972,12 +1029,30 @@ impl<B: Browse> Web<B> {
             })
             .await?;
         // A site that failed to serve the page shows no results: that failure is the answer.
-        if items.is_empty()
+        if got.items.is_empty()
             && let Some(f) = server_error(&page, url)
         {
             return Err(self.loaded_failure(f).await.into());
         }
-        Ok((items, about, page.url))
+        // The page's own request is the full list; its HTML often holds a few results only.
+        if site.page_request.is_some() && !got.requested {
+            note(got.problem.unwrap_or_else(|| self.no_request(site)));
+        }
+        Ok((got.items, got.about, page.url, got.requested))
+    }
+
+    /// Why a browser returned none of the page's own request, as a note: it was not asked or did
+    /// not answer (an older extension, or ssoxy's own browser, which doesn't read it).
+    fn no_request(&self, site: &Site) -> String {
+        let path = site.page_request.as_ref().map_or("", |r| r.path.as_str());
+        let why = match self.browser.via() {
+            Via::Own => "ssoxy's own browser doesn't read it",
+            Via::User => "the ssoxy extension in the browser is too old for that step: update it",
+        };
+        format!(
+            "the browser did not return the page's own request to `{path}` ({why}), so ssoxy read \
+             the page's HTML, which may hold only some of the results"
+        )
     }
 
     /// Loads `url` in the browser the config picked and reads it with `read`, which also says
@@ -1011,6 +1086,10 @@ impl<B: Browse> Web<B> {
         let mut once = ForgetOnDrop(None);
         let mut at = given.clone();
         let mut trail = vec![given.clone()];
+        // Each hop is a page of its own with its own wait for a bot check: this keeps six of
+        // them from taking six times as long. Checked when a hop escapes, so a chain may end
+        // up to a page's wait past it.
+        let mut deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = self
@@ -1019,13 +1098,28 @@ impl<B: Browse> Web<B> {
             // The user's browser went on to another site: its target loads as a page of its own,
             // which needs the user's permission of its own (ADR 0030).
             let went = (got.as_ref().err())
-                .and_then(|e| e.downcast_ref::<Escaped>())
-                .map(|e| e.to.clone());
-            if let Some(to) = went {
+                .and_then(|e| Some((e.downcast_ref::<Escaped>()?.to.clone(), e)))
+                .map(|(to, e)| {
+                    (
+                        to,
+                        e.downcast_ref::<Waited>().map_or(Duration::ZERO, |w| w.0),
+                    )
+                });
+            if let Some((to, waited)) = went {
                 // `given` and the hops so far: past `MAX_HOPS` of them, it is a loop when the
                 // browser is sent to a page it has already been to.
                 if trail.len() > MAX_HOPS {
-                    break Err(too_many_sites(given, &to, trail.contains(&to)).into());
+                    let why = if trail.contains(&to) {
+                        Hops::Loop
+                    } else {
+                        Hops::Many
+                    };
+                    break Err(hops_stopped(given, &to, why).into());
+                }
+                // The time the user took to allow a site is theirs, not the chain's.
+                deadline += waited;
+                if tokio::time::Instant::now() >= deadline {
+                    break Err(hops_stopped(given, &to, Hops::Slow).into());
                 }
                 trail.push(to.clone());
                 at = to;
@@ -1149,7 +1243,7 @@ impl<B: Browse> Web<B> {
                 ),
                 format!(
                     "to let ssoxy load {host}, install the ssoxy extension (`ssoxy setup`) \
-                     and set `method` to `extension` in ssoxy's config file."
+                     and pass `--method extension`, or set `web.method` (or `method`) to `extension` in ssoxy's config file."
                 ),
             );
         }
@@ -1165,26 +1259,46 @@ impl<B: Browse> Web<B> {
         // ssoxy's browser takes the user's session only where a page asks for it.
         let seeds = via == Via::Own && !isolated;
         let mut seeded = false;
+        // The user said they allowed the host in the extension.
         let mut asked = false;
+        let mut waiting: Option<Waiting> = None;
         loop {
             let mut page = match self.browser.open(url, load.clone()).await {
-                Ok(page) => page,
+                Ok(page) => {
+                    // The user allowed it meanwhile: the loads waiting beside this one go on too.
+                    if let Some(w) = waiting.take() {
+                        self.allowed_at(host, w);
+                    }
+                    page
+                }
                 // The user's browser went on to another site: for `visit` to load.
-                Err(e) if e.is::<Escaped>() => return Err(e),
+                // For `visit_on` to load, which also needs how long the user took to allow this.
+                Err(e) if e.is::<Escaped>() => {
+                    let started = waiting.as_ref().map(|w| w.deadline - ANSWER_WITHIN);
+                    let waited = started.map(|at| at.elapsed());
+                    return Err(match waited {
+                        Some(w) => e.context(Waited(w)),
+                        None => e,
+                    });
+                }
                 Err(e) => {
                     let mut f = Failure::of(&e);
-                    // The extension isn't allowed on the site yet: ask the user through the MCP
-                    // host, and go on with this call once they say they allowed it, once.
-                    if via == Via::User && f.code == Code::SiteNotAllowed && !asked {
-                        asked = true;
-                        match self.ask_to_allow(host, &f).await {
-                            Ok(()) => continue,
-                            Err(said) if said.is_empty() => {}
-                            Err(said) => {
+                    // The extension isn't allowed on the site yet: tell the user, and wait for them
+                    // to allow it, looking again every POLL, then go on with this call (ADR 0049).
+                    // Not for a redirect to a site the browser doesn't name: nothing to allow.
+                    if via == Via::User && f.code == Code::SiteNotAllowed && !asked && !f.hop {
+                        match self.wait_to_allow(host, &f, &mut waiting).await {
+                            Wait::Again => continue,
+                            Wait::Said => {
+                                asked = true;
+                                continue;
+                            }
+                            Wait::Stop(said) if said.is_empty() => {}
+                            Wait::Stop(said) => {
                                 f.message = format!("{}. {said}", f.message.trim_end_matches('.'))
                             }
                         }
-                    } else if asked && f.code == Code::SiteNotAllowed {
+                    } else if asked && f.code == Code::SiteNotAllowed && !f.hop {
                         f.message = format!(
                             "{}. The user said they had allowed it, but the extension still refuses it.",
                             f.message.trim_end_matches('.')
@@ -1264,63 +1378,162 @@ impl<B: Browse> Web<B> {
         }
     }
 
-    /// Asks the user, through the MCP host, to allow `host` in the ssoxy extension, as `refused`
-    /// (its `site_not_allowed`) says how, and waits up to [`ANSWER_WITHIN`] for their yes: the
-    /// extension's permission is theirs alone to give, so nothing here clicks it. `Ok` when they
-    /// say they did it, for the call to load the page again; else what to add to the failure. A
-    /// host that can't ask gets no question: the failure stands, as does a host the user said no
-    /// to in this run.
-    async fn ask_to_allow(&self, host: &str, refused: &Failure) -> Result<(), String> {
-        let Ok(ask) = ASK.try_with(Arc::clone) else {
-            return Err(String::new());
-        };
-        let cell = lock(&self.extension_asks)
-            .entry(host.to_owned())
-            .or_default()
-            .clone();
-        let cached = cell.initialized();
-        let answer = cell
-            .get_or_init(|| async {
-                let how = refused.user.as_deref().unwrap_or_default();
-                let text = format!(
-                    "{host} needs the ssoxy extension to be allowed in your browser, and it \
-                     isn't. To allow it: {how} Accept here once you have, and ssoxy goes on with \
-                     the same request (it waits up to {} minutes); decline to leave it. Only you \
-                     can allow a site: ssoxy never does.",
-                    ANSWER_WITHIN.as_secs() / 60
-                );
-                let what = format!("Waiting for the user to allow {host} in the ssoxy extension");
-                // The host's own question has this limit too; `Ask` promises none.
-                let asking = tokio::time::timeout(ANSWER_WITHIN, ask.ask(&text));
-                match reporting(&what, Duration::ZERO, asking).await {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(NotAllowed::No),
-                    Err(_) => Err(NotAllowed::Silence),
-                }
-            })
-            .await;
+    /// What to do now that the extension refused `host`, which the user hasn't allowed in it. The
+    /// user is told (a notification and a line on stderr, and the MCP host's question when it
+    /// can ask), and this call waits for them: it returns [`Wait::Again`] every [`POLL`], for the
+    /// caller to load the page again, which the extension answers at once while it refuses and
+    /// serves once the user has allowed the host. Each call's wait ends [`ANSWER_WITHIN`] after it
+    /// began, with the user's no, and at once when nobody can be asked: no MCP host that asks, and
+    /// neither [`Web::attended`] nor `--ask never` allows the wait. Nothing is loaded again by
+    /// ssoxy then. The permission is the user's alone: nothing here clicks it.
+    async fn wait_to_allow(
+        &self,
+        host: &str,
+        refused: &Failure,
+        waiting: &mut Option<Waiting>,
+    ) -> Wait {
+        let ask = ASK.try_with(Arc::clone).ok();
         let minutes = ANSWER_WITHIN.as_secs() / 60;
-        match answer {
-            Ok(()) => {
-                // Only the question this load used: a newer one may be open by now.
-                let mut asks = lock(&self.extension_asks);
-                if asks.get(host).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
-                    asks.remove(host);
-                }
-                Ok(())
+        if waiting.is_none() {
+            if lock(&self.extension_silent).contains(host) {
+                return Wait::Stop(format!(
+                    "The user didn't answer the question about allowing {host} in the extension earlier in this run."
+                ));
             }
-            Err(NotAllowed::No) if cached => Err(format!(
+            if ask.is_none() && (!self.attended || self.ask_never) {
+                return Wait::Stop(String::new());
+            }
+            *waiting = Some(self.start_waiting(host, refused, ask));
+        }
+        let w = waiting.as_mut().expect("set above");
+        let left = w
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now());
+        if w.reported.is_none_or(|at| at.elapsed() >= TICK) {
+            w.reported = Some(tokio::time::Instant::now());
+            let _ = PROGRESS.try_with(|p| {
+                p(&format!(
+                    "Waiting for the user to allow {host} in the ssoxy extension"
+                ));
+            });
+        }
+        let answer = if left.is_zero() {
+            // The limit is here: look at the question once more, then end the wait, which the run
+            // remembers, so the next call doesn't wait another five minutes.
+            use futures_util::FutureExt as _;
+            match (&mut w.question).now_or_never() {
+                Some(answer) => answer,
+                None => {
+                    lock(&self.extension_silent).insert(host.to_owned());
+                    return Wait::Stop(format!(
+                        "The user didn't allow {host} in the extension within {minutes} minutes."
+                    ));
+                }
+            }
+        } else {
+            // The look first when both are due, so the last one is at the limit, never skipped.
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep(POLL.min(left)) => return Wait::Again,
+                answer = &mut w.question => answer,
+            }
+        };
+        match answer {
+            true => {
+                // Only the question this load used: a newer one may be open by now.
+                if let Some(cell) = &w.cell {
+                    let mut asks = lock(&self.extension_asks);
+                    if asks.get(host).is_some_and(|c| Arc::ptr_eq(c, cell)) {
+                        asks.remove(host);
+                    }
+                }
+                Wait::Said
+            }
+            false if w.cached => Wait::Stop(format!(
                 "The user chose not to allow {host} in the extension earlier in this run."
             )),
-            Err(NotAllowed::No) => Err(format!(
+            false => Wait::Stop(format!(
                 "The user chose not to allow {host} in the extension, or didn't answer."
             )),
-            Err(NotAllowed::Silence) if cached => Err(format!(
-                "The user didn't answer the question about allowing {host} in the extension earlier in this run."
-            )),
-            Err(NotAllowed::Silence) => Err(format!(
-                "The user didn't allow {host} in the extension within {minutes} minutes."
-            )),
+        }
+    }
+
+    /// Whether the user is to be told that `host` waits to be allowed: not again within a minute,
+    /// so a call cancelled and made again doesn't tell them twice.
+    fn tell_due(&self, host: &str) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut told = lock(&self.extension_told);
+        match told.get(host) {
+            Some(at) if now.duration_since(*at) < Duration::from_secs(60) => false,
+            _ => {
+                told.insert(host.to_owned(), now);
+                true
+            }
+        }
+    }
+
+    /// Starts the wait for `host`: tells the user, and opens the question every load of the host
+    /// shares when the MCP host can ask.
+    fn start_waiting(&self, host: &str, refused: &Failure, ask: Option<Arc<dyn Ask>>) -> Waiting {
+        let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
+        let cell = ask.as_ref().map(|_| {
+            lock(&self.extension_asks)
+                .entry(host.to_owned())
+                .or_default()
+                .clone()
+        });
+        let cached = cell.as_ref().is_some_and(|c| c.initialized());
+        let how = refused.user.as_deref().unwrap_or_default();
+        let minutes = ANSWER_WITHIN.as_secs() / 60;
+        if !cached && self.tell_due(host) {
+            let text = format!(
+                "{host} needs the ssoxy extension to be allowed in your browser, and it isn't. To \
+                 allow it: {how} ssoxy goes on by itself once you have, for up to {minutes} \
+                 minutes. Only you can allow a site: ssoxy never does."
+            );
+            ssoxy_core::notify::tell("needs you", &text);
+        }
+        let question: Pin<Box<dyn Future<Output = bool> + Send>> = match (ask, cell.clone()) {
+            (Some(ask), Some(cell)) => {
+                let host = host.to_owned();
+                let how = how.to_owned();
+                Box::pin(async move {
+                    *cell
+                        .get_or_init(|| async move {
+                            let text = format!(
+                                "{host} needs the ssoxy extension to be allowed in your browser, \
+                                 and it isn't. To allow it: {how} ssoxy notices once you have and \
+                                 goes on with the same request (it waits up to {minutes} minutes). \
+                                 Accept here if you did and ssoxy hasn't noticed; decline to leave \
+                                 it. Only you can allow a site: ssoxy never does."
+                            );
+                            ask.ask(&text).await
+                        })
+                        .await
+                })
+            }
+            // Only a notification tells them: the wait is the polling.
+            _ => Box::pin(std::future::pending()),
+        };
+        Waiting {
+            deadline,
+            question,
+            cell,
+            cached,
+            reported: None,
+        }
+    }
+
+    /// The load that waited for `host` has it: the question beside it, which other loads of the
+    /// host may share, is settled as answered, and the next refusal asks anew.
+    fn allowed_at(&self, host: &str, w: Waiting) {
+        let Waiting { question, cell, .. } = w;
+        drop(question);
+        let Some(cell) = cell else { return };
+        let _ = cell.set(true);
+        let mut asks = lock(&self.extension_asks);
+        if asks.get(host).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+            asks.remove(host);
         }
     }
 
@@ -1888,7 +2101,7 @@ impl<B: Browse> Web<B> {
         self.page(
             key,
             Box::pin(async {
-                let (items, _, at) = self.read(site, url, query).await?;
+                let (items, _, at, _) = self.read(site, url, query).await?;
                 Ok(Rendered {
                     url: at,
                     content_type: String::new(),
@@ -2137,7 +2350,9 @@ impl<B: Browse> Web<B> {
                 anyhow::Ok((
                     *s,
                     url,
-                    got.map(|(items, ..)| items::products(items, &s.id, s.style())),
+                    got.map(|(items, _, _, requested)| {
+                        items::products(items, &s.id, s.style_for(requested))
+                    }),
                 ))
             }))
             .await;
@@ -2253,7 +2468,7 @@ impl<B: Browse> Web<B> {
             let shop = self.sites.get(Kind::Shop, &id).ok().map(|s| &s.name);
             let store = (source.stores.get(&id).or(shop)).map_or(store, String::as_str);
             let mut url = source.url(store, 1)?;
-            let (items, mut about, at) = self.read(source, &url, store).await?;
+            let (items, mut about, at, _) = self.read(source, &url, store).await?;
             let mut offers = items::offers(items);
             if offers.is_empty() {
                 // The store may be named otherwise there: as its list of stores writes it, with
@@ -2274,7 +2489,7 @@ impl<B: Browse> Web<B> {
                     }
                     tried.push(other.clone());
                     match self.read(source, &other, store).await {
-                        Ok((items, found, _)) => {
+                        Ok((items, found, ..)) => {
                             offers = items::offers(items);
                             if !offers.is_empty() {
                                 (url, about) = (other, found);
@@ -2469,28 +2684,49 @@ fn server_error(page: &Page, url: &Url) -> Option<Failure> {
 /// and not in the commands, whose stderr is the user's terminal.
 pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The user's browser went through more than [`MAX_HOPS`] other sites from `given`, and `last` is
-/// the site it was stopped from reaching. `looped`: it had already been to `last`.
-fn too_many_sites(given: &Url, last: &Url, looped: bool) -> Failure {
+/// Why the user's browser's trip from `given` through other sites stopped before `last`.
+#[derive(Clone, Copy)]
+enum Hops {
+    /// More than [`MAX_HOPS`] sites.
+    Many,
+    /// It had already been to `last`.
+    Loop,
+    /// It had gone on for [`ANSWER_WITHIN`], the most one page may wait.
+    Slow,
+}
+
+fn hops_stopped(given: &Url, last: &Url, why: Hops) -> Failure {
     let site = given.host_str().unwrap_or_default();
     let (given, last) = (
         crate::page::short(given.as_str()),
         crate::page::short(last.as_str()),
     );
-    let (why, agent) = match looped {
-        true => (
+    let minutes = ANSWER_WITHIN.as_secs() / 60;
+    let ends = "Read the address it ends on, if you know it, or use another source.";
+    let (code, why, agent) = match why {
+        Hops::Loop => (
+            Code::Unsupported,
             format!("{given} redirects in a loop: the browser keeps coming back to {last}"),
             "Use another source: the redirects never end.",
         ),
-        false => (
+        Hops::Many => (
+            Code::Unsupported,
             format!(
                 "{given} sent the browser through more than {MAX_HOPS} other sites, and ssoxy \
                  stopped before {last}"
             ),
-            "Read the address it ends on, if you know it, or use another source.",
+            ends,
+        ),
+        Hops::Slow => (
+            Code::Unfinished,
+            format!(
+                "{given} sent the browser through other sites for {minutes} minutes, and ssoxy \
+                 stopped before {last}"
+            ),
+            ends,
         ),
     };
-    Failure::new(Code::Unsupported, why).host(site).agent(agent)
+    Failure::new(code, why).host(site).agent(agent)
 }
 
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
@@ -2721,9 +2957,10 @@ fn said_once(stores: &mut [StoreAnswer]) {
             .iter()
             .find(|t| mine.is_some() && unsited(&t.error) == mine);
         if let (Some(first), Some(e)) = (same, &mut rest[0].error) {
-            let host = e.host.take();
+            let (host, hop) = (e.host.take(), e.hop);
             *e = Failure {
                 host,
+                hop,
                 ..Failure::new(e.code, format!("the same as {}", first.store))
             };
         }
@@ -3348,6 +3585,12 @@ pub(crate) mod tests {
         /// The extension refuses every load in the user's browser until this is set: the user
         /// hasn't allowed the site in it.
         until_allowed: Option<Arc<std::sync::atomic::AtomicBool>>,
+        /// As `until_allowed`, for one host.
+        gates: HashMap<&'static str, Arc<std::sync::atomic::AtomicBool>>,
+        /// The extension refuses a redirect to a site the browser doesn't name.
+        hop: bool,
+        /// Every load takes this long, as one that waits for the user to answer a check does.
+        slow: Option<Duration>,
     }
 
     impl Browse for Fake {
@@ -3358,6 +3601,9 @@ pub(crate) mod tests {
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             // Another call runs meanwhile, as it would while a real page loads.
             tokio::task::yield_now().await;
+            if let Some(slow) = self.slow {
+                tokio::time::sleep(slow).await;
+            }
             if self.stall {
                 let _loading = self.gate.lock().await;
                 std::future::pending::<()>().await;
@@ -3376,13 +3622,18 @@ pub(crate) mod tests {
             if self.broken && theirs {
                 bail!("the user's browser crashed");
             }
-            if let Some(allowed) = &self.until_allowed
+            let gate = self.gates.get(host).or(self.until_allowed.as_ref());
+            if let Some(allowed) = gate
                 && theirs
                 && !allowed.load(Ordering::Relaxed)
             {
                 let how = format!("click the ssoxy extension icon and click \"Allow {host}\".");
                 let f = Failure::new(Code::SiteNotAllowed, "the user hasn't allowed the site");
                 return Err(f.user(how).into());
+            }
+            if self.hop && theirs {
+                let f = Failure::new(Code::SiteNotAllowed, "a redirect to a site it doesn't name");
+                return Err(crate::browser::Hop(f).into());
             }
             if let Some(f) = self.fails_with.clone().filter(|_| theirs) {
                 return Err(f.into());
@@ -3589,6 +3840,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// The user's browser, through the extension.
+    pub(crate) fn web_user(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
+        let fake = Fake {
+            pages: pages.into_iter().collect(),
+            ..Fake::default()
+        };
+        web_with(Via::User, fake)
+    }
+
     /// ssoxy's own browser.
     pub(crate) fn web(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
         let fake = Fake {
@@ -3642,6 +3902,46 @@ pub(crate) mod tests {
         let w = web(vec![("store.test", page)]);
         let got = w.fetch("https://store.test/p/kettle", Extract::Auto, 0, 1000);
         golden_answer("web_fetch", &got.await.unwrap());
+
+        // A probe: the structure the user's browser reported, a selector and its own warning.
+        let page = Page {
+            probe: Some(serde_json::json!({
+                "resources": [
+                    {"url": "/api/v4/search/search_items?by=…&keyword=…", "kind": "fetch", "ms": 40,
+                     "status": 200, "bytes": 5120, "api": true},
+                    {"url": "https://cdn.test/pixel.gif?id=…", "kind": "xhr", "ms": 3},
+                ],
+                "resources_total": 31,
+                "other": {"img": 4, "script": 9},
+                "data": [
+                    {"source": "script", "name": "__NEXT_DATA__", "bytes": 120,
+                     "shape": ["/ object(1)", "/items array(58)", "/items/0 object(2)",
+                               "/items/0/name string(34)", "/items/0/price number"]},
+                    {"source": "script", "name": "application/ld+json #2", "bytes": 4, "error": "not JSON"},
+                    {"source": "request", "name": "/api/v4/search", "bytes": 5120,
+                     "shape": ["/ object(1)", "/items array(58)", "/items/0/name string(34)"]},
+                ],
+                "cookies": ["session", "theme"],
+            })),
+            ..Page::from_html(
+                "https://store.test/search?q=kettle",
+                r#"<ul><li class="card" data-sku="1">Kettle</li><li class="card">Pot</li></ul>"#,
+            )
+        };
+        let w = web_with(
+            Via::User,
+            Fake {
+                pages: [("store.test", page)].into(),
+                ..Fake::default()
+            },
+        );
+        let selects = [".card".to_owned()];
+        let got = w.probe(
+            "https://store.test/search?q=kettle",
+            &selects,
+            Some("/api/v4/search"),
+        );
+        golden_answer("web_probe", &got.await.unwrap());
 
         // One store answers and one fails, with a page that shows none of its results (`unfinished`):
         // the answer is partial, `ok` false and `data` there.
@@ -3829,6 +4129,44 @@ pub(crate) mod tests {
         assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
         assert!(!got.products[0].related);
         assert!(got.products[1..].iter().all(|p| p.related));
+    }
+
+    #[tokio::test]
+    async fn a_search_reads_the_pages_own_request_and_warns_when_the_browser_cannot() {
+        let json = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/shopee-search-items.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let url = "https://shopee.com.br/search?keyword=mouse";
+        let search = |request: Option<Result<String, String>>| async move {
+            let mut page = fixture("shopee-lazy.html", url);
+            page.request = request;
+            let w = web_with(
+                Via::User,
+                Fake {
+                    pages: [("shopee.com.br", page)].into(),
+                    ..Fake::default()
+                },
+            );
+            let stores = ["shopee".to_owned()];
+            w.shop("mouse", &stores, Sort::Relevance, 20).await.unwrap()
+        };
+        // The browser gave the page's own request: its results, not the 10 cards, and no warning.
+        let got = search(Some(Ok(json))).await;
+        assert_eq!(got.products.len(), 4, "{:#?}", got.products);
+        assert_eq!(got.products[1].price, Some(78.36));
+        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+        // An extension that doesn't know the step: the cards, and a warning that says why.
+        let got = search(None).await;
+        assert_eq!(got.products.len(), 10);
+        let notice = got.warnings.join(" ");
+        assert!(notice.contains("`/api/v4/search/search_items`"), "{notice}");
+        assert!(notice.contains("update it"), "{notice}");
+        // One that does but found no such request: the same, with its reason.
+        let got = search(Some(Err("the page made no request to /api".into()))).await;
+        assert_eq!(got.products.len(), 10);
+        assert!(got.warnings.join(" ").contains("the page made no request"));
     }
 
     #[tokio::test]
@@ -4280,6 +4618,259 @@ pub(crate) mod tests {
         assert_eq!(lock(&w.browser.loads).len(), 2);
     }
 
+    /// The user allows the host `after` from now, in the browser: what the extension's permission
+    /// does, without anybody telling ssoxy.
+    fn allow_after(flag: &Arc<std::sync::atomic::AtomicBool>, after: Duration) {
+        let flag = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            flag.store(true, Ordering::Relaxed);
+        });
+    }
+
+    /// ADR 0049: nobody in the MCP host to ask, a person at the terminal or the desktop: ssoxy
+    /// tells them, keeps the call open, looks every POLL, and goes on with it the moment the
+    /// extension serves the host. Nothing else is asked or retried by the agent.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_waits_for_the_user_to_allow_the_site_and_goes_on_by_itself() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone()).attended(true);
+        allow_after(&flag, Duration::from_secs(7));
+        let started = tokio::time::Instant::now();
+        let got = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+        assert!(got.content.contains("Welcome in."), "{}", got.content);
+        // The look after they allowed it: at 8 s, as looks come every 2 s.
+        assert_eq!(started.elapsed(), Duration::from_secs(8));
+        assert_eq!(lock(&w.browser.loads).len(), 5);
+        assert!(lock(&w.extension_asks).is_empty());
+    }
+
+    /// The same wait in an MCP host that asks and whose user allows the site in the browser
+    /// without answering the question: the question never ends the call, the permission does.
+    #[tokio::test(start_paused = true)]
+    async fn an_open_question_does_not_keep_a_call_waiting_once_the_site_is_allowed() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone());
+        let user = Arc::new(Clicks {
+            says: None,
+            flag: Arc::default(),
+            asked: Mutex::default(),
+        });
+        allow_after(&flag, Duration::from_secs(30));
+        let started = tokio::time::Instant::now();
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let got = ASK
+            .scope(user.clone() as Arc<dyn Ask>, fetch)
+            .await
+            .unwrap();
+        assert!(got.content.contains("Welcome in."), "{}", got.content);
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
+        assert_eq!(lock(&user.asked).len(), 1);
+        assert!(lock(&w.extension_asks).is_empty());
+    }
+
+    /// Two loads of one host wait together, and both go on when the user allows it.
+    #[tokio::test(start_paused = true)]
+    async fn loads_of_one_site_wait_together_for_the_user_to_allow_it() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone()).attended(true);
+        allow_after(&flag, Duration::from_secs(5));
+        let (a, b) = tokio::join!(
+            w.fetch("https://gated.example/", Extract::Auto, 0, 100),
+            w.fetch("https://gated.example/other", Extract::Auto, 0, 100),
+        );
+        assert!(a.is_ok() && b.is_ok(), "{:?} {:?}", a.err(), b.err());
+        assert!(lock(&w.extension_asks).is_empty());
+    }
+
+    /// Past the limit the call fails as it always did, with the extension's words for the user,
+    /// and the user is not waited on again in this run.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_waits_five_minutes_for_the_user_and_then_fails_as_before() {
+        let w = web_until_allowed(Arc::default()).attended(true);
+        let started = tokio::time::Instant::now();
+        let e = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert!(f.message.contains("within 5 minutes"), "{f}");
+        assert!(f.user.unwrap().contains("Allow gated.example"));
+        assert_eq!(started.elapsed(), ANSWER_WITHIN);
+        // One look at the start, then one every 2 seconds up to the limit.
+        assert_eq!(lock(&w.browser.loads).len(), 151);
+        // The next call in the run doesn't wait another five minutes.
+        let again = tokio::time::Instant::now();
+        let e = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert!(f.message.contains("earlier in this run"), "{f}");
+        assert_eq!(again.elapsed(), Duration::ZERO);
+    }
+
+    /// `--ask never --notify never` off a terminal: nobody can be told, so nothing waits.
+    #[tokio::test(start_paused = true)]
+    async fn with_nobody_to_tell_a_call_fails_at_once_and_loads_once() {
+        let w = web_until_allowed(Arc::default()).attended(false);
+        let started = tokio::time::Instant::now();
+        let e = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(lock(&w.browser.loads).len(), 1);
+    }
+
+    /// A redirect to a site the browser doesn't name has nothing to allow: it fails at once, and
+    /// the page that redirected is not loaded again every two seconds.
+    #[tokio::test(start_paused = true)]
+    async fn a_redirect_to_a_site_the_browser_hides_is_not_waited_for() {
+        let fake = Fake {
+            pages: [(
+                "gated.example",
+                Page::from_html("https://gated.example/", "<p>x</p>"),
+            )]
+            .into(),
+            hop: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        let started = tokio::time::Instant::now();
+        let e = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(lock(&w.browser.loads).len(), 1);
+        // The answer's `error` says it was for a hop, whoever built the failure.
+        assert!(f.hop);
+        assert_eq!(netted(&f).unwrap()["hop"], true);
+    }
+
+    /// The user allowed the site the call started on, and it sent the browser on to another one:
+    /// the failure is for that hop, and doesn't claim the allowed site is still refused.
+    #[tokio::test(start_paused = true)]
+    async fn a_hop_after_a_yes_does_not_say_the_allowed_site_is_refused() {
+        let flag = Arc::<std::sync::atomic::AtomicBool>::default();
+        let page = Page::from_html("https://gated.example/", "<p>x</p>");
+        let fake = Fake {
+            pages: [("gated.example", page)].into(),
+            until_allowed: Some(flag.clone()),
+            hop: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag,
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let e = ASK.scope(user as Arc<dyn Ask>, fetch).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert!(f.hop, "{f}");
+        assert!(!f.message.contains("still refuses"), "{f}");
+    }
+
+    /// An MCP host whose user says no after `after`, while the call waits.
+    struct LateNo(Duration);
+
+    impl Ask for LateNo {
+        fn ask<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+            Box::pin(async move {
+                tokio::time::sleep(self.0).await;
+                false
+            })
+        }
+    }
+
+    /// A no that comes while the call waits and polls ends the wait there, and says so.
+    #[tokio::test(start_paused = true)]
+    async fn a_no_during_the_wait_ends_it() {
+        let w = web_until_allowed(Arc::default());
+        let started = tokio::time::Instant::now();
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let user = Arc::new(LateNo(Duration::from_secs(5))) as Arc<dyn Ask>;
+        let e = ASK.scope(user, fetch).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert!(f.message.contains("chose not to allow"), "{f}");
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+        // Looks at 0, 2 and 4 s, and no more after the no.
+        assert_eq!(lock(&w.browser.loads).len(), 3);
+    }
+
+    /// `--ask never` fails at once even where somebody could be told (a terminal, notifications).
+    #[tokio::test(start_paused = true)]
+    async fn ask_never_fails_at_once_whatever_the_terminal_says() {
+        let w = web_until_allowed(Arc::default())
+            .attended(true)
+            .ask_never(true);
+        let started = tokio::time::Instant::now();
+        let e = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(lock(&w.browser.loads).len(), 1);
+    }
+
+    /// A call cancelled mid-wait leaves nothing that blocks the next one, which doesn't tell the
+    /// user again within a minute, and does after.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_wait_leaves_nothing_behind_and_does_not_tell_twice() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone()).attended(true);
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let cancelled = tokio::time::timeout(Duration::from_secs(10), fetch).await;
+        assert!(cancelled.is_err());
+        assert!(lock(&w.extension_silent).is_empty());
+        // Told when it began: not due again within a minute, due after.
+        assert!(!w.tell_due("gated.example"));
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(w.tell_due("gated.example"));
+        // And the next call waits and goes on as ever.
+        allow_after(&flag, Duration::from_secs(3));
+        let got = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await;
+        assert!(got.is_ok(), "{:?}", got.err());
+    }
+
+    /// Two calls share the question, but each keeps its own five minutes: the first giving up
+    /// doesn't end the wait of one that began later.
+    #[tokio::test(start_paused = true)]
+    async fn each_call_keeps_its_own_five_minutes() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone());
+        let user = Arc::new(Clicks {
+            says: None,
+            flag: Arc::default(),
+            asked: Mutex::default(),
+        });
+        allow_after(&flag, Duration::from_secs(450));
+        let first = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let later = async {
+            tokio::time::sleep(Duration::from_secs(200)).await;
+            w.fetch("https://gated.example/other", Extract::Auto, 0, 100)
+                .await
+        };
+        let (a, b) = ASK
+            .scope(user as Arc<dyn Ask>, async { tokio::join!(first, later) })
+            .await;
+        let f = Failure::of(&a.err().unwrap());
+        assert!(f.message.contains("within 5 minutes"), "{f}");
+        assert!(b.is_ok(), "{:?}", b.err());
+    }
+
     /// An MCP host's user who answers whether a host may load with their session.
     struct Allower {
         answer: Allow,
@@ -4509,6 +5100,16 @@ pub(crate) mod tests {
             .collect();
         let c = stores[2].error.as_ref().unwrap();
         assert_eq!(c.host.as_deref(), Some("c.test"));
+        // A refused hop keeps saying so when it is collapsed.
+        let hopped = |store: &str| StoreAnswer {
+            error: Some(Failure::new(Code::SiteNotAllowed, "hop").host(store).hop()),
+            ..answer(store, None)
+        };
+        let mut hops = vec![hopped("e.test"), hopped("f.test")];
+        said_once(&mut hops);
+        let f = hops[1].error.as_ref().unwrap();
+        assert_eq!(f.message, "the same as e.test");
+        assert!((f.hop, f.host.as_deref()) == (true, Some("f.test")));
         assert_eq!(
             errors,
             [
@@ -4914,6 +5515,10 @@ pub(crate) mod tests {
     /// Pages that each redirect to the next of `sites`, as the user's browser sees them, and the
     /// last page `last`: the extension stops a tab at each site's edge.
     fn chain(sites: &[&'static str], last: Page) -> Web<Fake> {
+        chain_with(sites, last, None)
+    }
+
+    fn chain_with(sites: &[&'static str], last: Page, slow: Option<Duration>) -> Web<Fake> {
         let mut pages: HashMap<&'static str, Page> = HashMap::new();
         for pair in sites.windows(2) {
             let next = Page::from_html(&format!("https://{}/next", pair[1]), "");
@@ -4923,6 +5528,7 @@ pub(crate) mod tests {
         let fake = Fake {
             pages,
             stops: true,
+            slow,
             ..Fake::default()
         };
         web_with(Via::User, fake)
@@ -5017,6 +5623,60 @@ pub(crate) mod tests {
             .map(|(_, s)| s[0].clone())
             .collect();
         assert_eq!(scopes, ["a.example", "*.b.example"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_of_slow_hops_stops_after_the_time_one_page_gets() {
+        // Each page takes 200 seconds, as one waiting for a bot check does: the chain is past
+        // the five minutes when the second escapes, so the third is the one that is refused.
+        let sites = [
+            "a.example",
+            "b.example",
+            "c.example",
+            "d.example",
+            "e.example",
+        ];
+        let end = Page::from_html("about:blank", "<main><p>End</p></main>");
+        let w = chain_with(&sites, end, Some(Duration::from_secs(200)));
+        let start = tokio::time::Instant::now();
+        let e = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!(f.code, Code::Unfinished, "{f}");
+        assert!(f.message.contains("for 5 minutes"), "{}", f.message);
+        assert!(f.message.contains("c.example"), "{}", f.message);
+        assert_eq!(start.elapsed(), Duration::from_secs(400));
+        assert_eq!(f.host.as_deref(), Some("a.example"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_the_user_takes_to_allow_a_hop_is_not_the_chains() {
+        // b and c each wait three minutes to be allowed: past the chain's five minutes when c
+        // escapes, though no page was slow.
+        let gate = || Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (b, c) = (gate(), gate());
+        let next = |host: &str| Page::from_html(&format!("https://{host}/next"), "");
+        let fake = Fake {
+            pages: [
+                ("a.example", next("b.example")),
+                ("b.example", next("c.example")),
+                ("c.example", next("d.example")),
+                (
+                    "d.example",
+                    Page::from_html("about:blank", "<main><p>End</p></main>"),
+                ),
+            ]
+            .into(),
+            gates: [("b.example", b.clone()), ("c.example", c.clone())].into(),
+            stops: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        allow_after(&b, Duration::from_secs(180));
+        allow_after(&c, Duration::from_secs(360));
+        let start = tokio::time::Instant::now();
+        let got = w.fetch("https://a.example/", Extract::Auto, 0, 100).await;
+        assert!(got.unwrap().content.contains("End"));
+        assert!(start.elapsed() > ANSWER_WITHIN);
     }
 
     #[tokio::test]
@@ -5673,7 +6333,11 @@ pub(crate) mod tests {
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!(e.code, Code::ExtensionRequired);
-        assert!(e.user.unwrap().contains("set `method` to `extension`"));
+        assert!(
+            e.user
+                .unwrap()
+                .contains("set `web.method` (or `method`) to `extension`")
+        );
         // The other stores loaded; Google Shopping never did.
         assert!(loads(&w).iter().all(|(host, _)| host != "www.google.com"));
     }

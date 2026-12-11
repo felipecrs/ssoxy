@@ -51,6 +51,11 @@ impl CaptureSource {
 }
 
 impl CookieSource for CaptureSource {
+    /// A request's header holds names and values and no flags.
+    fn reports_flags(&self) -> bool {
+        false
+    }
+
     fn load(&self, target: &Url) -> Result<Found> {
         let first = !self.captured.swap(true, Ordering::Relaxed) && self.read_at_start();
         let site = self.opts.capture_url.origin().ascii_serialization();

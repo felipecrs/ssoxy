@@ -23,6 +23,61 @@ pub struct Note {
     allows: bool,
 }
 
+/// What the command that began says of itself, for [`running`].
+static BEGUN: std::sync::OnceLock<(Timestamp, String, Option<String>)> = std::sync::OnceLock::new();
+
+/// How long a command lives before it says it is running: a short one (most shim calls) writes
+/// only its ending, as every command did before the dashboard (ADR 0051 amends ADR 0044).
+const RUNNING_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How often a command that lives long looks for its line to be gone from the log.
+const RUNNING_CHECK: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Says that a command that keeps running (`run`, `mcp`, `web mcp`) has begun, with this process's
+/// id, for the dashboard's list of what is in use now (ADR 0051): a `running` line, written once
+/// the command has lived [`RUNNING_AFTER`] and again when the log was set aside under it, so that
+/// a command that runs for weeks stays on the list. Call it where the command starts its work,
+/// after the gates that stop it at once. The thread dies with the process.
+pub fn running() {
+    let Some((at, command, host)) = BEGUN.get() else {
+        return;
+    };
+    let (at, command, host) = (*at, command.clone(), host.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(RUNNING_AFTER);
+        let Ok(paths) = Paths::get() else { return };
+        let path = log::path(&paths);
+        let write = || {
+            let line = log::Running {
+                at,
+                command: &command,
+                host: host.clone(),
+                outcome: Outcome::Running,
+                pid: std::process::id(),
+            };
+            let written = line.write(&path);
+            if let Err(e) = &written {
+                ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+            }
+            written.is_ok()
+        };
+        let size = || std::fs::metadata(&path).map_or(0, |m| m.len());
+        if !write() {
+            return;
+        }
+        let mut last = size();
+        loop {
+            std::thread::sleep(RUNNING_CHECK);
+            // A log that is smaller than it was has been set aside, with the line in `.1`: the
+            // next rotation would drop it.
+            if size() < last && !write() {
+                return;
+            }
+            last = size();
+        }
+    });
+}
+
 /// The host of the site's URL.
 fn host_of(url: &Url) -> Option<String> {
     url.host_str().map(str::to_owned)
@@ -59,10 +114,13 @@ pub fn begin(cli: &Cli) -> Option<Note> {
             None,
         ),
         // The host's own hook: it runs before every page fetch and must stay quick and silent.
-        Command::Schema(_) | Command::Log(_) | Command::Hook(_) => return None,
+        // The dashboard reads ssoxy's own state; what it changes it writes as `tui` lines itself.
+        Command::Schema(_) | Command::Log(_) | Command::Hook(_) | Command::Tui => return None,
     };
+    let at = Timestamp::now();
+    let _ = BEGUN.set((at, command.clone(), host.clone()));
     Some(Note {
-        at: Timestamp::now(),
+        at,
         began: Instant::now(),
         allows: command.starts_with("allow "),
         command,
