@@ -49,7 +49,7 @@ table: neither can present a per-pixel transparent software buffer).
 `crates/overlay` (this change) is the part that decides and draws: the cards (`Phase`, a closed list of
 `ButtonKind`), a `Scene` with its timing, the egui card (`Scene::frame` returns pixels, a size, the
 clicks and whether the pointer is on something clickable), the JSON-lines protocol, and the golden
-images. It opens no window. The window backends and the process come in phase 2.
+images. It opens no window. The window backends and the process are in the next part of this section.
 
 ### 2. Measured candidates
 
@@ -97,7 +97,7 @@ built: `fltk`, `sdl2` (a C library), `minifb` (no alpha), `pixels`, `floem`, `xi
 ADR replaces) was 0.62 to 0.82 MB all in, with every wrap, truncation and hit-test written by hand. egui
 is **about 2.6 MB more** (3.4 MB stand-alone, so roughly +25% on a 13.8 MB binary), for layout, text
 wrapping with an ellipsis, shadows, and hit-testing and hover that come ready. The owner decided that
-is worth it; the real delta in ssoxy is measured in phase 2.
+is worth it; the real delta in ssoxy is in Consequences.
 
 The cost of a frame, with the real `Scene` (a waiting card, a 380 x 134 logical pixel window), the repo's
 `z` profile:
@@ -129,8 +129,8 @@ window backend sends them, so `tests/interaction.rs` clicks the buttons, the ×,
 #### Fonts and animation
 
 egui's `default_fonts` are off and `FontDefinitions::empty()` is given Inter, subset to Latin (22 KB a
-weight, SIL OFL 1.1 with no reserved name, `crates/overlay/assets/Inter-LICENSE.txt`, to ship in the
-release archives in phase 2): nothing depends on a font of the system. A glyph the font lacks is drawn as
+weight, SIL OFL 1.1 with no reserved name, `crates/overlay/assets/Inter-LICENSE.txt`, shipped next to the binary in the
+release archives): nothing depends on a font of the system. A glyph the font lacks is drawn as
 `?` (the hostile-text golden image has one), after `text::clean` has escaped every control character.
 
 Motion is an easing of the time since a phase began (`anim.rs`), evaluated at egui's input time, rather
@@ -167,12 +167,20 @@ place for the reduced-motion and theme lookups). **One per user.**
 - It exits when it has had no card and no connection for 10 seconds, so a quiet machine has no
   process and the next wait does not pay the start-up twice in a row.
 - It owns the window, the stack, the animation clock, the theme (Windows `AppsUseLightTheme`, macOS
-  `AppleInterfaceStyle`, Linux the `color-scheme` portal setting) and reduced motion (Windows
-  `SPI_GETCLIENTAREAANIMATION`, macOS `accessibilityDisplayShouldReduceMotion`, GNOME
-  `enable-animations`, and `SSOXY_REDUCE_MOTION=1` anywhere). The place is a corner: bottom right on
-  Windows and Linux, top right on macOS, inside the work area (`SPI_GETWORKAREA`, `NSScreen.visibleFrame`,
-  `_NET_WORKAREA`).
-- It draws only when something moves or changes (`Scene::next_frame_in`), so an idle overlay sleeps.
+  `AppleInterfaceStyle`, Linux the `color-scheme` setting of the XDG settings portal, which GNOME, KDE
+  and the others answer, read with `gdbus` or `busctl`, then `gsettings`, then light) and reduced motion
+  (Windows `SPI_GETCLIENTAREAANIMATION`, macOS `accessibilityDisplayShouldReduceMotion`, GNOME's
+  `enable-animations` through the portal or `gsettings`, and `SSOXY_REDUCE_MOTION=1` anywhere). On Linux
+  these programs run on a thread of their own with a second and a half each, so a desktop that hangs
+  on them costs nothing. The place is a corner: bottom right on Windows and Linux, top right on macOS,
+  inside the work area (`SPI_GETWORKAREA`, `NSScreen.visibleFrame`, on X11 the primary monitor's part
+  of `_NET_WORKAREA`). Without a compositor (`_NET_WM_CM_S0` has no owner) the X11 window is drawn
+  over the theme's ground instead of transparent, so the corners are square and not black.
+- It draws only when something moves or changes (`Scene::next_frame_in`), an input or a message came,
+  or the desktop's settings changed: a still card is drawn once, and the loop waits a second at a time
+  where a wake-up can end the wait (Windows, X11) and looks every 50 ms where it cannot (macOS).
+  When the window system goes away (the X connection closes) the loop ends with an error, the process
+  exits and its clients fall back to stderr.
 
 #### The protocol
 
@@ -275,7 +283,7 @@ the clock changes. At most 4 cards show; the rest are a pill. Esc dismisses the 
 **Keyboard and focus.** A card never takes the focus by itself: it is shown without activation
 (`SW_SHOWNOACTIVATE`, an X11 input hint of false, a non-activating panel), so typing elsewhere goes
 on. A click on a card does give it the focus, and then Esc closes it and Tab and Enter reach the
-buttons (phase 2). Nothing else can reach them, and a card that cannot take the focus cannot hear Esc:
+buttons. Nothing else can reach them, and a card that cannot take the focus cannot hear Esc:
 that is the cost of not stealing it, and the reason `WS_EX_NOACTIVATE` is left off.
 
 The golden images (`crates/overlay/tests/golden/`, 380 px wide at 1x) are the design as drawn:
@@ -299,7 +307,7 @@ process of the user can open. So:
 | Any process of the same user, including an agent | It can connect and show a card, as it can show a toast or any window today. A card carries no URL, no command and no free label: only a host, one line of words and buttons from the closed list. A click is delivered to the connection that sent the card, so one process cannot receive another's click and cannot answer another's question. What the agent could show it can already do: open a page itself. It cannot make the overlay open anything, because the overlay opens nothing. This is the same trust as an agent writing a message on the terminal; it is not a boundary, and is not claimed as one. |
 | A process that starts a fake overlay first | It gets the cards the real one would, which hold a host name and a phase. The client's owner check stops another user; a process of the same user could read ssoxy's log and the files in its folder just as well. The overlay is started from `current_exe()`, never `PATH`, and the endpoint comes from `SSOXY_HOME`, the variable that already redirects ssoxy's own state, so there is no new variable for a spoof to ride on. |
 | Synthetic input (`SendInput`, `PostMessage`, an accessibility API) or a pseudo-terminal | It can press a button on a card. Every button navigates or stops waiting, and does what the sender already decided: the process that showed `open_sign_in` opens the login URL from its own state. There is no button that approves. |
-| A flood | One connection: 8 cards and 4 KiB a line (both in the protocol already); a rate cap and a cap of sixteen connections come in phase 2. The overlay's cost is bounded, and when it fails the wait goes on. |
+| A flood | One connection: 8 cards and 4 KiB a line (both in the protocol already); and the overlay caps a client at 50 messages a second and itself at sixteen clients. The overlay's cost is bounded, and when it fails the wait goes on. |
 | A card that lies about itself | The words are cleaned (`text::clean`: control characters, bidirectional overrides and zero-width characters become visible `\u{..}` escapes, one line, at most 400 characters; a glyph the font lacks is a `?`), and a test draws a hostile string. No cookie value, query or page text is ever sent (ADR 0044): a card's words are ssoxy's own. |
 
 **The decision rule.** Progress, tracking and "open this page" move to the overlay. **Anything that
@@ -315,7 +323,7 @@ approves stays where it is**, an OS dialog or the extension's popup:
 `--ask never` keeps its meaning and is not weakened: it still means ssoxy shows no question and never
 waits on one. `--notify` stays the name of the switch for the card (`never` shows nothing but the stderr
 line; `auto` turns it off on `CI`), because the card is what a notification now is and a rename would
-break every script and config for no gain; its help and the docs change in phase 2.
+break every script and config for no gain; its help and the docs say what it does now.
 
 ## Consequences
 

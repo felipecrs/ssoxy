@@ -46,7 +46,7 @@ struct Seen {
 impl Seen {
     /// How many pixels a point of the card is, from the window's width.
     fn scale(&self) -> f64 {
-        (f64::from(self.width) / WINDOW_W).round().max(1.0)
+        f64::from(self.width) / WINDOW_W
     }
 }
 
@@ -311,10 +311,9 @@ mod platform {
         unsafe {
             if std::env::var_os("DISPLAY").is_none() {
                 if !std::path::Path::new("/tmp/.X11-unix/X0").exists() {
-                    say_not_asserted(
-                        "this session has no X server (XWayland) to draw the overlay on",
-                    );
-                    return false;
+                    // The Linux e2e runs only in the desktop containers, which have XWayland: a
+                    // session without it is a broken image, and passing quietly would hide it.
+                    panic!("this session has no X server (XWayland) to draw the overlay on");
                 }
                 std::env::set_var("DISPLAY", ":0");
             }

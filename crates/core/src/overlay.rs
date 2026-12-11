@@ -304,6 +304,9 @@ pub(crate) mod tests {
         /// This is the thread that shows a notice for a test's thread: the switch for notifications
         /// is the test thread's own, and was checked before this thread started.
         static NOTICE: Cell<bool> = const { Cell::new(false) };
+        /// `--no-open` or `SSOXY_NO_OPEN` is given ([`crate::browser::no_open`]; in a test that is
+        /// always so, which would hide every card, so a test says it with [`forbid_windows`]).
+        static FORBID: Cell<bool> = const { Cell::new(false) };
     }
 
     fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
@@ -326,6 +329,7 @@ pub(crate) mod tests {
     impl Drop for Guard {
         fn drop(&mut self) {
             HERE.set(false);
+            FORBID.set(false);
             *lock(&FAKE) = None;
         }
     }
@@ -335,18 +339,24 @@ pub(crate) mod tests {
         f(lock(&FAKE).as_mut().expect("a fake overlay"))
     }
 
+    /// Pretends `--no-open` was given, as for the real overlay ([`available`]).
+    pub fn forbid_windows(on: bool) {
+        FORBID.set(on);
+    }
+
     pub fn fake_available() -> bool {
-        HERE.get() && lock(&FAKE).as_ref().is_some_and(|f| !f.down)
+        HERE.get() && !FORBID.get() && lock(&FAKE).as_ref().is_some_and(|f| !f.down)
     }
 
     /// Whether this thread belongs to a test that has an overlay: the thread that shows a notice
     /// takes it from the one that started it.
-    pub fn here() -> bool {
-        HERE.get()
+    pub fn here() -> (bool, bool) {
+        (HERE.get(), FORBID.get())
     }
 
-    pub fn set_notice_thread(here: bool) {
+    pub fn set_notice_thread((here, forbid): (bool, bool)) {
         HERE.set(here);
+        FORBID.set(forbid);
         NOTICE.set(true);
     }
 
@@ -354,7 +364,7 @@ pub(crate) mod tests {
         // Only a test that has an overlay shows on it: a test running beside it, with none, must not
         // put its cards on the other's. As the real overlay, nothing shows while notifications are
         // off (the thread a notice is shown on checked that already).
-        if !HERE.get() || (!NOTICE.get() && !crate::notify::is_on()) {
+        if !HERE.get() || FORBID.get() || (!NOTICE.get() && !crate::notify::is_on()) {
             return false;
         }
         let delay = lock(&FAKE).as_ref().map(|f| f.delay).unwrap_or_default();

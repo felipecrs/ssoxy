@@ -69,6 +69,20 @@ sits above the other windows, never takes the keyboard from what you are typing 
 look of the extension's popup, light or dark as your desktop is. It stays still when your desktop
 asks for less motion. Every message is also a line on stderr.
 
+How it follows your desktop:
+
+| | Dark or light | Less motion |
+|---|---|---|
+| Windows | The apps theme | Animation effects off |
+| macOS | The appearance | Reduce motion |
+| Linux | The `color-scheme` of the settings portal (GNOME, KDE and others), then GNOME's setting, then light | GNOME's animations switch |
+| Any | | `SSOXY_REDUCE_MOTION=1` |
+
+On Linux the card needs an X server to draw on (XWayland on GNOME and KDE), it sits in the primary
+monitor's work area, and on a desktop with no compositor it is opaque with square corners. The Inter
+font it uses is under the SIL Open Font License, whose text is in the release archive
+(`Inter-LICENSE.txt`) next to the binary.
+
 While ssoxy waits for you, the card says where the wait stands:
 
 | Card | When |

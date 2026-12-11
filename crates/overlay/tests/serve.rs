@@ -35,6 +35,9 @@ struct Shared {
     script: VecDeque<Vec<Input>>,
     /// The size of each frame shown, the empty frame being 1 x 1.
     frames: Vec<(u32, u32)>,
+    /// The window system goes away at this wait (a closed X connection).
+    fail_at_wait: Option<usize>,
+    waits: usize,
 }
 
 struct Fake(Arc<Mutex<Shared>>);
@@ -50,21 +53,22 @@ impl Surface for Fake {
     fn waker(&self) -> Waker {
         Box::new(|| {})
     }
-    fn wait(&mut self, timeout: Duration) -> Vec<Input> {
+    fn wait(&mut self, timeout: Duration) -> std::io::Result<Vec<Input>> {
         std::thread::sleep(timeout.min(Duration::from_millis(5)));
-        self.0
-            .lock()
-            .unwrap()
-            .script
-            .pop_front()
-            .unwrap_or_default()
+        let mut s = self.0.lock().unwrap();
+        s.waits += 1;
+        if s.fail_at_wait.is_some_and(|n| s.waits >= n) {
+            return Err(std::io::Error::other("the X connection closed"));
+        }
+        Ok(s.script.pop_front().unwrap_or_default())
     }
-    fn present(&mut self, frame: &Frame) {
+    fn present(&mut self, frame: &Frame) -> std::io::Result<()> {
         self.0
             .lock()
             .unwrap()
             .frames
             .push((frame.width, frame.height));
+        Ok(())
     }
 }
 
@@ -160,11 +164,20 @@ fn overlay() -> (
     Arc<Mutex<Shared>>,
     std::thread::JoinHandle<std::io::Result<()>>,
 ) {
+    overlay_for(Duration::from_millis(600))
+}
+
+/// The same, which stays for `idle` with nothing to show.
+fn overlay_for(
+    idle: Duration,
+) -> (
+    Arc<Mutex<Shared>>,
+    std::thread::JoinHandle<std::io::Result<()>>,
+) {
     let shared = Arc::new(Mutex::new(Shared::default()));
     let listener = Listener::bind().expect("bind");
     let surface = Fake(shared.clone());
-    let join =
-        std::thread::spawn(move || serve(Box::new(surface), listener, Duration::from_millis(600)));
+    let join = std::thread::spawn(move || serve(Box::new(surface), listener, idle));
     (shared, join)
 }
 
@@ -276,4 +289,72 @@ fn a_client_whose_overlay_does_not_answer_or_closes_does_not_hang() {
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _wake = ssoxy_overlay::ipc::connect();
     server.join().unwrap();
+}
+
+#[test]
+fn an_overlay_whose_window_system_goes_away_ends_and_hangs_up_on_its_clients() {
+    let _turn = one_at_a_time();
+    let (shared, overlay) = overlay();
+    let (tx, rx) = mpsc::channel();
+    let c = client(move |e| {
+        let _ = tx.send(e);
+    });
+    assert!(c.show(&Card::new(
+        "a",
+        "a.example.com",
+        "Brave",
+        Phase::WaitingSignIn
+    )));
+    until("the card to be drawn", || {
+        shared.lock().unwrap().frames.iter().any(|f| f.0 > 1)
+    });
+    shared.lock().unwrap().fail_at_wait = Some(1);
+    // It ends with an error, and does not spin.
+    let ended = overlay.join().unwrap();
+    assert!(ended.is_err(), "{ended:?}");
+    // The client sees the connection end, and the overlay is down for it.
+    until("the client to see it", || !c.is_alive());
+    assert!(rx.try_recv().is_err());
+    assert!(!c.show(&Card::new(
+        "b",
+        "b.example.com",
+        "Brave",
+        Phase::WaitingSignIn
+    )));
+}
+
+#[test]
+fn a_still_card_is_not_drawn_again_and_an_idle_overlay_draws_nothing() {
+    let _turn = one_at_a_time();
+    let (shared, overlay) = overlay_for(Duration::from_secs(60));
+    let c = client(|_| {});
+    // A failed wait does not move after its shake: nothing changes on it.
+    assert!(c.show(&Card::new(
+        "f",
+        "a.example.com",
+        "Brave",
+        Phase::Failed {
+            why: "The browser has to be closed first.".into()
+        }
+    )));
+    until("the card to be drawn", || {
+        shared.lock().unwrap().frames.iter().any(|f| f.0 > 1)
+    });
+    // The card has entered and shaken.
+    std::thread::sleep(Duration::from_millis(2500));
+    let before = shared.lock().unwrap().frames.len();
+    let waits = shared.lock().unwrap().waits;
+    std::thread::sleep(Duration::from_millis(1500));
+    let s = shared.lock().unwrap();
+    assert!(
+        s.waits > waits + 10,
+        "the loop kept looking: {} waits",
+        s.waits - waits
+    );
+    assert_eq!(s.frames.len(), before, "a still card is not drawn again");
+    drop(s);
+    // Quiet: end it by the error the window system gives.
+    drop(c);
+    shared.lock().unwrap().fail_at_wait = Some(0);
+    assert!(overlay.join().unwrap().is_err());
 }

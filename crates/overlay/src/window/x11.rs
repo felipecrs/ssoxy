@@ -2,7 +2,7 @@
 //! blends, `override-redirect` so no window manager places, decorates or focuses it, typed as a
 //! notification and kept above. A click gives it the keyboard focus, and then Esc closes the card.
 //! Wayland without XWayland has no window yet (ADR 0057).
-use super::{Env, Input, Surface, TITLE, Waker};
+use super::{Env, Input, Surface, TITLE, Waker, desktop::Settings};
 use crate::Frame;
 use std::{
     io,
@@ -11,8 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 use x11rb::{
-    connection::Connection,
-    protocol::{Event, xproto::*},
+    connection::{Connection, RequestConnection as _},
+    protocol::{Event, randr::ConnectionExt as _, xproto::*},
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
@@ -32,6 +32,19 @@ fn err(e: impl std::fmt::Display) -> io::Error {
 
 pub struct Window {
     conn: Arc<RustConnection>,
+    screen_num: usize,
+    /// What the desktop prefers, asked on a thread of its own ([`desktop`](super::desktop)).
+    settings: Settings,
+    /// Whether a compositor blends the window's alpha: without one the transparent corners would be
+    /// black, and the card is drawn opaque instead.
+    composited: bool,
+    /// The bottom right corner of the primary monitor's work area, found when the window is mapped
+    /// and again when the environment is read, not on every frame.
+    anchor: Option<(i32, i32)>,
+    /// Where the window was last put: x, y, width, height.
+    geometry: (i32, i32, u32, u32),
+    /// What had the keyboard before a click gave it to the card, to give back when the card leaves.
+    prev_focus: Option<(Window32, InputFocus)>,
     win: Window32,
     depth: u8,
     gc: Gcontext,
@@ -179,9 +192,17 @@ impl Window {
             .map_err(err)?;
         let escape = escape_keycode(&conn);
         conn.flush().map_err(err)?;
-        let env = (read_env(&conn, root), Instant::now());
+        let settings = Settings::start();
+        let env = (read_env(&conn, root, &settings), Instant::now());
+        let composited = compositor_runs(&conn, n);
         Ok(Self {
             conn,
+            screen_num: n,
+            settings,
+            composited,
+            anchor: None,
+            geometry: (0, 0, 0, 0),
+            prev_focus: None,
             win,
             depth,
             gc,
@@ -199,9 +220,18 @@ impl Window {
         })
     }
 
-    fn work_area(&self) -> (i32, i32) {
-        // `_NET_WORKAREA` is the screen without panels: x, y, width, height of the first desktop.
-        let area = (|| {
+    /// The bottom right corner of the primary monitor's work area (the monitor without panels), as
+    /// far as the desktop says: `_NET_WORKAREA` is the union over all monitors, so it is cut to the
+    /// primary monitor's rectangle (RandR), and the whole screen stands in for what is not known.
+    fn find_anchor(&self) -> (i32, i32) {
+        let rect = |x: i32, y: i32, w: i32, h: i32| (x, y, x + w, y + h);
+        let screen = rect(
+            0,
+            0,
+            i32::from(self.screen_size.0),
+            i32::from(self.screen_size.1),
+        );
+        let work = (|| {
             let atom = self
                 .conn
                 .intern_atom(false, b"_NET_WORKAREA")
@@ -216,40 +246,90 @@ impl Window {
                 .reply()
                 .ok()?;
             let v: Vec<u32> = reply.value32()?.collect();
-            (v.len() == 4).then(|| ((v[0] + v[2]) as i32, (v[1] + v[3]) as i32))
+            (v.len() == 4).then(|| rect(v[0] as i32, v[1] as i32, v[2] as i32, v[3] as i32))
         })();
-        area.unwrap_or((i32::from(self.screen_size.0), i32::from(self.screen_size.1)))
+        let monitor = (|| {
+            let monitors = self
+                .conn
+                .randr_get_monitors(self.root, true)
+                .ok()?
+                .reply()
+                .ok()?
+                .monitors;
+            let m = monitors.iter().find(|m| m.primary).or(monitors.first())?;
+            Some(rect(
+                i32::from(m.x),
+                i32::from(m.y),
+                i32::from(m.width),
+                i32::from(m.height),
+            ))
+        })();
+        let area = match (monitor, work) {
+            (Some(m), Some(w)) => {
+                let cut = (m.0.max(w.0), m.1.max(w.1), m.2.min(w.2), m.3.min(w.3));
+                if cut.0 < cut.2 && cut.1 < cut.3 {
+                    cut
+                } else {
+                    m
+                }
+            }
+            (Some(m), None) => m,
+            (None, Some(w)) => w,
+            (None, None) => screen,
+        };
+        (area.2, area.3)
     }
 
-    fn draw(&self) {
+    /// The window's pixels as the server wants them, in strips that fit a request (a card at a high
+    /// scale is larger than the 256 KiB a server takes without BIG-REQUESTS).
+    fn draw(&self) -> io::Result<()> {
         if self.last.is_empty() {
-            return;
+            return Ok(());
         }
-        let _ = self.conn.put_image(
-            ImageFormat::Z_PIXMAP,
-            self.win,
-            self.gc,
-            self.size.0 as u16,
-            self.size.1 as u16,
-            0,
-            0,
-            0,
-            self.depth,
-            &self.last,
-        );
-        let _ = self.conn.flush();
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let row = w * 4;
+        let most = self.conn.maximum_request_bytes().saturating_sub(64);
+        let rows = (most / row.max(1)).clamp(1, h);
+        for (n, strip) in self.last.chunks(rows * row).enumerate() {
+            self.conn
+                .put_image(
+                    ImageFormat::Z_PIXMAP,
+                    self.win,
+                    self.gc,
+                    w as u16,
+                    (strip.len() / row) as u16,
+                    0,
+                    (n * rows) as i16,
+                    0,
+                    self.depth,
+                    strip,
+                )
+                .map_err(err)?;
+        }
+        self.conn.flush().map_err(err)
     }
 
-    fn translate(&self, event: Event, out: &mut Vec<Input>) {
+    fn translate(&mut self, event: Event, out: &mut Vec<Input>) -> io::Result<()> {
         match event {
-            Event::Expose(e) if e.count == 0 => self.draw(),
+            Event::Expose(e) if e.count == 0 => self.draw()?,
             Event::MotionNotify(m) => out.push(Input::Moved(Some((
                 f32::from(m.event_x) / self.scale,
                 f32::from(m.event_y) / self.scale,
             )))),
             Event::LeaveNotify(_) => out.push(Input::Moved(None)),
             Event::ButtonPress(b) if b.detail == 1 => {
-                // A click gives the card the keyboard, so Esc closes it. Nothing else takes the focus.
+                // A click gives the card the keyboard, so Esc closes it. Nothing else takes the focus,
+                // and the one that had it gets it back when the card leaves.
+                if self.prev_focus.is_none()
+                    && let Some(now) = self
+                        .conn
+                        .get_input_focus()
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                    && now.focus != self.win
+                {
+                    self.prev_focus = Some((now.focus, now.revert_to));
+                }
                 let _ = self.conn.set_input_focus(
                     InputFocus::POINTER_ROOT,
                     self.win,
@@ -265,6 +345,7 @@ impl Window {
             Event::KeyPress(k) if Some(k.detail) == self.escape => out.push(Input::Escape),
             _ => {}
         }
+        Ok(())
     }
 }
 
@@ -283,9 +364,26 @@ fn escape_keycode(conn: &RustConnection) -> Option<Keycode> {
         .map(|i| min + i as u8)
 }
 
-/// How the desktop wants things drawn. `Xft.dpi` is the scale; GNOME's settings are the theme and
-/// the animations switch; `SSOXY_REDUCE_MOTION=1` asks for calm on any desktop.
-fn read_env(conn: &RustConnection, root: Window32) -> Env {
+/// Whether a compositor owns `_NET_WM_CM_S<screen>`, which is what a window's alpha needs.
+fn compositor_runs(conn: &RustConnection, screen: usize) -> bool {
+    (|| {
+        let atom = conn
+            .intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let owner = conn.get_selection_owner(atom).ok()?.reply().ok()?.owner;
+        Some(owner != x11rb::NONE)
+    })()
+    // Not known: draw as if there were one, which is what nearly every desktop has.
+    .unwrap_or(true)
+}
+
+/// How the desktop wants things drawn. `Xft.dpi` is the scale; the theme and the animations switch
+/// come from [`Settings`] (the settings portal, then GNOME's settings), and
+/// `SSOXY_REDUCE_MOTION=1`, which the overlay's loop reads, asks for calm on any desktop.
+fn read_env(conn: &RustConnection, root: Window32, settings: &Settings) -> Env {
     let scale = (|| {
         let reply = conn
             .get_property(
@@ -309,33 +407,30 @@ fn read_env(conn: &RustConnection, root: Window32) -> Env {
         Some((dpi / 96.0).clamp(1.0, 4.0))
     })()
     .unwrap_or(1.0);
-    let gsetting = |key: &str| -> Option<String> {
-        let out = std::process::Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", key])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    };
-    let dark =
-        gsetting("color-scheme").is_none_or(|s| !s.contains("default") && !s.contains("light"));
-    let reduce_motion = gsetting("enable-animations").is_some_and(|s| s == "false")
-        || std::env::var_os("SSOXY_REDUCE_MOTION").is_some_and(|v| v == "1");
+    let prefs = settings.get();
     Env {
         scale,
-        dark,
-        reduce_motion,
+        dark: prefs.dark,
+        reduce_motion: prefs.reduce_motion,
     }
 }
 
 impl Surface for Window {
     fn env(&mut self) -> Env {
         if self.env.1.elapsed() > Duration::from_secs(60) {
-            self.env = (read_env(&self.conn, self.root), Instant::now());
+            self.env = (
+                read_env(&self.conn, self.root, &self.settings),
+                Instant::now(),
+            );
             self.scale = self.env.0.scale;
+            self.composited = compositor_runs(&self.conn, self.screen_num);
+            // A monitor or a panel may have moved.
+            self.anchor = None;
+        } else {
+            // The theme the portal gave since, which is not a round trip to the server.
+            let prefs = self.settings.get();
+            self.env.0.dark = prefs.dark;
+            self.env.0.reduce_motion = prefs.reduce_motion;
         }
         self.env.0
     }
@@ -351,16 +446,18 @@ impl Surface for Window {
         })
     }
 
-    fn wait(&mut self, timeout: Duration) -> Vec<Input> {
+    fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Input>> {
         let mut out = Vec::new();
         let mut ready = false;
         loop {
-            while let Ok(Some(event)) = self.conn.poll_for_event() {
+            // An error here is the connection: the server went away, and nothing more will come. It
+            // ends the overlay, and does not leave the loop to poll an end of file for ever.
+            while let Some(event) = self.conn.poll_for_event().map_err(err)? {
                 ready = true;
-                self.translate(event, &mut out);
+                self.translate(event, &mut out)?;
             }
             if ready || timeout.is_zero() {
-                return out;
+                return Ok(out);
             }
             let mut fd = libc::pollfd {
                 fd: self.conn.stream().as_raw_fd(),
@@ -370,52 +467,109 @@ impl Surface for Window {
             // SAFETY: one valid pollfd, and the timeout is in milliseconds.
             let n =
                 unsafe { libc::poll(&mut fd, 1, timeout.as_millis().min(i32::MAX as u128) as i32) };
-            if n <= 0 {
-                return out;
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    return Ok(out);
+                }
+                return Err(e);
             }
-            // Something arrived: read it, and return what it was (a wake-up gives no input).
+            if n == 0 {
+                return Ok(out);
+            }
+            if fd.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                return Err(io::Error::other("the X connection failed"));
+            }
+            // Something arrived: read it, and return what it was (a wake-up gives no input). An end
+            // of file shows as an error from `poll_for_event` on the next turn.
             ready = true;
         }
     }
 
-    fn present(&mut self, frame: &Frame) {
+    fn present(&mut self, frame: &Frame) -> io::Result<()> {
         if frame.width <= 1 && frame.height <= 1 {
             if self.mapped {
-                let _ = self.conn.unmap_window(self.win);
-                let _ = self.conn.flush();
+                self.conn.unmap_window(self.win).map_err(err)?;
                 self.mapped = false;
                 self.last.clear();
+                // The keyboard goes back to what had it, unless the user has moved it since.
+                if let Some((was, revert)) = self.prev_focus.take()
+                    && self
+                        .conn
+                        .get_input_focus()
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .is_some_and(|now| now.focus == self.win)
+                {
+                    let _ = self.conn.set_input_focus(revert, was, x11rb::CURRENT_TIME);
+                }
+                self.conn.flush().map_err(err)?;
             }
-            return;
+            return Ok(());
         }
         if frame.pointing != self.pointing {
             self.pointing = frame.pointing;
             let cursor = self.cursors[usize::from(self.pointing)];
-            let _ = self.conn.change_window_attributes(
-                self.win,
-                &ChangeWindowAttributesAux::new().cursor(cursor),
-            );
+            self.conn
+                .change_window_attributes(
+                    self.win,
+                    &ChangeWindowAttributesAux::new().cursor(cursor),
+                )
+                .map_err(err)?;
         }
-        // The pixels as the server wants them: premultiplied BGRA, little-endian ARGB.
+        // The pixels as the server wants them: premultiplied BGRA, little-endian ARGB. Without a
+        // compositor the alpha would show as black, so the card is put over the theme's own ground.
+        let ground: [u32; 3] = if self.env.0.dark {
+            [0x1c, 0x1c, 0x21]
+        } else {
+            [0xf5, 0xf5, 0xf7]
+        };
         self.last.clear();
         self.last.reserve(frame.pixels.len() * 4);
         for p in &frame.pixels {
-            self.last.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            if self.composited {
+                self.last.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            } else {
+                let behind = 255 - u32::from(p[3]);
+                let over = |c: u8, g: u32| (u32::from(c) + g * behind / 255).min(255) as u8;
+                self.last.extend_from_slice(&[
+                    over(p[2], ground[2]),
+                    over(p[1], ground[1]),
+                    over(p[0], ground[0]),
+                    255,
+                ]);
+            }
         }
-        let (x, y) = self.work_area();
-        let aux = ConfigureWindowAux::new()
-            .x(x - frame.width as i32)
-            .y(y - frame.height as i32)
-            .width(frame.width)
-            .height(frame.height)
-            .stack_mode(StackMode::ABOVE);
-        let _ = self.conn.configure_window(self.win, &aux);
+        let (x, y) = match self.anchor {
+            Some(a) => a,
+            None => {
+                let a = self.find_anchor();
+                self.anchor = Some(a);
+                a
+            }
+        };
+        let geometry = (
+            x - frame.width as i32,
+            y - frame.height as i32,
+            frame.width,
+            frame.height,
+        );
+        if geometry != self.geometry {
+            let aux = ConfigureWindowAux::new()
+                .x(geometry.0)
+                .y(geometry.1)
+                .width(frame.width)
+                .height(frame.height)
+                .stack_mode(StackMode::ABOVE);
+            self.conn.configure_window(self.win, &aux).map_err(err)?;
+            self.geometry = geometry;
+        }
         self.size = (frame.width, frame.height);
         if !self.mapped {
-            let _ = self.conn.map_window(self.win);
+            self.conn.map_window(self.win).map_err(err)?;
             self.mapped = true;
         }
-        self.draw();
+        self.draw()
     }
 }
 

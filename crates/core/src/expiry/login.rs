@@ -214,6 +214,8 @@ pub fn guide(
     let host = target.host_str().unwrap_or_default();
     // Where the session can be read with nobody there and no screen taken, the card watches for the
     // sign-in itself and no one has to click Continue. Elsewhere the dialog asks.
+    // Not under `--no-open` or `SSOXY_NO_OPEN`: `overlay::available()` is false then, and nothing of
+    // ssoxy's shows on the desktop.
     let tracked = if waited != Some(Renew::Back)
         && !was_renewed()
         && !how.takes_screen
@@ -1271,6 +1273,24 @@ mod tests {
         assert!(id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
         assert_ne!(id, crate::overlay::card_id("signin", "grafana.example.com"));
         assert_ne!(id, crate::overlay::card_id("allow", &long));
+    }
+
+    #[test]
+    fn with_no_open_no_card_shows_and_the_dialog_is_the_only_way() {
+        answering(&[Answer::Yes]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        // `--no-open` alone (no `SSOXY_NO_OPEN`): the overlay is on, and still no card shows.
+        crate::overlay::tests::forbid_windows(true);
+        let dir = tempfile::tempdir().unwrap();
+        let guided = run_guide_opening(
+            dir.path(),
+            &renewing(Duration::from_secs(30)),
+            true,
+            &Cell::new(0),
+            || Refresh::Renewed,
+        );
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(phases(), [], "no card under --no-open");
     }
 
     #[test]

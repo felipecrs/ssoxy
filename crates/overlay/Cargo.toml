@@ -16,9 +16,15 @@ serde_json = "1.0.156"
 # The pipe and socket checks the overlay shares with the extension's native-messaging host.
 ssoxy-endpoint = { path = "../endpoint" }
 # egui draws and lays out the card, and `egui_software_backend` rasterizes its meshes on the CPU: no
-# GPU, no OpenGL, no window system (ADR 0057). The backend is built on egui 0.34.
-egui = { version = "0.34", default-features = false }
-egui_software_backend = { version = "0.0.3", default-features = false, features = ["std"] }
+# GPU, no OpenGL, no window system (ADR 0057). Both are pinned exactly: the backend (0.0.x, one
+# maintainer) is built against one egui minor and takes egui's `Mesh` and `Context` types, so the two
+# move together and by hand.
+# TODO: bump both when https://github.com/DGriffin91/egui_software_backend releases a version for a
+# newer egui (renovate.json groups the two). If it stops being maintained, the fallback is to
+# vendor its rasterizer (MIT) or to draw the card with `tiny-skia`,
+# which the golden tests already build with; ADR 0057 has the measurements that chose this.
+egui = { version = "=0.34.3", default-features = false }
+egui_software_backend = { version = "=0.0.3", default-features = false, features = ["std"] }
 
 # The overlay's endpoint is a Unix socket in a private directory, whose peer's user is checked.
 [target.'cfg(unix)'.dependencies]
@@ -46,7 +52,7 @@ windows-sys = { version = "0.101.0", features = [
 
 # The Linux and BSD window: X11 over a pure-Rust connection, which needs no libX11 or libxcb.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-x11rb = { version = "0.13.2", default-features = false }
+x11rb = { version = "0.13.2", default-features = false, features = ["randr"] }
 
 # The macOS window: a non-activating panel drawn with AppKit, through `objc2`.
 [target.'cfg(target_os = "macos")'.dependencies]

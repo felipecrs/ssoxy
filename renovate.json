@@ -40,6 +40,11 @@
       "groupName": "Argo CD"
     },
     {
+      "description": "egui_software_backend is built against one egui minor, and both are pinned exactly in crates/overlay/Cargo.toml: they update together, and only when the backend supports the new egui",
+      "matchPackageNames": ["egui", "egui_software_backend"],
+      "groupName": "egui"
+    },
+    {
       "description": "The windows-rs crates release together, so they update together",
       "matchPackageNames": ["windows", "windows-sys", "windows-registry"],
       "groupName": "windows-rs"

@@ -81,7 +81,7 @@ Options:
           The overlay card in a corner of your screen: what ssoxy waits for while you sign in, before it takes the keyboard and mouse, after it gives them back, and when you must act (log in, quit the browser, ...). `auto` turns it off when `CI` is set or there is no desktop. stderr gets every message either way
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -167,7 +167,7 @@ Options:
           The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when `CI` is set or there is no desktop. stderr gets every message either way
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -330,7 +330,7 @@ Options:
           The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when `CI` is set or there is no desktop. stderr gets every message either way
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -417,10 +417,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -476,10 +476,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -546,10 +546,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -606,10 +606,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -689,10 +689,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -777,10 +777,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -863,10 +863,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -920,10 +920,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -974,10 +974,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -1036,10 +1036,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -1158,10 +1158,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -1224,10 +1224,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -1302,10 +1302,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -1352,10 +1352,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           
@@ -1415,10 +1415,10 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
 
           Possible values:
-          - auto:   On, except when the `CI` environment variable is set
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
           - always
           - never
           

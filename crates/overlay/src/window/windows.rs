@@ -29,14 +29,15 @@ use windows_sys::{
             },
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, HWND_TOPMOST, IDC_ARROW,
-                IDC_HAND, LoadCursorW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
-                PostMessageW, QS_ALLINPUT, RegisterClassW, SM_CXSCREEN, SPI_GETCLIENTAREAANIMATION,
-                SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow, SystemParametersInfoW,
-                TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_KEYDOWN,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW,
+                DispatchMessageW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LoadCursorW, MSG,
+                MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
+                RegisterClassW, SM_CXSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_HIDE,
+                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos,
+                ShowWindow, SystemParametersInfoW, TranslateMessage, ULW_ALPHA,
+                UpdateLayeredWindow, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -80,6 +81,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 0
             }
             WM_LBUTTONDOWN => {
+                // This process has the user's input, and so the right to bring a window forward. The
+                // click may open a browser (ssoxy does that, not the overlay): let it come to the
+                // front instead of opening behind the window the user was in. Unverified on a desktop.
+                AllowSetForegroundWindow(ASFW_ANY);
                 push(Input::Button(true));
                 0
             }
@@ -279,7 +284,7 @@ impl Surface for Window {
         })
     }
 
-    fn wait(&mut self, timeout: Duration) -> Vec<Input> {
+    fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Input>> {
         // SAFETY: the message loop of the thread that made the window.
         unsafe {
             MsgWaitForMultipleObjects(
@@ -295,21 +300,21 @@ impl Surface for Window {
                 DispatchMessageW(&msg);
             }
         }
-        INPUT.with(|q| std::mem::take(&mut *q.borrow_mut()))
+        Ok(INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())))
     }
 
-    fn present(&mut self, frame: &Frame) {
+    fn present(&mut self, frame: &Frame) -> io::Result<()> {
         if frame.width <= 1 && frame.height <= 1 {
             if self.shown {
                 // SAFETY: the window is ours.
                 unsafe { ShowWindow(self.hwnd, SW_HIDE) };
                 self.shown = false;
             }
-            return;
+            return Ok(());
         }
         STATE.with(|s| s.borrow_mut().0 = frame.pointing);
         if self.resize(frame.width, frame.height).is_err() {
-            return;
+            return Ok(());
         }
         // SAFETY: `bits` is the bitmap's pixels, `width * height` long; the window and DCs are ours.
         unsafe {
@@ -370,6 +375,7 @@ impl Surface for Window {
                 self.shown = true;
             }
         }
+        Ok(())
     }
 }
 

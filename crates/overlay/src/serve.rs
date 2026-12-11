@@ -26,6 +26,8 @@ pub const IDLE_EXIT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 16;
 /// The most messages a client may send in a second. More ends its connection.
 const MAX_RATE: usize = 50;
+/// How long a loop that a wake-up reaches waits when nothing moves: only for the idle exit.
+const IDLE_WAIT: Duration = Duration::from_secs(1);
 /// How often a loop with no waker looks at its input when nothing moves.
 const POLL: Duration = Duration::from_millis(50);
 /// How long the overlay waits for a client to take a message before it hangs up on it, and how many
@@ -224,25 +226,32 @@ fn main_loop(
     let mut cards = Cards::default();
     let mut quiet_since = Instant::now();
     let mut shown = false;
+    let mut last_env = None;
+    // `SSOXY_REDUCE_MOTION=1` asks for calm on any desktop.
+    let calm = std::env::var_os("SSOXY_REDUCE_MOTION").is_some_and(|v| v == "1");
     loop {
         let env = surface.env();
+        let reduce_motion = env.reduce_motion || calm;
         let opts = Options {
             scale: env.scale,
             dark: env.dark,
-            reduce_motion: env.reduce_motion,
+            reduce_motion,
         };
-        let idle = if cfg!(windows) {
-            Duration::from_secs(1)
-        } else {
-            POLL
-        };
-        let timeout = scene
-            .next_frame_in(start.elapsed(), env.reduce_motion)
-            .map_or(idle, |d| d.min(idle));
-        let inputs = surface.wait(timeout);
+        // Where a wake-up ends the wait, the wait is long: nothing moves, nothing is drawn, and the
+        // loop looks only for the idle exit. Elsewhere it has to look for the pointer itself.
+        let idle = if surface.wakes() { IDLE_WAIT } else { POLL };
+        let next_frame = scene.next_frame_in(start.elapsed(), reduce_motion);
+        let timeout = next_frame.map_or(idle, |d| d.min(idle));
+        let inputs = surface.wait(timeout)?;
         let now = start.elapsed();
+        // Drawn when something happened, or an animation or a clock is due; a still card is not drawn
+        // again.
+        let mut dirty = !inputs.is_empty() || next_frame.is_some_and(|d| d <= idle);
+        // The desktop changed its theme or scale.
+        dirty |= last_env.replace(env) != Some(env);
         let mut actions: Vec<Action> = Vec::new();
         while let Ok(event) = rx.try_recv() {
+            dirty = true;
             match event {
                 Event::New(id, conn) => {
                     let out = writer(conn);
@@ -283,17 +292,19 @@ fn main_loop(
                 Input::Escape => actions.extend(scene.escape(now)),
             }
         }
-        actions.extend(scene.tick(now));
+        let ticked = scene.tick(now);
+        dirty |= !ticked.is_empty();
+        actions.extend(ticked);
         if scene.is_empty() {
             if shown {
                 // The last card left: take the window down.
-                surface.present(&scene.frame(now, &opts));
+                surface.present(&scene.frame(now, &opts))?;
                 shown = false;
             }
-        } else {
+        } else if dirty || !shown {
             let frame = scene.frame(now, &opts);
             actions.extend(frame.actions.iter().cloned());
-            surface.present(&frame);
+            surface.present(&frame)?;
             shown = true;
         }
         for action in actions {

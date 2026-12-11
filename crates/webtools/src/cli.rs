@@ -352,7 +352,7 @@ pub struct BrowserArgs {
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
     /// The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is
-    /// set or there is no desktop.
+    /// set or there is no desktop (and `never` leaves only the line on stderr).
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     notify: Notify,
     /// Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns

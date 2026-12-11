@@ -8,13 +8,14 @@
 use super::{Env, Input, Surface, Waker};
 use crate::Frame;
 use objc2::{
-    AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
+    AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::{Retained, autoreleasepool},
     runtime::AnyObject,
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBitmapFormat,
-    NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventType, NSImage,
-    NSImageView, NSPanel, NSScreen, NSStatusWindowLevel, NSWindowCollectionBehavior,
+    NSBitmapImageRep, NSColor, NSCursor, NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventType,
+    NSImage, NSImageView, NSPanel, NSScreen, NSStatusWindowLevel, NSWindowCollectionBehavior,
     NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
@@ -76,12 +77,19 @@ pub struct Window {
     view: Retained<NSImageView>,
     size: NSSize,
     shown: bool,
+    /// Whether the hand is the cursor over the card.
+    pointing: bool,
     pointer: Option<(f32, f32)>,
     env: (Env, Instant),
 }
 
 impl Window {
     pub fn new() -> io::Result<Self> {
+        // Without a window server (an ssh session) AppKit has nothing to talk to: an error, and the
+        // overlay does not start.
+        if !display_available() {
+            return Err(io::Error::other("no window server in this session"));
+        }
         let mtm = MainThreadMarker::new().ok_or_else(|| {
             io::Error::other("the overlay window must be made on the main thread")
         })?;
@@ -127,6 +135,7 @@ impl Window {
             view,
             size: NSSize::new(1.0, 1.0),
             shown: false,
+            pointing: false,
             pointer: None,
             env,
         })
@@ -172,7 +181,23 @@ impl Surface for Window {
         Box::new(|| {})
     }
 
-    fn wait(&mut self, timeout: Duration) -> Vec<Input> {
+    fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Input>> {
+        // What AppKit hands out is released at the end of each turn, not when the process ends.
+        Ok(autoreleasepool(|_| self.wait_in_pool(timeout)))
+    }
+
+    /// Nothing wakes the event loop from another thread here, so it looks every 50 ms.
+    fn wakes(&self) -> bool {
+        false
+    }
+
+    fn present(&mut self, frame: &Frame) -> io::Result<()> {
+        autoreleasepool(|_| self.present_in_pool(frame))
+    }
+}
+
+impl Window {
+    fn wait_in_pool(&mut self, timeout: Duration) -> Vec<Input> {
         let mut out = Vec::new();
         let until = NSDate::dateWithTimeIntervalSinceNow(timeout.as_secs_f64());
         let mut date = Some(&*until);
@@ -206,13 +231,13 @@ impl Surface for Window {
         out
     }
 
-    fn present(&mut self, frame: &Frame) {
+    fn present_in_pool(&mut self, frame: &Frame) -> io::Result<()> {
         if frame.width <= 1 && frame.height <= 1 {
             if self.shown {
                 self.panel.orderOut(None::<&AnyObject>);
                 self.shown = false;
             }
-            return;
+            return Ok(());
         }
         let scale = f64::from(self.env.0.scale.max(1.0));
         let size = NSSize::new(
@@ -237,10 +262,10 @@ impl Surface for Window {
                 32,
             )
         };
-        let Some(rep) = rep else { return };
+        let Some(rep) = rep else { return Ok(()) };
         let data = rep.bitmapData();
         if data.is_null() {
-            return;
+            return Ok(());
         }
         // SAFETY: the bitmap is `width * height * 4` bytes, and `pixels` has that many pixels.
         unsafe {
@@ -265,10 +290,20 @@ impl Surface for Window {
             area.origin.y + area.size.height - size.height,
         );
         self.panel.setFrame_display(NSRect::new(origin, size), true);
+        // The hand over a button, as every other app has it.
+        if frame.pointing != self.pointing {
+            self.pointing = frame.pointing;
+            if frame.pointing {
+                NSCursor::pointingHandCursor().set();
+            } else {
+                NSCursor::arrowCursor().set();
+            }
+        }
         if !self.shown {
             // Without activating ssoxy: the user's app keeps the keyboard.
             self.panel.orderFrontRegardless();
             self.shown = true;
         }
+        Ok(())
     }
 }

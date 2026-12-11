@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// Whether ssoxy shows desktop notifications.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Notify {
-    /// On, except when the `CI` environment variable is set.
+    /// On, except when the `CI` environment variable is set or the session has no desktop to draw on.
     Auto,
     // The usual spellings of a switch, since an unknown value stops ssoxy before it can say why
     // anywhere but stderr, which an MCP host hides.
@@ -107,7 +107,8 @@ pub fn heads_up(msg: &str) {
         // Its job is done, so take it down before the keyboard is taken: it then covers nothing
         // during the takeover, and on Windows it cannot be the window the shell focuses when the
         // browser window ssoxy drove closes, a focus ssoxy cannot take back to bring a browser window
-        // forward. On a thread of its own: zbus sets no timeout on the D-Bus call.
+        // forward. On a thread of its own: closing the card is a message to the overlay, which can wait
+        // up to two seconds.
         std::thread::spawn(move || shown.hide());
     }
 }

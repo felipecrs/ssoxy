@@ -8,6 +8,8 @@
 use crate::Frame;
 use std::{io, time::Duration};
 
+#[cfg(all(unix, not(target_os = "macos")))]
+mod desktop;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -50,10 +52,16 @@ pub type Waker = Box<dyn Fn() + Send + Sync>;
 pub trait Surface {
     fn env(&mut self) -> Env;
     fn waker(&self) -> Waker;
-    /// Waits up to `timeout` for input or a wake-up, and returns the input.
-    fn wait(&mut self, timeout: Duration) -> Vec<Input>;
+    /// Waits up to `timeout` for input or a wake-up, and returns the input. An error means the window
+    /// system is gone (the X connection closed): the overlay ends, and its clients fall back.
+    fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Input>>;
+    /// Whether [`Surface::waker`] ends a wait, so a wait may be long. False where the loop must look
+    /// for the pointer itself.
+    fn wakes(&self) -> bool {
+        true
+    }
     /// Puts `frame` on screen, or takes the window down when it is empty (`frame.width == 1`).
-    fn present(&mut self, frame: &Frame);
+    fn present(&mut self, frame: &Frame) -> io::Result<()>;
     /// The window's title and class, for the end-to-end tests to find it by.
     fn title() -> &'static str
     where
