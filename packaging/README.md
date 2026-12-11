@@ -57,6 +57,11 @@ Until the repository has its first push, the install commands on
 `winget validate --manifest packaging/winget` accepts it. Nothing here has been sent to
 [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs).
 
+The zip also holds `Inter-LICENSE.txt`, the notice of the overlay's font (SIL Open Font License).
+The Homebrew formula installs it into the keg. Whether winget keeps the files of the zip other than
+`ssoxy.exe` next to it is not verified: check the installed folder after the first release, and if
+it keeps only the executable, the notice is still in the release's zip and in the repository.
+
 To send the first version, the repository owner:
 
 1. Forks `microsoft/winget-pkgs` and copies these three files to

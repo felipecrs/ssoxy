@@ -2,9 +2,12 @@
 //! in.
 use crate::{
     ask::{self, Answer, Question},
-    notify, takeover,
+    notify,
+    overlay::{self, Event},
+    takeover,
     upstream::Refresh,
 };
+use ssoxy_overlay::{ButtonKind, Card, Phase};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +18,12 @@ const COOLDOWN_SECS: i64 = 60;
 /// How long the sign-in dialog waits for Continue: time to find the window and sign in, with a
 /// second factor.
 const SIGN_IN_WITHIN: Duration = Duration::from_secs(600);
+/// How long the sign-in card watches before it says that no cookie looks like a login yet.
+const NO_COOKIE_AFTER: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(30)
+};
 /// The pause between Continue's reads while a sign-in settles: the proxy's own least gap.
 const PAUSE: Duration = if cfg!(test) {
     Duration::from_millis(1)
@@ -189,19 +198,40 @@ pub fn guide(
     dir: Option<&Path>,
     no_open: bool,
     how: &SignIn,
-    open: impl FnOnce(),
+    mut open: impl FnMut(),
     mut reread: impl FnMut() -> Refresh,
     settled: impl FnOnce(),
 ) -> Guide {
     if !no_open {
         open();
     }
+    let began = Instant::now();
     with(&RENEWED, |r| r.store(false, Ordering::Relaxed));
     with(&GUIDING, |g| g.store(true, Ordering::Relaxed));
     let waited = (!no_open && !how.renews_within.is_zero())
         .then(|| renew(target, login_url, dir, how, &mut reread));
     settled();
     let host = target.host_str().unwrap_or_default();
+    // Where the session can be read with nobody there and no screen taken, the card watches for the
+    // sign-in itself and no one has to click Continue. Elsewhere the dialog asks.
+    // Not under `--no-open` or `SSOXY_NO_OPEN`: `overlay::available()` is false then, and nothing of
+    // ssoxy's shows on the desktop.
+    let tracked = if waited != Some(Renew::Back)
+        && !was_renewed()
+        && !how.takes_screen
+        && !how.renews_within.is_zero()
+        && overlay::available()
+    {
+        Some(track(target, how, began, &mut open, &mut reread))
+    } else {
+        None
+    };
+    if waited.is_some()
+        && waited != Some(Renew::Back)
+        && !matches!(tracked, Some(t) if t != Tracked::Unavailable)
+    {
+        overlay::close(&card_id(target));
+    }
     let steps = instructions(how, login_url, !no_open);
     let (mut heading, mut text) = (format!("Sign in to {host}"), steps.clone());
     if let Some(Renew::Failed(why)) = &waited {
@@ -211,6 +241,9 @@ pub fn guide(
         );
     }
     let guided = loop {
+        if matches!(tracked, Some(t) if t != Tracked::Unavailable) {
+            break Guide::Shown;
+        }
         if waited == Some(Renew::Back) {
             break Guide::Renewed;
         }
@@ -266,6 +299,138 @@ pub fn guide(
     stamp(target, dir, "login");
     drop(held);
     guided
+}
+
+/// The id of the card for the wait on `target`'s site: one at a time, so each phase replaces the
+/// last.
+fn card_id(target: &Url) -> String {
+    overlay::card_id("signin", target.host_str().unwrap_or("site"))
+}
+
+fn done_card(target: &Url, browser: &str, note: &str) -> Card {
+    Card::new(
+        &card_id(target),
+        target.host_str().unwrap_or_default(),
+        browser,
+        Phase::Done {
+            note: note.to_owned(),
+        },
+    )
+}
+
+/// How the card's wait for a sign-in ended ([`track`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Tracked {
+    /// The session showed up: the card says so.
+    Signed,
+    /// The user stopped waiting (the card's button, its ×, or Esc), or ssoxy is stopping.
+    Stopped,
+    /// [`SIGN_IN_WITHIN`] passed.
+    TimedOut,
+    /// The card could not be shown, so the dialog asks instead.
+    Unavailable,
+}
+
+/// The wait for a sign-in on the overlay: a card that says ssoxy watches for it, reads the session every
+/// [`SignIn::polls_every`], says when no cookie looks like a login after [`NO_COOKIE_AFTER`], offers
+/// to open the sign-in page again or to stop waiting, and turns green when the session shows up. The
+/// card only reports clicks: what they do is done here.
+fn track(
+    target: &Url,
+    how: &SignIn,
+    began: Instant,
+    open: &mut impl FnMut(),
+    reread: &mut impl FnMut() -> Refresh,
+) -> Tracked {
+    let id = card_id(target);
+    let host = target.host_str().unwrap_or_default();
+    let every = if how.polls_every.is_zero() {
+        PAUSE
+    } else {
+        how.polls_every
+    };
+    let card = |phase: Phase| {
+        let mut card = Card::new(&id, host, &how.browser, phase);
+        card.waited_ms = began.elapsed().as_millis() as u64;
+        card
+    };
+    // What the user did with an earlier card for this site (a × on the one that said it was done)
+    // is not what this wait is told.
+    overlay::forget(&id);
+    let mut phase = Phase::WaitingSignIn;
+    if !overlay::show(&card(phase.clone())) {
+        return Tracked::Unavailable;
+    }
+    let change = |now: &mut Phase, to: Phase| {
+        if *now != to {
+            *now = to.clone();
+            overlay::show(&card(to));
+        }
+    };
+    let mut told_gone = false;
+    loop {
+        // The overlay exited or crashed, and its card with it: show it again (which starts one if it
+        // can), and while that fails say so once on stderr, where the wait goes on.
+        if !overlay::alive() {
+            if overlay::show(&card(phase.clone())) {
+                told_gone = false;
+            } else if !told_gone {
+                told_gone = true;
+                eprintln!(
+                    "ssoxy: the overlay card went away; still watching for your sign-in to {host} \
+                     in {}",
+                    how.browser
+                );
+            }
+        }
+        match overlay::wait_event(&id, every) {
+            Some(Event::Clicked(ButtonKind::OpenSignIn | ButtonKind::OpenPage)) => open(),
+            Some(Event::Clicked(ButtonKind::StopWaiting) | Event::Dismissed) => {
+                // The card is the wait's, so it goes with it (a × already took it away).
+                overlay::close(&id);
+                return Tracked::Stopped;
+            }
+            Some(Event::Clicked(_)) | None => {}
+        }
+        if was_renewed() {
+            break;
+        }
+        if ask::closing() {
+            overlay::close(&id);
+            return Tracked::Stopped;
+        }
+        match reread() {
+            Refresh::Renewed => break,
+            Refresh::LoggedOut | Refresh::Stale(_) if began.elapsed() >= NO_COOKIE_AFTER => change(
+                &mut phase,
+                Phase::NoCookie {
+                    looked_for: format!("cookies of {host} in {}", how.browser),
+                },
+            ),
+            Refresh::LoggedOut | Refresh::Stale(_) => {}
+            // What the user has to fix first (a browser to quit, a locked keychain): the same wait.
+            Refresh::Failed(why) | Refresh::Declined(why) => change(
+                &mut phase,
+                Phase::NeedsYou {
+                    reason: why
+                        .lines()
+                        .next()
+                        .map(|l| notify::capitalized(l.trim_end_matches('.')) + ".")
+                        .unwrap_or_default(),
+                },
+            ),
+        }
+        if began.elapsed() > SIGN_IN_WITHIN {
+            overlay::show(&card(Phase::TimedOut));
+            return Tracked::TimedOut;
+        }
+    }
+    overlay::show(&done_card(
+        target,
+        &how.browser,
+        "Cookies found. Carrying on.",
+    ));
+    Tracked::Signed
 }
 
 /// What ssoxy tells the user when it opens `opened` in `browser` by itself. Only the host: no path
@@ -329,10 +494,14 @@ fn renew_on(
     } else {
         how.polls_every
     };
-    notify::tell(
-        "is renewing your session",
-        &renewing_notice(opened, &how.browser),
-    );
+    let id = card_id(target);
+    eprintln!("ssoxy: {}", renewing_notice(opened, &how.browser));
+    overlay::show(&Card::new(
+        &id,
+        target.host_str().unwrap_or_default(),
+        &how.browser,
+        Phase::Renewing,
+    ));
     let marker = path(target, dir, "renewing");
     // Whole seconds, so a second for the clock's rounding and one for the last read.
     let until = now_unix() + how.renews_within.as_secs() as i64 + 2;
@@ -365,6 +534,13 @@ fn renew_on(
         }
     };
     mark(0);
+    if found == Renew::Back {
+        overlay::show(&done_card(
+            target,
+            &how.browser,
+            "Your session is back. Carrying on.",
+        ));
+    }
     found
 }
 
@@ -391,6 +567,9 @@ pub fn renew_alone(
 ) -> Renew {
     open();
     let found = renew(target, opened, dir, how, reread);
+    if found != Renew::Back {
+        overlay::close(&card_id(target));
+    }
     stamp(target, dir, "login");
     drop(held);
     found
@@ -923,34 +1102,324 @@ mod tests {
     }
 
     /// Runs a guide that finds the session back at the first read, with notifications `mode`, and
-    /// returns what was shown.
-    fn notified(mode: crate::notify::Notify, no_open: bool) -> Vec<String> {
-        answering(&[Answer::Yes]);
+    /// returns the phases of the cards shown.
+    fn notified(mode: crate::notify::Notify, no_open: bool) -> Vec<Phase> {
+        answering(&[]);
         let dir = tempfile::tempdir().unwrap();
-        crate::notify::tests::shown_during(mode, || {
-            let how = renewing(Duration::from_secs(30));
-            let opened = Cell::new(0);
-            run_guide_opening(dir.path(), &how, no_open, &opened, || Refresh::Renewed);
-        })
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        crate::notify::init(mode);
+        let how = renewing(Duration::from_secs(30));
+        run_guide_opening(dir.path(), &how, no_open, &Cell::new(0), || {
+            Refresh::Renewed
+        });
+        phases()
     }
 
     #[test]
     fn the_user_is_told_why_the_browser_opened_unless_notifications_are_off() {
         use crate::notify::Notify;
-        // Titled with the program's name, which the test binary's is not ssoxy.
         let shown = notified(Notify::Always, false);
-        assert_eq!(shown.len(), 1, "{shown:?}");
         assert!(
-            shown[0].ends_with(
-                " is renewing your session: Ssoxy opened app.test in Chrome to renew the \
-                 session. It asks you to sign in only if that does not work."
-            ),
+            matches!(&shown[..], [Phase::Renewing, Phase::Done { .. }]),
             "{shown:?}"
         );
         assert!(notified(Notify::Never, false).is_empty(), "--notify never");
         assert!(
-            notified(Notify::Always, true).is_empty(),
+            !notified(Notify::Always, true).contains(&Phase::Renewing),
             "nothing opened, nothing to explain"
         );
+    }
+
+    /// The phases of the cards the fake overlay was shown, in order.
+    fn phases() -> Vec<Phase> {
+        crate::overlay::tests::with(|o| o.shown.iter().map(|c| c.phase.clone()).collect())
+    }
+
+    fn card() -> String {
+        crate::overlay::card_id("signin", "app.test")
+    }
+
+    #[test]
+    fn the_card_waits_for_the_sign_in_and_turns_green_without_a_click() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            if reads.get() < 3 {
+                Refresh::LoggedOut
+            } else {
+                Refresh::Renewed
+            }
+        };
+        let guided = run_guide_opening(
+            dir.path(),
+            &renewing(Duration::from_secs(30)),
+            true,
+            &Cell::new(0),
+            read,
+        );
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(reads.get(), 3);
+        // What the user did with an earlier card of this site is dropped before the new wait.
+        crate::overlay::tests::with(|o| assert_eq!(o.forgotten, [card()]));
+        assert!(asked().is_empty(), "no dialog: {:?}", asked());
+        let shown = phases();
+        assert_eq!(shown.first(), Some(&Phase::WaitingSignIn));
+        assert!(
+            matches!(shown.last(), Some(Phase::Done { .. })),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_card_says_when_no_cookie_looks_like_a_login() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            // The second read comes after the card has waited past the point it says so.
+            std::thread::sleep(NO_COOKIE_AFTER + Duration::from_millis(10));
+            if reads.get() < 3 {
+                Refresh::LoggedOut
+            } else {
+                Refresh::Renewed
+            }
+        };
+        run_guide_opening(
+            dir.path(),
+            &renewing(Duration::from_secs(30)),
+            true,
+            &Cell::new(0),
+            read,
+        );
+        let shown = phases();
+        assert!(
+            shown.iter().any(|p| matches!(p, Phase::NoCookie { looked_for } if looked_for == "cookies of app.test in Chrome")),
+            "{shown:?}"
+        );
+        assert!(
+            matches!(shown.last(), Some(Phase::Done { .. })),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn a_read_that_needs_the_user_says_what_and_the_wait_goes_on() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let mut reads = vec![
+            Refresh::Failed("the browser has to be closed.\nthe profile that was checked".into()),
+            Refresh::Renewed,
+        ];
+        let guided = run_guide_opening(
+            dir.path(),
+            &renewing(Duration::from_secs(30)),
+            true,
+            &Cell::new(0),
+            || reads.remove(0),
+        );
+        assert_eq!(guided, Guide::Shown);
+        let shown = phases();
+        assert!(
+            shown.contains(&Phase::NeedsYou {
+                reason: "The browser has to be closed.".into()
+            }),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_buttons_open_the_page_again_or_stop_the_wait() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(crate::overlay::tests::Fake {
+            events: [(card(), Event::Clicked(ButtonKind::OpenSignIn))].into(),
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (opened, reads) = (Cell::new(0), Cell::new(0));
+        let read = || {
+            reads.set(reads.get() + 1);
+            // Stop waiting, clicked while the second read is still going.
+            crate::overlay::tests::with(|o| {
+                o.events
+                    .push_back((card(), Event::Clicked(ButtonKind::StopWaiting)))
+            });
+            Refresh::LoggedOut
+        };
+        let guided = run_guide_opening(
+            dir.path(),
+            &renewing(Duration::from_secs(30)),
+            true,
+            &opened,
+            read,
+        );
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(opened.get(), 1, "the first click opened the page again");
+        assert_eq!(reads.get(), 1, "then the second stopped the wait");
+        assert!(asked().is_empty());
+        crate::overlay::tests::with(|o| {
+            assert_eq!(o.closed, [card()], "the card went with the wait")
+        });
+    }
+
+    #[test]
+    fn a_site_s_card_gets_an_id_the_overlay_hands_back_whatever_the_host() {
+        let long = "grafana-prod.monitoring.eu.corp.example.com".repeat(3);
+        let id = crate::overlay::card_id("signin", &long);
+        assert!(id.len() <= 32, "{id}");
+        assert!(id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+        assert_ne!(id, crate::overlay::card_id("signin", "grafana.example.com"));
+        assert_ne!(id, crate::overlay::card_id("allow", &long));
+    }
+
+    #[test]
+    fn with_no_open_no_card_shows_and_the_dialog_is_the_only_way() {
+        answering(&[Answer::Yes]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        // `--no-open` alone (no `SSOXY_NO_OPEN`): the overlay is on, and still no card shows.
+        crate::overlay::tests::forbid_windows(true);
+        let dir = tempfile::tempdir().unwrap();
+        let guided = run_guide_opening(
+            dir.path(),
+            &renewing(Duration::from_secs(30)),
+            true,
+            &Cell::new(0),
+            || Refresh::Renewed,
+        );
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(phases(), [], "no card under --no-open");
+    }
+
+    #[test]
+    fn dismissing_the_card_stops_the_wait() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(crate::overlay::tests::Fake {
+            events: [(card(), Event::Dismissed)].into(),
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let guided = run_guide_opening(
+            dir.path(),
+            &renewing(Duration::from_secs(30)),
+            true,
+            &Cell::new(0),
+            || unreachable!(),
+        );
+        assert_eq!(guided, Guide::Shown);
+    }
+
+    #[test]
+    fn without_an_overlay_the_dialog_asks_as_before() {
+        answering(&[Answer::Yes]);
+        let _overlay = crate::overlay::tests::fake(crate::overlay::tests::Fake {
+            down: true,
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let guided = run_guide_opening(
+            dir.path(),
+            &renewing(Duration::from_secs(30)),
+            true,
+            &Cell::new(0),
+            || Refresh::Renewed,
+        );
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(asked().len(), 1, "{:?}", asked());
+    }
+
+    #[test]
+    fn a_method_that_takes_the_screen_still_asks_in_the_dialog() {
+        answering(&[Answer::Yes]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let how = SignIn {
+            takes_screen: true,
+            ..renewing(Duration::from_secs(30))
+        };
+        let guided = run_guide_opening(dir.path(), &how, true, &Cell::new(0), || Refresh::Renewed);
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(
+            asked().len(),
+            1,
+            "Continue is the consent, so it is a dialog"
+        );
+        assert!(
+            !phases().contains(&Phase::WaitingSignIn),
+            "the card does not wait for a method that needs Continue"
+        );
+    }
+
+    #[test]
+    fn a_site_that_renews_itself_shows_the_card_green_and_no_dialog() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let guided = run_guide(dir.path(), &renewing(Duration::from_secs(30)), || {
+            Refresh::Renewed
+        });
+        assert_eq!(guided, Guide::Renewed);
+        let shown = phases();
+        assert_eq!(shown.first(), Some(&Phase::Renewing));
+        assert!(
+            matches!(shown.last(), Some(Phase::Done { .. })),
+            "{shown:?}"
+        );
+        assert!(asked().is_empty());
+    }
+
+    #[test]
+    fn a_card_whose_overlay_died_is_shown_again_and_said_on_stderr_if_it_cannot_be() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                // The overlay exits while the sign-in is being watched.
+                crate::overlay::tests::with(|o| o.dead = true);
+                Refresh::LoggedOut
+            } else {
+                Refresh::Renewed
+            }
+        };
+        let how = renewing(Duration::from_secs(30));
+        let guided = run_guide_opening(dir.path(), &how, true, &Cell::new(0), read);
+        assert_eq!(guided, Guide::Shown);
+        let waiting = phases()
+            .iter()
+            .filter(|p| **p == Phase::WaitingSignIn)
+            .count();
+        assert_eq!(waiting, 2, "the card came back: {:?}", phases());
+    }
+
+    #[test]
+    fn without_a_way_to_show_it_again_the_wait_goes_on_by_itself() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                crate::overlay::tests::with(|o| {
+                    o.dead = true;
+                    o.down = true;
+                });
+                Refresh::LoggedOut
+            } else {
+                Refresh::Renewed
+            }
+        };
+        let how = renewing(Duration::from_secs(30));
+        let guided = run_guide_opening(dir.path(), &how, true, &Cell::new(0), read);
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(reads.get(), 2, "it kept reading with no card");
+        assert_eq!(phases(), [Phase::WaitingSignIn], "and showed nothing more");
     }
 }

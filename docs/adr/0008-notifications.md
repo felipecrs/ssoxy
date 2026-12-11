@@ -1,6 +1,6 @@
 # ADR 0008: Tell the user through desktop notifications
 
-Status: accepted (2026-12-01). Amended by ADR 0011 (2026-12-02): a dialog asks before a takeover and guides a sign-in, and notifications are the fallback where no dialog can show. It shipped in v0.3.0.
+Status: accepted (2026-12-01). Amended by ADR 0057 (2026-12-11): the notice is a card on the overlay, and the toast backends described below are gone. Amended by ADR 0011 (2026-12-02): a dialog asks before a takeover and guides a sign-in, and notifications are the fallback where no dialog can show. It shipped in v0.3.0.
 
 ## Context
 

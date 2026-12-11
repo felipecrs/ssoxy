@@ -13,7 +13,9 @@ build, test and release details for everyone.
   `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
   for the site's CLI reference, `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` for the
   site catalog page, `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills` for the copies of the docs pages in
-  `skills/ssoxy-connect/references/` (`skills/` is what `ssoxy web mcp` serves as a skill).
+  `skills/ssoxy-connect/references/` (`skills/` is what `ssoxy web mcp` serves as a skill),
+  `SSOXY_WRITE_OVERLAY=1 cargo test -p ssoxy-overlay --test golden` for the overlay's golden images
+  in `crates/overlay/tests/golden/` (look at them after: they are the card as drawn).
 - The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails
   on a broken internal link.
 

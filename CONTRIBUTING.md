@@ -62,7 +62,7 @@ e2e, the benchmarks, a manual try) is `cargo build -p ssoxy --features test-hook
 ssoxy writes is in one data folder that `SSOXY_HOME` moves, so a test points it at a temporary
 folder.
 
-Five files are generated from the code or the site files, and a test fails when one is stale:
+Six kinds of file are generated from the code or the site files, and a test fails when one is stale:
 
 | File | Regenerate with |
 |------|-----------------|
@@ -71,6 +71,7 @@ Five files are generated from the code or the site files, and a test fails when 
 | `site/src/content/docs/reference/cli.mdx` | `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference` |
 | `site/src/content/docs/web/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
 | `crates/extension/extension/suffixes.js` | `node crates/extension/gen-suffixes.mjs`, after a `psl` update (the extension's copy of the Public Suffix List; the `scopes` test needs node) |
+| `crates/overlay/tests/golden/*.png` | `SSOXY_WRITE_OVERLAY=1 cargo test -p ssoxy-overlay --test golden`, then look at the images: they are the overlay card as drawn, in pixels, with no window ([ADR 0057](docs/adr/0057-overlay.md)) |
 
 `psl` is pinned exactly (`=x.y.z`, the same in core, webtools and extension), because its list is
 bundled in the extension and a change to the list is an extension upload. Renovate updates it alone

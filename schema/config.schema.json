@@ -177,7 +177,7 @@
           ]
         },
         "notify": {
-          "description": "Desktop notifications for this site; see the top-level `notify`.",
+          "description": "The overlay card for this site; see the top-level `notify`.",
           "enum": [
             "auto",
             "always",
@@ -373,7 +373,7 @@
       ]
     },
     "notify": {
-      "description": "Desktop notifications. `auto` turns them off when `CI` is set. `SSOXY_NOTIFY` overrides it.",
+      "description": "The overlay card that shows what ssoxy waits for. `auto` turns it off when `CI` is set or there is no desktop. `SSOXY_NOTIFY` overrides it.",
       "enum": [
         "auto",
         "always",

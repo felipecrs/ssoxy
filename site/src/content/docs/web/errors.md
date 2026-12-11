@@ -107,8 +107,8 @@ The agent chooses another source only after you have had your say.
 
 It waits when somebody can be asked: your MCP host can ask you questions (form elicitation), or
 what ssoxy says reaches you: you run the command in a terminal, or ssoxy's dialogs (`--ask`) or
-desktop notifications (`--notify`) are on. It tells you once per site, with a line on stderr and a
-desktop notification, and
+the overlay card (`--notify`) is on. It tells you once per site, with a line on stderr and a
+notice card, and
 tells the host every ten seconds that it is still waiting when the host asked for progress. In
 this order:
 
@@ -146,11 +146,11 @@ for one person's use. Respect each site's terms; this is not a crawler.
 
 The same rule holds for the extension's own permission, which only you can give (from a click on
 its popup in your browser). When somebody can be told (your MCP host can ask questions, or you are at
-a terminal or ssoxy may show notifications, and you haven't passed `--ask never`) and a page needs the permission, ssoxy tells you which
+a terminal or ssoxy may show the card, and you haven't passed `--ask never`) and a page needs the permission, ssoxy tells you which
 site, keeps the call open, and looks again every two seconds. The moment you allow the site, the
 same call goes on and loads the page: nobody has to say "try again".
 
-1. ssoxy tells you: a notification and a line on stderr, and your MCP host's question when it can
+1. ssoxy tells you: a notice card and a line on stderr, and your MCP host's question when it can
    ask ("Accept" says you did it and ssoxy hasn't noticed; "Decline" stops the wait).
 2. You click the ssoxy icon in your browser. With an extension newer than 0.11.0, the popup lists the
    site at the top under **Requested by ssoxy**, newest first, with **Allow**; with an
@@ -161,7 +161,7 @@ It waits up to five minutes, the question included. After that, or when you decl
 with `site_not_allowed` and ssoxy doesn't wait on that site again in this run. When nobody can be
 told, the call fails at once with `site_not_allowed`, with the click in `user`; nothing is loaded
 again by ssoxy. That is the case with no host that asks and either `--ask never` (whatever the
-terminal), or no terminal and `--notify never` (`CI` turns notifications off too). A command run
+terminal), or no terminal and `--notify never` (`CI` turns the card off too). A command run
 with `--ask never --notify never`, as scripts and tests should, never waits.
 
 A redirect (a link shortener, a search result that goes through the engine's own address) to a

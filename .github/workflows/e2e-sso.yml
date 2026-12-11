@@ -14,7 +14,9 @@ permissions:
   contents: read
 jobs:
   e2e:
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest (26.04, glibc 2.43): egui's `acosf` and `atan2f` bind to 2.43-only symbol versions
+    # there, and the binary built here runs in a container with an older glibc. 24.04 has 2.39.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false

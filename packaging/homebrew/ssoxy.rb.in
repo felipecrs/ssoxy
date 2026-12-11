@@ -30,6 +30,8 @@ class Ssoxy < Formula
 
   def install
     bin.install "ssoxy"
+    # The overlay's font is under the SIL Open Font License, whose notice ships in the archive.
+    prefix.install "Inter-LICENSE.txt"
   end
 
   def caveats

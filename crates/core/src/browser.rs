@@ -270,7 +270,7 @@ pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
 }
 
 /// Opens `url` in the system's default browser: through Explorer on Windows, as [`start`] does.
-pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
+pub fn open_default(url: &Url) -> std::io::Result<()> {
     if no_open() {
         return Ok(());
     }
@@ -295,14 +295,25 @@ pub fn no_open() -> bool {
     }
     #[cfg(not(test))]
     {
-        use clap::builder::TypedValueParser;
-        HELD.load(std::sync::atomic::Ordering::SeqCst)
-            || std::env::var_os(NO_OPEN_ENV).is_some_and(|v| {
-                no_open_parser()
-                    .parse_ref(&clap::Command::new("ssoxy"), None, &v)
-                    .unwrap_or(false)
-            })
+        no_open_when(&HELD, no_open_env)
     }
+}
+
+/// [`no_open`], with what it reads given: `--no-open` alone is enough, whatever the environment says.
+fn no_open_when(held: &std::sync::atomic::AtomicBool, env: impl Fn() -> bool) -> bool {
+    held.load(std::sync::atomic::Ordering::SeqCst) || env()
+}
+
+/// Whether [`NO_OPEN_ENV`] is set, read with the parser `--no-open` reads it with. It also keeps the
+/// overlay window from opening ([`crate::overlay`]), which AGENTS.md says no test or agent may do.
+#[cfg_attr(test, expect(dead_code))]
+pub(crate) fn no_open_env() -> bool {
+    use clap::builder::TypedValueParser;
+    std::env::var_os(NO_OPEN_ENV).is_some_and(|v| {
+        no_open_parser()
+            .parse_ref(&clap::Command::new("ssoxy"), None, &v)
+            .unwrap_or(false)
+    })
 }
 
 /// How `--no-open` and [`NO_OPEN_ENV`] read a value.
@@ -644,6 +655,19 @@ mod running_tests {
         gone.wait().unwrap();
         // `gone` still holds its handle on Windows: the process can be opened, but it exited.
         assert!(!super::running_as_us(gone.id()));
+    }
+}
+
+#[cfg(test)]
+mod no_open_tests {
+    #[test]
+    fn no_open_alone_keeps_the_windows_off_whatever_the_environment_says() {
+        use std::sync::atomic::AtomicBool;
+        let flag = AtomicBool::new(false);
+        assert!(!super::no_open_when(&flag, || false));
+        assert!(super::no_open_when(&flag, || true));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(super::no_open_when(&flag, || false), "--no-open alone");
     }
 }
 

@@ -1,7 +1,7 @@
 //! ssoxy core: the method-independent machinery behind the `ssoxy` binary.
 //!
 //! It owns the loopback reverse proxy and its security checks, the cookie jar, expiry detection,
-//! the login-page open, the desktop notifications, the `mcp` bridge, the shared CLI surface, the
+//! the login-page open, the overlay card, the `mcp` bridge, the shared CLI surface, the
 //! hidden `probe` client, and the [`cookie::CookieSource`] seam each method plugs into. A method
 //! crate adds only its own cookie source, and `crates/ssoxy` picks one by `--method`.
 
@@ -94,6 +94,7 @@ pub mod log;
 pub mod mcp_config;
 pub mod notify;
 pub mod output;
+pub mod overlay;
 pub mod packaged;
 pub mod policy;
 #[cfg(feature = "test-hooks")]
