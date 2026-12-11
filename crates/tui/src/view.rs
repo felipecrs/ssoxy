@@ -317,6 +317,9 @@ mod tests {
         let services = screen(&a, 120, 40, &theme());
         assert!(services.contains("The log is off"), "{services}");
         assert!(!services.contains("pid 4242"), "{services}");
+        let mut a = a;
+        a.key(press(KeyCode::Char('3')));
+        assert!(screen(&a, 120, 40, &theme()).contains("the log is off"));
     }
 
     #[test]

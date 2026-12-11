@@ -79,7 +79,12 @@ pub fn start() {
 /// first. `fields` must serialize as an object. Nothing is written while the log is off, but for
 /// the lines the daily limit of an action counts.
 pub fn append(path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
-    if !enabled() && event != ALWAYS {
+    append_if(enabled(), path, event, fields)
+}
+
+/// [`append`] with the switch given, so a test needn't flip the one the process has.
+fn append_if(on: bool, path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
+    if !on && event != ALWAYS {
         return Ok(());
     }
     append_capped(path, event, fields, MAX_BYTES)
@@ -166,10 +171,15 @@ fn lock(path: &Path) -> Option<std::fs::File> {
     lock.lock().ok().map(|()| lock)
 }
 
-/// Applies a retention of `keep_days`: a line is kept at least that long, and goes within twice
-/// that. It costs a `stat` and a read of the first line, once per process, and rewrites nothing:
-/// the log is set aside when its first line is older than the retention, and the file set aside is
-/// deleted once its last line is. Lines written meanwhile are never touched.
+/// Applies a retention of `keep_days`: a line is kept at least that long, and goes within three
+/// times that. It costs a `stat` and a read of the first line, once per process, and rewrites
+/// nothing: the log is set aside when its first line is older than the retention, and the file set
+/// aside is deleted once its last line is. Lines written meanwhile are never touched.
+///
+/// A line's `at` is when its command began, not when it was written, so a command that ran longer
+/// than the retention can put an old line first in a fresh log. The log is therefore never set
+/// aside over a file that is still young: that would destroy lines inside the retention (and an
+/// action's lines, which its daily limit counts). It waits until the file set aside has aged out.
 pub fn prune(path: &Path, keep_days: u32, now: Timestamp) {
     if !may_write(path) {
         return;
@@ -187,7 +197,7 @@ pub fn prune(path: &Path, keep_days: u32, now: Timestamp) {
     if older_old() {
         let _ = std::fs::remove_file(older(path));
     }
-    if first_old() {
+    if first_old() && !older(path).exists() {
         let _ = std::fs::rename(path, older(path));
     }
 }
@@ -499,19 +509,44 @@ mod tests {
 
     #[test]
     fn off_drops_every_event_but_the_one_a_limit_counts() {
-        // One test owns the process-wide switch.
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE);
         let line = serde_json::json!({"at": "t"});
-        enable(false);
-        append(&file, "run", &line).unwrap();
-        append(&file, "tool", &line).unwrap();
-        append(&file, "action", &line).unwrap();
-        enable(true);
-        append(&file, "run", &line).unwrap();
+        for (on, event) in [
+            (false, "run"),
+            (false, "tool"),
+            (false, "action"),
+            (true, "run"),
+        ] {
+            append_if(on, &file, event, &line).unwrap();
+        }
         let text = std::fs::read_to_string(&file).unwrap();
         let events: Vec<String> = text.lines().filter_map(event).collect();
         assert_eq!(events, ["action", "run"]);
+    }
+
+    #[test]
+    fn retention_never_sets_the_log_aside_over_a_file_that_is_still_young() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
+        // The log starts with a line of a command that began 40 days ago and ended just now,
+        // while the file set aside holds yesterday's lines.
+        put(&file, "2026-10-31T00:00:00Z");
+        put(&older(&file), "2026-12-09T00:00:00Z");
+        age(&older(&file), "2026-12-09T12:00:00Z");
+        let (log, set_aside) = (
+            std::fs::read_to_string(&file).unwrap(),
+            std::fs::read_to_string(older(&file)).unwrap(),
+        );
+        prune(&file, 30, now);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), log);
+        assert_eq!(std::fs::read_to_string(older(&file)).unwrap(), set_aside);
+        // Once the file set aside has aged out, it goes and the log takes its place.
+        age(&older(&file), "2026-11-01T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(older(&file)).unwrap(), log);
     }
 
     #[test]

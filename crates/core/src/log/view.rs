@@ -298,6 +298,13 @@ pub fn command(args: Args) -> Result<u8> {
     let path = super::path(&Paths::get()?);
     let got = read(&path, &filter);
     let mut warnings = Vec::new();
+    if !super::enabled() {
+        warnings.push(
+            "The log is off (`log.enabled` in the config file): nothing new is written, so these \
+             entries are all old"
+                .to_owned(),
+        );
+    }
     if got.unreadable > 0 {
         warnings.push(format!(
             "{} line(s) of the log could not be read and were left out (one being written right now is normal)",

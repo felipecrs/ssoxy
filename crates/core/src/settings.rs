@@ -175,9 +175,10 @@ pub struct LogSettings {
     /// nothing new to show while it is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// How many days a line is kept at least, from 1 to 3650. A line goes within twice that, as the
-    /// log is set aside whole once its first line is older and the file set aside is deleted once
-    /// its last is. Without it the log keeps its newest 4 to 8 MiB, however old.
+    /// How many days a line is kept at least, from 1 to 3650. A line goes within three times that:
+    /// the log is set aside whole once its first line is older, when no file is set aside yet, and
+    /// the file set aside is deleted once its last line is. Without it the log keeps its newest 4
+    /// to 8 MiB, however old.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 3650)))]
     pub keep_days: Option<u32>,
@@ -2918,6 +2919,31 @@ mod tests {
         assert_eq!(config.allow, ["a.test", "*.b.test"]);
         assert_eq!(config.lang.as_deref(), Some("pt-BR"));
         assert!(config.warnings.is_empty());
+    }
+
+    /// Not run by default: what `log::start` costs every command, which reads the config file.
+    /// `cargo test -p ssoxy-core --release config_read_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn config_read_timing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.jsonc");
+        let sites: Vec<String> = (0..20)
+            .map(|n| {
+                format!(r#""s{n}": {{"url": "https://s{n}.example.org/", "method": "extension"}}"#)
+            })
+            .collect();
+        let text = format!(
+            r#"{{"allow": ["a.example.org", "*.example.com"], "sites": {{{}}}, "log": {{"keep-days": 30}}}}"#,
+            sites.join(",")
+        );
+        std::fs::write(&file, &text).unwrap();
+        let runs = 200;
+        let t = std::time::Instant::now();
+        for _ in 0..runs {
+            Config::load(&file).unwrap();
+        }
+        println!("{} bytes: {:?} per read", text.len(), t.elapsed() / runs);
     }
 
     #[test]

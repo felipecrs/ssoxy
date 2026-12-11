@@ -71,7 +71,7 @@
           ]
         },
         "keep-days": {
-          "description": "How many days a line is kept at least, from 1 to 3650. A line goes within twice that, as the log is set aside whole once its first line is older and the file set aside is deleted once its last is. Without it the log keeps its newest 4 to 8 MiB, however old.",
+          "description": "How many days a line is kept at least, from 1 to 3650. A line goes within three times that: the log is set aside whole once its first line is older, when no file is set aside yet, and the file set aside is deleted once its last line is. Without it the log keeps its newest 4 to 8 MiB, however old.",
           "format": "uint32",
           "maximum": 3650,
           "minimum": 1,
