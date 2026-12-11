@@ -1728,10 +1728,16 @@ mod tests {
             "params": {"name": "echo", "arguments": {}}});
         let lines = format!("{INITIALIZED}\n{}\n{call}\n", list(2));
         host.write_all(lines.as_bytes()).await.unwrap();
-        let (refused, called) = (
-            answer_to(&mut answers, 2).await,
-            answer_to(&mut answers, 3).await,
-        );
+        // The bridge handles requests side by side: their answers come in either order.
+        let (mut refused, mut called) = (None, None);
+        while refused.is_none() || called.is_none() {
+            let v = next_where(&mut answers, |v| v["id"] == 2 || v["id"] == 3).await;
+            match v["id"] == 2 {
+                true => refused = Some(v),
+                false => called = Some(v),
+            }
+        }
+        let (refused, called) = (refused.unwrap(), called.unwrap());
         for refused in [&refused, &called] {
             assert_eq!(refused["error"]["code"], -32042, "{refused}");
             let asked = &refused["error"]["data"]["elicitations"][0];
@@ -1771,14 +1777,17 @@ mod tests {
         );
 
         login.0.store(true, SeqCst);
-        next_where(&mut answers, |v| {
+        // The watch checks again after a wait that doubles up to 30 seconds: a ceiling for a slow
+        // runner, not a time the test asserts.
+        let slow = Duration::from_secs(120);
+        skip_to(&mut answers, slow, |v| {
             v["method"] == "notifications/elicitation/complete"
         })
         .await;
         host.write_all(format!("{}\n", list(4)).as_bytes())
             .await
             .unwrap();
-        let listed = answer_to(&mut answers, 4).await;
+        let (_, listed) = skip_to(&mut answers, slow, |v| v["id"] == 4).await;
         assert!(listed["result"]["tools"].is_array(), "{listed}");
     }
 
