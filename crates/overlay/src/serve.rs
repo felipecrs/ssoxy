@@ -187,7 +187,7 @@ fn main_loop(
                 Event::Gone(id) => {
                     conns.remove(&id);
                     for card in cards.remove(&id).unwrap_or_default() {
-                        scene.close(&card, now);
+                        scene.sender_gone(&card, now);
                     }
                 }
             }

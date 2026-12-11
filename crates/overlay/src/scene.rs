@@ -3,7 +3,7 @@
 //! started), so a test steps it as it likes.
 use crate::{
     ButtonKind, Card, Phase,
-    anim::{self, ENTER, EXIT},
+    anim::{self, ENTER, EXIT, NOTICE_STAYS},
     render::{Gui, MAX_CARDS},
 };
 use std::time::Duration;
@@ -84,6 +84,19 @@ impl Scene {
         {
             e.leaving = Some(now);
             e.reported = true;
+        }
+    }
+
+    /// The sender of the card went away (it exited or lost the connection). A card that says how a
+    /// wait ended stays long enough to read; one that shows a wait nobody continues leaves.
+    pub fn sender_gone(&mut self, id: &str, now: Duration) {
+        let Some(e) = self.entries.iter_mut().find(|e| e.card.id == id) else {
+            return;
+        };
+        if e.card.phase.is_final() {
+            e.leaves_at.get_or_insert(now + NOTICE_STAYS);
+        } else {
+            self.close(id, now);
         }
     }
 
@@ -207,6 +220,34 @@ mod tests {
 
     fn waiting(id: &str) -> Card {
         Card::new(id, "grafana.example.com", "Brave", WaitingSignIn)
+    }
+
+    #[test]
+    fn when_the_sender_goes_a_wait_leaves_and_an_outcome_stays_a_while() {
+        let mut s = Scene::new();
+        s.show(waiting("w"), MS(0));
+        s.show(
+            Card::new("d", "x.example.com", "Brave", Done { note: "ok".into() }),
+            MS(0),
+        );
+        s.show(
+            Card::new("f", "x.example.com", "Brave", Failed { why: "no".into() }),
+            MS(0),
+        );
+        s.sender_gone("w", MS(1000));
+        s.sender_gone("d", MS(1000));
+        s.sender_gone("f", MS(1000));
+        // The wait starts leaving at once; the outcomes keep to their own timers.
+        s.tick(MS(1000 + 200));
+        let left: Vec<_> = s.entries.iter().map(|e| e.card.id.as_str()).collect();
+        assert_eq!(left, ["d", "f"]);
+        // The Done card stays the time it always does, the Failed card for as long as a notice.
+        s.tick(MS(2100));
+        s.tick(MS(2400));
+        assert_eq!(s.entries.len(), 1, "d is gone, f is still there");
+        s.tick(MS(10_000));
+        s.tick(MS(10_300));
+        assert!(s.entries.is_empty());
     }
 
     #[test]

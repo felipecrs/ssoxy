@@ -169,6 +169,15 @@ impl Card {
 }
 
 impl Phase {
+    /// Whether the phase says how a wait ended (or is a notice), so it is worth showing after its
+    /// sender is gone. The others show a wait that only the sender can end.
+    pub fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Self::Done { .. } | Self::Failed { .. } | Self::TimedOut | Self::Notice { .. }
+        )
+    }
+
     /// The buttons a phase has unless the sender chooses.
     pub fn default_buttons(&self) -> Vec<ButtonKind> {
         match self {

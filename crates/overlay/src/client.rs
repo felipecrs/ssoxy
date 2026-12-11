@@ -14,6 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Set in the environment of the process a client starts, and the only way `ssoxy overlay` runs: a
+/// shim named like a tool, given `overlay` as its first argument, is that tool's and no overlay.
+pub const PROCESS_ENV: &str = "SSOXY_OVERLAY_PROCESS";
+
 /// How long a client waits for an overlay it started to listen.
 const START_WITHIN: Duration = Duration::from_millis(1500);
 
