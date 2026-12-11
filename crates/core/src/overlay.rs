@@ -10,7 +10,7 @@
 //!
 //! Tests never reach the real overlay: they get a fake that keeps what was shown and plays back what
 //! the test scripted ([`tests::fake`]).
-use ssoxy_overlay::{ButtonKind, Card};
+pub use ssoxy_overlay::{ButtonKind, Card, Phase};
 use std::time::{Duration, Instant};
 
 /// What the user did with a card.
@@ -47,6 +47,16 @@ pub fn show(card: &Card) -> bool {
     return tests::fake_show(card);
     #[cfg(not(test))]
     return real::show(card);
+}
+
+/// Whether the overlay that showed the cards is still there. False when it exited or crashed: the
+/// cards on screen are gone, and a caller that keeps one up shows it again with [`show`], which
+/// starts an overlay if it can.
+pub fn alive() -> bool {
+    #[cfg(test)]
+    return tests::fake_alive();
+    #[cfg(not(test))]
+    return real::alive();
 }
 
 /// Takes the card down, when it shows a wait that is over. A card that says how it ended is left to
@@ -161,6 +171,10 @@ mod real {
         false
     }
 
+    pub fn alive() -> bool {
+        matches!(&*lock(&STATE), State::Up(c) if c.is_alive())
+    }
+
     pub fn close(id: &str) {
         if let State::Up(c) = &*lock(&STATE) {
             c.close(id);
@@ -195,6 +209,8 @@ pub(crate) mod tests {
         pub down: bool,
         /// How long showing a card takes, as an overlay slow to start.
         pub delay: Duration,
+        /// The overlay went away: the next [`show`] starts one again, unless it is `down`.
+        pub dead: bool,
     }
 
     /// The fake, shared by the threads a test starts (notifications are shown on a thread of their
@@ -251,11 +267,16 @@ pub(crate) mod tests {
         std::thread::sleep(delay);
         match lock(&FAKE).as_mut() {
             Some(f) if !f.down => {
+                f.dead = false;
                 f.shown.push(card.clone());
                 true
             }
             _ => false,
         }
+    }
+
+    pub fn fake_alive() -> bool {
+        lock(&FAKE).as_ref().is_some_and(|f| !f.dead && !f.down)
     }
 
     pub fn fake_close(id: &str) {

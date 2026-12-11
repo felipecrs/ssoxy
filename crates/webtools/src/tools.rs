@@ -237,6 +237,54 @@ struct Waiting {
     cached: bool,
     /// When the MCP host was last told that the wait goes on.
     reported: Option<tokio::time::Instant>,
+    /// The overlay card that says the host waits to be allowed, when this call is the one that
+    /// told the user. It goes away with the wait, unless the host got allowed.
+    card: Option<AllowCard>,
+}
+
+/// The card for a host that waits to be allowed in the extension (ADR 0049, ADR 0057): it says what
+/// to click, and goes when the wait ends. The user's click in the extension is the only thing that
+/// allows a host; the card has no button for it.
+struct AllowCard {
+    id: String,
+    host: String,
+    allowed: bool,
+}
+
+impl AllowCard {
+    /// Shows the card, or `None` when there is no overlay to show it on.
+    fn show(host: &str, browser: &str) -> Option<Self> {
+        use ssoxy_core::overlay::{self, Card, Phase};
+        let id = format!("allow-{host}");
+        overlay::show(&Card::new(&id, host, browser, Phase::AllowInExtension)).then(|| Self {
+            id,
+            host: host.to_owned(),
+            allowed: false,
+        })
+    }
+
+    /// The user allowed the host: the card says so for a moment and leaves.
+    fn allowed(&mut self) {
+        use ssoxy_core::overlay::{self, Card, Phase};
+        self.allowed = true;
+        overlay::show(&Card::new(
+            &self.id,
+            &self.host,
+            "",
+            Phase::Notice {
+                title: format!("Allowed {}", self.host),
+                text: "ssoxy goes on with the page by itself.".into(),
+            },
+        ));
+    }
+}
+
+impl Drop for AllowCard {
+    fn drop(&mut self) {
+        if !self.allowed {
+            ssoxy_core::overlay::close(&self.id);
+        }
+    }
 }
 
 /// A call's hold on a load in `loading`. Let go, done or cancelled, the last call holding a load
@@ -1485,13 +1533,24 @@ impl<B: Browse> Web<B> {
         let cached = cell.as_ref().is_some_and(|c| c.initialized());
         let how = refused.user.as_deref().unwrap_or_default();
         let minutes = ANSWER_WITHIN.as_secs() / 60;
+        let mut card = None;
         if !cached && self.tell_due(host) {
             let text = format!(
                 "{host} needs the ssoxy extension to be allowed in your browser, and it isn't. To \
                  allow it: {how} ssoxy goes on by itself once you have, for up to {minutes} \
                  minutes. Only you can allow a site: ssoxy never does."
             );
-            ssoxy_core::notify::tell("needs you", &text);
+            let browser = (self.cookies.as_ref().map(|c| c.sign_in().browser))
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| "your browser".into());
+            // A card that stays while ssoxy waits, and the line on stderr; without an overlay, the
+            // notice as before.
+            card = AllowCard::show(host, &browser);
+            if card.is_some() {
+                eprintln!("ssoxy: {text}");
+            } else {
+                ssoxy_core::notify::tell("needs you", &text);
+            }
         }
         let question: Pin<Box<dyn Future<Output = bool> + Send>> = match (ask, cell.clone()) {
             (Some(ask), Some(cell)) => {
@@ -1521,12 +1580,16 @@ impl<B: Browse> Web<B> {
             cell,
             cached,
             reported: None,
+            card,
         }
     }
 
     /// The load that waited for `host` has it: the question beside it, which other loads of the
     /// host may share, is settled as answered, and the next refusal asks anew.
-    fn allowed_at(&self, host: &str, w: Waiting) {
+    fn allowed_at(&self, host: &str, mut w: Waiting) {
+        if let Some(card) = &mut w.card {
+            card.allowed();
+        }
         let Waiting { question, cell, .. } = w;
         drop(question);
         let Some(cell) = cell else { return };

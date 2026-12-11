@@ -362,7 +362,22 @@ fn track(
             overlay::show(&card(to));
         }
     };
+    let mut told_gone = false;
     loop {
+        // The overlay exited or crashed, and its card with it: show it again (which starts one if it
+        // can), and while that fails say so once on stderr, where the wait goes on.
+        if !overlay::alive() {
+            if overlay::show(&card(phase.clone())) {
+                told_gone = false;
+            } else if !told_gone {
+                told_gone = true;
+                eprintln!(
+                    "ssoxy: the overlay card went away; still watching for your sign-in to {host} \
+                     in {}",
+                    how.browser
+                );
+            }
+        }
         match overlay::wait_event(&id, every) {
             Some(Event::Clicked(ButtonKind::OpenSignIn | ButtonKind::OpenPage)) => open(),
             Some(Event::Clicked(ButtonKind::StopWaiting) | Event::Dismissed) => {
@@ -1313,5 +1328,56 @@ mod tests {
             "{shown:?}"
         );
         assert!(asked().is_empty());
+    }
+
+    #[test]
+    fn a_card_whose_overlay_died_is_shown_again_and_said_on_stderr_if_it_cannot_be() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                // The overlay exits while the sign-in is being watched.
+                crate::overlay::tests::with(|o| o.dead = true);
+                Refresh::LoggedOut
+            } else {
+                Refresh::Renewed
+            }
+        };
+        let how = renewing(Duration::from_secs(30));
+        let guided = run_guide_opening(dir.path(), &how, true, &Cell::new(0), read);
+        assert_eq!(guided, Guide::Shown);
+        let waiting = phases()
+            .iter()
+            .filter(|p| **p == Phase::WaitingSignIn)
+            .count();
+        assert_eq!(waiting, 2, "the card came back: {:?}", phases());
+    }
+
+    #[test]
+    fn without_a_way_to_show_it_again_the_wait_goes_on_by_itself() {
+        answering(&[]);
+        let _overlay = crate::overlay::tests::fake(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                crate::overlay::tests::with(|o| {
+                    o.dead = true;
+                    o.down = true;
+                });
+                Refresh::LoggedOut
+            } else {
+                Refresh::Renewed
+            }
+        };
+        let how = renewing(Duration::from_secs(30));
+        let guided = run_guide_opening(dir.path(), &how, true, &Cell::new(0), read);
+        assert_eq!(guided, Guide::Shown);
+        assert_eq!(reads.get(), 2, "it kept reading with no card");
+        assert_eq!(phases(), [Phase::WaitingSignIn], "and showed nothing more");
     }
 }
