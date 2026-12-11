@@ -154,8 +154,8 @@ place for the reduced-motion and theme lookups). **One per user.**
   own absolute path and never a `PATH` lookup, with `SSOXY_OVERLAY_PROCESS=1` in its environment (it
   runs as the overlay only then, so a shim named like a tool that is given `overlay` still gets its
   argument), detached and without a console
-  (`DETACHED_PROCESS | CREATE_NO_WINDOW`, `setsid`, `NSApplicationActivationPolicyAccessory`, so no Dock
-  icon), and connects again for up to a second.
+  (`DETACHED_PROCESS | CREATE_NO_WINDOW`, a process group of its own elsewhere,
+  `NSApplicationActivationPolicyAccessory`, so no Dock icon), and connects again for up to a second.
 - The endpoint is built as the extension's native-host endpoint is (ADR 0036): a named pipe whose ACL
   names only the current user, `reject_remote_clients`, `first_pipe_instance` (so two overlays cannot
   both run) and the client's `check_owner` of the pipe on Windows; a socket in a `0700` directory,
@@ -185,12 +185,26 @@ ignored, so a newer ssoxy can talk to an older overlay. A card is a host, a brow
 `failed`, `timed_out` and `notice`, each with at most one short line of words, `notice` with a title
 of its own) and buttons chosen from a closed list:
 `open_sign_in`, `open_browser`, `open_page`, `stop_waiting`. **The label of a button is fixed in the
-overlay**, so no sender can write one that says something else. Cards are namespaced by connection;
-a connection may have 8 and the screen shows 4, with a "+N more waiting" pill for the rest. When a
+overlay**, so no sender can write one that says something else. A card's id is the sender's own, up to
+64 of `A-Z a-z 0-9 - _ . :`; the overlay gives each its own name on the screen and reports a click
+with the sender's id, whole. A sender makes it short and stable from the site (`signin-` and a hash of
+the host), and keeps the host as the card's own words. A connection may have 8 cards and the screen
+shows 4, with a "+N more waiting" pill for the rest; a sender that has 8 makes room for a card that
+says how something ended (`done`, `failed`, `timed_out`, `notice`) by closing its oldest of those, and
+is told no for another wait, so it writes the line on stderr. When a
 connection ends, a card that shows a wait nobody continues fades out, and one that says how it ended
 (`done`, `failed`, `timed_out`, `notice`) stays eight seconds at most, so `ssoxy stopped: ...` is
 still readable after the process exited. A client that sends more than 50 messages a second or a
-line over 4 KiB is hung up on.
+line over 4 KiB is hung up on; the client cuts a card's words to fit the line before it sends.
+
+**Nothing waits for ever.** A client gives the overlay two seconds to greet it and to take each
+message; one that does not is down (30 seconds, no second connection), and the wait goes on with the
+line on stderr. The overlay tells each client through a thread of its own with a queue of 64 and the
+same two seconds, so one that reads nothing is hung up on and never holds the window. No lock is held
+across a connection or a write. The overlay keeps listening after a failed accept (it gives up after
+twenty in a row and exits, to be started again), takes a lock on a file next to the socket so that of
+two started together one exits, removes the socket when it exits, and does not exit while a client is
+connecting.
 
 **Who acts on a click:** the `ssoxy` process that showed the card, never the overlay. The overlay
 reports `click` and the process, which knows the login URL from its own state, opens the page, stops
@@ -349,6 +363,24 @@ Showing and changing cards does not move the keyboard focus (foreground window, 
 compared on a screen: a layered window over a wallpaper is no exact assertion, and the golden images
 run in the normal suite. What a platform could not do prints `NOT ASSERTED: ...` and is listed in the
 pull request.
+
+## Known limits
+
+- **Windows job objects.** mcpproxy runs a server in a job that nothing breaks away from and kills with
+  the server. The overlay is started by `CreateProcess` with `DETACHED_PROCESS`, which keeps the
+  console off but does not leave the job: under such a host the overlay dies with the first ssoxy that
+  started it, and the next one starts another (a card flickers once). Measure: run `ssoxy web mcp`
+  under mcpproxy, show a card, stop the server, and see whether `ssoxy overlay` is still there. If it
+  is not, the way out is `CREATE_BREAKAWAY_FROM_JOB`, which fails where the job forbids it, so it would
+  be tried first and without it after.
+- **One overlay per `SSOXY_HOME`, not per desktop.** The endpoint's name is the user's (and the home's),
+  so two desktops of one user (a remote session beside the console, fast user switching with the same
+  runtime directory) share one overlay, which draws on the desktop that started it. Measure: log in
+  twice as one user, run a command in each, and see where the cards show. The fix is the session's id
+  (`WTSGetActiveConsoleSessionId`, `XDG_SESSION_ID`) in the name.
+- **Clicks on Wayland.** XTEST does not reach an XWayland window in the Mutter and KWin containers, so
+  the e2e cannot press a button there. A person's pointer does reach it; the unchecked part is only
+  the test's input.
 
 ## What was not checked
 

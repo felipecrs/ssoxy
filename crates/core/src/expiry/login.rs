@@ -302,7 +302,7 @@ pub fn guide(
 /// The id of the card for the wait on `target`'s site: one at a time, so each phase replaces the
 /// last.
 fn card_id(target: &Url) -> String {
-    format!("signin-{}", target.host_str().unwrap_or("site"))
+    overlay::card_id("signin", target.host_str().unwrap_or("site"))
 }
 
 fn done_card(target: &Url, browser: &str, note: &str) -> Card {
@@ -352,6 +352,9 @@ fn track(
         card.waited_ms = began.elapsed().as_millis() as u64;
         card
     };
+    // What the user did with an earlier card for this site (a × on the one that said it was done)
+    // is not what this wait is told.
+    overlay::forget(&id);
     let mut phase = Phase::WaitingSignIn;
     if !overlay::show(&card(phase.clone())) {
         return Tracked::Unavailable;
@@ -381,6 +384,8 @@ fn track(
         match overlay::wait_event(&id, every) {
             Some(Event::Clicked(ButtonKind::OpenSignIn | ButtonKind::OpenPage)) => open(),
             Some(Event::Clicked(ButtonKind::StopWaiting) | Event::Dismissed) => {
+                // The card is the wait's, so it goes with it (a × already took it away).
+                overlay::close(&id);
                 return Tracked::Stopped;
             }
             Some(Event::Clicked(_)) | None => {}
@@ -1128,7 +1133,9 @@ mod tests {
         crate::overlay::tests::with(|o| o.shown.iter().map(|c| c.phase.clone()).collect())
     }
 
-    const CARD: &str = "signin-app.test";
+    fn card() -> String {
+        crate::overlay::card_id("signin", "app.test")
+    }
 
     #[test]
     fn the_card_waits_for_the_sign_in_and_turns_green_without_a_click() {
@@ -1226,7 +1233,7 @@ mod tests {
     fn the_buttons_open_the_page_again_or_stop_the_wait() {
         answering(&[]);
         let _overlay = crate::overlay::tests::fake(crate::overlay::tests::Fake {
-            events: [(CARD.to_owned(), Event::Clicked(ButtonKind::OpenSignIn))].into(),
+            events: [(card(), Event::Clicked(ButtonKind::OpenSignIn))].into(),
             ..Default::default()
         });
         let dir = tempfile::tempdir().unwrap();
@@ -1236,7 +1243,7 @@ mod tests {
             // Stop waiting, clicked while the second read is still going.
             crate::overlay::tests::with(|o| {
                 o.events
-                    .push_back((CARD.to_owned(), Event::Clicked(ButtonKind::StopWaiting)))
+                    .push_back((card(), Event::Clicked(ButtonKind::StopWaiting)))
             });
             Refresh::LoggedOut
         };
@@ -1251,13 +1258,26 @@ mod tests {
         assert_eq!(opened.get(), 1, "the first click opened the page again");
         assert_eq!(reads.get(), 1, "then the second stopped the wait");
         assert!(asked().is_empty());
+        crate::overlay::tests::with(|o| {
+            assert_eq!(o.closed, [card()], "the card went with the wait")
+        });
+    }
+
+    #[test]
+    fn a_site_s_card_gets_an_id_the_overlay_hands_back_whatever_the_host() {
+        let long = "grafana-prod.monitoring.eu.corp.example.com".repeat(3);
+        let id = crate::overlay::card_id("signin", &long);
+        assert!(id.len() <= 32, "{id}");
+        assert!(id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+        assert_ne!(id, crate::overlay::card_id("signin", "grafana.example.com"));
+        assert_ne!(id, crate::overlay::card_id("allow", &long));
     }
 
     #[test]
     fn dismissing_the_card_stops_the_wait() {
         answering(&[]);
         let _overlay = crate::overlay::tests::fake(crate::overlay::tests::Fake {
-            events: [(CARD.to_owned(), Event::Dismissed)].into(),
+            events: [(card(), Event::Dismissed)].into(),
             ..Default::default()
         });
         let dir = tempfile::tempdir().unwrap();

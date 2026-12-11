@@ -34,6 +34,9 @@ pub type Handler = Arc<dyn Fn(FromOverlay) + Send + Sync>;
 pub struct Client {
     writer: Mutex<Conn>,
     alive: Arc<AtomicBool>,
+    /// The overlay did not take a message in time: it is there and does not answer, which is not
+    /// worth another connection.
+    timed_out: AtomicBool,
     /// The cards this client has on screen, oldest first, and whether each says how a wait ended.
     /// The overlay shows [`MAX_CARDS_PER_CONNECTION`] of them.
     open: Arc<Mutex<Vec<(String, bool)>>>,
@@ -96,12 +99,18 @@ impl Client {
         Ok(Self {
             writer: Mutex::new(writer),
             alive,
+            timed_out: AtomicBool::new(false),
             open,
         })
     }
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
+    }
+
+    /// Whether the last failure was the overlay not taking a message in time.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out.load(Ordering::Relaxed)
     }
 
     /// Shows `card`, or replaces the card with its id. False when the overlay did not take it: it
@@ -154,7 +163,17 @@ impl Client {
         if !self.is_alive() {
             return false;
         }
-        let ok = write_line(&mut w, message).is_ok();
+        let sent = write_line(&mut w, message);
+        let ok = sent.is_ok();
+        if let Err(e) = &sent {
+            self.timed_out.store(
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ),
+                Ordering::Relaxed,
+            );
+        }
         if !ok {
             // A write that did not finish leaves half a line behind: the connection is over.
             self.alive.store(false, Ordering::Relaxed);

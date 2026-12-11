@@ -127,7 +127,7 @@ pub use windows::{Cleanup, Listener, connect};
 mod unix {
     use super::*;
     use std::os::unix::{
-        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     };
     use std::path::PathBuf;

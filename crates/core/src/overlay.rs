@@ -13,6 +13,16 @@
 pub use ssoxy_overlay::{ButtonKind, Card, Phase};
 use std::time::{Duration, Instant};
 
+/// The id of a card of `kind` (`signin`, `allow`) for `host`: short and made of nothing the overlay
+/// would change, whatever the host, so the overlay hands it back as it came. The host is on the card
+/// as its own words.
+pub fn card_id(kind: &str, host: &str) -> String {
+    let hash = host.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |a, b| {
+        (a ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{kind}-{hash:016x}")
+}
+
 /// What the user did with a card.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -76,6 +86,40 @@ pub fn event(id: &str) -> Option<Event> {
     return real::event(id);
 }
 
+/// Drops what the user did with card `id` before now: a new wait on the same site starts clean, and
+/// does not stop at the × of the one before.
+pub fn forget(id: &str) {
+    #[cfg(not(test))]
+    real::forget(id);
+    #[cfg(test)]
+    let _ = id;
+}
+
+/// What the user did with the cards, until a caller takes it.
+#[derive(Default)]
+struct Events(std::collections::VecDeque<(String, Event)>);
+
+impl Events {
+    /// Events of no card that exists are not kept for long: a card nobody asks about would grow this.
+    const MOST: usize = 64;
+
+    fn push(&mut self, id: String, event: Event) {
+        if self.0.len() >= Self::MOST {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, event));
+    }
+
+    fn take(&mut self, id: &str) -> Option<Event> {
+        let at = self.0.iter().position(|(i, _)| i == id)?;
+        self.0.remove(at).map(|(_, e)| e)
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.0.retain(|(i, _)| i != id);
+    }
+}
+
 /// Waits up to `timeout` for the user to do something with card `id`.
 pub fn wait_event(id: &str, timeout: Duration) -> Option<Event> {
     let until = Instant::now() + timeout;
@@ -95,29 +139,30 @@ pub fn wait_event(id: &str, timeout: Duration) -> Option<Event> {
 mod real {
     use super::*;
     use ssoxy_overlay::{client::Client, protocol::FromOverlay, window::display_available};
-    use std::{
-        collections::VecDeque,
-        sync::{Arc, Mutex, MutexGuard},
-    };
+    use std::sync::{Arc, Mutex, MutexGuard};
 
     enum State {
         /// Not tried yet.
         Fresh,
-        Up(Client),
+        Up(Arc<Client>),
         /// Failed at this time: not tried again for [`DOWN_FOR`].
         Down(Instant),
     }
 
+    /// Held only to read or change which client there is, never across a connection or a write: a
+    /// thread that waits for the overlay does not hold up the others.
     static STATE: Mutex<State> = Mutex::new(State::Fresh);
-    /// What the user did, as (card id, event), until a caller takes it.
-    static EVENTS: Mutex<VecDeque<(String, Event)>> = Mutex::new(VecDeque::new());
+    /// Held while one thread connects (which can start the overlay), so that two do not.
+    static CONNECTING: Mutex<()> = Mutex::new(());
+    static EVENTS: Mutex<Events> = Mutex::new(Events(std::collections::VecDeque::new()));
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn available() -> bool {
-        if crate::browser::no_open_env() {
+        // Like `--no-open`, `SSOXY_NO_OPEN` keeps every window off the desktop.
+        if crate::browser::no_open() {
             return false;
         }
         match &*lock(&STATE) {
@@ -127,7 +172,7 @@ mod real {
         }
     }
 
-    fn connect() -> Option<Client> {
+    fn connect() -> Option<Arc<Client>> {
         let exe = std::env::current_exe().ok()?;
         let handler = Arc::new(|e: FromOverlay| {
             let (id, event) = match e {
@@ -135,56 +180,90 @@ mod real {
                 FromOverlay::Dismissed { id } => (id, Event::Dismissed),
                 _ => return,
             };
-            lock(&EVENTS).push_back((id, event));
+            lock(&EVENTS).push(id, event);
         });
-        Client::connect(&exe, handler).ok()
+        Client::connect(&exe, handler).ok().map(Arc::new)
+    }
+
+    /// The client that is up, if there is one.
+    fn up() -> Option<Arc<Client>> {
+        match &*lock(&STATE) {
+            State::Up(c) if c.is_alive() => Some(c.clone()),
+            _ => None,
+        }
+    }
+
+    /// The client to use, connecting first if there is none. `None` when the overlay cannot be had,
+    /// which is remembered for [`DOWN_FOR`].
+    fn client() -> Option<Arc<Client>> {
+        if let Some(c) = up() {
+            return Some(c);
+        }
+        let _connecting = lock(&CONNECTING);
+        // Another thread may have connected while this one waited.
+        if let Some(c) = up() {
+            return Some(c);
+        }
+        match connect() {
+            Some(c) => {
+                *lock(&STATE) = State::Up(c.clone());
+                Some(c)
+            }
+            None => {
+                *lock(&STATE) = State::Down(Instant::now());
+                None
+            }
+        }
     }
 
     pub fn show(card: &Card) -> bool {
         if !available() {
             return false;
         }
-        let mut state = lock(&STATE);
-        // A client whose overlay went away is made again, once.
+        // A client whose overlay went away is made again, once, unless the overlay is there and
+        // does not answer: that is down, and the wait goes on without a card.
         for _ in 0..2 {
-            if let State::Up(c) = &*state
-                && !c.is_alive()
+            let Some(c) = client() else {
+                return false;
+            };
+            if c.show(card) {
+                return true;
+            }
+            let hung = c.timed_out();
             {
-                *state = State::Fresh;
-            }
-            if matches!(&*state, State::Fresh | State::Down(_)) {
-                *state = match connect() {
-                    Some(c) => State::Up(c),
-                    None => State::Down(Instant::now()),
-                };
-            }
-            if let State::Up(c) = &*state {
-                if c.show(card) {
-                    return true;
+                let mut state = lock(&STATE);
+                if matches!(&*state, State::Up(now) if Arc::ptr_eq(now, &c)) {
+                    *state = if hung {
+                        State::Down(Instant::now())
+                    } else {
+                        State::Fresh
+                    };
                 }
-                *state = State::Fresh;
-            } else {
+            }
+            if hung {
                 return false;
             }
         }
-        *state = State::Down(Instant::now());
+        *lock(&STATE) = State::Down(Instant::now());
         false
     }
 
     pub fn alive() -> bool {
-        matches!(&*lock(&STATE), State::Up(c) if c.is_alive())
+        up().is_some()
     }
 
     pub fn close(id: &str) {
-        if let State::Up(c) = &*lock(&STATE) {
+        if let Some(c) = up() {
             c.close(id);
         }
     }
 
     pub fn event(id: &str) -> Option<Event> {
-        let mut events = lock(&EVENTS);
-        let at = events.iter().position(|(i, _)| i == id)?;
-        events.remove(at).map(|(_, e)| e)
+        lock(&EVENTS).take(id)
+    }
+
+    pub fn forget(id: &str) {
+        lock(&EVENTS).forget(id);
     }
 }
 
@@ -308,5 +387,26 @@ pub(crate) mod tests {
         let events = &mut fake.as_mut()?.events;
         let at = events.iter().position(|(i, _)| i == id)?;
         events.remove(at).map(|(_, e)| e)
+    }
+
+    #[test]
+    fn what_the_user_did_is_taken_once_and_forgotten_on_request() {
+        let mut events = Events::default();
+        events.push("a".into(), Event::Dismissed);
+        events.push("b".into(), Event::Clicked(ButtonKind::StopWaiting));
+        events.forget("a");
+        assert_eq!(events.take("a"), None, "a new wait does not hear an old ×");
+        assert_eq!(
+            events.take("b"),
+            Some(Event::Clicked(ButtonKind::StopWaiting))
+        );
+        assert_eq!(events.take("b"), None);
+        for n in 0..200 {
+            events.push(format!("c{n}"), Event::Dismissed);
+        }
+        assert!(
+            events.0.len() <= Events::MOST,
+            "cards nobody asks about do not pile up"
+        );
     }
 }

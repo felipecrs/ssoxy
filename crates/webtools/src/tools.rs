@@ -244,22 +244,37 @@ struct Waiting {
 
 /// The card for a host that waits to be allowed in the extension (ADR 0049, ADR 0057): it says what
 /// to click, and goes when the wait ends. The user's click in the extension is the only thing that
-/// allows a host; the card has no button for it.
+/// allows a host; the card has no button for it, only one that brings the browser up.
 struct AllowCard {
     id: String,
     host: String,
     allowed: bool,
+    /// Ends the task that answers the card's button.
+    stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AllowCard {
-    /// Shows the card, or `None` when there is no overlay to show it on.
-    fn show(host: &str, browser: &str) -> Option<Self> {
+    /// Shows the card, or `None` when there is no overlay to show it on. `open` brings the browser up,
+    /// for as long as the card is there, whenever the user clicks "Open browser".
+    fn show(host: &str, browser: &str, open: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
         use ssoxy_core::overlay::{self, Card, Phase};
-        let id = format!("allow-{host}");
-        overlay::show(&Card::new(&id, host, browser, Phase::AllowInExtension)).then(|| Self {
+        let id = overlay::card_id("allow", host);
+        overlay::forget(&id);
+        if !overlay::show(&Card::new(&id, host, browser, Phase::AllowInExtension)) {
+            return None;
+        }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        tokio::spawn(answer_clicks(
+            id.clone(),
+            Arc::new(overlay::event),
+            open,
+            stop.clone(),
+        ));
+        Some(Self {
             id,
             host: host.to_owned(),
             allowed: false,
+            stop,
         })
     }
 
@@ -267,6 +282,7 @@ impl AllowCard {
     fn allowed(&mut self) {
         use ssoxy_core::overlay::{self, Card, Phase};
         self.allowed = true;
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         overlay::show(&Card::new(
             &self.id,
             &self.host,
@@ -281,9 +297,32 @@ impl AllowCard {
 
 impl Drop for AllowCard {
     fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if !self.allowed {
             ssoxy_core::overlay::close(&self.id);
         }
+    }
+}
+
+/// How a card's events are taken: what the user did with the card of this id, if anything.
+type TakeEvent = Arc<dyn Fn(&str) -> Option<ssoxy_core::overlay::Event> + Send + Sync>;
+
+/// What the user does with the allow card: "Open browser" brings the browser up (here, never from the
+/// overlay), and the × leaves the wait as it was. Looks every 100 ms, until `stop`.
+async fn answer_clicks(
+    id: String,
+    take: TakeEvent,
+    open: Arc<dyn Fn() + Send + Sync>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
+    use ssoxy_core::overlay::{ButtonKind, Event};
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(Event::Clicked(ButtonKind::OpenBrowser)) = take(&id) {
+            let open = open.clone();
+            // The launch can take a moment; the wait keeps polling meanwhile.
+            let _ = tokio::task::spawn_blocking(move || open()).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -1335,7 +1374,7 @@ impl<B: Browse> Web<B> {
                     // to allow it, looking again every POLL, then go on with this call (ADR 0049).
                     // Not for a redirect to a site the browser doesn't name: nothing to allow.
                     if via == Via::User && f.code == Code::SiteNotAllowed && !asked && !f.hop {
-                        match self.wait_to_allow(host, &f, &mut waiting).await {
+                        match self.wait_to_allow(url, host, &f, &mut waiting).await {
                             Wait::Again => continue,
                             Wait::Said => {
                                 asked = true;
@@ -1436,6 +1475,7 @@ impl<B: Browse> Web<B> {
     /// ssoxy then. The permission is the user's alone: nothing here clicks it.
     async fn wait_to_allow(
         &self,
+        url: &Url,
         host: &str,
         refused: &Failure,
         waiting: &mut Option<Waiting>,
@@ -1451,7 +1491,7 @@ impl<B: Browse> Web<B> {
             if ask.is_none() && (!self.attended || self.ask_never) {
                 return Wait::Stop(String::new());
             }
-            *waiting = Some(self.start_waiting(host, refused, ask));
+            *waiting = Some(self.start_waiting(url, host, refused, ask));
         }
         let w = waiting.as_mut().expect("set above");
         let left = w
@@ -1522,7 +1562,13 @@ impl<B: Browse> Web<B> {
 
     /// Starts the wait for `host`: tells the user, and opens the question every load of the host
     /// shares when the MCP host can ask.
-    fn start_waiting(&self, host: &str, refused: &Failure, ask: Option<Arc<dyn Ask>>) -> Waiting {
+    fn start_waiting(
+        &self,
+        url: &Url,
+        host: &str,
+        refused: &Failure,
+        ask: Option<Arc<dyn Ask>>,
+    ) -> Waiting {
         let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
         let cell = ask.as_ref().map(|_| {
             lock(&self.extension_asks)
@@ -1545,7 +1591,16 @@ impl<B: Browse> Web<B> {
                 .unwrap_or_else(|| "your browser".into());
             // A card that stays while ssoxy waits, and the line on stderr; without an overlay, the
             // notice as before.
-            card = AllowCard::show(host, &browser);
+            // The card's button brings their browser up with the page that waits: the card only says
+            // it was clicked, and this opens it.
+            let (cookies, page) = (self.cookies.clone(), url.clone());
+            let open: Arc<dyn Fn() + Send + Sync> = Arc::new(move || match &cookies {
+                Some(c) => c.open_login(&page),
+                None => {
+                    let _ = ssoxy_core::browser::open_default(&page);
+                }
+            });
+            card = AllowCard::show(host, &browser, open);
             if card.is_some() {
                 eprintln!("ssoxy: {text}");
             } else {
@@ -4479,6 +4534,40 @@ pub(crate) mod tests {
             answered(Allow::Always, Some(failed)).await,
             ["intranet.example"]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_allow_card_s_button_opens_the_browser_and_nothing_else_does() {
+        use ssoxy_core::overlay::{ButtonKind, Event};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let events = Arc::new(Mutex::new(std::collections::VecDeque::from([
+            Event::Dismissed,
+            Event::Clicked(ButtonKind::OpenBrowser),
+            Event::Clicked(ButtonKind::StopWaiting),
+        ])));
+        let opened = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (e, o) = (events.clone(), opened.clone());
+        let task = tokio::spawn(answer_clicks(
+            "allow-x".into(),
+            Arc::new(move |id| {
+                assert_eq!(id, "allow-x");
+                lock(&e).pop_front()
+            }),
+            Arc::new(move || {
+                o.fetch_add(1, Ordering::Relaxed);
+            }),
+            stop.clone(),
+        ));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            opened.load(Ordering::Relaxed),
+            1,
+            "only the open button opens"
+        );
+        assert!(lock(&events).is_empty(), "every click was taken");
+        stop.store(true, Ordering::Relaxed);
+        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

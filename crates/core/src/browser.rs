@@ -270,7 +270,7 @@ pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
 }
 
 /// Opens `url` in the system's default browser: through Explorer on Windows, as [`start`] does.
-pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
+pub fn open_default(url: &Url) -> std::io::Result<()> {
     if no_open() {
         return Ok(());
     }

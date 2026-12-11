@@ -45,9 +45,28 @@ define_class!(
     }
 );
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: *const std::ffi::c_void);
+}
+
+/// Whether this process is in a login session, which has a window server; an ssh session without
+/// one cannot make an NSPanel. Asked of any thread: the client of the overlay asks it from the
+/// threads of ssoxy's own work, and only the overlay process makes the window on its main thread.
 pub fn display_available() -> bool {
-    // A login session has a window server; an ssh session without one cannot make an NSPanel.
-    MainThreadMarker::new().is_some()
+    // SAFETY: returns a CFDictionary this code owns, or null with no session; it is released here.
+    let session = unsafe { CGSessionCopyCurrentDictionary() };
+    if session.is_null() {
+        return false;
+    }
+    // SAFETY: `session` is a Core Foundation object that was returned retained.
+    unsafe { CFRelease(session) };
+    true
 }
 
 pub struct Window {

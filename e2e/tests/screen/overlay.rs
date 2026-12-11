@@ -82,6 +82,15 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
     if !platform::prepare() {
         return;
     }
+    // The question production asks before it shows a card, from a thread that is not the main one
+    // (ssoxy asks it from the threads of its own work): a desktop is there, so the answer is yes.
+    assert!(
+        std::thread::spawn(ssoxy_overlay::window::display_available)
+            .join()
+            .unwrap(),
+        "the overlay finds the desktop from a worker thread"
+    );
+    say("asserted: display_available is true from a worker thread");
     let focus_before = platform::focus();
     let (tx, rx) = mpsc::channel();
     let client = Client::connect(
