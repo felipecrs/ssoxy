@@ -358,10 +358,15 @@ mod platform {
                 .reply()
                 .ok()?;
             let above = atom(&c, "_NET_WM_STATE_ABOVE");
-            assert!(
-                state.value32().is_some_and(|mut s| s.any(|a| a == above)),
-                "it asks to be above"
-            );
+            // Mutter rewrites `_NET_WM_STATE` of the windows it composites, override-redirect ones
+            // included, which drops the hint; such a window is above the others by being
+            // override-redirect, so this is what the window set, and not an assertion on every desktop.
+            if !state.value32().is_some_and(|mut s| s.any(|a| a == above)) {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    say_not_asserted("_NET_WM_STATE_ABOVE is not on the window: the compositor owns that property")
+                });
+            }
             let kind = c
                 .get_property(
                     false,
