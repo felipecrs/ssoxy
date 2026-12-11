@@ -53,14 +53,18 @@ Until the repository has its first push, the install commands on
 
 ## winget
 
-`winget/` holds the manifest of v0.10.0 as a portable package, so winget puts `ssoxy.exe` on `PATH`.
+`winget/` holds the manifest of v0.11.1 as a portable package, so winget puts `ssoxy.exe` on `PATH`.
 `winget validate --manifest packaging/winget` accepts it. Nothing here has been sent to
 [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs).
 
 To send the first version, the repository owner:
 
 1. Forks `microsoft/winget-pkgs` and copies these three files to
-   `manifests/f/Felipecrs/Ssoxy/0.10.0/`, or a newer version with its URLs and SHA-256s.
+   `manifests/f/Felipecrs/Ssoxy/0.11.1/`, or a newer version with its URLs and SHA-256s: `mise run winget:refresh -- X.Y.Z`
+   (`packaging/refresh-winget.sh`) points the three files at a release, with the SHA-256s of its real
+   assets, and `winget validate --manifest packaging/winget` checks them. The files use manifest schema
+   1.28.0, the newest in [winget-pkgs' schema docs](https://github.com/microsoft/winget-pkgs/tree/master/doc/manifest/schema)
+   on 2026-12-11.
 2. Opens a pull request. winget's maintainers review it.
 
 Once it is in, have the release workflow send each new version with a tool made for it, such as
