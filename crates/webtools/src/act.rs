@@ -31,6 +31,8 @@ pub mod extension;
 const COMMAND: Duration = Duration::from_secs(30);
 /// How long after a click a tab it opened may take to show up.
 const NEW_TAB: Duration = Duration::from_millis(900);
+/// How often `follow` looks whether the tab it waits for failed to get the disguise.
+const SETUP_POLL: Duration = Duration::from_millis(200);
 /// How long a tab may take to list an address: a tab a click opened, before it starts loading
 /// a web page, or one whose load the guard just stopped, before its error page commits.
 const COMMIT: Duration = Duration::from_secs(10);
@@ -216,8 +218,6 @@ impl crate::actions::run::Tab for ActTab {
 /// A tab an action runs in.
 pub struct CdpTab {
     mux: Arc<Mux>,
-    /// What its tabs show sites, as [`crate::browser`]'s own tabs do; none in tests.
-    disguise: Option<Arc<Value>>,
     /// The hosts its pages keep to.
     scope: Scope,
     /// The tab the action opened, which closes with it unless the user keeps it.
@@ -268,7 +268,6 @@ impl CdpTab {
             .await?;
         Ok(CdpTab {
             mux,
-            disguise,
             scope,
             opened: vec![own.target.clone()],
             top: Doc {
@@ -359,7 +358,18 @@ impl CdpTab {
     async fn follow(&mut self, mut created: UnboundedReceiver<Value>, leaves: bool) -> Result<()> {
         let mut new: Option<String> = None;
         let mut end = tokio::time::Instant::now() + NEW_TAB;
-        while let Ok(Some(ev)) = tokio::time::timeout_at(end, created.recv()).await {
+        loop {
+            // A window that couldn't take the disguise stays paused: stop at once, not at `end`.
+            if let Some(why) = new.as_deref().and_then(crate::browser::window_failure) {
+                bail!("ssoxy stopped following the tab the click opened: {why}");
+            }
+            let step = (tokio::time::Instant::now() + SETUP_POLL).min(end);
+            let ev = match tokio::time::timeout_at(step, created.recv()).await {
+                Ok(Some(ev)) => ev,
+                Ok(None) => break,
+                Err(_) if step >= end => break,
+                Err(_) => continue,
+            };
             let info = &ev["params"]["targetInfo"];
             let id = info["targetId"].as_str().unwrap_or_default();
             if new.is_none()
@@ -390,9 +400,10 @@ impl CdpTab {
             .unwrap_or_default()
             .to_owned();
         self.page = Tab::borrowed(self.mux.clone(), new.clone(), session.clone());
-        // Its first load went out before ssoxy saw the tab; the rest show the disguise.
-        if let Some(d) = self.disguise.clone() {
-            self.page.disguise(d).await?;
+        // The window took the disguise before it loaded ([`disguise_windows`]); one that
+        // couldn't stays paused, and says why.
+        if let Some(why) = self.page.setup_failure() {
+            bail!("ssoxy stopped following the tab the click opened: {why}");
         }
         if !leaves {
             self.page.guard(&self.scope).await?;
@@ -1010,17 +1021,16 @@ mod tests {
         }
         serve(18851).await;
         serve(18852).await;
-        let profile = tempfile::tempdir().unwrap();
-        let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
-        let mux = Arc::new(Mux::launch(&exe, profile.path(), &["--headless"]).unwrap());
+        // The browser an action runs in, started as `Acts::tab` starts it: its own profile, its
+        // flags, and the disguise it gives its tabs and the windows a page opens.
+        let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let (mux, disguise) = browser.own().await.unwrap();
         let permit = Arc::new(tokio::sync::Semaphore::new(1))
             .acquire_owned()
             .await
             .unwrap();
         // The main origin's host only: `localhost` is the other site's.
         let scope = Scope::new(["127.0.0.1".to_owned()]);
-        // Disguised as ssoxy's own browser's tabs are, which a tab a click opens takes too.
-        let disguise = Arc::new(crate::browser::disguise(&mux).await.unwrap());
         let mut tab = CdpTab::open(
             mux.clone(),
             Some(disguise),
@@ -1297,10 +1307,15 @@ mod tests {
         );
         tab.page().unguard().await;
         tab.top_eval(&leave).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(
-            SECRET_HITS.load(Ordering::SeqCst),
-            1,
+        // Up to 10 s for the request. A request the guard held may go out when it lifts, and the
+        // navigation here may follow it: what counts is that the tab can leave.
+        let started = Instant::now();
+        while SECRET_HITS.load(Ordering::SeqCst) == 0 && started.elapsed() < Duration::from_secs(10)
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            SECRET_HITS.load(Ordering::SeqCst) >= 1,
             "the control request went out"
         );
 
@@ -1329,7 +1344,7 @@ mod tests {
         assert!(open.contains(&handed), "the handed tab stays");
         let params = json!({ "targetId": handed });
         let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
-        mux.close(Duration::from_secs(5)).await;
+        browser.shutdown().await;
     }
 
     /// A recipe that enters a checkout frame as soon as its dialog shows, while the frame still
@@ -1415,9 +1430,13 @@ mod tests {
     }
 
     impl CdpTab {
-        /// Evaluates `js` in the page's own world, as the page's scripts would.
+        /// Evaluates `js` in ssoxy's own world in the page (an isolated one). A blocked
+        /// navigation may have replaced the document the world belonged to, so a read first
+        /// makes sure of a live one; a script that navigates destroys its own context, which the
+        /// browser reports as an error: none.
         async fn top_eval(&self, js: &str) -> Value {
-            self.page().eval(js).await.unwrap()
+            self.page().eval_again("0").await.unwrap();
+            self.page().eval(js).await.unwrap_or_default()
         }
     }
 }
