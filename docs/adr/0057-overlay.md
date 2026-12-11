@@ -1,8 +1,8 @@
 # ADR 0057: An overlay card tells the user what ssoxy waits for
 
-Status: proposed (2026-12-11), phase 1: the stack (the owner chose egui), the crate and the design. The integration (phase 2)
-replaces the desktop toast and the sign-in dialog and is not in this change. Builds on
-[ADR 0008](0008-notifications.md) and [ADR 0011](0011-dialogs.md) (what it replaces),
+Status: accepted (2026-12-11). Amends [ADR 0008](0008-notifications.md) (the toast backends are gone: a
+notice is a card) and [ADR 0011](0011-dialogs.md) (a sign-in that ssoxy can watch for is a card, not a
+dialog; every question that needs a yes stays a dialog). Builds on
 [ADR 0049](0049-wait-for-the-allow.md) (the wait for the extension's allow),
 [ADR 0053](0053-say-when-no-cookie-looks-like-a-login.md) (the "no cookie looks like a login" hint),
 [ADR 0051](0051-terminal-dashboard.md) (an agent gets no screen to drive) and
@@ -151,14 +151,19 @@ place for the reduced-motion and theme lookups). **One per user.**
 
 - It is `ssoxy overlay` (a hidden subcommand of the same binary, so nothing new to install or update).
   A process that wants a card connects; if nobody listens it starts `current_exe() overlay`, with its
-  own absolute path and never a `PATH` lookup, detached and without a console
+  own absolute path and never a `PATH` lookup, with `SSOXY_OVERLAY_PROCESS=1` in its environment (it
+  runs as the overlay only then, so a shim named like a tool that is given `overlay` still gets its
+  argument), detached and without a console
   (`DETACHED_PROCESS | CREATE_NO_WINDOW`, `setsid`, `NSApplicationActivationPolicyAccessory`, so no Dock
   icon), and connects again for up to a second.
 - The endpoint is built as the extension's native-host endpoint is (ADR 0036): a named pipe whose ACL
   names only the current user, `reject_remote_clients`, `first_pipe_instance` (so two overlays cannot
   both run) and the client's `check_owner` of the pipe on Windows; a socket in a `0700` directory,
-  `0600`, with the peer's uid checked (`peer_cred`) elsewhere. The code moves from `crates/extension`
-  (`win.rs`, `lib.rs`) to where both can reach it in phase 2.
+  `0600`, with the peer's uid checked (`peer_cred`) elsewhere. The code is copied from
+  `crates/extension` (`win.rs`, `lib.rs`) into `crates/overlay/src/ipc.rs`, since core, which the
+  extension depends on, now depends on the overlay; a shared crate for both is a follow-up. The Windows
+  pipe is opened for **overlapped I/O**: a synchronous handle makes a write wait for a read that is
+  waiting for the peer, which hung the first loopback test.
 - It exits when it has had no card and no connection for 10 seconds, so a quiet machine has no
   process and the next wait does not pay the start-up twice in a row.
 - It owns the window, the stack, the animation clock, the theme (Windows `AppsUseLightTheme`, macOS
@@ -176,12 +181,16 @@ sends `hello {v}`, then `show {card}` (a card with the id of one on screen repla
 from phase to phase this way) and `close {id}`. The overlay sends `hello {v}`, `click {id, button}`,
 `dismissed {id}` and `gone {id}` (a finished card left by itself). A message it does not know is
 ignored, so a newer ssoxy can talk to an older overlay. A card is a host, a browser name, a phase
-(`opening`, `waiting_sign_in`, `no_cookie`, `needs_you`, `allow_in_extension`, `done`, `failed`,
-`timed_out`, each with at most one short line of words) and buttons chosen from a closed list:
+(`opening`, `renewing`, `waiting_sign_in`, `no_cookie`, `needs_you`, `allow_in_extension`, `done`,
+`failed`, `timed_out` and `notice`, each with at most one short line of words, `notice` with a title
+of its own) and buttons chosen from a closed list:
 `open_sign_in`, `open_browser`, `open_page`, `stop_waiting`. **The label of a button is fixed in the
 overlay**, so no sender can write one that says something else. Cards are namespaced by connection;
 a connection may have 8 and the screen shows 4, with a "+N more waiting" pill for the rest. When a
-connection ends, its cards fade out.
+connection ends, a card that shows a wait nobody continues fades out, and one that says how it ended
+(`done`, `failed`, `timed_out`, `notice`) stays eight seconds at most, so `ssoxy stopped: ...` is
+still readable after the process exited. A client that sends more than 50 messages a second or a
+line over 4 KiB is hung up on.
 
 **Who acts on a click:** the `ssoxy` process that showed the card, never the overlay. The overlay
 reports `click` and the process, which knows the login URL from its own state, opens the page, stops
@@ -191,8 +200,9 @@ its wait or whatever the button means. The overlay never opens a page, runs a co
 
 No display (a service session, `DISPLAY` and `WAYLAND_DISPLAY` unset, an SSH shell, `CI`), a refused
 connection, a dead overlay, a display that went away: **the wait goes on**, and what is on stderr
-today stays on stderr (every message is still a line there, as in ADR 0008). A write error marks the
-overlay down for 30 seconds, says so on stderr once, and the next state change tries again.
+today stays on stderr (every message is still a line there, as in ADR 0008). A failure marks the
+overlay down for 30 seconds. For a sign-in that is a card, the dialog asks instead, as before the
+overlay.
 
 #### GNOME on Wayland
 
@@ -200,8 +210,31 @@ GNOME's compositor has no always-on-top for a normal Wayland window and no layer
 backend through XWayland is a normal X11 client to mutter, which honours `_NET_WM_STATE_ABOVE` and the
 window's position for it; XWayland is installed with GNOME on Ubuntu and Fedora. KDE and wlroots
 compositors take the same path. If there is no XWayland the overlay says there is no display, and
-stderr has the line. This is **unverified** until the `e2e:wayland` containers (GNOME and KDE)
-run it in phase 2; a layer-shell backend (F3) is the step after if XWayland falls short.
+stderr has the line. The window is `override-redirect`, so no window manager places it, decorates it
+or gives it the focus (a managed window with the notification type was placed by the manager, which is
+not ours to control), and carries the notification type, `_NET_WM_STATE_ABOVE` and `WM_HINTS` input
+false for compositors that look at them; a click gives it the keyboard so that Esc works. The
+e2e:wayland containers say whether it works (see "What the end-to-end tests assert"); a layer-shell
+backend (F3) is the step after if XWayland falls short.
+
+#### Where the card is used
+
+- `notify::tell`, `desktop` and `heads_up` (what the toast backends showed) are `notice` cards. The
+  toast backends (WinRT, `osascript display notification`, `notify-rust` over D-Bus) are removed, with
+  `notify-rust`, `windows`' `Data_Xml_Dom` and `UI_Notifications` features and the
+  `HKCU\Software\Classes\AppUserModelId` key. `--notify` keeps its name and its three values; `auto`
+  is also off where there is no display. Nothing shows under `SSOXY_NO_OPEN`.
+- `login::renew` shows `renewing` and, when the site renews the session, `done`.
+- `login::guide` for a method that can read the session without the user (`renews_within` is set) and
+  does not take the screen shows `waiting_sign_in` and **polls the session itself** every
+  `polls_every`: no Continue to click. `no_cookie` appears after 30 seconds, `needs_you` when a read
+  needs the user (a browser to quit), `done` when the session shows up, `timed_out` after ten minutes.
+  The buttons open the sign-in page again (the process, not the overlay, opens it) and stop waiting,
+  as do the × and Esc. The capture method takes the screen after Continue, which is a consent, so it
+  keeps its dialog, and `--ask never` still means no login page opened by ssoxy and no dialog.
+- Not yet a card with its own phases: the wait for the extension's allow (ADR 0049), which is a notice
+  today. `allow_in_extension` and `needs_you` are in the protocol and drawn; the wait loop in
+  `webtools` is the follow-up that sends them.
 
 ### 4. The card: states, motion, look
 
@@ -273,20 +306,40 @@ break every script and config for no gain; its help and the docs change in phase
 
 - A user sees one card that follows the wait, rather than a toast and then a dialog. The card can say
   "still waiting" and "no cookie yet" because the wait loop in `expiry/` has those facts.
-- About 3.4 MB more in the binary at most (the measured stand-alone program; egui is 2.6 MB of it), plus
-  three small window files. The real delta is measured in phase 2.
-- Phase 2 removes the toast backends (WinRT, `osascript` notifications, notify-send, `notify-rust`), and with them
-  `windows`' `Data_Xml_Dom` and `UI_Notifications` features; the OS dialogs stay for approvals.
-- The overlay's window code can only be shown to work on a screen, which this work could not use: the
-  Windows and X11 backends compile (as stand-alone programs) and have not run; macOS has not been
-  written. Phase 2 runs them in the Windows VM, the macOS runner and the two Wayland containers,
-  the only places a window may open.
+- The binary grows by what the pull request's CI build job measured on each of the six release
+  targets (the pull request carries the table; the stand-alone estimate was 3.4 MB, egui 2.6 MB of it),
+  and drops what the toast backends cost (`notify-rust` and its D-Bus stack, WinRT's toast features).
+- The overlay's window code can only be shown to work on a screen, which this work could not use. The
+  three backends compile on their OS, and the loopback and serve tests run the process, the protocol
+  and the endpoint end to end with a surface that opens no window. The window itself runs only in the
+  Windows VM, the macOS runner and the two Wayland containers (`e2e/tests/screen/overlay.rs`).
+- Esc closes a card on Windows and X11 once the user has clicked it; on macOS a borderless panel cannot
+  become the key window without a subclass, so only the × and the buttons work there.
+- A sign-in that is watched is read at the method's own `polls_every`, as `renew` already did, so a
+  method whose read can prompt (a keychain, a browser to quit) is not polled faster than it allows.
+
+## What the end-to-end tests assert
+
+`e2e/tests/screen/overlay.rs` starts the real `ssoxy overlay` through the client, shows a card for each
+phase and checks what the desktop says: the window exists with the card's width; on Windows its class
+and title, `WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW` and no `WS_EX_APPWINDOW`, and that it
+is not the foreground window; on X11 an ARGB (depth 32), override-redirect window with the
+notification type and `_NET_WM_STATE_ABOVE`; on macOS a window of the `ssoxy` process at layer 25.
+Showing and changing cards does not move the keyboard focus (foreground window, X input focus,
+`lsappinfo front`). A click sent as the OS's own input (`SendInput`, XTEST, `CGEventPost`) comes back as
+`click`. A finished card leaves, and the overlay ends after ten idle seconds. Pixels are **not**
+compared on a screen: a layered window over a wallpaper is no exact assertion, and the golden images
+run in the normal suite. What a platform could not do prints `NOT ASSERTED: ...` and is listed in the
+pull request.
 
 ## What was not checked
 
-- Any window on a real screen: first-frame time, the cost of presenting, idle CPU of a live window,
-  per-pixel alpha, always-on-top and focus on each OS and compositor.
-- macOS size and code, and Windows ARM.
+- Anything on a real screen on this machine (no window may open here): first-frame time, the cost of
+  presenting, idle CPU of a live window, per-pixel alpha, always-on-top and focus on each OS and
+  compositor. The e2e jobs are the first run of the window code.
+- A watching sign-in whose overlay dies half way is not noticed: the card is gone and the reads go on
+  until the user stops or ten minutes pass.
+- Windows ARM.
 - `softbuffer` or `winit` versions newer than 0.4.8 and 0.30, if they have changed alpha handling since.
 - Whether GNOME on Wayland honours `_NET_WM_STATE_ABOVE` and a requested position for an XWayland window.
 - The `smithay-client-toolkit` 0.21 layer-shell API (0.19 was built).

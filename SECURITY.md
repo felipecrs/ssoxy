@@ -262,9 +262,9 @@ without tokens.
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
   ([below](#the-extension-method)), shims, the config file and `ssoxy web`'s own files, the only
   files `run` and `mcp` write are in the OS cache directory: a timestamp per site, used to open the login page once, and empty lock files, one per
-  site for its sign-in dialog and `screen.lock` for the capture method. On Windows it also writes
-  the registry key that names its notifications,
-  `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
+  site for its sign-in dialog and `screen.lock` for the capture method. The overlay's endpoint
+  ([below](#the-overlay)) is a named pipe on Windows and a socket in your runtime directory
+  elsewhere, not a file with content.
 - `shim add` saves the `run` line as a site in the config file, `~/.config/ssoxy/config.jsonc`
   ([ADR 0015](docs/adr/0015-config-file.md)), and puts a link, hard link or copy of ssoxy in a shim
   directory under the local data directory, where `binaries.json` and a lock file record which
@@ -279,10 +279,9 @@ without tokens.
   the shim directory ahead of the real program on `PATH`, and a shim left behind by an upgrade
   starts the binary `binaries.json` names, so a program running as you can choose what a shim runs
   by changing either file, as it could already by changing your `PATH`.
-- Desktop notifications name the site and, for the capture method, the cookie names, never values.
-  Windows and macOS keep past notifications in their notification center, and so do Linux desktops
-  such as GNOME and KDE, since ssoxy does not mark them transient. Dialogs name the site, the login
-  page and the browser.
+- The overlay card names the site and, for the capture method, the cookie names, never values. It
+  is drawn by ssoxy itself, not by the desktop's notification service, so no notification center
+  keeps it after it leaves the screen. Dialogs name the site, the login page and the browser.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 
@@ -295,13 +294,30 @@ pressed while the dialog appears does not agree to it. One ssoxy process drives 
 time, through a lock file in the OS cache directory. A program running as you can still answer the
 dialog, or take that lock and hold the capture back, as it could already type into your
 browser itself. Where no dialog can show, or with `--ask never`, ssoxy takes the screen after a
-5-second notification.
+5-second heads-up card.
 
 While it types, ssoxy watches the keyboard and mouse so it can stop when you use them: a low-level
 keyboard and mouse hook on Windows, an event tap on macOS. It looks only at what kind of event came
 (a key or button pressed, a scroll, a move) and whether ssoxy sent it, never at which key, and keeps
 nothing. The watch starts with ssoxy's first key and ends with the capture. On macOS the tap needs no
 permission beyond the Accessibility one ssoxy already uses to type.
+
+### The overlay
+
+The overlay card (`ssoxy overlay`, [ADR 0057](docs/adr/0057-overlay.md)) is one process per user that
+draws what ssoxy waits for. It approves nothing: its buttons are four fixed ones that only report a
+click back to the ssoxy process that showed the card, and a question that needs your yes is still a
+dialog or the extension's popup. A program running as you can connect to it and show a card, as it
+could already show its own window, but cannot make one that asks you to approve anything.
+
+- The endpoint is a named pipe (Windows) whose ACL names only your account, refuses remote clients
+  and is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so no other user can take its name before it;
+  elsewhere a socket in a directory only you can open, whose peer's user is checked on both ends.
+- The messages are lines of JSON of at most 4 KiB, 8 cards per connection and 16 connections, and
+  a client that sends faster than 50 messages a second or sends nonsense is hung up on.
+- Text from outside is cleaned before it is drawn: control, bidirectional and zero-width characters
+  are shown escaped, and it is cut. A card holds words and a phase, never a cookie, a query or page
+  content.
 
 ### The clipboard, for the capture method
 

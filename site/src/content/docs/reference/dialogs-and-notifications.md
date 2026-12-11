@@ -1,6 +1,6 @@
 ---
 title: Dialogs and notifications
-description: When ssoxy asks you in a native dialog, when it shows a desktop notification, and how to turn each off.
+description: When ssoxy asks you in a native dialog, when it shows the overlay card, and how to turn each off.
 sidebar:
   order: 4
 ---
@@ -24,7 +24,7 @@ sign in:
   browser loses the focus.
 - When your session expired, ssoxy first opens the site in your browser and waits, reading the
   session again, because many sites (Grafana, anything behind single sign-on) renew the session
-  when they are opened. If it comes back, you see only the [notification](#notifications) and the
+  when they are opened. If it comes back, you see only the [card](#notifications) say so and the
   command carries on, and nothing asks you to sign in. The wait is 35 seconds for Chrome, Brave and
   other Chromium browsers (a read every 5 seconds, since each can ask for your keychain password or
   unlock prompt, with nobody there to answer) and 20 for Firefox (every 3). Those are the times a
@@ -35,12 +35,16 @@ sign in:
   process wait for it; under an MCP host a request waits 25 seconds at most and then gets the usual
   expired-session `401`, with a note to retry in a moment, while the wait goes on. Other ssoxy
   processes answer `401` the same way. With `--ask never` the open and the wait are the whole attempt, then the `401` and
-  notification as before. With `SSOXY_NO_OPEN` set, or for the capture method, which takes the
+  notice as before. With `SSOXY_NO_OPEN` set, or for the capture method, which takes the
   screen only after you click Continue, there is no such wait.
 - When you must sign in, at start or when your session expired and the site did not renew it, it
-  opens the login page (the one page it opened, if it did already) and asks you
-  to sign in there, with your method's extra step, then click Continue. Continue reads your session
-  at once; for the capture method it also lets the capture take the screen, which the dialog says.
+  opens the login page (the one page it opened, if it did already) and guides you to
+  sign in there. With the `extension` and `cookies` methods, which read your session without you,
+  a [card](#notifications) waits and reads it again every few seconds, so you click nothing: it
+  turns green once the session shows up. With the capture method it is a dialog: sign in, with
+  your method's extra step, then click Continue, which reads your session at once and lets the
+  capture take the screen, which the dialog says. Where the card can't show, the dialog asks for
+  all methods.
   One dialog per site, however many ssoxy processes need it. In a terminal, the requests of the
   process that shows the dialog wait for it and go on once Continue finds your session, so the
   command carries on. Under an MCP host, or in another ssoxy process, a request gets a `401` at once
@@ -50,7 +54,7 @@ sign in:
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run the capture method unattended. They are off when `CI` is set, unless you pass
 `--ask always`, and where no dialog can show: no desktop session, or Linux without `zenity` or
-`kdialog`. ssoxy then sends a notification, and for the capture method a 5-second heads-up before it takes
+`kdialog`. ssoxy then shows a notice card, and for the capture method a 5-second heads-up before it takes
 the keyboard.
 
 Windows shows a task dialog, macOS an alert through `osascript`, and Linux `zenity` or `kdialog`.
@@ -59,11 +63,33 @@ They work with no terminal, as under an MCP host that runs in the background. Se
 
 ## Notifications
 
-An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notification when you need
-to know something:
+An MCP host usually hides ssoxy's stderr, so ssoxy also puts a small card in a corner of your screen
+when you need to know something: the bottom right on Windows and Linux, the top right on macOS. It
+sits above the other windows, never takes the keyboard from what you are typing in, and has the
+look of the extension's popup, light or dark as your desktop is. It stays still when your desktop
+asks for less motion. Every message is also a line on stderr.
 
-- when ssoxy opens the site in your browser to let it renew your session, saying which site and
-  that it asks you to sign in only if that fails (the host it opened, never the path or query);
+While ssoxy waits for you, the card says where the wait stands:
+
+| Card | When |
+|------|------|
+| Renewing your session | ssoxy opened the site in your browser to let it renew your session (the host it opened, never the path or query). It asks you to sign in only if that fails. |
+| Waiting for you to sign in | The login page is open and ssoxy reads your session every few seconds, so there is nothing to click when you are done. The buttons open the sign-in page again or stop waiting. |
+| No sign-in cookie yet | The wait has gone on 30 seconds and ssoxy found no cookie that looks like a login. It says what it looked at (the site's cookies in your browser); keep signing in there. |
+| Signed in | The session showed up. The card turns green and leaves after two seconds. |
+| Stopped waiting | Ten minutes passed, or you stopped waiting. Run the command again to retry. |
+
+A card for a wait waits only as long as ssoxy does: it goes away when the command ends. The cards
+that say how something ended, and the notices below, stay a few seconds so you can read them, even
+after the command exited. The × on a card, or Esc once you have clicked it, stops waiting.
+
+The card never approves anything. Its buttons are a fixed few (open the sign-in page, open the
+browser, open the page, stop waiting) and the text on them can't be changed by what a site or a tool
+says. Questions that need your yes, such as taking the screen, are the [dialogs](#dialogs) above, and
+a site is allowed only in the extension or with `ssoxy allow`.
+
+Plain notices, with a title and a line, show on the same card when you must act or should know:
+
 - when you must act: it stopped (with the fix, such as logging in or quitting the browser), it found
   no session at start or your session expired and it opened the login page, re-reading your session
   failed for another reason (with the fix, once a minute across all ssoxy processes);
@@ -71,17 +97,15 @@ to know something:
   [dialog](#dialogs) asked you, and after, with what it got (the site, and the cookie names for the
   capture method, never values).
 
-The other methods stay quiet while they work. Every message is also a line on stderr.
+The other methods stay quiet while they work.
 
-Turn notifications off with `--notify never` or `SSOXY_NOTIFY=never` (`off`, `false` and `0` work
-too); they are off when `CI` is set, unless you pass `--notify always`.
+Turn the card off with `--notify never` or `SSOXY_NOTIFY=never` (`off`, `false` and `0` work too).
+It is off when `CI` is set, unless you pass `--notify always`, and when there is no desktop to draw
+on (a Windows service, Linux without `DISPLAY`, a macOS session without a login): ssoxy then does
+what it did before the card, and stderr has the line. A Linux desktop that runs only Wayland, with no
+XWayland, can't show it yet.
 
-| OS | Shows them as |
-|----|---------------|
-| Windows | "ssoxy" (ssoxy registers that name under `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`) |
-| macOS | Script Editor. On macOS 15 and earlier, allow Script Editor to notify: run `display notification "ssoxy"` once in Script Editor |
-| Linux | Your desktop's notification service |
-
-On macOS, dismiss a notification rather than click it while the capture method runs: clicking opens
-Script Editor, and ssoxy stops rather than type into it. See
-[ADR 0008](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0008-notifications.md).
+One overlay process serves every ssoxy process of your user, and quits ten seconds after its last
+card. It listens on a pipe (Windows) or a socket (elsewhere) that only you can open, and is started
+by ssoxy itself, as `ssoxy overlay`. See
+[ADR 0057](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0057-overlay.md).

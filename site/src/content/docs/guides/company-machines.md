@@ -382,8 +382,8 @@ each place ssoxy writes:
 | `%LOCALAPPDATA%\ssoxy\shims`, `binaries.json` | `shim add`, `sync`, `remove` | Private: a terminal's `PATH` never sees the shims. They warn if the process has the identity. |
 | `config.lock`, `state\` (sign-in dedupe, locks) | `run`, `web` | Private: no lock shared with your terminal, so a sign-in page may open twice. |
 | `log.jsonl`, `actions-seen.json` | every command | A file that exists is changed in place; a new one starts private. |
-| `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy` | the first toast | Private: the shell reads the real key and may drop the toast. The message is still on stderr. |
 | `\\.\pipe\ssoxy-extension-<SID>` | the extension host | Not a file or key: the docs say nothing, not tested. |
+| `\\.\pipe\ssoxy-overlay-<SID>` | the overlay card | Not a file or key: the docs say nothing, not tested. A process the packaged app starts may not share it with one started from a terminal, and then each draws its own card. |
 
 Run `setup` and `shim` in a normal terminal, not from a tool of Claude Desktop.
 

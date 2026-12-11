@@ -271,6 +271,17 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   `archive.ubuntu.com` timed out from containers, locally and on GitHub's runners, so CI passes the
   Azure mirror the runner itself uses.
 
+## The overlay card
+
+`e2e/tests/screen/overlay.rs` runs in the same three places as the capture cases, the only places a
+window may open: it starts the real `ssoxy overlay` through the client, shows a card for each phase, and
+asserts what the desktop says about the window (topmost, no taskbar button, the card's width), that
+showing it moved no focus, that a click sent as the OS's own input comes back as a `click`, and that
+the overlay exits when idle. It prints `NOT ASSERTED: ...` for what a platform could not check (the
+Wayland sessions export no `DISPLAY` and the case needs XWayland; XTEST clicks may not reach an XWayland
+window). Pixels are checked against golden images in `crates/overlay/tests` without a window, not here.
+See [ADR 0057](adr/0057-overlay.md).
+
 ## The SSO lab
 
 `e2e/sso` checks the case ssoxy exists for: an MCP server reaching an app behind single sign-on with
