@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="ssx" viewBox="0 0 640 368" role="img" aria-labelledby="ssx-t ssx-d">
+  <title id="ssx-t">How ssoxy works</title>
+  <desc id="ssx-d">Claude Code asks about a Grafana dashboard. The Grafana MCP server sends its request to ssoxy on 127.0.0.1 with a random token. ssoxy takes the session from the browser you are already signed in to, sends the request to Grafana with it, and the answer flows back along the same path. The cookie never reaches the MCP server or Claude Code.</desc>
+  <style>
+    /* On the site, Starlight's variables give the colors. As an image (the README) they are
+       undefined, and the fallbacks and the solid background keep it readable in either theme. */
+    .ssx { font: 13.5px system-ui, -apple-system, "Segoe UI", sans-serif; width: 100%; height: auto;
+      --bg: var(--sl-color-bg, #fff); --ink: var(--sl-color-white, #0f172a);
+      --sub: var(--sl-color-gray-2, #334155); --box: var(--sl-color-gray-6, #f1f5f9);
+      --edge: var(--sl-color-gray-3, #64748b); --acc: var(--sl-color-accent, #3b6ae6); --ok: #16a34a; }
+    @media (prefers-color-scheme: dark) { .ssx { --bg: var(--sl-color-bg, #0f172a);
+      --ink: var(--sl-color-white, #f8fafc); --sub: var(--sl-color-gray-2, #cbd5e1);
+      --box: var(--sl-color-gray-6, #1e293b); --edge: var(--sl-color-gray-3, #94a3b8); } }
+    .ssx .bg { fill: var(--bg); }
+    .ssx text { fill: var(--ink); }
+    .ssx .sub { fill: var(--sub); }
+    .ssx .name { font-weight: 600; font-size: 17px; }
+    .ssx .say { font-size: 15px; }
+    .ssx .node { fill: var(--box); stroke: var(--edge); stroke-width: 1.5; }
+    .ssx .line { stroke: var(--edge); stroke-width: 2; fill: none; marker-start: url(#ssx-a); marker-end: url(#ssx-a); }
+    .ssx marker path { fill: var(--edge); }
+    .ssx .badge { fill: var(--acc); }
+    .ssx .badge-n text { fill: #fff; font-weight: 700; font-size: 13px; }
+    .ssx .glow { fill: none; stroke: var(--acc); stroke-width: 3; opacity: 0; }
+    .ssx .dot { fill: var(--acc); opacity: 0; }
+    .ssx .back { fill: var(--ok); }
+    .ssx .cookie { fill: #f5c26b; stroke: #6b3a1f; stroke-width: 1.5; }
+    /* Motion only for those who haven't asked for less: otherwise the finished diagram stands. */
+    @media (prefers-reduced-motion: no-preference) {
+      .ssx .glow, .ssx .dot { animation: ssx-glow 13s linear var(--d) infinite both; }
+      .ssx .dot { animation-name: ssx-hop; }
+      .ssx .say { animation: ssx-say 13s linear var(--d) infinite both; }
+      .ssx .last { animation-name: ssx-last; }
+    }
+    @keyframes ssx-glow { 0%, 14%, 100% { opacity: 0 } 1.5%, 12% { opacity: 1 } }
+    @keyframes ssx-say { 0%, 14%, 100% { opacity: .65 } 1.5%, 12% { opacity: 1 } }
+    @keyframes ssx-last { 0%, 100% { opacity: .65 } 1.5%, 40% { opacity: 1 } }
+    @keyframes ssx-hop { 0% { opacity: 0; translate: 0 0 } 1% { opacity: 1; translate: 0 0 }
+      10% { opacity: 1; translate: var(--dx) var(--dy) } 11%, 100% { opacity: 0; translate: var(--dx) var(--dy) } }
+  </style>
+  <defs>
+    <marker id="ssx-a" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M1 1 9 5 1 9z"/></marker>
+  </defs>
+  <rect class="bg" width="640" height="368" rx="10"/>
+
+  <!-- The four places and the browser. Each .glow lights while its step is told. -->
+  <rect class="node" x="10" y="40" width="122" height="70" rx="10"/>
+  <text class="name" x="71" y="70" text-anchor="middle">Claude Code</text>
+  <text class="sub" x="71" y="92" text-anchor="middle">in your terminal</text>
+  <rect class="node" x="176" y="40" width="122" height="70" rx="10"/>
+  <text class="name" x="237" y="70" text-anchor="middle">Grafana MCP</text>
+  <text class="sub" x="237" y="92" text-anchor="middle">no API token</text>
+  <rect class="node" x="342" y="40" width="122" height="70" rx="10"/>
+  <text class="name" x="403" y="70" text-anchor="middle">ssoxy</text>
+  <text class="sub" x="403" y="92" text-anchor="middle">127.0.0.1</text>
+  <rect class="node" x="508" y="40" width="122" height="70" rx="10"/>
+  <text class="name" x="569" y="70" text-anchor="middle">Grafana</text>
+  <text class="sub" x="569" y="92" text-anchor="middle">behind SSO</text>
+  <rect class="node" x="327" y="190" width="152" height="60" rx="10"/>
+  <text class="name" x="403" y="216" text-anchor="middle">Your browser</text>
+  <text class="sub" x="403" y="236" text-anchor="middle">already signed in</text>
+  <rect class="glow" style="--d:.3s" x="10" y="40" width="122" height="70" rx="10"/>
+  <rect class="glow" style="--d:2.3s" x="176" y="40" width="122" height="70" rx="10"/>
+  <rect class="glow" style="--d:4.3s" x="327" y="190" width="152" height="60" rx="10"/>
+  <rect class="glow" style="--d:6.8s" x="508" y="40" width="122" height="70" rx="10"/>
+
+  <path class="line" d="M136 75H172"/>
+  <path class="line" d="M302 75H338"/>
+  <path class="line" d="M468 75H504"/>
+  <path class="line" d="M403 114V186"/>
+  <g class="badge">
+    <circle cx="154" cy="55" r="10"/><circle cx="320" cy="55" r="10"/>
+    <circle cx="486" cy="55" r="10"/><circle cx="425" cy="150" r="10"/>
+  </g>
+  <g class="badge-n" text-anchor="middle">
+    <text x="154" y="59.5">1</text><text x="320" y="59.5">2</text>
+    <text x="486" y="59.5">4</text><text x="425" y="154.5">3</text>
+  </g>
+  <text class="sub" x="10" y="140">The tool never sees a cookie.</text>
+
+  <!-- What moves: a request, the session cookie, the request with it, and the answer back. -->
+  <circle class="dot" style="--d:.5s;--dx:36px;--dy:0" cx="136" cy="75" r="5"/>
+  <circle class="dot" style="--d:2.5s;--dx:36px;--dy:0" cx="302" cy="75" r="5"/>
+  <circle class="dot cookie" style="--d:4.5s;--dx:0;--dy:-72px" cx="403" cy="186" r="7"/>
+  <circle class="dot cookie" style="--d:7s;--dx:36px;--dy:0" cx="468" cy="75" r="7"/>
+  <circle class="dot back" style="--d:8.4s;--dx:-36px;--dy:0" cx="504" cy="75" r="5"/>
+  <circle class="dot back" style="--d:9.6s;--dx:-36px;--dy:0" cx="338" cy="75" r="5"/>
+  <circle class="dot back" style="--d:10.8s;--dx:-36px;--dy:0" cx="172" cy="75" r="5"/>
+
+  <g>
+    <text class="say" style="--d:.3s" x="10" y="288">1. Claude Code asks about a Grafana dashboard.</text>
+    <text class="say" style="--d:2.3s" x="10" y="311">2. The MCP server sends the request to ssoxy, with a random token.</text>
+    <text class="say" style="--d:4.3s" x="10" y="334">3. ssoxy takes your SSO session from your signed-in browser.</text>
+    <text class="say last" style="--d:6.8s" x="10" y="357">4. It reaches Grafana with that session, and the answer flows back.</text>
+  </g>
+</svg>
