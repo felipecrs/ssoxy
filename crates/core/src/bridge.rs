@@ -1791,6 +1791,115 @@ mod tests {
         assert!(listed["result"]["tools"].is_array(), "{listed}");
     }
 
+    /// A source whose extension can't be reached until the user has started the browser (ADR
+    /// 0043), then reads what `Login` does.
+    struct Closed(Arc<Login>);
+
+    /// What the extension's source says, with a path a host must never be told.
+    const CLOSED: &str = "could not reach the ssoxy browser extension in Chrome at \
+        /home/someone/.ssoxy/host-chrome.sock (No such file or directory). Start Chrome. If it is \
+        already running, click the ssoxy extension's icon: it reconnects and shows what went wrong";
+    /// What the host is told instead.
+    const START: &str = "Start the browser that has the ssoxy extension";
+
+    impl CookieSource for Closed {
+        fn load(&self, target: &Url) -> Result<Found> {
+            match self.0.0.load(SeqCst) {
+                true => self.0.load(target),
+                false => Err(crate::cookie::NotConnected(CLOSED.into()).into()),
+            }
+        }
+        fn reads_silently(&self) -> bool {
+            true
+        }
+    }
+
+    /// A browser that isn't running starts the bridge anyway, which a host would show as failed
+    /// otherwise: `initialize` is answered, and a listing and a call get the fixed words that say
+    /// to start the browser, with no click to make and no path of the source's, and ssoxy's page
+    /// shows what the source said. Once the browser is up the next call works, with no restart of
+    /// the server.
+    #[tokio::test]
+    async fn a_browser_that_is_not_running_asks_to_start_it_and_works_once_it_is() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, running) = bridged(Arc::new(Closed(login.clone()))).await;
+        let mut init = init(1);
+        init["params"]["capabilities"] = json!({"elicitation": {"form": {}, "url": {}}});
+        send(&mut host, &init).await;
+        let first = answer_to(&mut answers, 1).await;
+        assert_eq!(first["result"]["serverInfo"]["name"], "ssoxy", "{first}");
+        let call = |id: u64| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "where", "arguments": {}}})
+        };
+        let lines = format!("{INITIALIZED}\n{}\n{}\n", list(2), call(3));
+        host.write_all(lines.as_bytes()).await.unwrap();
+        // The bridge handles requests side by side: their answers come in either order.
+        let (mut listed, mut called) = (None, None);
+        while listed.is_none() || called.is_none() {
+            let v = next_where(&mut answers, |v| v["id"] == 2 || v["id"] == 3).await;
+            match v["id"] == 2 {
+                true => listed = Some(v),
+                false => called = Some(v),
+            }
+        }
+        let (listed, called) = (listed.unwrap(), called.unwrap());
+        for refused in [&listed, &called] {
+            assert_eq!(refused["error"]["code"], -32042, "{refused}");
+            let asked = &refused["error"]["data"]["elicitations"][0];
+            for said in [
+                asked["message"].as_str().unwrap(),
+                refused["error"]["message"].as_str().unwrap(),
+            ] {
+                assert!(said.contains(START), "{said}");
+                assert!(
+                    !said.contains("Allow") && !said.contains("Sign in to"),
+                    "{said}"
+                );
+                assert!(!said.contains(DETAIL), "{said}");
+            }
+        }
+        let page = called["error"]["data"]["elicitations"][0]["url"]
+            .as_str()
+            .unwrap();
+        let id = &page[page.find("id=").unwrap() + 3..];
+        let proxy = format!("http://127.0.0.1:{}", running.2.port);
+        let web = reqwest::Client::builder().no_proxy().build().unwrap();
+        let check = format!("{proxy}/.ssoxy/sign-in/session?id={id}");
+        let checked = web.get(&check).send().await.unwrap().text().await.unwrap();
+        let checked: Value = serde_json::from_str(&checked).unwrap();
+        assert_eq!(checked["signed_in"], false, "{checked}");
+        assert_eq!(checked["unreadable"], true, "{checked}");
+        // The page is the user's own, on the loopback: it shows what the source said.
+        let shown = checked["message"].as_str().unwrap();
+        assert!(shown.contains("Start Chrome"), "{checked}");
+
+        login.0.store(true, SeqCst);
+        // The watch checks again after a wait that doubles up to 30 seconds: a ceiling for a slow
+        // runner, not a time the test asserts.
+        let slow = Duration::from_secs(120);
+        skip_to(&mut answers, slow, |v| {
+            v["method"] == "notifications/elicitation/complete"
+        })
+        .await;
+        host.write_all(format!("{}\n", call(4)).as_bytes())
+            .await
+            .unwrap();
+        let (_, answered) = skip_to(&mut answers, slow, |v| v["id"] == 4).await;
+        assert!(answered["error"]["code"] != -32042, "{answered}");
+    }
+
+    #[test]
+    fn the_unreadable_codes_are_ssoxy_s_own() {
+        use crate::proxy::{EXTENSION_NOT_CONNECTED, SESSION_UNREADABLE, is_unreadable};
+        assert_eq!(
+            EXTENSION_NOT_CONNECTED,
+            crate::code::Code::ExtensionNotConnected.as_str()
+        );
+        assert!(is_unreadable(SESSION_UNREADABLE) && is_unreadable(EXTENSION_NOT_CONNECTED));
+        assert!(!is_unreadable("session_expired"));
+    }
+
     /// A host that doesn't open URLs reads the fixed words in the error, with the page after them.
     #[tokio::test]
     async fn a_host_that_does_not_open_urls_reads_the_click_in_the_error() {

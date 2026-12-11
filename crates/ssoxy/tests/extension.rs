@@ -332,6 +332,148 @@ fn an_mcp_bridge_starts_while_the_extension_may_not_read_the_site() {
     assert!(drain.join().unwrap().contains("click Allow 127.0.0.1"));
 }
 
+/// The bridge of `ssoxy mcp` starts when no host listens, as when the browser isn't running yet or
+/// the host isn't set up: its host would show an exited server as failed, and can't restart it. It
+/// answers `initialize`, asks for the browser to be started when called (never telling the host the
+/// endpoint or the OS's words), and asks again the next time, so the call after the browser is up
+/// gets what it says then (ADR 0043).
+#[test]
+fn an_mcp_bridge_starts_while_no_host_listens_and_asks_again_on_each_call() {
+    use std::io::BufRead;
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut bridge = Command::new(BIN)
+        .args(["mcp", &format!("{}/mcp", up.origin())])
+        .args(["--method", "extension", "--no-open"])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never")
+        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_HOME", dir.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(dir.path(), &["127.0.0.1"]),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ssoxy mcp");
+    let mut stdin = bridge.stdin.take().unwrap();
+    let mut err = bridge.stderr.take().unwrap();
+    let drain = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(&mut err, &mut said);
+        said
+    });
+    // The bridge's answers, as they come: a read that waits for a line must not stall the test.
+    let (lines, answers) = std::sync::mpsc::channel::<String>();
+    let out = bridge.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut ask = |msg: Value| -> Value {
+        let id = msg["id"].clone();
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let line = answers
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("no answer to request {id}: the bridge ended or hung"));
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    };
+    let call = |id: u64| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "echo", "arguments": {}}})
+    };
+    let first = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}}));
+    assert_eq!(first["result"]["serverInfo"]["name"], "ssoxy", "{first}");
+    let refused = ask(call(2));
+    let said = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("Start the browser that has the ssoxy extension"),
+        "{refused}"
+    );
+    assert!(
+        !said.contains(&ep) && !said.contains("os error") && !said.contains("native messaging"),
+        "the host is told only the fixed words: {refused}"
+    );
+    assert!(bridge.try_wait().unwrap().is_none(), "the bridge ended");
+
+    // The browser starts, and the extension says the site isn't allowed yet: the next calls say
+    // that instead, with no restart of the server. (The read waits a few seconds between tries.)
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    ext.recv(); // ready
+    let FakeExtension {
+        mut host,
+        mut to_host,
+        mut from_host,
+    } = ext;
+    let answering = std::thread::spawn(move || {
+        while let Ok(Some(body)) = read_frame(&mut from_host) {
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            let said = json!({ "type": "error", "id": req["id"], "code": "site_not_allowed",
+                "error": "click Allow 127.0.0.1 in the ssoxy extension" });
+            let _ = to_host.write_all(&encode(said.to_string().as_bytes()));
+            let _ = to_host.flush();
+        }
+    });
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut id = 3;
+    let now_said = loop {
+        let again = ask(call(id));
+        id += 1;
+        let said = again["error"]["message"].as_str().unwrap_or_default();
+        if said.contains("click Allow there") || said.contains("click its icon and click Allow") {
+            break again;
+        }
+        assert!(
+            Instant::now() < until,
+            "still not reaching the host: {again}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(
+        !now_said["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Start the browser"),
+        "{now_said}"
+    );
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bridge.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = bridge.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = host.kill();
+    let _ = host.wait();
+    answering.join().unwrap();
+    // What the source said, with the endpoint and the OS's words, is for stderr.
+    let stderr = drain.join().unwrap();
+    // Which of the two depends on whether a host is registered on the machine that runs this.
+    assert!(
+        stderr.contains("native messaging host is not installed")
+            || stderr.contains("could not reach the ssoxy browser extension"),
+        "{stderr}"
+    );
+}
+
 /// `ssoxy setup` asks the extension about a site only once the site is in `allow`: ssoxy would
 /// not use its session otherwise, so "allowed in Chrome" would be no answer to "what is missing".
 #[test]

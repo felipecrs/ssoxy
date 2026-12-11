@@ -223,6 +223,20 @@ impl std::fmt::Display for NotReady {
 
 impl std::error::Error for NotReady {}
 
+/// As [`NotReady`], and the reason is that ssoxy can't reach the extension it reads through: the
+/// browser is closed, or its host is not set up. Core starts the command and reads again on a
+/// request, and the proxy's 401 names the code `extension_not_connected` (ADR 0043).
+#[derive(Debug)]
+pub struct NotConnected(pub String);
+
+impl std::fmt::Display for NotConnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotConnected {}
+
 /// RFC 6265 request-selection over an arbitrary cookie set: the cookies the browser would attach to
 /// a top-level request to `target`. Pure and deterministic — the unit-tested core of every cookie
 /// source (sources that read a real browser cannot themselves be fixture-tested; see

@@ -994,6 +994,17 @@ pub(crate) async fn probe(
     secret: &str,
     watch: bool,
 ) -> Option<(String, String)> {
+    let (code, why, _) = probe_answer(client, url, secret, watch).await?;
+    Some((code, why))
+}
+
+/// [`probe`], and what the proxy's answer tells a host that signs in on ssoxy's page.
+pub(crate) async fn probe_answer(
+    client: &reqwest::Client,
+    url: &str,
+    secret: &str,
+    watch: bool,
+) -> Option<(String, String, Option<String>)> {
     let sent = client
         .post(url)
         .bearer_auth(secret)
@@ -1009,9 +1020,10 @@ pub(crate) async fn probe(
         Err(e) => Some((
             "unchecked".to_owned(),
             format!("ssoxy could not check the session: {e}"),
+            None,
         )),
         Ok(r) if !matches!(r.status().as_u16(), 401 | 503) => None,
-        Ok(r) => sign_in_message(&r.bytes().await.unwrap_or_default()),
+        Ok(r) => sign_in_answer(&r.bytes().await.unwrap_or_default()),
     }
 }
 
@@ -1124,15 +1136,24 @@ check();
 
 /// The code and message of ssoxy's own answer that asks for a sign-in, as the proxy sends it.
 pub(crate) fn sign_in_message(body: &[u8]) -> Option<(String, String)> {
+    let (code, msg, _) = sign_in_answer(body)?;
+    Some((code, msg))
+}
+
+/// [`sign_in_message`], and what the answer says to a host that signs in on ssoxy's page, when it
+/// asks for one: fixed words, where the first message is the source's own.
+pub(crate) fn sign_in_answer(body: &[u8]) -> Option<(String, String, Option<String>)> {
     let v: Value = serde_json::from_slice(body).ok()?;
     let ours = [
         "session_expired",
         proxy::SESSION_UNREADABLE,
+        proxy::EXTENSION_NOT_CONNECTED,
         "screen_declined",
     ];
     let code = v["error"].as_str().filter(|c| ours.contains(c))?;
     let msg = v["message"].as_str().unwrap_or_default();
-    Some((code.to_owned(), msg.to_owned()))
+    let host = v["sign_in"]["message"].as_str().map(str::to_owned);
+    Some((code.to_owned(), msg.to_owned(), host))
 }
 
 /// What the sign-in page shows of a probe's answer. The page says itself that the user is signed

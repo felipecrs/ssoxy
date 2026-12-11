@@ -49,6 +49,11 @@ the extension's popup), and they work as soon as you have made it, with no resta
 opens URLs shows `ssoxy mcp`'s answer as a question that opens ssoxy's page, which shows the click,
 and tells the server's tools are back once you have made it.
 
+The same goes when ssoxy can't reach the extension at all: the browser isn't running yet, as at the
+start of a desktop session, or ssoxy isn't set up in it. The server still starts, and its requests
+answer to start the browser that has the extension (`ssoxy setup` sets it up), and work once it is
+running, with no restart of the server.
+
 ## Tested servers
 
 The [tested tools](/tools/?kind=mcp-server) catalog has configs for specific servers, with how each
