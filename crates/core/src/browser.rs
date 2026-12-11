@@ -658,8 +658,8 @@ mod running_tests {
     }
 }
 
-#[cfg(all(test, windows))]
-mod tests {
+#[cfg(test)]
+mod no_open_tests {
     #[test]
     fn no_open_alone_keeps_the_windows_off_whatever_the_environment_says() {
         use std::sync::atomic::AtomicBool;
@@ -669,7 +669,10 @@ mod tests {
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(super::no_open_when(&flag, || false), "--no-open alone");
     }
+}
 
+#[cfg(all(test, windows))]
+mod tests {
     use super::*;
     use std::ffi::OsStr;
     use std::io::{ErrorKind, Read, Write};

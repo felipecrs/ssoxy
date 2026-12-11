@@ -187,11 +187,25 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
 
     // The overlay quits ten seconds after its last card and connection.
     drop(client);
-    until(
-        Duration::from_secs(30),
-        "the overlay to exit when idle",
-        || ipc::connect().is_err().then_some(()),
-    );
+    let end = Instant::now() + Duration::from_secs(30);
+    while ipc::connect().is_ok() {
+        if Instant::now() > end {
+            // What is left running, for whoever reads the log.
+            #[cfg(unix)]
+            if let Ok(ps) = std::process::Command::new("ps")
+                .args(["-axo", "pid,ppid,etime,stat,command"])
+                .output()
+            {
+                for line in String::from_utf8_lossy(&ps.stdout).lines() {
+                    if line.contains("ssoxy") {
+                        say(&format!("still running: {line}"));
+                    }
+                }
+            }
+            panic!("waited 30s for the overlay to exit when idle");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     say("asserted: the overlay exited when idle");
 }
 
