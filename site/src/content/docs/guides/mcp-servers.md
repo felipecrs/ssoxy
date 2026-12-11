@@ -49,10 +49,13 @@ the extension's popup), and they work as soon as you have made it, with no resta
 opens URLs shows `ssoxy mcp`'s answer as a question that opens ssoxy's page, which shows the click,
 and tells the server's tools are back once you have made it.
 
-The same goes when ssoxy can't reach the extension at all: the browser isn't running yet, as at the
-start of a desktop session, or ssoxy isn't set up in it. The server still starts, and its requests
-answer to start the browser that has the extension (`ssoxy setup` sets it up), and work once it is
-running, with no restart of the server.
+The same goes whenever ssoxy can't use the extension for something you put right outside ssoxy: the
+browser isn't running yet, as at the start of a desktop session, ssoxy isn't set up in it, two
+browsers have the extension and none is chosen, a policy of your organization stops it, or the
+browser didn't answer. The server still starts, each request says which it is and what to do (start
+the browser, run `ssoxy setup`, pass `--browser`, try again), and they work once you have, with no
+restart of the server. The details, with paths and the system's own error, are on the server's
+stderr, which your host keeps as its log.
 
 ## Tested servers
 
