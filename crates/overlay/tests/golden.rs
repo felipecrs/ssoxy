@@ -1,15 +1,22 @@
 //! Renders the cards into pixel buffers and compares them with the images in `tests/golden/`. No
-//! window opens: a [`Scene`] draws into a `Pixmap`. When a drawing changes on purpose, regenerate the
+//! window opens: a [`Scene`] draws into pixels with egui and its software rasterizer. When a drawing changes on purpose, regenerate the
 //! images and look at them:
 //!
 //! ```sh
 //! SSOXY_WRITE_OVERLAY=1 cargo test -p ssoxy-overlay --test golden
 //! ```
-use ssoxy_overlay::{ButtonKind, Card, Options, Phase, Scene, render::render};
+use ssoxy_overlay::{ButtonKind, Card, Options, Phase, Scene};
 use std::{path::PathBuf, time::Duration};
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
 
 const MS: fn(u64) -> Duration = Duration::from_millis;
+
+/// The scene at `at`, as an image.
+fn render(scene: &mut Scene, at: Duration, opts: &Options) -> Pixmap {
+    let f = scene.frame(at, opts);
+    let bytes: Vec<u8> = f.pixels.iter().flatten().copied().collect();
+    Pixmap::from_vec(bytes, IntSize::from_wh(f.width, f.height).unwrap()).unwrap()
+}
 
 fn golden_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -65,7 +72,7 @@ fn drawn(cards: Vec<Card>, at: Duration, opts: Options) -> Pixmap {
     for c in cards {
         scene.show(c, MS(0));
     }
-    render(&scene, at, &opts)
+    render(&mut scene, at, &opts)
 }
 
 const DARK: Options = Options {
@@ -210,10 +217,9 @@ fn a_hidpi_display_gets_a_sharp_card() {
         MS(1300),
         at2,
     );
-    assert_eq!(
-        (two.width(), two.height()),
-        (one.width() * 2, one.height() * 2)
-    );
+    assert_eq!(two.width(), one.width() * 2);
+    // Text is laid out in whole device pixels, so a row may differ by one.
+    assert!(two.height().abs_diff(one.height() * 2) <= 4);
     matches_golden("waiting_dark_2x", &two);
 }
 
@@ -223,7 +229,7 @@ fn text_from_outside_cannot_drive_the_card() {
         "x",
         "evil\u{202e}gro.example.com\u{1b}[2J",
         "Br\u{0}ave",
-        Phase::Failed { why: "line one\nline two\u{7} and a very long explanation that goes on and on and on past what any card can show in three lines of twelve pixel text, so it is cut".into() },
+        Phase::Failed { why: "line one\nline two\u{7} 日本語 and a very long explanation that goes on and on and on past what any card can show in three lines of twelve pixel text, so it is cut".into() },
     );
     matches_golden("hostile_dark", &drawn(vec![hostile], MS(1300), DARK));
 }
@@ -267,7 +273,7 @@ fn the_animations() {
                 ),
                 MS(1000),
             );
-            render(&s, MS(1000 + ms), &DARK)
+            render(&mut s, MS(1000 + ms), &DARK)
         })
         .collect();
     matches_golden("anim_success_dark", &strip(&success, 3));
@@ -298,7 +304,7 @@ fn the_animations() {
                 ),
                 MS(1000),
             );
-            render(&s, MS(1000 + ms), &DARK)
+            render(&mut s, MS(1000 + ms), &DARK)
         })
         .collect();
     matches_golden("anim_failed_dark", &strip(&failed, 3));

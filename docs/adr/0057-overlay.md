@@ -1,6 +1,6 @@
 # ADR 0057: An overlay card tells the user what ssoxy waits for
 
-Status: proposed (2026-12-11), phase 1: the stack, the crate and the design. The integration (phase 2)
+Status: proposed (2026-12-11), phase 1: the stack (the owner chose egui), the crate and the design. The integration (phase 2)
 replaces the desktop toast and the sign-in dialog and is not in this change. Builds on
 [ADR 0008](0008-notifications.md) and [ADR 0011](0011-dialogs.md) (what it replaces),
 [ADR 0049](0049-wait-for-the-allow.md) (the wait for the extension's allow),
@@ -36,68 +36,112 @@ keyboard helpers and draws nothing; the extension's popup (ADR 0049) lists reque
 
 ## Decision
 
-### 1. A software-drawn card, in a window we make ourselves per OS
+### 1. egui, rasterized on the CPU, in a window we make ourselves per OS
 
-A small always-on-top card at a screen corner, drawn by us into a pixel buffer with `tiny-skia` and
-`fontdue` (an embedded Inter subset, 22 KB a weight), and put on screen by one small native file per
-OS: a layered window on Windows (`UpdateLayeredWindow`), an ARGB window over `x11rb` on Linux (which
-also reaches GNOME and KDE Wayland through XWayland), an `NSPanel` over `objc2` on macOS. No GPU, GTK,
-WebKit or windowing framework is needed at run time.
+The owner chose egui. egui lays the card out, draws its text and shapes and does its hit-testing;
+`egui_software_backend` rasterizes egui's meshes into an RGBA buffer on the CPU, so **no GPU, no OpenGL,
+no Vulkan, no GTK and no WebKit is needed at run time**; and one small native file per OS puts that
+buffer on screen and feeds the pointer and Esc back as egui input: a layered window on Windows
+(`UpdateLayeredWindow`), an ARGB window over `x11rb` on Linux (which also reaches GNOME and KDE Wayland
+through XWayland), an `NSPanel` over `objc2` on macOS. Neither `eframe` nor `winit` is used (see the
+table: neither can present a per-pixel transparent software buffer).
 
-`crates/overlay` (this change) is the part that decides and draws: the cards ([`Phase`], closed list of
-[`ButtonKind`]), a `Scene` with its timing, the renderer, the JSON-lines protocol, and the golden
+`crates/overlay` (this change) is the part that decides and draws: the cards (`Phase`, a closed list of
+`ButtonKind`), a `Scene` with its timing, the egui card (`Scene::frame` returns pixels, a size, the
+clicks and whether the pointer is on something clickable), the JSON-lines protocol, and the golden
 images. It opens no window. The window backends and the process come in phase 2.
 
 ### 2. Measured candidates
 
 Everything below was built on this machine (Windows 11, Ryzen 7 5800X, Rust 1.100.1) and, for Linux,
 in WSL (Ubuntu, Rust 1.99.1), with the repo's release profile (`opt-level = "z"`, fat LTO, `strip`,
-`panic = "abort"`), a window that never ran: no window opened for this work, so first-frame time and the
-idle CPU of a live window were **not measured** (the render cost was, below). ssoxy's own release
-`ssoxy.exe` is 13.8 MB today, so "size" is the whole binary of a program that does only the overlay's
-job: an upper bound on the delta, since ssoxy already holds `windows`, `serde` and the rest.
+`panic = "abort"`). No window was opened for this work, so **first-frame time and the idle CPU of a
+live window were not measured**; the cost of drawing a frame into a buffer was. ssoxy's own release
+`ssoxy.exe` is 13.8 MB today. "Size" is the whole binary of a stand-alone program that does only that
+backend's job, an upper bound on the delta (ssoxy already holds `windows`, `serde` and the rest, but not egui).
 
-| Candidate | Size Win / Linux | Cold build Win / Linux | Crates | Needs at run time | Per-pixel alpha, topmost, no focus steal | Licence | Verdict |
-|---|---|---|---|---|---|---|---|
-| **A** `winit` 0.30 + `softbuffer` 0.4.8 + tiny-skia + fontdue | 798 KB / 1.85 MB | 26 s / 44 s | 30 | libc, libm, libgcc_s (X11 and Wayland are `dlopen`ed) | **No alpha on Windows and macOS**: `softbuffer` presents with `BitBlt` (`backends/win32.rs:189`) and `CGImageAlphaInfo::NoneSkipFirst` (`cg.rs:328`). winit has no layer-shell and no work area | MIT/Apache | Rejected: we would write the per-OS present anyway |
-| **B** `egui`/`eframe` 0.38, glow | 3.82 MB / not built | 98 s / – | 134 | OpenGL (a GPU or Mesa) | needs a GL context; `epaint_default_fonts` is OFL + Ubuntu font licence, not in `deny.toml` | | Rejected: GL is a hard requirement |
-| **C** `iced` 0.14, tiny-skia renderer | 2.38 MB / not built | 75 s / – | 98 | none | software, but its compositor is `softbuffer` (`iced_tiny_skia` `Cargo.toml`): the alpha limit of A | MIT | Rejected: 3x A, same limit |
-| **D** `slint` 1.19 | not built | – | – | – | – | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | **Dropped on licence**: GPL would make the binary GPL, and the royalty-free terms are not an OSI licence and ask for attribution, which an MIT project cannot pass on to its users. Not built |
-| **E** `wry` 0.58 + `tao` 0.38 (webview) | 570 KB / not built | 63 s / – | 79 | WebView2 on Windows (preinstalled on 11, not on every 10); **GTK 3 + WebKitGTK on Linux** (`tao`) | transparent possible | MIT/Apache | Rejected: GTK and WebKit are required on Linux, and a missing WebView2 would fail the overlay itself |
-| **F1** Win32 layered window + tiny-skia + fontdue | **621 KB** / – | 31 s / – | 29 | none (`windows` is already in the tree) | yes: `WS_EX_LAYERED`, `UpdateLayeredWindow` with premultiplied BGRA, `WS_EX_TOPMOST`, `WS_EX_TOOLWINDOW` (no taskbar), `SW_SHOWNOACTIVATE` | MIT/Apache | **Chosen for Windows** |
-| **F2** X11 over `x11rb` (pure-Rust protocol) + tiny-skia + fontdue | – / **819 KB** | – / 12 s | 20 | **nothing but libc, libm, libgcc_s** (no libX11, no libxcb) | yes under a compositing manager: a depth-32 visual, `_NET_WM_WINDOW_TYPE_NOTIFICATION`, `_NET_WM_STATE_ABOVE`, input hint off | MIT/Apache | **Chosen for Linux** |
-| **F3** Wayland layer-shell over `smithay-client-toolkit` 0.19 | – / 900 KB | – / 27 s | 42 | same three libs (`wayland-backend` is pure Rust) | yes on wlroots and KDE; **GNOME has no layer-shell** | MIT | Not in v1: XWayland covers the same compositors. sctk 0.21 changed its API; I built 0.19 |
-| macOS: `NSPanel` over `objc2` | not measured (no Mac) | – | – | AppKit | `NSWindowStyleMask.nonactivatingPanel`, `setOpaque(false)`, a `CGImage` with premultiplied alpha as the layer's contents | MIT/Apache | **Chosen for macOS**, to be built and checked in CI |
+The first question is the egui backend, since it decides whether a GPU is needed:
 
-Dismissed without a build: `tao`-only and anything GTK (GTK is the thing to avoid), `fltk`, `sdl2`
-(a C library to build), `minifb` (no alpha, no always-on-top), `pixels`, `floem`, `xilem` and
-`makepad` (GPU), `native-windows-gui` (Windows only).
+| egui backend | Size Win / Linux | Cold build | Crates | No GPU? | Per-pixel alpha | Verdict |
+|---|---|---|---|---|---|---|
+| `eframe` 0.38, glow | 3.82 MB / not built | 98 s | 134 | **No**: needs OpenGL 2+; Windows' built-in `opengl32` is 1.1 and a VM or a server has no driver. Its `default_fonts` are OFL and Ubuntu-font licensed and not in `deny.toml` | window transparency through the GL surface, per OS | Rejected |
+| `eframe` 0.38, wgpu | 5.86 MB / not built | 156 s | 157 | **Only partly**: WARP gives a software D3D12 adapter on Windows, but Linux needs a Vulkan driver (lavapipe), which a container may lack | same | Rejected |
+| **egui 0.34 + `egui_software_backend` 0.0.3**, own window | **3.41 MB** / **3.61 MB** | 113 s / 49 s | 50 | **Yes**: libc, libm, libgcc_s only | **Yes**: the buffer is premultiplied RGBA and our window takes it as it is | **Chosen** |
+| egui + wgpu on a CPU adapter, or egui + our own mesh rasterizer | not built | | | yes | yes | The second is the fallback if the backend is ever abandoned (below) |
 
-The renderer's own cost, measured with the real `Scene` (a waiting card, a 380 x 138 logical pixel window) on
-this machine:
+The backend is the youngest part: `egui_software_backend` is 0.0.3 (2026-03-29, one maintainer, 11,000
+downloads) and is built on egui 0.34 while egui is at 0.38. It is MIT/Apache, and a vendored port to
+egui 0.37 exists (`hdrshot-egui-backend`). Pin egui to 0.34 and the backend exactly; if it is
+abandoned, a rasterizer for egui's textured, vertex-colored triangles is a few hundred lines
+over `epaint`, and the golden images tell whether it draws the same.
 
-| Build | 1x | 2x | Binary |
+The window layer, per OS, with what the other windowing candidates give (all measured the same way, as
+stand-alone programs that draw a 360 x 96 card):
+
+| Window layer | Size Win / Linux | Cold build Win / Linux | Needs at run time | Per-pixel alpha, topmost, no focus steal | Verdict |
+|---|---|---|---|---|---|
+| `winit` 0.30 + `softbuffer` 0.4.8 | 798 KB / 1.85 MB | 26 s / 44 s | libc, libm, libgcc_s | **No alpha on Windows and macOS**: `softbuffer` presents with `BitBlt` (`backends/win32.rs:189`) and `CGImageAlphaInfo::NoneSkipFirst` (`cg.rs:328`). winit has no layer-shell and no work area. `iced`'s software renderer presents through `softbuffer` (2.38 MB) and has the same limit | Rejected |
+| **Win32 layered window** | **621 KB** / – | 31 s / – | none (`windows` is in the tree) | yes: `WS_EX_LAYERED`, `UpdateLayeredWindow` with premultiplied BGRA, `WS_EX_TOPMOST`, `WS_EX_TOOLWINDOW` (no taskbar), `SW_SHOWNOACTIVATE` | **Chosen for Windows** |
+| **X11 over `x11rb`** (pure-Rust protocol) | – / **819 KB** | – / 12 s | **nothing but libc, libm, libgcc_s** (no libX11, no libxcb) | yes under a compositing manager: a depth-32 visual, `_NET_WM_WINDOW_TYPE_NOTIFICATION`, `_NET_WM_STATE_ABOVE`, input hint off | **Chosen for Linux** |
+| Wayland layer-shell over `smithay-client-toolkit` 0.19 | – / 900 KB | – / 27 s | same three libs (`wayland-backend` is pure Rust) | yes on wlroots and KDE; **GNOME has no layer-shell** | Not in v1: XWayland covers the same compositors. sctk 0.21 changed its API; 0.19 was built |
+| `NSPanel` over `objc2` | not measured (no Mac) | – | AppKit | `NSWindowStyleMask.nonactivatingPanel`, `setOpaque(false)`, a `CGImage` with premultiplied alpha as the layer's contents | **Chosen for macOS**, built and checked in CI |
+
+Dropped without choosing: `slint` 1.19 is `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR
+LicenseRef-Slint-Software-3.0`: GPL would make the binary GPL, and the royalty-free terms are not an OSI
+licence and ask for attribution, which an MIT project cannot pass on to its users (not built).
+`wry` 0.58 + `tao` 0.38 (570 KB, 63 s) needs WebView2 on Windows and GTK 3 + WebKitGTK on Linux. Not
+built: `fltk`, `sdl2` (a C library), `minifb` (no alpha), `pixels`, `floem`, `xilem`, `makepad` (GPU),
+`native-windows-gui` (Windows only).
+
+**What egui costs.** A hand-drawn renderer (`tiny-skia` + `fontdue`, built first as the prototype this
+ADR replaces) was 0.62 to 0.82 MB all in, with every wrap, truncation and hit-test written by hand. egui
+is **about 2.6 MB more** (3.4 MB stand-alone, so roughly +25% on a 13.8 MB binary), for layout, text
+wrapping with an ellipsis, shadows, and hit-testing and hover that come ready. The owner decided that
+is worth it; the real delta in ssoxy is measured in phase 2.
+
+The cost of a frame, with the real `Scene` (a waiting card, a 380 x 134 logical pixel window), the repo's
+`z` profile:
+
+| | 1x | 2x | Binary |
 |---|---|---|---|
-| repo profile, `opt-level = "z"` | 3.0 ms/frame | 9.6 ms | 656 KB |
-| `z`, and tiny-skia, fontdue and the overlay at `opt-level = 3` (**chosen**, in the root `Cargo.toml`) | **0.86 ms** | 2.8 ms | 788 KB |
-| everything at 3 | 1.2 ms (before the body cache) | – | 712 KB |
+| egui + software backend, `opt-level = "z"` (**chosen**) | **0.76 ms/frame** | 1.55 ms | 3.42 MB |
+| the same with the egui crates at `opt-level = 3` | 0.56 ms | 1.03 ms | 3.63 MB |
+| first frame, a new context with its fonts (render only, no window) | 4.4 ms | | |
+| peak working set for the whole run | 10.5 MB | | |
 
-Two things came out of measuring. `opt-level = "z"` runs a pixel loop about four times slower (the
-first version of the card took 8.4 ms a frame and kept a core at 25% while it spun), so the pixel
-crates are raised to 3 for 130 KB. And a card's shadow, words and buttons do not move, so they are
-drawn once and kept until a word, a hover or the scale changes (`render::Body`): a spinner costs the
-icon and one copy. At 30 frames a second the spinner is about 3% of a core at 1x, 8% at 2x; a still
-card asks for no frame at all (`Scene::next_frame_in` returns `None`), so it costs nothing. The
-process's peak working set rendering both scales was 10.4 MB. Layering the window on screen (the
+Raising the egui crates to 3 costs 220 KB for 0.2 ms, so the repo's profile stays as it is. (The
+hand-drawn version was four times slower at `z` than at 3, which is why a profile override was
+considered: `egui_software_backend` caches what did not change, so it is not needed.) At 30
+frames a second the spinner is about 2% of a core at 1x and 5% at 2x; a still card asks for no frame at
+all (`Scene::next_frame_in` returns `None`), so it costs nothing. Putting a frame on screen (the
 `UpdateLayeredWindow` call) is not in these numbers.
+
+#### Testing without a window
+
+`Scene::frame` renders with `Context::run_ui` and a `RawInput` whose `time` is the scene's own injected
+time, tessellates, and rasterizes into a `Vec<[u8; 4]>`: no window, no GPU, no clock and no sleep.
+`egui_kittest` is not used: its snapshots render with wgpu, which needs an adapter, and its version
+follows egui's (0.38, the backend's is 0.34). The golden PNGs (`tests/golden.rs`) compare pixels with a
+tolerance of 3 per channel; the images written on Windows pass on Linux, so the rasterizer is
+deterministic across the two. Pointer events are queued on the `Scene` and used by the next frame, as a
+window backend sends them, so `tests/interaction.rs` clicks the buttons, the ×, and Esc through egui.
+
+#### Fonts and animation
+
+egui's `default_fonts` are off and `FontDefinitions::empty()` is given Inter, subset to Latin (22 KB a
+weight, SIL OFL 1.1 with no reserved name, `crates/overlay/assets/Inter-LICENSE.txt`, to ship in the
+release archives in phase 2): nothing depends on a font of the system. A glyph the font lacks is drawn as
+`?` (the hostile-text golden image has one), after `text::clean` has escaped every control character.
+
+Motion is an easing of the time since a phase began (`anim.rs`), evaluated at egui's input time, rather
+than `animate_value_with_time`: that one keeps its state across frames, so a test could not ask for the
+frame at 260 ms without stepping to it, and the filmstrips in the golden images are exactly that.
 
 #### Dependencies
 
-`cargo deny check licenses sources` passes with the new crate (tiny-skia BSD-3-Clause, fontdue
-MIT/Apache/Zlib, `png` and the rest MIT/Apache, for the tests only). Every version is at least three
-days old: `.cargo/config.toml`'s `global-min-publish-age` made cargo pick them. The font is Inter
-(SIL OFL 1.1, no reserved font name, so a subset may keep the name); its licence is in
-`crates/overlay/assets/Inter-LICENSE.txt`, and the release archives must carry it (phase 2).
+`cargo deny check licenses sources` passes with the new crates (egui MIT/Apache, `egui_software_backend`
+MIT/Apache, `png` for the tests only). 62 crates, 50 of them new to the lock. Every version is at least
+three days old: `.cargo/config.toml`'s `global-min-publish-age` made cargo pick them.
 
 ### 3. One overlay process for the user, spawned on demand
 
@@ -191,7 +235,8 @@ The golden images (`crates/overlay/tests/golden/`, 380 px wide at 1x) are the de
 `done_dark`, `failed_dark`, `timed_out_dark` and, in light, `waiting_light`, `needs_you_light`,
 `done_light`, `failed_light`; `stack_dark`, `overflow_dark`, `waiting_dark_2x`, `waiting_dark_calm`
 (reduced motion), `hostile_dark` (text from outside), and four filmstrips: `anim_success_dark`,
-`anim_waiting_dark`, `anim_failed_dark`, `anim_enter_dark`.
+`anim_waiting_dark`, `anim_failed_dark`, `anim_enter_dark`. `tests/interaction.rs` clicks the buttons, the × and
+Esc through egui's input.
 
 ### 5. Threat model: the overlay never approves
 
@@ -228,8 +273,8 @@ break every script and config for no gain; its help and the docs change in phase
 
 - A user sees one card that follows the wait, rather than a toast and then a dialog. The card can say
   "still waiting" and "no cookie yet" because the wait loop in `expiry/` has those facts.
-- About 0.65 to 0.8 MB more in the binary at most (the measured stand-alone programs), 130 KB of it
-  for the pixel crates' speed, plus three small window files. Real delta measured in phase 2.
+- About 3.4 MB more in the binary at most (the measured stand-alone program; egui is 2.6 MB of it), plus
+  three small window files. The real delta is measured in phase 2.
 - Phase 2 removes the toast backends (WinRT, `osascript` notifications, notify-send, `notify-rust`), and with them
   `windows`' `Data_Xml_Dom` and `UI_Notifications` features; the OS dialogs stay for approvals.
 - The overlay's window code can only be shown to work on a screen, which this work could not use: the

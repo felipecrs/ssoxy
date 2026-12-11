@@ -13,9 +13,11 @@ path = "src/lib.rs"
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.156"
-# Software rendering only: no GPU, no window. `png-format` is for the golden images, in the tests.
-tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
-fontdue = { version = "0.9", default-features = false }
+# egui draws and lays out the card, and `egui_software_backend` rasterizes its meshes on the CPU: no
+# GPU, no OpenGL, no window system (ADR 0057). The backend is built on egui 0.34.
+egui = { version = "0.34", default-features = false }
+egui_software_backend = { version = "0.0.3", default-features = false, features = ["std"] }
 
+# The golden images are PNG files.
 [dev-dependencies]
-tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "png-format"] }

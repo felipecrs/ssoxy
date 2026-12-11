@@ -4,8 +4,7 @@
 use crate::{
     ButtonKind, Card, Phase,
     anim::{self, DONE_STAYS, ENTER, EXIT},
-    layout::{self, CardLayout, GAP, MARGIN, MAX_CARDS, PILL_H, Rect, WINDOW_W},
-    text::Fonts,
+    render::{Gui, MAX_CARDS},
 };
 use std::time::Duration;
 
@@ -32,31 +31,13 @@ pub(crate) struct Entry {
     /// Whether its leaving is the user's (reported as [`Action::Dismissed`] already) or the
     /// sender's: neither is reported again when it is gone.
     pub reported: bool,
-    /// The card's drawn body, kept while it is the same ([`crate::render`]).
-    pub body: std::cell::RefCell<Option<(crate::render::Body, tiny_skia::Pixmap)>>,
-}
-
-/// What a frame draws: the cards as placed in the window, and its size.
-pub(crate) struct Frame<'a> {
-    pub placed: Vec<Placed<'a>>,
-    pub w: f32,
-    pub h: f32,
-    pub pill: Option<Rect>,
-}
-
-/// A card as it is placed in the window.
-pub(crate) struct Placed<'a> {
-    pub entry: &'a Entry,
-    pub top: f32,
-    pub layout: CardLayout,
 }
 
 #[derive(Default)]
 pub struct Scene {
-    pub(crate) fonts: Fonts,
     pub(crate) entries: Vec<Entry>,
-    /// The pointer, in logical window pixels, while it is over the window.
-    pub(crate) pointer: Option<(f32, f32)>,
+    /// egui, its software rasterizer and the input waiting for the next frame ([`crate::render`]).
+    pub(crate) gui: Gui,
 }
 
 impl Scene {
@@ -90,7 +71,6 @@ impl Scene {
                 leaving: None,
                 leaves_at,
                 reported: false,
-                body: Default::default(),
             });
         }
     }
@@ -128,32 +108,14 @@ impl Scene {
         out
     }
 
-    pub fn hover(&mut self, pointer: Option<(f32, f32)>) {
-        self.pointer = pointer;
+    /// The pointer moved to `at` (logical window pixels), or left the window.
+    pub fn pointer_moved(&mut self, at: Option<(f32, f32)>) {
+        self.gui.pointer_moved(at);
     }
 
-    /// A click at `x`, `y` (logical window pixels): a button, a ×, or nothing.
-    pub fn click(&mut self, x: f32, y: f32, now: Duration) -> Option<Action> {
-        let hit = self
-            .frame(now)
-            .placed
-            .into_iter()
-            .filter(|p| p.entry.leaving.is_none())
-            .find_map(|p| {
-                let (lx, ly) = (x - MARGIN, y - p.top);
-                if p.layout.close.contains(lx, ly) {
-                    return Some((p.entry.card.id.clone(), None));
-                }
-                p.layout
-                    .buttons
-                    .iter()
-                    .find(|(_, r)| r.contains(lx, ly))
-                    .map(|(kind, _)| (p.entry.card.id.clone(), Some(*kind)))
-            })?;
-        match hit {
-            (id, Some(button)) => Some(Action::Click { id, button }),
-            (id, None) => self.dismiss(&id, now),
-        }
+    /// The primary button went down or up. A click is both, in two frames ([`Scene::frame`]).
+    pub fn pointer_button(&mut self, pressed: bool) {
+        self.gui.pointer_button(pressed);
     }
 
     /// Esc: closes the card nearest the corner that is still there.
@@ -168,7 +130,7 @@ impl Scene {
         self.dismiss(&id, now)
     }
 
-    fn dismiss(&mut self, id: &str, now: Duration) -> Option<Action> {
+    pub(crate) fn dismiss(&mut self, id: &str, now: Duration) -> Option<Action> {
         let e = self.entries.iter_mut().find(|e| e.card.id == id)?;
         e.leaving = Some(now);
         e.reported = true;
@@ -180,52 +142,9 @@ impl Scene {
         e.waited_before + now.saturating_sub(e.appeared)
     }
 
-    /// The cards that are drawn, with their tops, the window's size and the pill, measured once.
-    pub(crate) fn frame(&self, now: Duration) -> Frame<'_> {
-        let mut top = MARGIN;
-        let mut placed = Vec::new();
-        for e in self.entries.iter().take(MAX_CARDS) {
-            let layout = layout::card_layout(&self.fonts, &e.card, Self::waited(e, now));
-            let h = layout.height;
-            placed.push(Placed {
-                entry: e,
-                top,
-                layout,
-            });
-            top += h + GAP;
-        }
-        let mut h = if placed.is_empty() {
-            0.0
-        } else {
-            top - GAP + MARGIN
-        };
-        let pill = (self.hidden() > 0).then(|| {
-            let rect = Rect {
-                x: MARGIN,
-                y: h - MARGIN + GAP,
-                w: layout::CARD_W,
-                h: PILL_H,
-            };
-            h += GAP + PILL_H;
-            rect
-        });
-        Frame {
-            placed,
-            w: WINDOW_W,
-            h,
-            pill,
-        }
-    }
-
     /// How many cards wait behind the ones drawn.
     pub fn hidden(&self) -> usize {
         self.entries.len().saturating_sub(MAX_CARDS)
-    }
-
-    /// The window's size in logical pixels.
-    pub fn size(&self, now: Duration) -> (f32, f32) {
-        let f = self.frame(now);
-        (f.w, f.h)
     }
 
     /// When the next frame is needed, or `None` while nothing moves and nothing on the cards changes,
@@ -358,54 +277,12 @@ mod tests {
     }
 
     #[test]
-    fn clicks_land_on_what_was_drawn() {
-        let mut s = Scene::new();
-        s.show(waiting("a"), MS(0));
-        let frame = s.frame(MS(0));
-        let p = &frame.placed[0];
-        let (kind, r) = p.layout.buttons[1];
-        let (x, y) = (MARGIN + r.x + r.w / 2.0, p.top + r.y + r.h / 2.0);
-        let close = p.layout.close;
-        let (cx, cy) = (
-            MARGIN + close.x + close.w / 2.0,
-            p.top + close.y + close.h / 2.0,
-        );
-        drop(frame);
-        assert_eq!(kind, ButtonKind::StopWaiting);
-        assert_eq!(
-            s.click(x, y, MS(10)),
-            Some(Action::Click {
-                id: "a".into(),
-                button: kind
-            })
-        );
-        assert_eq!(s.click(5.0, 5.0, MS(10)), None, "outside any button");
-        assert_eq!(
-            s.click(cx, cy, MS(20)),
-            Some(Action::Dismissed { id: "a".into() })
-        );
-        assert_eq!(
-            s.click(x, y, MS(30)),
-            None,
-            "a card that is leaving takes no clicks"
-        );
-    }
-
-    #[test]
     fn only_four_cards_are_drawn_and_the_rest_counted() {
         let mut s = Scene::new();
         for i in 0..6 {
             s.show(waiting(&i.to_string()), MS(0));
         }
-        let frame = s.frame(MS(0));
-        assert_eq!(frame.placed.len(), MAX_CARDS);
         assert_eq!(s.hidden(), 2);
-        let pill = frame.pill.expect("a pill");
-        assert_eq!(
-            pill.y + pill.h + MARGIN,
-            frame.h,
-            "the pill is the last thing in the window"
-        );
     }
 
     #[test]

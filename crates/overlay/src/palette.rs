@@ -1,19 +1,7 @@
 //! The colors of the extension's own pages (`crates/extension/extension/ssoxy.css`), light and dark.
 //! `tests` there and here check that the two stay equal: change a color in both.
-use tiny_skia::Color;
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
-
-impl Rgb {
-    pub fn with_alpha(self, alpha: f32) -> Color {
-        let a = alpha.clamp(0.0, 1.0);
-        Color::from_rgba8(self.0, self.1, self.2, (a * 255.0).round() as u8)
-    }
-    pub fn color(self) -> Color {
-        self.with_alpha(1.0)
-    }
-}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Palette {

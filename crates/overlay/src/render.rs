@@ -1,18 +1,51 @@
-//! Draws a [`Scene`] into a pixmap of premultiplied RGBA pixels, at a time and a scale. Nothing here
-//! reads a clock or opens a window: the same arguments give the same pixels, which the tests
-//! compare with golden images.
+//! Draws a [`Scene`] with egui and rasterizes it on the CPU into premultiplied RGBA pixels, at a time
+//! and a scale. egui does the layout, the text and the hit-testing; `egui_software_backend` turns its
+//! meshes into pixels, so no GPU, no OpenGL and no window system is needed, and the same arguments give
+//! the same pixels, which the tests compare with golden images.
+//!
+//! Time is egui's input time: the scene's own [`Duration`], never a clock. Every motion here is
+//! an easing of the time since its phase began ([`crate::anim`]).
 use crate::{
     ButtonKind, Card, Phase, Scene,
     anim::{self, CHECK, ENTER, EXIT, RING},
-    layout::{self, CARD_W, DETAIL_PX, LINE, MARGIN, Rect, TEXT_X, TITLE_PX, Tone},
     palette::{Palette, Rgb},
-    scene::Placed,
-    text::{Fonts, Weight},
+    scene::Action,
 };
-use std::time::Duration;
-use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
+use egui::{
+    Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect,
+    Sense, Stroke, StrokeKind, Vec2,
+    epaint::{PathShape, Shadow},
+    text::LayoutJob,
 };
+use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+use std::{sync::Arc, time::Duration};
+
+/// Room around a card for its shadow.
+pub const MARGIN: f32 = 10.0;
+pub const CARD_W: f32 = 360.0;
+/// The window is as wide as a card and its margins.
+pub const WINDOW_W: f32 = CARD_W + 2.0 * MARGIN;
+/// Between two cards.
+const GAP: f32 = 6.0;
+const PAD: f32 = 14.0;
+const ICON: f32 = 28.0;
+const TEXT_X: f32 = PAD + ICON + 12.0;
+const CLOSE: f32 = 20.0;
+const TEXT_W: f32 = CARD_W - TEXT_X - PAD - CLOSE;
+const BUTTON_H: f32 = 26.0;
+/// The most cards drawn at once; the rest are counted on a pill.
+pub const MAX_CARDS: usize = 4;
+const PILL_H: f32 = 26.0;
+/// The most rows of title and of detail.
+const TITLE_ROWS: usize = 2;
+const DETAIL_ROWS: usize = 3;
+/// Taller than any window: egui lays out into it and the pixels are cut to what was used.
+const SCREEN_H: f32 = 900.0;
+
+/// Inter, subset to Latin (SIL OFL 1.1, `assets/Inter-LICENSE.txt`), regular and semibold. egui's own
+/// default fonts are off: nothing here depends on a font of the system or of egui.
+const REGULAR: &[u8] = include_bytes!("../assets/Inter-Regular-subset.ttf");
+const SEMIBOLD: &[u8] = include_bytes!("../assets/Inter-SemiBold-subset.ttf");
 
 /// How to draw: the display's scale, its color scheme, and whether the user asked for less motion.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -32,529 +65,534 @@ impl Default for Options {
     }
 }
 
-/// The scene at `now`. An empty scene is one transparent pixel.
-pub fn render(scene: &Scene, now: Duration, opts: &Options) -> Pixmap {
-    let s = opts.scale;
-    let frame = scene.frame(now);
-    let mut out = Pixmap::new(
-        (frame.w * s).ceil().max(1.0) as u32,
-        (frame.h * s).ceil().max(1.0) as u32,
-    )
-    .expect("a window has a size");
-    let palette = Palette::of(opts.dark);
-    for p in &frame.placed {
-        draw_placed(&mut out, scene, p, now, opts, &palette);
-    }
-    if let Some(pill) = frame.pill {
-        draw_pill(&mut out, &scene.fonts, scene.hidden(), pill, opts, &palette);
-    }
-    out
+/// One frame: the window's pixels (premultiplied RGBA, rows top to bottom), what the user did, and
+/// whether the pointer is over something to click.
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[u8; 4]>,
+    pub actions: Vec<Action>,
+    pub pointing: bool,
 }
 
-fn draw_placed(
-    out: &mut Pixmap,
-    scene: &Scene,
-    p: &Placed,
-    now: Duration,
-    opts: &Options,
-    pal: &Palette,
-) {
-    let e = p.entry;
-    let s = opts.scale;
-    let entered = anim::ease_out_cubic(anim::progress(
-        now.saturating_sub(e.appeared),
-        Duration::ZERO,
-        ENTER,
-    ));
-    let left = e.leaving.map_or(0.0, |t| {
-        anim::progress(now.saturating_sub(t), Duration::ZERO, EXIT)
-    });
-    let opacity = entered * (1.0 - left);
-    let since = now.saturating_sub(e.phase_since);
-    let mut dx = 0.0;
-    if !opts.reduce_motion {
-        dx = (1.0 - entered) * 24.0 + left * 24.0;
-        if matches!(e.card.phase, Phase::Failed { .. }) {
-            dx += anim::shake(since);
+/// egui's context, the software rasterizer and the input waiting for the next frame.
+pub struct Gui {
+    ctx: egui::Context,
+    soft: EguiSoftwareRender,
+    events: Vec<egui::Event>,
+    pointer: Option<Pos2>,
+}
+
+impl Default for Gui {
+    fn default() -> Self {
+        let ctx = egui::Context::default();
+        let mut fonts = FontDefinitions::empty();
+        fonts
+            .font_data
+            .insert("inter".into(), Arc::new(FontData::from_static(REGULAR)));
+        fonts.font_data.insert(
+            "inter-semibold".into(),
+            Arc::new(FontData::from_static(SEMIBOLD)),
+        );
+        fonts
+            .families
+            .insert(FontFamily::Proportional, vec!["inter".into()]);
+        fonts
+            .families
+            .insert(FontFamily::Monospace, vec!["inter".into()]);
+        fonts
+            .families
+            .insert(semibold(), vec!["inter-semibold".into()]);
+        ctx.set_fonts(fonts);
+        Self {
+            ctx,
+            soft: EguiSoftwareRender::new(ColorFieldOrder::Rgba),
+            events: Vec::new(),
+            pointer: None,
         }
     }
-    let local_w = ((CARD_W + 2.0 * MARGIN) * s).ceil() as u32;
-    let local_h = ((p.layout.height + 2.0 * MARGIN) * s).ceil() as u32;
-    // What does not move (shadow, words, buttons) is drawn once and kept until a word, a button's
-    // hover or the scale changes: a spinner then costs the icon and a copy, not the whole card.
-    let over = |r: &Rect| {
-        scene
-            .pointer
-            .is_some_and(|(px, py)| r.contains(px - MARGIN, py - p.top))
-    };
-    let key = Body {
-        title: p.layout.title.clone(),
-        detail: p.layout.detail.clone(),
-        buttons: p
-            .layout
-            .buttons
-            .iter()
-            .map(|(k, r)| (*k, over(r)))
-            .collect(),
-        close: over(&p.layout.close),
-        height: p.layout.height.to_bits(),
-        scale: s.to_bits(),
-        dark: opts.dark,
-    };
-    let kept = e
-        .body
-        .borrow()
-        .as_ref()
-        .filter(|(k, _)| *k == key)
-        .map(|(_, pm)| pm.clone());
-    let mut card = kept.unwrap_or_else(|| {
-        let mut fresh = Pixmap::new(local_w, local_h).expect("a card has a size");
-        Draw {
-            pm: &mut fresh,
-            fonts: &scene.fonts,
-            s,
-            pal,
+}
+
+impl Gui {
+    pub(crate) fn pointer_moved(&mut self, at: Option<(f32, f32)>) {
+        self.pointer = at.map(|(x, y)| Pos2::new(x, y));
+        self.events.push(match self.pointer {
+            Some(p) => egui::Event::PointerMoved(p),
+            None => egui::Event::PointerGone,
+        });
+    }
+
+    pub(crate) fn pointer_button(&mut self, pressed: bool) {
+        if let Some(pos) = self.pointer {
+            self.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
         }
-        .body(&p.layout, &key);
-        *e.body.borrow_mut() = Some((key, fresh.clone()));
-        fresh
-    });
-    Draw {
-        pm: &mut card,
-        fonts: &scene.fonts,
-        s,
-        pal,
     }
-    .icon(&e.card, &p.layout, since, opts);
-    out.draw_pixmap(
-        ((dx) * s).round() as i32,
-        ((p.top - MARGIN) * s).round() as i32,
-        card.as_ref(),
-        &PixmapPaint {
-            opacity,
-            ..PixmapPaint::default()
-        },
-        Transform::identity(),
-        None,
-    );
 }
 
-fn draw_pill(
-    out: &mut Pixmap,
-    fonts: &Fonts,
-    hidden: usize,
-    r: Rect,
-    opts: &Options,
-    pal: &Palette,
-) {
-    let s = opts.scale;
-    let mut d = Draw {
-        pm: out,
-        fonts,
-        s,
-        pal,
-    };
-    let rect = Rect {
-        x: r.x,
-        y: r.y,
-        w: r.w,
-        h: r.h,
-    };
-    d.fill_rrect_abs(rect, r.h / 2.0, pal.surface.color());
-    d.stroke_rrect_abs(rect, r.h / 2.0, pal.border.color(), 1.0);
-    let text = format!("+{hidden} more waiting");
-    let w = fonts.width(Weight::Regular, &text, DETAIL_PX);
-    d.text_abs(
-        Weight::Regular,
-        &text,
-        DETAIL_PX,
-        r.x + (r.w - w) / 2.0,
-        r.y + r.h / 2.0 + 4.0,
-        pal.muted,
-    );
+fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
 }
 
-/// What a card's body is drawn from: when it is the same, so are its pixels.
-#[derive(PartialEq)]
-pub(crate) struct Body {
-    title: Vec<String>,
-    detail: Vec<String>,
-    buttons: Vec<(ButtonKind, bool)>,
-    close: bool,
-    height: u32,
-    scale: u32,
-    dark: bool,
+fn color(c: Rgb) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
 }
 
-struct Draw<'a> {
-    pm: &'a mut Pixmap,
-    fonts: &'a Fonts,
-    s: f32,
-    pal: &'a Palette,
+fn alpha(c: Rgb, a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.0, c.1, c.2, (a.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-impl Draw<'_> {
-    /// Card-relative logical pixels to device pixels (the card's own pixmap has its margin).
-    fn ts(&self) -> Transform {
-        Transform::from_scale(self.s, self.s).pre_translate(MARGIN, MARGIN)
-    }
+fn text_job(text: &str, font: FontId, color: Color32, rows: usize) -> LayoutJob {
+    let mut job = LayoutJob::simple(text.to_owned(), font, color, TEXT_W);
+    job.wrap.max_rows = rows;
+    job.wrap.break_anywhere = false;
+    job
+}
 
-    fn paint(color: tiny_skia::Color) -> Paint<'static> {
-        let mut p = Paint::default();
-        p.set_color(color);
-        p.anti_alias = true;
-        p
-    }
+/// What a button is, per card: its kind, where it is and whether it was clicked.
+struct Laid {
+    title: Arc<egui::Galley>,
+    detail: Arc<egui::Galley>,
+    buttons: Vec<(ButtonKind, Arc<egui::Galley>)>,
+    height: f32,
+}
 
-    fn fill(&mut self, path: &Path, color: tiny_skia::Color) {
-        let ts = self.ts();
-        self.pm
-            .fill_path(path, &Self::paint(color), FillRule::Winding, ts, None);
-    }
-
-    fn stroke(&mut self, path: &Path, color: tiny_skia::Color, width: f32) {
-        let ts = self.ts();
-        let stroke = Stroke {
-            width,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Stroke::default()
+impl Scene {
+    /// Draws the scene at `now`: the pixels, and what the user did in it since the last frame (the
+    /// pointer and button events queued with [`Scene::pointer_moved`] and [`Scene::pointer_button`]).
+    /// A click needs two frames, the press and the release.
+    pub fn frame(&mut self, now: Duration, opts: &Options) -> Frame {
+        let pal = Palette::of(opts.dark);
+        let Scene { entries, gui } = self;
+        if entries.is_empty() {
+            gui.events.clear();
+            return Frame {
+                width: 1,
+                height: 1,
+                pixels: vec![[0; 4]],
+                actions: Vec::new(),
+                pointing: false,
+            };
+        }
+        let hidden = entries.len().saturating_sub(MAX_CARDS);
+        let mut clicks: Vec<(usize, Option<ButtonKind>)> = Vec::new();
+        let mut used = 0.0;
+        let mut pointing = false;
+        gui.ctx.set_pixels_per_point(opts.scale);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(WINDOW_W, SCREEN_H),
+            )),
+            time: Some(now.as_secs_f64()),
+            events: std::mem::take(&mut gui.events),
+            ..Default::default()
         };
-        self.pm
-            .stroke_path(path, &Self::paint(color), &stroke, ts, None);
-    }
-
-    fn fill_rrect_abs(&mut self, r: Rect, radius: f32, color: tiny_skia::Color) {
-        let path = rrect(r.x, r.y, r.w, r.h, radius);
-        self.pm.fill_path(
-            &path,
-            &Self::paint(color),
-            FillRule::Winding,
-            Transform::from_scale(self.s, self.s),
-            None,
+        let out = gui.ctx.run_ui(raw, |ui| {
+            let mut top = MARGIN;
+            for (i, e) in entries.iter().take(MAX_CARDS).enumerate() {
+                let laid = lay_out(ui, &e.card, Scene::waited(e, now), &pal);
+                let entered = anim::ease_out_cubic(anim::progress(
+                    now.saturating_sub(e.appeared),
+                    Duration::ZERO,
+                    ENTER,
+                ));
+                let left = e.leaving.map_or(0.0, |t| {
+                    anim::progress(now.saturating_sub(t), Duration::ZERO, EXIT)
+                });
+                let since = now.saturating_sub(e.phase_since);
+                let mut dx = 0.0;
+                if !opts.reduce_motion {
+                    dx = (1.0 - entered) * 24.0 + left * 24.0;
+                    if matches!(e.card.phase, Phase::Failed { .. }) {
+                        dx += anim::shake(since);
+                    }
+                }
+                let rect = Rect::from_min_size(
+                    Pos2::new(MARGIN + dx, top),
+                    Vec2::new(CARD_W, laid.height),
+                );
+                let mut painter = ui.painter().clone();
+                painter.set_opacity(entered * (1.0 - left));
+                let live = e.leaving.is_none();
+                let hit = draw_card(
+                    ui, &painter, rect, &e.card, &laid, since, live, opts, &pal, i,
+                );
+                pointing |= hit.pointing;
+                if let Some(c) = hit.click {
+                    clicks.push((i, c));
+                }
+                top += laid.height + GAP;
+            }
+            if hidden > 0 {
+                let rect = Rect::from_min_size(Pos2::new(MARGIN, top), Vec2::new(CARD_W, PILL_H));
+                let p = ui.painter();
+                p.rect_filled(rect, PILL_H / 2.0, color(pal.surface));
+                p.rect_stroke(
+                    rect,
+                    PILL_H / 2.0,
+                    Stroke::new(1.0_f32, color(pal.border)),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("+{hidden} more waiting"),
+                    FontId::new(12.0, FontFamily::Proportional),
+                    color(pal.muted),
+                );
+                top += PILL_H + GAP;
+            }
+            used = top - GAP + MARGIN;
+        });
+        let (width, height) = (
+            (WINDOW_W * opts.scale).ceil() as u32,
+            (used * opts.scale).ceil() as u32,
         );
-    }
-
-    fn stroke_rrect_abs(&mut self, r: Rect, radius: f32, color: tiny_skia::Color, width: f32) {
-        let path = rrect(
-            r.x + width / 2.0,
-            r.y + width / 2.0,
-            r.w - width,
-            r.h - width,
-            radius - width / 2.0,
+        let mut pixels = vec![[0u8; 4]; (width * height) as usize];
+        let jobs = gui.ctx.tessellate(out.shapes, out.pixels_per_point);
+        let mut buffer = BufferMutRef::new(&mut pixels, width as usize, height as usize);
+        gui.soft.render(
+            &mut buffer,
+            &jobs,
+            &out.textures_delta,
+            out.pixels_per_point,
         );
-        let stroke = Stroke {
-            width,
-            ..Stroke::default()
-        };
-        self.pm.stroke_path(
-            &path,
-            &Self::paint(color),
-            &stroke,
-            Transform::from_scale(self.s, self.s),
-            None,
-        );
-    }
-
-    fn disc(&mut self, cx: f32, cy: f32, r: f32, color: tiny_skia::Color) {
-        if let Some(p) = PathBuilder::from_circle(cx, cy, r.max(0.01)) {
-            self.fill(&p, color);
-        }
-    }
-
-    fn ring(&mut self, cx: f32, cy: f32, r: f32, width: f32, color: tiny_skia::Color) {
-        if let Some(p) = PathBuilder::from_circle(cx, cy, r.max(0.01)) {
-            self.stroke(&p, color, width);
-        }
-    }
-
-    fn line(&mut self, points: &[(f32, f32)], width: f32, color: tiny_skia::Color) {
-        let mut pb = PathBuilder::new();
-        for (i, (x, y)) in points.iter().enumerate() {
-            if i == 0 {
-                pb.move_to(*x, *y)
-            } else {
-                pb.line_to(*x, *y)
+        // A click or a close happened: tell the sender, and start the card leaving.
+        let ids: Vec<(String, Option<ButtonKind>)> = clicks
+            .into_iter()
+            .map(|(i, what)| (entries[i].card.id.clone(), what))
+            .collect();
+        let mut actions = Vec::new();
+        for (id, what) in ids {
+            match what {
+                Some(button) => actions.push(Action::Click { id, button }),
+                None => actions.extend(self.dismiss(&id, now)),
             }
         }
-        if let Some(p) = pb.finish() {
-            self.stroke(&p, color, width);
+        Frame {
+            width,
+            height,
+            pixels,
+            actions,
+            pointing,
         }
     }
+}
 
-    /// `text` with its baseline at `y` and its left at `x`, in card pixels.
-    fn text(&mut self, weight: Weight, text: &str, px: f32, x: f32, y: f32, color: Rgb) {
-        self.text_abs(weight, text, px, x + MARGIN, y + MARGIN, color);
+/// Lays a card's text out in egui, to know its height before anything is drawn.
+fn lay_out(ui: &egui::Ui, card: &Card, waited: Duration, pal: &Palette) -> Laid {
+    let p = ui.painter();
+    let title = p.layout_job(text_job(
+        &card.title(),
+        FontId::new(13.0, semibold()),
+        color(pal.fg),
+        TITLE_ROWS,
+    ));
+    let detail = p.layout_job(text_job(
+        &card.detail(waited),
+        FontId::new(12.0, FontFamily::Proportional),
+        color(pal.muted),
+        DETAIL_ROWS,
+    ));
+    let buttons: Vec<_> = card
+        .buttons
+        .iter()
+        .map(|k| {
+            (
+                *k,
+                p.layout_no_wrap(
+                    k.label().to_owned(),
+                    FontId::new(12.0, semibold()),
+                    Color32::WHITE,
+                ),
+            )
+        })
+        .collect();
+    let mut h = PAD + title.size().y + 3.0 + detail.size().y;
+    if !buttons.is_empty() {
+        h += 10.0 + BUTTON_H;
     }
-
-    /// The same in the pixmap's own logical pixels.
-    fn text_abs(&mut self, weight: Weight, text: &str, px: f32, x: f32, y: f32, color: Rgb) {
-        let mut pen = x * self.s;
-        let base = y * self.s;
-        for c in text.chars() {
-            let g = self.fonts.glyph(weight, c, px * self.s);
-            let gx = (pen + g.xmin as f32).round() as i32;
-            let gy = (base - g.height as f32 - g.ymin as f32).round() as i32;
-            blit(self.pm, &g, gx, gy, color);
-            pen += g.advance;
-        }
+    Laid {
+        title,
+        detail,
+        buttons,
+        height: (h + PAD).max(2.0 * PAD + ICON),
     }
+}
 
-    /// Everything on a card but its icon.
-    fn body(&mut self, l: &layout::CardLayout, key: &Body) {
-        let pal = *self.pal;
-        let body = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: CARD_W,
-            h: l.height,
-        };
-        // The shadow: a few translucent rectangles, each a little larger, in place of a blur.
-        let shadow = if pal.dark { 0.30 } else { 0.10 };
-        for i in (1..=5).rev() {
-            let grow = i as f32 * 1.4;
-            let r = Rect {
-                x: -grow,
-                y: -grow + 2.0,
-                w: CARD_W + 2.0 * grow,
-                h: l.height + 2.0 * grow,
-            };
-            let path = rrect(r.x, r.y, r.w, r.h, 12.0 + grow);
-            self.fill(
-                &path,
-                tiny_skia::Color::from_rgba(0.0, 0.0, 0.0, shadow / (i as f32 + 1.0) / 1.6)
-                    .unwrap_or(tiny_skia::Color::TRANSPARENT),
-            );
-        }
-        let path = rrect(0.0, 0.0, body.w, body.h, 12.0);
-        self.fill(&path, pal.surface.color());
-        let inner = rrect(0.5, 0.5, body.w - 1.0, body.h - 1.0, 11.5);
-        self.stroke(&inner, pal.border.color(), 1.0);
-        for (i, line) in l.title.iter().enumerate() {
-            self.text(
-                Weight::Semibold,
-                line,
-                TITLE_PX,
-                TEXT_X,
-                layout::PAD + 13.0 + layout::TITLE_LINE * i as f32,
-                pal.fg,
-            );
-        }
-        let below = layout::PAD + layout::TITLE_LINE * l.title.len() as f32 + 2.0;
-        for (i, line) in l.detail.iter().enumerate() {
-            let y = below + LINE * i as f32 + 11.5;
-            self.text(Weight::Regular, line, DETAIL_PX, TEXT_X, y, pal.muted);
-        }
-        for (i, (kind, r)) in l.buttons.iter().enumerate() {
-            let hot = key.buttons[i].1;
-            let primary = i == 0;
-            let path = rrect(r.x, r.y, r.w, r.h, 7.0);
-            let label_x = r.x + 12.0;
-            let label_y = r.y + r.h / 2.0 + 4.0;
-            if primary {
-                let fill = if hot {
+struct Hit {
+    /// `Some(None)` is the ×, `Some(Some(k))` a button.
+    click: Option<Option<ButtonKind>>,
+    pointing: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_card(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    card: &Card,
+    laid: &Laid,
+    since: Duration,
+    live: bool,
+    opts: &Options,
+    pal: &Palette,
+    index: usize,
+) -> Hit {
+    let radius = CornerRadius::same(12);
+    let shadow = Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(if pal.dark { 110 } else { 40 }),
+    };
+    p.add(shadow.as_shape(rect, radius));
+    p.rect_filled(rect, radius, color(pal.surface));
+    p.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, color(pal.border)),
+        StrokeKind::Inside,
+    );
+    icon(
+        p,
+        rect.min + Vec2::new(PAD + ICON / 2.0, PAD + ICON / 2.0),
+        &card.phase,
+        since,
+        opts,
+        pal,
+    );
+    let text_at = rect.min + Vec2::new(TEXT_X, PAD);
+    p.galley(text_at, laid.title.clone(), color(pal.fg));
+    let detail_at = text_at + Vec2::new(0.0, laid.title.size().y + 3.0);
+    p.galley(detail_at, laid.detail.clone(), color(pal.muted));
+    let mut hit = Hit {
+        click: None,
+        pointing: false,
+    };
+    // Buttons, left to right under the text.
+    let mut x = rect.min.x + TEXT_X;
+    let y = detail_at.y + laid.detail.size().y + 10.0;
+    for (n, (kind, label)) in laid.buttons.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(label.size().x + 24.0, BUTTON_H));
+        x += r.width() + 8.0;
+        let resp = ui.interact(
+            r,
+            egui::Id::new(("overlay-button", index, *kind as u8)),
+            if live { Sense::click() } else { Sense::hover() },
+        );
+        let hot = live && resp.hovered();
+        hit.pointing |= hot;
+        let (fill, ink) = if n == 0 {
+            (
+                if hot {
                     shade(pal.accent, 0.82)
                 } else {
-                    pal.accent
-                };
-                self.fill(&path, fill.color());
-                self.text(
-                    Weight::Semibold,
-                    kind.label(),
-                    layout::BUTTON_PX,
-                    label_x,
-                    label_y,
-                    pal.on_accent,
-                );
-            } else {
-                self.fill(
-                    &path,
-                    if hot {
-                        pal.border.with_alpha(0.45)
-                    } else {
-                        pal.surface.color()
-                    },
-                );
-                let edge = rrect(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, 6.5);
-                self.stroke(
-                    &edge,
-                    if hot {
-                        pal.muted.color()
-                    } else {
-                        pal.border.color()
-                    },
-                    1.0,
-                );
-                self.text(
-                    Weight::Semibold,
-                    kind.label(),
-                    layout::BUTTON_PX,
-                    label_x,
-                    label_y,
-                    pal.fg,
-                );
-            }
-        }
-        // The close ×.
-        let c = l.close;
-        let (cx, cy) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
-        if key.close {
-            self.disc(cx, cy, 9.0, pal.border.with_alpha(0.6));
-        }
-        let col = if key.close { pal.fg } else { pal.muted };
-        self.line(
-            &[(cx - 3.5, cy - 3.5), (cx + 3.5, cy + 3.5)],
-            1.4,
-            col.color(),
-        );
-        self.line(
-            &[(cx + 3.5, cy - 3.5), (cx - 3.5, cy + 3.5)],
-            1.4,
-            col.color(),
-        );
-    }
-
-    fn tone(&self, phase: &Phase) -> Rgb {
-        match layout::tone(phase) {
-            Tone::Accent => self.pal.accent,
-            Tone::Warn => self.pal.warn,
-            Tone::Ok => self.pal.ok,
-            Tone::Bad => self.pal.bad,
-        }
-    }
-
-    fn icon(&mut self, card: &Card, l: &layout::CardLayout, since: Duration, opts: &Options) {
-        let (cx, cy) = l.icon;
-        let color = self.tone(&card.phase);
-        let calm = opts.reduce_motion;
-        let white = self.pal.on_accent;
-        match &card.phase {
-            Phase::Opening => self.spinner(cx, cy, color, since, calm),
-            Phase::WaitingSignIn | Phase::NoCookie { .. } => {
-                self.spinner(cx, cy, color, since, calm);
-                self.pulse(cx, cy, color, since, calm);
-            }
-            Phase::NeedsYou { .. } => {
-                self.pulse(cx, cy, color, since, calm);
-                self.disc(cx, cy, 14.0, color.color());
-                self.line(&[(cx, cy - 6.0), (cx, cy + 1.5)], 2.4, white.color());
-                self.disc(cx, cy + 5.8, 1.5, white.color());
-            }
-            Phase::AllowInExtension => {
-                self.pulse(cx, cy, color, since, calm);
-                self.disc(cx, cy, 14.0, color.color());
-                self.line(&[(cx - 5.5, cy), (cx + 5.5, cy)], 2.4, white.color());
-                self.line(&[(cx, cy - 5.5), (cx, cy + 5.5)], 2.4, white.color());
-            }
-            Phase::Done { .. } => {
-                let pop = if calm {
-                    1.0
-                } else {
-                    anim::ease_out_back(anim::progress(
-                        since,
-                        Duration::ZERO,
-                        Duration::from_millis(200),
-                    ))
-                };
-                if !calm {
-                    let p = anim::progress(since, Duration::ZERO, RING);
-                    self.ring(
-                        cx,
-                        cy,
-                        14.0 + 14.0 * anim::ease_out_cubic(p),
-                        2.0,
-                        color.with_alpha(0.4 * (1.0 - p)),
-                    );
-                }
-                self.disc(cx, cy, 14.0 * pop, color.color());
-                let f = if calm {
-                    1.0
-                } else {
-                    anim::ease_out_cubic(anim::progress(since, Duration::from_millis(140), CHECK))
-                };
-                let tick = partial(
-                    &[
-                        (cx - 5.5, cy + 0.5),
-                        (cx - 1.5, cy + 4.5),
-                        (cx + 6.0, cy - 4.0),
-                    ],
-                    f,
-                );
-                if tick.len() > 1 {
-                    self.line(&tick, 2.6, white.color());
-                }
-            }
-            Phase::Failed { .. } => {
-                self.disc(cx, cy, 14.0, color.color());
-                self.line(
-                    &[(cx - 4.5, cy - 4.5), (cx + 4.5, cy + 4.5)],
-                    2.4,
-                    white.color(),
-                );
-                self.line(
-                    &[(cx + 4.5, cy - 4.5), (cx - 4.5, cy + 4.5)],
-                    2.4,
-                    white.color(),
-                );
-            }
-            Phase::TimedOut => {
-                self.disc(cx, cy, 14.0, color.color());
-                self.line(
-                    &[(cx - 3.2, cy - 5.0), (cx - 3.2, cy + 5.0)],
-                    2.6,
-                    white.color(),
-                );
-                self.line(
-                    &[(cx + 3.2, cy - 5.0), (cx + 3.2, cy + 5.0)],
-                    2.6,
-                    white.color(),
-                );
-            }
-        }
-    }
-
-    fn spinner(&mut self, cx: f32, cy: f32, color: Rgb, since: Duration, calm: bool) {
-        self.ring(cx, cy, 10.5, 2.6, color.with_alpha(0.22));
-        // Reduced motion draws the arc where a turn starts, and does not turn it.
-        let (start, sweep) = if calm {
-            (-std::f32::consts::FRAC_PI_2, 4.2)
+                    color(pal.accent)
+                },
+                color(pal.on_accent),
+            )
         } else {
-            anim::spinner(since)
+            (
+                if hot {
+                    alpha(pal.border, 0.45)
+                } else {
+                    color(pal.surface)
+                },
+                color(pal.fg),
+            )
         };
-        let n = 28;
-        let pts: Vec<(f32, f32)> = (0..=n)
-            .map(|i| {
-                let a = start + sweep * i as f32 / n as f32;
-                (cx + 10.5 * a.cos(), cy + 10.5 * a.sin())
-            })
-            .collect();
-        self.line(&pts, 2.6, color.color());
-    }
-
-    /// A ring that spreads from the icon and fades, once every breath: "still waiting".
-    fn pulse(&mut self, cx: f32, cy: f32, color: Rgb, since: Duration, calm: bool) {
-        if calm {
-            return;
+        p.rect_filled(r, 7.0, fill);
+        if n > 0 {
+            p.rect_stroke(
+                r,
+                7.0,
+                Stroke::new(
+                    1.0_f32,
+                    if hot {
+                        color(pal.muted)
+                    } else {
+                        color(pal.border)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
         }
-        let p = anim::ease_out_cubic(anim::pulse(since));
-        self.ring(
-            cx,
-            cy,
-            15.0 + 6.0 * p,
-            1.6,
-            color.with_alpha(0.35 * (1.0 - p)),
+        p.galley_with_override_text_color(
+            Pos2::new(r.min.x + 12.0, r.center().y - label.size().y / 2.0),
+            label.clone(),
+            ink,
+        );
+        if live && resp.clicked() {
+            hit.click = Some(Some(*kind));
+        }
+    }
+    // The close ×.
+    let c = Rect::from_min_size(
+        Pos2::new(rect.max.x - PAD - CLOSE + 4.0, rect.min.y + PAD - 4.0),
+        Vec2::splat(CLOSE),
+    );
+    let resp = ui.interact(
+        c,
+        egui::Id::new(("overlay-close", index)),
+        if live { Sense::click() } else { Sense::hover() },
+    );
+    let hot = live && resp.hovered();
+    hit.pointing |= hot;
+    if hot {
+        p.circle_filled(c.center(), 9.0, alpha(pal.border, 0.6));
+    }
+    let col = if hot { color(pal.fg) } else { color(pal.muted) };
+    line(
+        p,
+        &[
+            c.center() + Vec2::new(-3.5, -3.5),
+            c.center() + Vec2::new(3.5, 3.5),
+        ],
+        1.4,
+        col,
+    );
+    line(
+        p,
+        &[
+            c.center() + Vec2::new(3.5, -3.5),
+            c.center() + Vec2::new(-3.5, 3.5),
+        ],
+        1.4,
+        col,
+    );
+    if live && resp.clicked() {
+        hit.click = Some(None);
+    }
+    hit
+}
+
+fn shade(c: Rgb, k: f32) -> Color32 {
+    let f = |v: u8| (f32::from(v) * k).round() as u8;
+    Color32::from_rgb(f(c.0), f(c.1), f(c.2))
+}
+
+/// A polyline with round ends, as the card's strokes have.
+fn line(p: &egui::Painter, pts: &[Pos2], width: f32, col: Color32) {
+    if pts.len() < 2 {
+        return;
+    }
+    p.add(PathShape::line(pts.to_vec(), Stroke::new(width, col)));
+    for end in [pts[0], pts[pts.len() - 1]] {
+        p.circle_filled(end, width / 2.0, col);
+    }
+}
+
+fn icon(p: &egui::Painter, c: Pos2, phase: &Phase, since: Duration, opts: &Options, pal: &Palette) {
+    let calm = opts.reduce_motion;
+    let tone = match phase {
+        Phase::Opening | Phase::WaitingSignIn | Phase::AllowInExtension => pal.accent,
+        Phase::NoCookie { .. } | Phase::NeedsYou { .. } | Phase::TimedOut => pal.warn,
+        Phase::Done { .. } => pal.ok,
+        Phase::Failed { .. } => pal.bad,
+    };
+    let white = color(pal.on_accent);
+    let v = |x: f32, y: f32| c + Vec2::new(x, y);
+    match phase {
+        Phase::Opening => spinner(p, c, tone, since, calm),
+        Phase::WaitingSignIn | Phase::NoCookie { .. } => {
+            spinner(p, c, tone, since, calm);
+            pulse(p, c, tone, since, calm);
+        }
+        Phase::NeedsYou { .. } => {
+            pulse(p, c, tone, since, calm);
+            p.circle_filled(c, 14.0, color(tone));
+            line(p, &[v(0.0, -6.0), v(0.0, 1.5)], 2.4, white);
+            p.circle_filled(v(0.0, 5.8), 1.5, white);
+        }
+        Phase::AllowInExtension => {
+            pulse(p, c, tone, since, calm);
+            p.circle_filled(c, 14.0, color(tone));
+            line(p, &[v(-5.5, 0.0), v(5.5, 0.0)], 2.4, white);
+            line(p, &[v(0.0, -5.5), v(0.0, 5.5)], 2.4, white);
+        }
+        Phase::Done { .. } => {
+            let pop = if calm {
+                1.0
+            } else {
+                anim::ease_out_back(anim::progress(
+                    since,
+                    Duration::ZERO,
+                    Duration::from_millis(200),
+                ))
+            };
+            if !calm {
+                let t = anim::progress(since, Duration::ZERO, RING);
+                p.circle_stroke(
+                    c,
+                    14.0 + 14.0 * anim::ease_out_cubic(t),
+                    Stroke::new(2.0_f32, alpha(tone, 0.4 * (1.0 - t))),
+                );
+            }
+            p.circle_filled(c, (14.0 * pop).max(0.01), color(tone));
+            let f = if calm {
+                1.0
+            } else {
+                anim::ease_out_cubic(anim::progress(since, Duration::from_millis(140), CHECK))
+            };
+            line(
+                p,
+                &partial(&[v(-5.5, 0.5), v(-1.5, 4.5), v(6.0, -4.0)], f),
+                2.6,
+                white,
+            );
+        }
+        Phase::Failed { .. } => {
+            p.circle_filled(c, 14.0, color(tone));
+            line(p, &[v(-4.5, -4.5), v(4.5, 4.5)], 2.4, white);
+            line(p, &[v(4.5, -4.5), v(-4.5, 4.5)], 2.4, white);
+        }
+        Phase::TimedOut => {
+            p.circle_filled(c, 14.0, color(tone));
+            line(p, &[v(-3.2, -5.0), v(-3.2, 5.0)], 2.6, white);
+            line(p, &[v(3.2, -5.0), v(3.2, 5.0)], 2.6, white);
+        }
+    }
+}
+
+fn spinner(p: &egui::Painter, c: Pos2, tone: Rgb, since: Duration, calm: bool) {
+    p.circle_stroke(c, 10.5, Stroke::new(2.6_f32, alpha(tone, 0.22)));
+    // Reduced motion draws the arc where a turn starts, and does not turn it.
+    let (start, sweep) = if calm {
+        (-std::f32::consts::FRAC_PI_2, 4.2)
+    } else {
+        anim::spinner(since)
+    };
+    let pts: Vec<Pos2> = (0..=28)
+        .map(|i| c + Vec2::angled(start + sweep * i as f32 / 28.0) * 10.5)
+        .collect();
+    line(p, &pts, 2.6, color(tone));
+}
+
+/// A ring that spreads from the icon and fades, once every breath: "still waiting".
+fn pulse(p: &egui::Painter, c: Pos2, tone: Rgb, since: Duration, calm: bool) {
+    if !calm {
+        let t = anim::ease_out_cubic(anim::pulse(since));
+        p.circle_stroke(
+            c,
+            15.0 + 6.0 * t,
+            Stroke::new(1.6_f32, alpha(tone, 0.35 * (1.0 - t))),
         );
     }
 }
 
 /// The first `f` (0 to 1) of a polyline's length.
-fn partial(points: &[(f32, f32)], f: f32) -> Vec<(f32, f32)> {
-    let len = |a: (f32, f32), b: (f32, f32)| ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-    let total: f32 = points.windows(2).map(|w| len(w[0], w[1])).sum();
+fn partial(points: &[Pos2], f: f32) -> Vec<Pos2> {
+    let total: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
     let mut left = total * f.clamp(0.0, 1.0);
     let mut out = vec![points[0]];
     for w in points.windows(2) {
-        let l = len(w[0], w[1]);
+        let l = w[0].distance(w[1]);
         if left <= 0.0 {
             break;
         }
@@ -562,59 +600,9 @@ fn partial(points: &[(f32, f32)], f: f32) -> Vec<(f32, f32)> {
             out.push(w[1]);
             left -= l;
         } else {
-            let t = left / l;
-            out.push((
-                w[0].0 + (w[1].0 - w[0].0) * t,
-                w[0].1 + (w[1].1 - w[0].1) * t,
-            ));
+            out.push(w[0].lerp(w[1], left / l));
             break;
         }
     }
     out
-}
-
-/// `c` darkened by `k` (1 is unchanged).
-fn shade(c: Rgb, k: f32) -> Rgb {
-    let f = |v: u8| (f32::from(v) * k).round() as u8;
-    Rgb(f(c.0), f(c.1), f(c.2))
-}
-
-fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    let k = 0.552_284_8 * r;
-    let mut p = PathBuilder::new();
-    p.move_to(x + r, y);
-    p.line_to(x + w - r, y);
-    p.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    p.line_to(x + w, y + h - r);
-    p.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    p.line_to(x + r, y + h);
-    p.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    p.line_to(x, y + r);
-    p.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
-    p.close();
-    p.finish().expect("a rounded rectangle is a path")
-}
-
-/// A glyph's coverage over the pixmap, in `color`, with its top left at `x`, `y`.
-fn blit(pm: &mut Pixmap, g: &crate::text::Glyph, x: i32, y: i32, color: Rgb) {
-    let (w, h) = (pm.width() as i32, pm.height() as i32);
-    let data = pm.data_mut();
-    for row in 0..g.height {
-        for col in 0..g.width {
-            let (px, py) = (x + col as i32, y + row as i32);
-            if px < 0 || py < 0 || px >= w || py >= h {
-                continue;
-            }
-            let a = f32::from(g.coverage[row * g.width + col]) / 255.0;
-            if a <= 0.0 {
-                continue;
-            }
-            let i = (py * w + px) as usize * 4;
-            for (k, v) in [color.0, color.1, color.2].into_iter().enumerate() {
-                data[i + k] = (f32::from(v) * a + f32::from(data[i + k]) * (1.0 - a)).round() as u8;
-            }
-            data[i + 3] = (a * 255.0 + f32::from(data[i + 3]) * (1.0 - a)).round() as u8;
-        }
-    }
 }
