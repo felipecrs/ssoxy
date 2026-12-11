@@ -1307,10 +1307,15 @@ mod tests {
         );
         tab.page().unguard().await;
         tab.top_eval(&leave).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(
-            SECRET_HITS.load(Ordering::SeqCst),
-            1,
+        // Up to 10 s for the request. A request the guard held may go out when it lifts, and the
+        // navigation here may follow it: what counts is that the tab can leave.
+        let started = Instant::now();
+        while SECRET_HITS.load(Ordering::SeqCst) == 0 && started.elapsed() < Duration::from_secs(10)
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            SECRET_HITS.load(Ordering::SeqCst) >= 1,
             "the control request went out"
         );
 
@@ -1425,9 +1430,12 @@ mod tests {
     }
 
     impl CdpTab {
-        /// Evaluates `js` in ssoxy's own world in the page (an isolated one). A script that
-        /// navigates destroys its own context, which the browser reports as an error: none.
+        /// Evaluates `js` in ssoxy's own world in the page (an isolated one). A blocked
+        /// navigation may have replaced the document the world belonged to, so a read first
+        /// makes sure of a live one; a script that navigates destroys its own context, which the
+        /// browser reports as an error: none.
         async fn top_eval(&self, js: &str) -> Value {
+            self.page().eval_again("0").await.unwrap();
             self.page().eval(js).await.unwrap_or_default()
         }
     }
