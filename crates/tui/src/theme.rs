@@ -218,6 +218,67 @@ fn ascii_of(symbol: &str) -> &'static str {
 mod tests {
     use super::*;
 
+    fn from(vars: &[(&str, &str)], windows: bool) -> Theme {
+        let var = |k: &str| {
+            vars.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+                .unwrap_or_default()
+        };
+        Theme::from_env(&var, windows)
+    }
+
+    #[test]
+    fn the_terminal_says_how_many_colors_and_whether_ascii_is_all_it_can_draw() {
+        let utf8 = ("LANG", "en_US.UTF-8");
+        // 24-bit, the 256-color cube, and the 16 colors.
+        let colors = |vars: &[(&str, &str)]| {
+            let t = from(vars, false);
+            (t.accent, t.ascii, t.mono)
+        };
+        assert_eq!(
+            colors(&[("COLORTERM", "truecolor"), utf8]),
+            (Color::Rgb(122, 162, 247), false, false)
+        );
+        assert!(matches!(
+            colors(&[("TERM", "xterm-256color"), utf8]).0,
+            Color::Indexed(_)
+        ));
+        assert_eq!(colors(&[("TERM", "xterm"), utf8]).0, Color::Cyan);
+        // Windows has 24-bit and draws Unicode in every terminal it has.
+        assert!(matches!(from(&[], true).accent, Color::Rgb(..)));
+        assert!(!from(&[("LANG", "C")], true).ascii);
+        // NO_COLOR with a value, but not empty.
+        assert!(from(&[("NO_COLOR", "1")], false).mono);
+        assert!(!from(&[("NO_COLOR", "")], false).mono);
+        // Only ASCII: asked for, the Linux console and a dumb terminal, and a locale that is not UTF-8.
+        for vars in [
+            vec![("SSOXY_TUI_ASCII", "1")],
+            vec![("TERM", "linux")],
+            vec![("TERM", "dumb")],
+            vec![("LANG", "C")],
+            vec![("LC_ALL", "POSIX"), ("LANG", "en_US.UTF-8")],
+        ] {
+            assert!(from(&vars, false).ascii, "{vars:?}");
+        }
+        for vars in [vec![utf8], vec![("LC_ALL", "pt_BR.utf8")], vec![]] {
+            assert!(!from(&vars, false).ascii, "{vars:?}");
+        }
+    }
+
+    #[test]
+    fn every_mark_the_dashboard_draws_has_a_stand_in_in_ascii() {
+        for symbol in [
+            "│", "─", "╭", "╮", "╰", "╯", "◆", "●", "·", "…", "✓", "✗", "×", "↑", "↓", "→", "▏",
+            "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█",
+        ] {
+            let plain = ascii_of(symbol);
+            assert!(plain.is_ascii() && plain != "?", "{symbol} -> {plain}");
+        }
+        // What is not known is a `?`, not a mark that breaks the line.
+        assert_eq!(ascii_of("日"), "?");
+    }
+
     #[test]
     fn color_falls_back_to_the_cube_and_to_none() {
         assert!(matches!(rgb(false, 255, 0, 0), Color::Indexed(196)));

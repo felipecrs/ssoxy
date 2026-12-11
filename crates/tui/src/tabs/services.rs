@@ -480,13 +480,22 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         (false, true) => 2,
         (false, false) => 1,
     };
-    let running_h = (d.running.len().clamp(1, running_room) + 2) as u16;
     let waiting_room = if tall { 3 } else { 1 };
     let waiting_h = match d.waiting.len() {
         0 => 0,
         n => (n.min(waiting_room) + 2) as u16,
     };
     let middle_h = if tall { 7 } else { 0 };
+    // The list of what was used keeps four lines; what runs gives way to what waits, and gives up its
+    // box where there is not room for a line in it.
+    let avail = area.height.saturating_sub(4);
+    let mut running_h = (d.running.len().clamp(1, running_room) + 2) as u16;
+    if running_h + waiting_h + middle_h > avail {
+        running_h = avail.saturating_sub(waiting_h + middle_h);
+    }
+    if running_h < 3 {
+        running_h = 0;
+    }
     let [top, strip, middle, bottom] = Layout::vertical([
         Constraint::Length(running_h),
         Constraint::Length(waiting_h),
@@ -495,10 +504,13 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     ])
     .areas(area);
     // In use now.
-    f.render_widget(
-        Paragraph::new(running_lines(d, now, running_room, t)).block(t.block(" In use now ")),
-        top,
-    );
+    if running_h > 0 {
+        let room = usize::from(running_h - 2);
+        f.render_widget(
+            Paragraph::new(running_lines(d, now, room, t)).block(t.block(" In use now ")),
+            top,
+        );
+    }
     if waiting_h > 0 {
         f.render_widget(
             Paragraph::new(waiting_lines(d, now, waiting_room, t))
@@ -674,6 +686,84 @@ fn used_list(f: &mut Frame, bottom: Rect, app: &App, now: Timestamp, t: &Theme) 
 mod tests {
     use super::*;
     use crate::state::tests_support::*;
+
+    /// The fixture's log and four lines of commands that wait for the person: one still waiting for
+    /// an allow, one for a sign-in, one that has ended, and one whose process is gone.
+    fn with_waits() -> String {
+        format!(
+            "{}{}",
+            crate::data::tests::LOG,
+            concat!(
+                r#"{"event":"web","at":"2026-12-10T11:30:00Z","command":"web fetch","host":"wiki.example.com","outcome":"waiting","waiting":"allow","pid":5151}"#,
+                "\n",
+                r#"{"event":"run","at":"2026-12-10T11:30:00Z","command":"run","host":"grafana.example.com","outcome":"waiting","waiting":"sign_in","pid":5353}"#,
+                "\n",
+                r#"{"event":"web","at":"2026-12-10T11:30:00Z","command":"web search","host":"over.example.com","outcome":"waiting","waiting":"allow","pid":5454}"#,
+                "\n",
+                r#"{"event":"web","at":"2026-12-10T11:30:00Z","command":"web search","host":"over.example.com","outcome":"done","duration_ms":9000}"#,
+                "\n",
+                r#"{"event":"web","at":"2026-12-10T11:30:00Z","command":"web fetch","host":"gone.example.com","outcome":"waiting","waiting":"allow","pid":5252}"#,
+                "\n",
+            )
+        )
+    }
+
+    #[test]
+    fn what_waits_for_the_person_shows_in_its_own_strip_while_it_waits_and_not_after() {
+        let (dir, mut a) = app_with(CONFIG, &with_waits());
+        a.env.alive = |pid| pid != 5252;
+        a.reload();
+        let waits: Vec<_> = a
+            .snap
+            .services
+            .waiting
+            .iter()
+            .map(|p| (p.host.as_str(), p.reason.as_str(), p.pid))
+            .collect();
+        assert_eq!(
+            waits,
+            // Newest first; lines of the same second, the later written first.
+            [
+                ("grafana.example.com", "sign_in", 5353),
+                ("wiki.example.com", "allow", 5151)
+            ],
+            "the ended one and the one whose process is gone are not waiting"
+        );
+        // A wait is not a use, and not a problem, and is not in the list of what runs.
+        assert_eq!(a.snap.services.running.len(), 1);
+        let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true));
+        for want in [
+            "Waiting now: ssoxy needs you",
+            "wiki.example.com waits for you to allow the site in the extension",
+            "grafana.example.com waits for you to sign in",
+        ] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        assert!(!text.contains("over.example.com waits"));
+        assert!(
+            !a.snap.services.used[1]
+                .iter()
+                .any(|u| u.host == "wiki.example.com")
+        );
+        assert!(
+            a.snap
+                .events
+                .iter()
+                .filter(|e| e.outcome == "waiting")
+                .all(|e| !e.is_problem())
+        );
+        // The wait ends: its command writes its end line, and the strip is gone.
+        let mut log = std::fs::read_to_string(dir.path().join("log.jsonl")).unwrap();
+        log.push_str(r#"{"event":"web","at":"2026-12-10T11:30:00Z","command":"web fetch","host":"wiki.example.com","outcome":"done","duration_ms":50}"#);
+        log.push('\n');
+        std::fs::write(dir.path().join("log.jsonl"), log).unwrap();
+        a.reload();
+        assert_eq!(a.snap.services.waiting.len(), 1);
+        // With the log off, no line is news.
+        let (_d, mut off) = app_with(r#"{"log": {"enabled": false}}"#, &with_waits());
+        off.reload();
+        assert!(off.snap.services.waiting.is_empty());
+    }
 
     #[test]
     fn a_first_run_says_what_to_do() {

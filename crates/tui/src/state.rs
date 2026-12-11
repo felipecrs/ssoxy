@@ -703,6 +703,69 @@ mod tests {
     }
 
     #[test]
+    fn every_tab_filters_counts_what_matches_and_esc_drops_the_filter_in_the_prompt_and_after_it() {
+        let (_d, mut a) = app();
+        for (i, tab) in Tab::ALL.iter().enumerate() {
+            a.key(press(KeyCode::Char(char::from(b'1' + i as u8))));
+            assert_eq!(a.tab, *tab);
+            let (all, total) = tabs::counts(&a);
+            assert_eq!(all, total, "{tab:?}: nothing is filtered yet");
+            assert!(total > 0, "{tab:?}");
+            a.key(press(KeyCode::Char('/')));
+            assert!(a.input.is_some(), "{tab:?}: `/` opens the prompt");
+            typed(&mut a, "zzqqxx");
+            assert_eq!(tabs::counts(&a).0, 0, "{tab:?}");
+            let footer = crate::view::screen(&a, 100, 30, &crate::theme::Theme::new(true, true));
+            let last = footer.lines().last().unwrap();
+            assert!(
+                last.contains("Filter: zzqqxx") && last.contains(&format!("0 of {total}")),
+                "{tab:?}: {last}"
+            );
+            // Enter keeps it; Esc outside the prompt drops it.
+            a.key(press(KeyCode::Enter));
+            assert!(a.input.is_none() && a.filter() == "zzqqxx");
+            a.key(press(KeyCode::Esc));
+            assert!(a.filter().is_empty(), "{tab:?}");
+            assert_eq!(tabs::counts(&a).0, total);
+            // Esc in the prompt drops it as well.
+            a.key(press(KeyCode::Char('/')));
+            typed(&mut a, "zz");
+            a.key(press(KeyCode::Esc));
+            assert!(a.input.is_none() && a.filter().is_empty(), "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_typed_or_pasted_into_a_filter_is_text_and_shows_escaped() {
+        let (_d, mut a) = app();
+        a.key(press(KeyCode::Char('3')));
+        a.key(press(KeyCode::Char('/')));
+        typed(&mut a, "a\u{1b}b\u{202e}c\u{7}d");
+        assert_eq!(a.input.as_ref().unwrap().text, "abcd");
+        a.paste("e\u{1b}[2Jf\u{2066}g\nline two");
+        assert_eq!(a.input.as_ref().unwrap().text, "abcde[2Jfg");
+        // A word that is in no line leaves nothing, and the screen shows what was typed.
+        let screen = crate::view::screen(&a, 100, 30, &crate::theme::Theme::new(true, true));
+        assert!(!screen.chars().any(|c| c.is_control() && c != '\n'));
+        assert!(screen.contains("No line matches"), "{screen}");
+    }
+
+    #[test]
+    fn an_esc_in_the_log_closes_the_line_before_it_drops_the_filter() {
+        let (_d, mut a) = app();
+        a.key(press(KeyCode::Char('3')));
+        a.key(press(KeyCode::Char('/')));
+        typed(&mut a, "example");
+        a.key(press(KeyCode::Enter));
+        a.key(press(KeyCode::Enter));
+        assert!(a.log.detail);
+        a.key(press(KeyCode::Esc));
+        assert!(!a.log.detail && a.log.filter == "example");
+        a.key(press(KeyCode::Esc));
+        assert!(a.log.filter.is_empty());
+    }
+
+    #[test]
     fn a_cursor_stays_inside_its_list() {
         assert_eq!(Nav::Down.apply(2, 3), 2);
         assert_eq!(Nav::Up.apply(0, 3), 0);

@@ -1029,6 +1029,138 @@ mod tests {
         }
     }
 
+    /// What each tab shows first, which a screen of 40x12 and one of 60x16 must still have: the
+    /// row the cursor is on, and what matters of it.
+    const ESSENTIALS: [(Tab, &[&str]); 8] = [
+        (Tab::Services, &["www.gog.com", "1m ago", "done"]),
+        (Tab::Sites, &["grafana", "cookies"]),
+        (Tab::Log, &["11:59:00", "gog", "done"]),
+        (Tab::Health, &["Config file", "Allow list"]),
+        (Tab::Settings, &["allow", "ask", "default"]),
+        (Tab::Extension, &["chrome", "installed"]),
+        (Tab::Catalog, &["google", "not allowed"]),
+        (Tab::Actions, &["mercadolivre", "never run"]),
+    ];
+
+    #[test]
+    fn every_tab_keeps_what_matters_at_40x12_and_60x16() {
+        let (_d, mut a) = app();
+        for (w, h) in [(40, 12), (60, 16)] {
+            for (tab, essentials) in ESSENTIALS {
+                a.tab = tab;
+                let text = screen(&a, w, h, &theme());
+                let lines: Vec<&str> = text.lines().collect();
+                assert_eq!(lines.len(), usize::from(h));
+                assert!(
+                    lines.iter().all(|l| l.chars().count() <= usize::from(w)),
+                    "{tab:?} {w}x{h}"
+                );
+                for want in essentials {
+                    assert!(text.contains(want), "{tab:?} {w}x{h}: {want}\n{text}");
+                }
+                // The open tab is in the bar, and the footer says how to get help.
+                assert!(lines[1].contains(tab.title()), "{tab:?} {w}x{h}\n{text}");
+                assert!(
+                    lines[usize::from(h) - 1].contains("? help"),
+                    "{tab:?} {w}x{h}\n{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_screen_keeps_the_list_and_drops_what_only_decorates_it() {
+        let (_d, mut a) = app();
+        let tall = screen(&a, 100, 40, &theme());
+        assert!(tall.contains("How each session is read") && tall.contains("In use now"));
+        let short = screen(&a, 100, 18, &theme());
+        assert!(!short.contains("How each session is read"), "{short}");
+        assert!(short.contains("In use now") && short.contains("Used in the last hour"));
+        // Where there is no room for what runs, it gives way to what the person is waited for.
+        // A wait shows in the strip, and on a short screen as one line of it.
+        a.snap.services.waiting = vec![crate::tabs::services::Proc {
+            command: "web fetch".into(),
+            host: "wiki.example.com".into(),
+            since: "2026-12-10T11:59:00Z".parse().unwrap(),
+            pid: 77,
+            reason: "allow".into(),
+        }];
+        for (w, h) in [(100, 40), (60, 16), (40, 12)] {
+            let text = screen(&a, w, h, &theme());
+            assert!(
+                text.contains("Waiting now") && text.contains("wiki.example"),
+                "{w}x{h}\n{text}"
+            );
+        }
+    }
+
+    /// The cells of the frame drawn with `theme`, as the terminal would get them.
+    fn buffer(a: &App, w: u16, h: u16, theme: &Theme) -> ratatui::buffer::Buffer {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| draw(f, a, theme)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn with_no_color_16_colors_or_only_ascii_every_tab_still_reads() {
+        use crate::theme::Depth;
+        use ratatui::style::Color;
+        let (_d, mut a) = app();
+        let plain = [
+            ("no color, ascii", Theme::with(true, Depth::True, true)),
+            ("16 colors, ascii", Theme::with(false, Depth::Ansi16, true)),
+            ("no color", Theme::with(true, Depth::True, false)),
+            ("16 colors", Theme::with(false, Depth::Ansi16, false)),
+        ];
+        for (name, theme) in plain {
+            for (tab, essentials) in ESSENTIALS {
+                a.tab = tab;
+                for (w, h) in [(120, 40), (60, 16)] {
+                    let buf = buffer(&a, w, h, &theme);
+                    let text = screen(&a, w, h, &theme);
+                    for want in essentials {
+                        assert!(
+                            text.contains(want),
+                            "{name} {tab:?} {w}x{h}: {want}\n{text}"
+                        );
+                    }
+                    for cell in buf.content() {
+                        if theme.ascii {
+                            assert!(
+                                cell.symbol().is_ascii(),
+                                "{name} {tab:?}: {:?}",
+                                cell.symbol()
+                            );
+                        }
+                        let named = |c: Color| !matches!(c, Color::Rgb(..) | Color::Indexed(_));
+                        assert!(
+                            named(cell.fg) && named(cell.bg),
+                            "{name} {tab:?}: {:?}",
+                            cell.fg
+                        );
+                        if theme.mono {
+                            assert!(matches!(cell.fg, Color::Reset), "{name} {tab:?}");
+                        }
+                    }
+                    // Where color and reverse video can't say it, the text does: the open tab in
+                    // brackets, and a `>` where the border meets the cursor line.
+                    if theme.marks() {
+                        let bar = text.lines().nth(1).unwrap();
+                        assert!(bar.contains(&format!("{}]", tab.title())), "{name}: {bar}");
+                        if tab != Tab::Health {
+                            assert!(
+                                text.lines().any(|l| l.starts_with('>')),
+                                "{name} {tab:?} {w}x{h}: no cursor mark\n{text}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_window_keeps_the_cursor_on_screen() {
         assert_eq!(window(0, 5, 10), 0);

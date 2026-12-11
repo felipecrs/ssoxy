@@ -552,6 +552,8 @@ pub mod tests {
     }
 }
 
+/// How much a tick costs: not a check, a measurement for ADR 0059.
+/// `SSOXY_COST_MB=50 cargo test -p ssoxy-tui --release tick_cost -- --ignored --nocapture`
 #[cfg(test)]
 mod cost {
     use super::tests::env_in;
@@ -571,15 +573,19 @@ mod cost {
         )
     }
 
+    /// About `bytes` of lines of an hour of use, one in four ending badly, over 500 hosts.
     fn log_of(bytes: usize) -> String {
-        let hosts = 500;
         let mut out = String::with_capacity(bytes + 400);
         let mut i = 0u64;
         while out.len() < bytes {
             let sec = i % 3600;
             out.push_str(&format!(
                 r#"{{"event":"run","at":"2026-12-10T11:{:02}:{:02}Z","command":"run","host":"site{}.example.com","outcome":"{}","duration_ms":{}}}"#,
-                sec / 60, sec % 60, i % hosts, ["done", "failed", "done", "needs_user"][(i % 4) as usize], 100 + i % 5000
+                sec / 60,
+                sec % 60,
+                i % 500,
+                ["done", "failed", "done", "needs_user"][(i % 4) as usize],
+                100 + i % 5000
             ));
             out.push('\n');
             i += 1;
@@ -587,8 +593,8 @@ mod cost {
         out
     }
 
-    fn ms(t: Instant) -> String {
-        format!("{:.1} ms", t.elapsed().as_secs_f64() * 1000.0)
+    fn ms(t: Instant) -> f64 {
+        t.elapsed().as_secs_f64() * 1000.0
     }
 
     #[test]
@@ -600,48 +606,16 @@ mod cost {
             .unwrap_or(50);
         let (dir, env) = env_in(&sites_config(500));
         let log_path = dir.path().join("log.jsonl");
-        let text = log_of(mb * 1024 * 1024);
-        std::fs::write(&log_path, &text).unwrap();
+        std::fs::write(&log_path, log_of(mb * 1024 * 1024)).unwrap();
         let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
         let mut loader = Loader::default();
         let t = Instant::now();
         let snap = loader.load(&env, now);
-        println!(
-            "{mb} MB log, 500 sites: first load {} ({} events)",
-            ms(t),
-            snap.events.len()
-        );
+        println!("{mb} MB log, 500 sites, {} lines kept", snap.events.len());
+        println!("first load (startup)          {:>8.1} ms", ms(t));
         let t = Instant::now();
         loader.load(&env, now);
-        println!("unchanged load {}", ms(t));
-        {
-            let config = ssoxy_core::settings::Config::load(&env.config);
-            let t = Instant::now();
-            let sites = sites::load(&env, now, &snap.events, &config);
-            println!("  sites::load {}", ms(t));
-            let t = Instant::now();
-            let services = services::load(&env, now, &snap.events, &[], &sites, &[]);
-            println!("  services::load {}", ms(t));
-            let t = Instant::now();
-            let _ = health::quick(&env, &sites, &snap.events, 0);
-            println!("  health::quick {}", ms(t));
-            let t = Instant::now();
-            let entries = Arc::new(catalog::read(&env));
-            println!("  catalog::read {}", ms(t));
-            let t = Instant::now();
-            let _ = catalog::load(entries, &sites.allow, &snap.events);
-            println!("  catalog::load {}", ms(t));
-            let t = Instant::now();
-            let _ = settings::load(&env, &config);
-            println!("  settings::load {}", ms(t));
-            let t = Instant::now();
-            let _ = extension::load(&env);
-            println!("  extension::load {}", ms(t));
-            let t = Instant::now();
-            let _ = ssoxy_core::settings::Config::load(&env.config);
-            println!("  Config::load {}", ms(t));
-            drop(services);
-        }
+        println!("tick, nothing new             {:>8.1} ms", ms(t));
         use std::io::Write;
         let line = r#"{"event":"run","at":"2026-12-10T11:59:59Z","command":"run","host":"site1.example.com","outcome":"done","duration_ms":10}"#;
         let mut f = std::fs::OpenOptions::new()
@@ -652,24 +626,24 @@ mod cost {
         drop(f);
         let t = Instant::now();
         let snap = loader.load(&env, now);
-        println!(
-            "load after one appended line {} ({} events)",
-            ms(t),
-            snap.events.len()
-        );
+        println!("tick, one line appended       {:>8.1} ms", ms(t));
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut app = App::new(env.clone(), snap.clone(), tx);
         let t = Instant::now();
         app.msg(Msg::Snapshot(Box::new(snap)));
-        println!("applying a snapshot (resync) {}", ms(t));
+        println!("applying a snapshot           {:>8.1} ms", ms(t));
         for (i, tab) in crate::tabs::Tab::ALL.iter().enumerate() {
             app.key(press(KeyCode::Char(char::from(b'1' + i as u8))));
             let theme = crate::theme::Theme::new(true, true);
             let t = Instant::now();
-            for _ in 0..5 {
+            for _ in 0..10 {
                 crate::view::screen(&app, 120, 40, &theme);
             }
-            println!("draw {:>9} x5 {}", tab.title(), ms(t));
+            println!(
+                "frame, {:<9}              {:>8.2} ms",
+                tab.title(),
+                ms(t) / 10.0
+            );
         }
     }
 }

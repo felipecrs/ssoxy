@@ -33,12 +33,45 @@ in them.
 | `↑` `↓`, `j` `k`, `PgUp` `PgDn`, `g` `G` | Move the cursor. |
 | `/` | Filter the list of the tab by words, which all must be in the line (the footer says how many lines match); `Enter` keeps the filter, `Esc` drops it, and `Esc` again outside the prompt does too. |
 | `r` | Read the files again. |
-| `?` | Help for the tab that is open: `↑` `↓`, `PgUp` `PgDn` scroll it, any other key closes it. |
+| `?` | Help for the tab that is open: `↑` `↓`, `j` `k`, `PgUp` `PgDn`, `Space` scroll it, any other key closes it. |
 | `M` | Give the mouse to the terminal to select text, and take it back. Shift with a drag selects in most terminals without that. |
+| `y`, `Y` | Answer yes to a question in the footer (`Enter` too); any other key answers no. |
 | `q`, `Ctrl-C` | Quit. |
 <!-- /keys -->
 
-`NO_COLOR` turns every color off; weight and underline then say what color would.
+## The mouse
+
+The mouse does what the keys do, on what you see. A click on a tab opens it. A click on a row moves
+the cursor there, and a click on the row the cursor is on is `Enter`. A click on a key in the footer
+presses it. The wheel moves three rows, or scrolls the help or a list of values. A click never
+answers a question with yes and never leaves a prompt: `y` and `Enter` do.
+
+<!-- keys: The mouse -->
+| Key | What it does |
+|-----|--------------|
+| click a tab | Open it. |
+| click a row | Move the cursor to it; a click on the row the cursor is on is `Enter`. |
+| click a key in the footer | Press it. |
+| wheel | Move the cursor three rows, or scroll the help or a list of values. |
+| click in a list of values | Choose the line; click the chosen line again to write it. A click outside the list, or in the help or a question, closes it. |
+<!-- /keys -->
+
+While the dashboard is open it takes the mouse from the terminal, so a drag does not select text.
+`M` gives the mouse back and takes it again; in most terminals Shift with a drag selects without it.
+
+## Small terminals and plain ones
+
+The dashboard draws from 30 columns by 8 lines. A table that does not fit leaves out its least
+important columns first (in the Log, `TOOK`, then `KIND`, then the host), and the footer keeps `?`
+and as many keys as fit. Under 20 lines the Services tab drops its extension and method boxes. At
+40 by 12 every tab still shows its cursor row, what matters of it, and how to get help.
+
+Colors follow what the terminal says it has: 24 bits (always on Windows, or `COLORTERM=truecolor`),
+the 256-color cube when `TERM` names 256 colors, and the 16 colors of your own palette otherwise.
+`NO_COLOR` turns every color off. Where color cannot say which row the cursor is on, the open tab
+is in brackets and a `>` stands in the border of the cursor row. With `TERM=linux` or `dumb`, a
+locale that is not UTF-8, or `SSOXY_TUI_ASCII` set, only ASCII is drawn: `+`, `-` and `|` for the
+borders and `_.:-=+*#` for the bars of the chart.
 
 A key with `Ctrl` or `Alt` does nothing, except `Ctrl-C`, so a terminal's own shortcuts never change a
 setting. The cost is that characters typed with `AltGr` (on some keyboard layouts) cannot be typed
@@ -81,6 +114,11 @@ a sample config file and log.
   process id. They write a `running` line to the log once they have run for a second; a command that
   was killed wrote no ending, and one whose process is gone (or was started at another time than the
   line says, as when the system reuses its process id) is not listed.
+- **Waiting now** appears only when a command's log line says it waits for you, such as for a
+  sign-in or for you to allow a site in the extension. It names the site, what the command waits for
+  and for how long, and it goes away when the command ends or its process is gone. The commands
+  that wait do not write such a line yet ([ADR 0059](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0059-dashboard-follows-searches-and-answers-the-mouse.md)
+  says what it looks like), so this strip stays hidden until they do.
 - **Extension** lists the browsers where the ssoxy extension is connected, with its version.
 - **How each session is read** groups the sites of the config file, and `ssoxy web`, by browser and
   method.
@@ -138,6 +176,16 @@ Every line of `log.jsonl`, newest first, as [the local log](/reference/log/) des
 detail pane shows the line with anything that looks like a secret taken out again, since the log is
 a file anyone can write to.
 
+New lines show up as they are written, about once a second. While you follow, the cursor stays on
+the newest line. `f` (or `Space`) pauses where you are: the lines that arrive collect above the
+cursor, which stays on its line, and the title counts them (`paused, 3 new`). The same key follows
+again, as does moving back to the newest line.
+
+The dashboard reads the log once, up to 4 MiB of each of `log.jsonl` and `log.jsonl.1` (the size at
+which ssoxy sets the log aside, so a log ssoxy wrote is read whole), and after that only what was
+appended; a log that was rotated or replaced is read again. A file bigger than that was joined or
+moved by hand: its oldest part is left out, and the title says how much.
+
 <!-- keys: Log -->
 | Key | What it does |
 |-----|--------------|
@@ -145,7 +193,7 @@ a file anyone can write to.
 | `e` | Only lines that ended in something that wants a look: `failed`, `needs_user`, `declined`, `exited`. |
 | `t` | Only one kind of line (`run`, `mcp`, `web`, `tool`, `action`, `allow`, `tui`, …); press again for the next. |
 | `/` | Words that must all be in the line's kind, name, host, client, result or error. |
-| `f` | Follow the newest line. Moving the cursor stops it. |
+| `f`, `Space` | Follow the newest line, or pause where the cursor is: the lines that arrive collect above it and the title counts them. Moving the cursor off the newest line pauses; going back to it, or pressing `f` again, follows. |
 <!-- /keys -->
 
 ## Health
@@ -366,6 +414,4 @@ so the detail pane shows the command to copy and run in a shell, with a placehol
 
 ## What it does not do
 
-It has no mouse support: capturing the mouse would stop the terminal's own selection, which is how
-you copy a host or the command of an action. It does not write a catalog entry, run an action or
-open a page.
+It does not write a catalog entry, run an action or open a page.

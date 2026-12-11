@@ -183,10 +183,10 @@ mod tests {
             .unwrap()
             .replace("\r\n", "\n");
         let original = text.clone();
-        let blocks =
-            std::iter::once((None, every())).chain(Tab::ALL.iter().map(|t| (Some(*t), of(*t))));
-        for (tab, rows) in blocks {
-            let name = block(tab);
+        let blocks = [(block(None), every()), ("The mouse", mouse())]
+            .into_iter()
+            .chain(Tab::ALL.iter().map(|t| (block(Some(*t)), of(*t))));
+        for (name, rows) in blocks {
             if rows.is_empty() {
                 continue;
             }
