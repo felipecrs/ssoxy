@@ -214,7 +214,9 @@ What depends on the machine (printed on every run, never asserted), here:
   `Page.createIsolatedWorld` makes a second JavaScript world that reads the same DOM and that no
   page script can see into, as a content script's is; it is what the actions already do
   (`act.rs`). It needs no `Runtime.enable`. The world is made on the first evaluation and again
-  after a navigation takes it. The calls carry no `sourceURL`: an unnamed evaluation shows in a stack
+  after a navigation takes it. Only a read is sent again when the browser says the world is gone
+  (`Tab::eval_again`): the same reply comes to a script that navigated, as `location.href = …` does,
+  and sending that again navigated twice (seen in the act test). The calls carry no `sourceURL`: an unnamed evaluation shows in a stack
   as `at <anonymous>:1:15`, which the control's run recorded.
 - **Disguise the windows a page opens before they load** (`disguise_windows`). A window doesn't take
   its opener's user agent override (measured above), so the first request an action's click sends to

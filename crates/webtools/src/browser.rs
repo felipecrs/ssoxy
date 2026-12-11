@@ -1298,7 +1298,17 @@ impl Tab {
     /// or `document.documentElement` would catch a caller with no script of the page's behind
     /// it (ADR 0056).
     pub(crate) async fn eval(&self, expression: &str) -> Result<Value> {
-        let mut again = true;
+        self.run(expression, false).await
+    }
+
+    /// [`Tab::eval`] for an expression that only reads, and is sent again when the browser says
+    /// the world it named was gone. "Cannot find context" is also what an expression gets that
+    /// navigated and so destroyed its own context: it may have run, so only a read is safe.
+    pub(crate) async fn eval_again(&self, expression: &str) -> Result<Value> {
+        self.run(expression, true).await
+    }
+
+    async fn run(&self, expression: &str, mut again: bool) -> Result<Value> {
         loop {
             let world = self.world().await?;
             let params = json!({
@@ -1307,13 +1317,17 @@ impl Tab {
             });
             let v = match self.call("Runtime.evaluate", params).await {
                 Ok(v) => v,
-                // The document the world belonged to is gone: make another, once. A timeout or a
-                // closed browser is not that, and is not asked twice.
+                // The document the world belonged to is gone: make another, once, for a read. A
+                // timeout or a closed browser is not that, and is not asked twice.
                 Err(e) if lost_context(&e) && std::mem::take(&mut again) => {
                     *lock(&self.open.world) = None;
                     continue;
                 }
-                Err(e) => return Err(e),
+                // Any other failure may be a navigation that took the world: make a new one next.
+                Err(e) => {
+                    *lock(&self.open.world) = None;
+                    return Err(e);
+                }
             };
             if let Some(ex) = v.get("exceptionDetails") {
                 bail!("{}", ex["text"].as_str().unwrap_or("script failed"));
@@ -1386,11 +1400,12 @@ impl Tab {
     /// The page as it is now, after scrolling as `load` says, with the linked file it asks for.
     async fn read(&self, url: &Url, load: &Load) -> Result<Page> {
         for _ in 0..load.scroll.min(SCROLLS) {
-            self.eval("window.scrollBy(0, innerHeight * 2)").await?;
+            self.eval_again("window.scrollBy(0, innerHeight * 2)")
+                .await?;
             tokio::time::sleep(Duration::from_millis(600)).await;
         }
         let mut v = self
-            .eval(
+            .eval_again(
                 "({url: location.href, title: document.title, html: document.documentElement.outerHTML, \
                   status: globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseStatus ?? 0, \
                   type: document.contentType})",
@@ -1402,7 +1417,7 @@ impl Tab {
                  if (!l?.href) return null; const r = await fetch(l.href); \
                  return r.ok ? await r.text() : null }} catch {{ return null }} }})()"
             );
-            v["linked"] = self.eval(&read).await?;
+            v["linked"] = self.eval_again(&read).await?;
         }
         Ok(page_from(&v, url))
     }
@@ -1437,7 +1452,7 @@ impl Tab {
                 return Ok(());
             }
             // A navigation in flight destroys the context the probe runs in; try again.
-            let v = match self.eval(&probe).await {
+            let v = match self.eval_again(&probe).await {
                 Ok(v) => v,
                 // The browser is gone (a policy ended it): no probe will ever answer.
                 Err(e) if self.mux.is_closed() => return Err(e),
@@ -1527,14 +1542,16 @@ fn gone(e: &anyhow::Error) -> bool {
         .any(|p| p.code == -32001)
 }
 
-/// Whether `e` says the execution context a command named is gone (a navigation destroyed it),
-/// as the browser's own reply, not a timeout or a closed connection.
+/// Whether `e` says the execution context a command named is gone, as the browser's own reply
+/// (a navigation took the world). The browser says it also of a script that navigated and so
+/// destroyed its own context, so only a command that reads is sent again ([`Tab::eval_again`]).
 fn lost_context(e: &anyhow::Error) -> bool {
     (e.chain())
         .filter_map(|e| e.downcast_ref::<cdp::mux::ProtocolError>())
         .any(|p| {
-            let m = p.message.to_ascii_lowercase();
-            m.contains("context") || m.contains("navigated")
+            p.message
+                .to_ascii_lowercase()
+                .contains("cannot find context")
         })
 }
 
@@ -1923,9 +1940,9 @@ pub(crate) mod tests {
         assert!(!gone(&anyhow!("timed out")));
     }
 
-    /// The world is made again only for a context the browser lost, not for a timeout.
+    /// A read is sent again only when the browser says its world is gone: not for a timeout.
     #[test]
-    fn a_lost_context_is_asked_again_and_a_timeout_is_not() {
+    fn a_world_that_was_gone_before_the_call_is_asked_again_and_nothing_else() {
         let reply = |message: &str| {
             let message = message.into();
             anyhow::Error::from(cdp::mux::ProtocolError {
@@ -1936,8 +1953,11 @@ pub(crate) mod tests {
         assert!(lost_context(&reply(
             "Cannot find context with specified id"
         )));
-        assert!(lost_context(&reply("Execution context was destroyed.")));
-        assert!(lost_context(&reply("Inspected target navigated or closed")));
+        // Destroyed while it ran: the script may have run, and a navigation is how it ended.
+        assert!(!lost_context(&reply("Execution context was destroyed.")));
+        assert!(!lost_context(&reply(
+            "Inspected target navigated or closed"
+        )));
         assert!(!lost_context(&reply("Invalid parameters")));
         assert!(!lost_context(&anyhow!(
             "timed out waiting for Runtime.evaluate"

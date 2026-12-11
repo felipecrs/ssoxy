@@ -1021,17 +1021,16 @@ mod tests {
         }
         serve(18851).await;
         serve(18852).await;
-        let profile = tempfile::tempdir().unwrap();
-        let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
-        let mux = Arc::new(Mux::launch(&exe, profile.path(), &["--headless"]).unwrap());
+        // The browser an action runs in, started as `Acts::tab` starts it: its own profile, its
+        // flags, and the disguise it gives its tabs and the windows a page opens.
+        let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let (mux, disguise) = browser.own().await.unwrap();
         let permit = Arc::new(tokio::sync::Semaphore::new(1))
             .acquire_owned()
             .await
             .unwrap();
         // The main origin's host only: `localhost` is the other site's.
         let scope = Scope::new(["127.0.0.1".to_owned()]);
-        // Disguised as ssoxy's own browser's tabs are, which a tab a click opens takes too.
-        let disguise = Arc::new(crate::browser::disguise(&mux).await.unwrap());
         let mut tab = CdpTab::open(
             mux.clone(),
             Some(disguise),
@@ -1340,7 +1339,7 @@ mod tests {
         assert!(open.contains(&handed), "the handed tab stays");
         let params = json!({ "targetId": handed });
         let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
-        mux.close(Duration::from_secs(5)).await;
+        browser.shutdown().await;
     }
 
     /// A recipe that enters a checkout frame as soon as its dialog shows, while the frame still
@@ -1426,9 +1425,10 @@ mod tests {
     }
 
     impl CdpTab {
-        /// Evaluates `js` in ssoxy's own world in the page (an isolated one).
+        /// Evaluates `js` in ssoxy's own world in the page (an isolated one). A script that
+        /// navigates destroys its own context, which the browser reports as an error: none.
         async fn top_eval(&self, js: &str) -> Value {
-            self.page().eval(js).await.unwrap()
+            self.page().eval(js).await.unwrap_or_default()
         }
     }
 }
