@@ -47,7 +47,10 @@ memchr = "2.8.4"
 # and the `testkit` fake upstream uses it too. Both are already in every binary's tree, through
 # cookie_store.
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.156"
+# `preserve_order`: the `--json` envelope prints `ok`, then `data` or `error`, then `warnings`, in that
+# order (ADR 0038), and the golden files hold it. Another crate in the tree turns the feature on, which
+# kept it working in a workspace build; `-p ssoxy-core` alone printed the keys sorted.
+serde_json = { version = "1.0.156", features = ["preserve_order"] }
 # The config file (src/settings.rs): JSONC read into typed settings with line and column in errors,
 # and edited in place through its CST so comments and layout stay. +122 KB on a size-optimized
 # binary that already has serde_json, against +162 KB for toml_edit (docs/adr/0015-config-file.md).
