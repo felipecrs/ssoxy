@@ -206,8 +206,17 @@ Run that once for each browser you installed it in. Then delete `~/.local/bin/ss
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy
 ```
 
+:::note[The quiet fetch's TLS]
+`ssoxy web` fetches pages with Chrome's TLS fingerprint through BoringSSL, which the build compiles
+from source. That needs [CMake](https://cmake.org), a C++ compiler, `libclang` (for the bindings),
+Git, and [NASM](https://www.nasm.us) on Windows x86_64. Without it, the build stops in the
+`btls-sys` crate.
+:::
+
 :::note[Windows ARM64]
-The `aws-lc-sys` crate also needs `clang-cl`
+BoringSSL builds there with Ninja and `clang-cl` (set `CMAKE_GENERATOR=Ninja`, `CC=clang-cl`,
+`CXX=clang-cl` and `ASM=clang-cl`: Visual Studio's generator links the wrong assembly for ARM64,
+[btls#255](https://github.com/0x676e67/btls/issues/255)). The `aws-lc-sys` crate also needs `clang-cl`
 ([aws-lc-rs's Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html)):
 the "C++ Clang Compiler for Windows" component of Visual Studio Build Tools, or LLVM's installer
 with `C:\Program Files\LLVM\bin` on `PATH`.

@@ -591,6 +591,23 @@ jobs:
           grep -q "^  \"version\": \"${extension}\",\$" "$manifest"
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
+      # BoringSSL (the quiet fetch's TLS) builds its ARM64 assembly with clang, not with the Visual
+      # Studio generator, which links the x86_64 objects on this target. Ninja and clang-cl, which
+      # aws-lc-sys needs here too.
+      # TODO: drop this once a btls-sys newer than 0.5.6 is out with
+      # https://github.com/0x676e67/btls/pull/256 (the fix of
+      # https://github.com/0x676e67/btls/issues/255, our `aes-gcm-avx2-x86_64-apple.obj` error) and
+      # wreq uses it; then check that the build passes without these variables.
+      - if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: bash
+        run: |
+          where ninja clang-cl || true
+          {
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "CC=clang-cl"
+            echo "CXX=clang-cl"
+            echo "ASM=clang-cl"
+          } >> "$GITHUB_ENV"
       - if: runner.os != 'Linux'
         shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}

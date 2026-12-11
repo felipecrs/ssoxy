@@ -911,6 +911,22 @@ impl<B: Acts + 'static> Server<B> {
         };
         let exit = u8::from(error.is_some());
         let outcome = ssoxy_core::log::Outcome::of(exit, error.as_deref());
+        // The words the answer's `via.tiers` has: what loaded its pages.
+        let tiers = match &got {
+            Ok(rmcp::model::CallToolResponse::Complete(r)) => r.structured_content.as_ref(),
+            _ => None,
+        }
+        .and_then(|v| {
+            v.pointer("/via/tiers")
+                .or_else(|| v.pointer("/error/via/tiers"))
+        })
+        .and_then(|t| t.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str())
+        .filter(|t| matches!(*t, "quiet" | "browser"))
+        .map(str::to_owned)
+        .collect();
         let line = ssoxy_core::log::Tool {
             at,
             tool: &tool,
@@ -919,6 +935,7 @@ impl<B: Acts + 'static> Server<B> {
             site: site.as_deref(),
             outcome,
             error: error.as_deref(),
+            tiers,
             duration_ms: began.elapsed().as_millis() as u64,
         };
         if let Err(e) = line.write(&log) {

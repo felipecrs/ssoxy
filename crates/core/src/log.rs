@@ -381,6 +381,10 @@ pub struct Tool<'a> {
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<&'a str>,
+    /// What loaded the call's pages (`quiet`, `browser`), as the answer's `via.tiers` says: a
+    /// word of ssoxy's own, never a page or a query.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<String>,
     pub duration_ms: u64,
 }
 
@@ -623,6 +627,7 @@ mod tests {
             site: None,
             outcome: Outcome::NeedsUser,
             error: Some("needs_user"),
+            tiers: vec!["quiet".into()],
             duration_ms: 3,
         }
         .write(&file)
@@ -635,7 +640,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            r#"{"event":"tool","at":"2026-12-10T10:00:00Z","tool":"fetch","client":"claude-code","host":"www.example.com","outcome":"needs_user","error":"needs_user","duration_ms":3}"#
+            r#"{"event":"tool","at":"2026-12-10T10:00:00Z","tool":"fetch","client":"claude-code","host":"www.example.com","outcome":"needs_user","error":"needs_user","tiers":["quiet"],"duration_ms":3}"#
         );
     }
 

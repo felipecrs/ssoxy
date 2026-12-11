@@ -109,6 +109,13 @@ mod sysproxy;
 pub mod takeover;
 pub mod upstream;
 
+/// Whether this machine sends its requests through a proxy: one of `HTTP_PROXY`, `HTTPS_PROXY` and
+/// `ALL_PROXY`, or the Windows or macOS system proxy. A client that doesn't use it can't reach every
+/// site the user's browser reaches.
+pub fn proxy_in_use() -> bool {
+    sysproxy::in_use()
+}
+
 /// The shared end-to-end test harness (a fake SSO-protected upstream). Off in release builds;
 /// method crates enable the `testkit` feature as a dev-dependency to drive it from their e2e tests.
 #[cfg(any(test, feature = "testkit"))]

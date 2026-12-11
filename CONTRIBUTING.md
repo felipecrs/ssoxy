@@ -34,6 +34,13 @@ mise run build          # release binary
 mise run install:local  # cargo install of this checkout; run it again after a git pull to update
 ```
 
+The quiet fetch (`ssoxy web`, ADR 0058) links BoringSSL, which `btls-sys` builds from source: you
+need CMake, a C++ compiler, `libclang`, Git, and NASM on Windows x86_64 (the CI runners have
+them; `mise.toml` doesn't install them, and a NASM that is a shim fails: point `ASM_NASM` at the
+real `nasm.exe`). On Windows ARM64 set `CMAKE_GENERATOR=Ninja`,
+`CC=clang-cl`, `CXX=clang-cl` and `ASM=clang-cl` first, as the `build` job does. A debug build of
+it takes a few minutes the first time.
+
 `install:local` puts `ssoxy` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows), which has to
 be on the `PATH` your browser and MCP host see. On Windows it first moves a running `ssoxy.exe`
 aside as `ssoxy.old.exe`, which you can delete once the browser and the MCP host have closed. If it

@@ -4,7 +4,7 @@ use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via};
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
-use crate::page::{Marks, Page, Refusal};
+use crate::page::{Marks, Page, Refusal, Tier};
 use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
@@ -355,6 +355,8 @@ tokio::task_local! {
     pub static PROGRESS: Progress;
     /// What the running tool call's answer should tell the agent once: see [`note`].
     static NOTICES: std::cell::RefCell<Vec<String>>;
+    /// What loaded the pages of the running tool call, for its answer's `via`.
+    static TIERS: std::cell::RefCell<std::collections::BTreeSet<Tier>>;
 }
 
 /// Whether a refused page was a sign-in wall (or a 401 or 403) in ssoxy's browser at a host
@@ -494,6 +496,13 @@ pub struct Web<B> {
 /// How a tool's pages were loaded, on every answer: so an agent can say which browser read them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Loaded {
+    /// What loaded the pages of this call, as they were loaded: `quiet` for an HTTP request with
+    /// Chrome's fingerprint that held the content (`cookies` and `capture` only, `web.quiet`
+    /// turns it off), `browser` for a browser that rendered the page. Both when a page came back
+    /// from the quiet tier without its content and a browser loaded it again. Nothing when every
+    /// page came from the cache of an earlier call.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<Tier>,
     /// The config's `method`: `extension` loads pages in the user's running browser, `cookies`
     /// and `capture` in ssoxy's own browser, started without a window on a temporary profile.
     pub method: String,
@@ -813,6 +822,9 @@ impl<B: Browse> Web<B> {
     /// How this run loads pages, for each answer.
     async fn loaded(&self) -> Loaded {
         Loaded {
+            tiers: TIERS
+                .try_with(|t| t.borrow().iter().copied().collect())
+                .unwrap_or_default(),
             method: self.method.to_owned(),
             browser: self.browser.browser().await,
         }
@@ -866,7 +878,9 @@ impl<B: Browse> Web<B> {
                 warnings => Failure::with_warnings(&e, warnings),
             })
         };
-        NOTICES.scope(Default::default(), call).await
+        TIERS
+            .scope(Default::default(), NOTICES.scope(Default::default(), call))
+            .await
     }
 
     /// The sites this server reads.
@@ -1216,7 +1230,7 @@ impl<B: Browse> Web<B> {
             (Via::User, true) => Scope::site(url),
             _ => scope,
         };
-        let load = Load {
+        let mut load = Load {
             hold: true,
             marks: self.marks.clone(),
             isolated,
@@ -1318,6 +1332,33 @@ impl<B: Browse> Web<B> {
             };
             let (mut got, mut found) = read(&page);
             let mut verdict = judge(&page, &found);
+            let by = match page.tier {
+                Tier::Quiet => "ssoxy's quiet client",
+                Tier::Browser => by,
+            };
+            let _ = TIERS.try_with(|t| t.borrow_mut().insert(page.tier));
+            // The quiet tier's response says it needs its scripts (a `<noscript>` that asks for
+            // them, an empty app root), and holds no check, sign-in or other refusal. Anything
+            // else it said is the answer (ADR 0058).
+            if crate::page::needs_scripts(&page, &found, &verdict) {
+                let what = "needs its scripts: loading it in ssoxy's own browser";
+                trace_line(host, by, what);
+                load.render = true;
+                continue;
+            }
+            // Nothing to read, and no sign of scripts to wait for: it may be a check no mark
+            // names. It is the answer, with a word of warning, and not loaded again.
+            if page.tier == Tier::Quiet
+                && found != Ok(true)
+                && verdict.is_ok()
+                && crate::page::shows_nothing(&page)
+            {
+                note(format!(
+                    "{host}: the quiet fetch came back with no text and nothing that says it \
+                     needs scripts, so it was not loaded in a browser. It may be a check; open \
+                     the page yourself, or give its site `render: true` if it needs scripts."
+                ));
+            }
             let mut waited = None;
             if let Some(tab) = page.held.take() {
                 match &verdict {
@@ -3529,7 +3570,7 @@ pub(crate) mod tests {
         assert!(shown.contains(r"\u{1b}]52;c;aGk=\u{7}\u{9b}2J"), "{shown}");
     }
     use crate::failure::Reason;
-    use crate::page::Page;
+    use crate::page::{Page, Tier};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Serves saved pages by whole URL, else by host, from ssoxy's profile or the user's browser,
@@ -3591,6 +3632,13 @@ pub(crate) mod tests {
         hop: bool,
         /// Every load takes this long, as one that waits for the user to answer a check does.
         slow: Option<Duration>,
+        /// What ssoxy's quiet tier gets, by host, for a load that doesn't ask for a rendered
+        /// page: the browser's `pages` stay what a rendered load shows.
+        quiet: HashMap<&'static str, Page>,
+        /// As `quiet`, once the user's cookies are in.
+        quiet_seeded: HashMap<&'static str, Page>,
+        /// What loaded each page, by host.
+        tiers: Mutex<Vec<(String, Tier)>>,
     }
 
     impl Browse for Fake {
@@ -3614,6 +3662,18 @@ pub(crate) mod tests {
             let host = url.host_str().unwrap_or_default();
             lock(&self.loads).push((host.to_owned(), self.via));
             lock(&self.scopes).push((host.to_owned(), load.scope.patterns().to_vec()));
+            let quiet = match *lock(&self.cookies) > 0 {
+                true => self.quiet_seeded.get(host).or(self.quiet.get(host)),
+                false => self.quiet.get(host),
+            };
+            if let Some(page) = quiet.filter(|_| self.via == Via::Own && !load.render) {
+                lock(&self.tiers).push((host.to_owned(), Tier::Quiet));
+                return Ok(Page {
+                    tier: Tier::Quiet,
+                    ..page.clone()
+                });
+            }
+            lock(&self.tiers).push((host.to_owned(), Tier::Browser));
             if load.isolated {
                 lock(&self.isolated).push(host.to_owned());
             }
@@ -5451,6 +5511,7 @@ pub(crate) mod tests {
         let got = user.fetch("https://shop.test/", Extract::Auto, 0, 100);
         let via = got.await.unwrap().via;
         let want = Loaded {
+            tiers: vec![Tier::Browser],
             method: "extension".into(),
             browser: Some("chrome".into()),
         };
@@ -5458,7 +5519,7 @@ pub(crate) mod tests {
         let json = serde_json::to_value(&via).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"method": "extension", "browser": "chrome"})
+            serde_json::json!({"tiers": ["browser"], "method": "extension", "browser": "chrome"})
         );
         // ssoxy's own browser, under the method the config named.
         let own = web_with(
@@ -5580,6 +5641,7 @@ pub(crate) mod tests {
         let via = Loaded {
             method: "extension".into(),
             browser: Some("chrome".into()),
+            ..Default::default()
         };
         assert_eq!(f.via, Some(Box::new(via)));
         // Five other sites on the way, and the page is the sixth.
@@ -6719,6 +6781,245 @@ pub(crate) mod tests {
         assert_eq!(second.start_index, next);
         assert!(!second.content.contains("Paragraph 0 "));
         assert_eq!(loads(&w).len(), 1);
+    }
+
+    /// A long page: what a fetch counts as a page with its content in it.
+    fn long(url: &str) -> Page {
+        let body: String = (0..400)
+            .map(|i| format!("<p>Paragraph {i} of a long page about something.</p>"))
+            .collect();
+        Page::from_html(url, format!("<html><body>{body}</body></html>"))
+    }
+
+    /// A page that waits for its scripts, and says so: a `<noscript>` that asks for them, and an
+    /// empty app root with a module to fill it.
+    fn shell(url: &str) -> Page {
+        let html = "<html><body><noscript>You need to enable JavaScript to run this app.</noscript>\
+                    <div id=root></div><script type=module src=/app.js></script></body></html>";
+        Page::from_html(url, html)
+    }
+
+    /// A quiet page of `html` that the site served with `status`.
+    fn served(url: &str, status: u16, html: &str) -> Page {
+        Page {
+            status,
+            ..Page::from_html(url, html)
+        }
+    }
+
+    fn tiers(w: &Web<Fake>) -> Vec<Tier> {
+        lock(&w.browser.tiers).iter().map(|(_, t)| *t).collect()
+    }
+
+    #[tokio::test]
+    async fn a_page_with_its_content_in_the_response_loads_in_the_quiet_tier_alone() {
+        let fake = Fake {
+            quiet: [("long.test", long("https://long.test/a"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let got = w
+            .fetch("https://long.test/a", Extract::Auto, 0, 1000)
+            .await
+            .unwrap();
+        assert!(got.content.starts_with("Paragraph 0"));
+        assert_eq!(tiers(&w), [Tier::Quiet]);
+        assert_eq!(got.via.tiers, [Tier::Quiet]);
+        // A call of its own that finds the page cached says no tier: nothing loaded.
+        let again = w
+            .fetch("https://long.test/a", Extract::Auto, 0, 1000)
+            .await
+            .unwrap();
+        assert!(again.via.tiers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_extension_that_cannot_be_reached_is_an_error_and_no_other_client_loads_the_page() {
+        let fake = Fake {
+            unreachable: Some(OFF.into()),
+            quiet: [("long.test", long("https://long.test/a"))].into(),
+            pages: [("long.test", long("https://long.test/a"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let e = w
+            .fetch("https://long.test/a", Extract::Auto, 0, 1000)
+            .await
+            .err()
+            .expect("it fails");
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::ExtensionNotConnected, "{e:#}");
+        assert!(f.user.as_deref().is_some_and(|u| u.contains(OFF)), "{f:?}");
+        // Not a load: not the user's browser, and no tier either.
+        assert!(loads(&w).is_empty() && tiers(&w).is_empty());
+        assert_eq!(f.via.as_deref().map(|v| v.tiers.is_empty()), Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_page_that_came_without_its_content_loads_again_in_the_browser() {
+        let fake = Fake {
+            quiet: [("spa.test", shell("https://spa.test/a"))].into(),
+            pages: [("spa.test", long("https://spa.test/a"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let got = w
+            .fetch("https://spa.test/a", Extract::Auto, 0, 1000)
+            .await
+            .unwrap();
+        assert!(got.content.starts_with("Paragraph 0"));
+        assert_eq!(tiers(&w), [Tier::Quiet, Tier::Browser]);
+        assert_eq!(got.via.tiers, [Tier::Quiet, Tier::Browser]);
+    }
+
+    /// The quiet answer for `host`'s page and what the call made of it, with a long page ready in
+    /// the browser, which must not be asked for unless it says it needs its scripts.
+    async fn quiet_then(host: &'static str, page: Page) -> (Result<Fetched>, Vec<Tier>) {
+        let url = format!("https://{host}/a");
+        let fake = Fake {
+            quiet: [(host, page)].into(),
+            pages: [(host, long(&url))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let got = w.fetch(&url, Extract::Auto, 0, 1000).await;
+        let tiers = tiers(&w);
+        (got, tiers)
+    }
+
+    #[tokio::test]
+    async fn only_a_page_that_says_it_needs_scripts_loads_again_in_the_browser() {
+        let url = |h: &str| format!("https://{h}/a");
+        // It says so: a noscript wall, an empty app root with scripts.
+        let wall = "<body><noscript>Please turn on JavaScript.</noscript></body>";
+        let root = "<body><div id=app></div><script src=/bundle.js></script></body>";
+        for (host, html) in [("wall.test", wall), ("root.test", root)] {
+            let (got, tiers) = quiet_then(host, served(&url(host), 200, html)).await;
+            assert!(got.is_ok(), "{host}");
+            assert_eq!(tiers, [Tier::Quiet, Tier::Browser], "{host}");
+        }
+        // It says nothing: a script-only stub no mark knows, an empty 202, a blank page. They may
+        // be a check, and the browser is not the way around one.
+        let stub = "<html><head><script>window.__x=1</script></head><body></body></html>";
+        for (host, status, html) in [
+            ("stub.test", 200, stub),
+            ("accepted.test", 202, ""),
+            ("blank.test", 200, "<html><body></body></html>"),
+        ] {
+            let (_, tiers) = quiet_then(host, served(&url(host), status, html)).await;
+            assert_eq!(tiers, [Tier::Quiet], "{host}");
+        }
+        // A short real page and a page of no results are just short: the answer.
+        let terms = "<main><h1>Terms</h1><p>We sell kettles, and that is all.</p></main>";
+        let none = "<main><p>No results for kettle.</p></main>";
+        for (host, html) in [("terms.test", terms), ("none.test", none)] {
+            let (got, tiers) = quiet_then(host, served(&url(host), 200, html)).await;
+            assert_eq!(tiers, [Tier::Quiet], "{host}");
+            let got = got.unwrap_or_else(|e| panic!("{host}: {e:#}"));
+            assert!(got.content.contains("kettle"), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bot_managements_header_on_a_thin_response_is_a_check_for_the_user() {
+        let url = "https://shield.test/a";
+        let stub = "<html><body><script src=/akam/13/pixel.js></script></body></html>";
+        let page = Page {
+            headers: "server: akamaighost\ncookie _abck\ncookie bm_sz".into(),
+            ..served(url, 200, stub)
+        };
+        let (got, tiers) = quiet_then("shield.test", page).await;
+        let e = got.err().expect("it is a check");
+        assert_eq!(Failure::of(&e).code, Code::NeedsUser, "{e:#}");
+        assert_eq!(tiers, [Tier::Quiet]);
+        // The same cookie on a page with its content is an ordinary page.
+        let page = Page {
+            headers: "cookie _abck".into(),
+            ..long(url)
+        };
+        let (got, tiers) = quiet_then("shield.test", page).await;
+        assert!(got.is_ok());
+        assert_eq!(tiers, [Tier::Quiet]);
+    }
+
+    #[tokio::test]
+    async fn a_shell_that_carries_a_bot_managements_cookie_is_a_check_and_not_loaded_again() {
+        // It asks for scripts, and it carries Akamai's cookie with no text: the safe side wins. A
+        // user whose site does this sets `web.quiet: false`.
+        let url = "https://shield.test/a";
+        let page = Page {
+            headers: "cookie _abck".into(),
+            ..shell(url)
+        };
+        let (got, tiers) = quiet_then("shield.test", page).await;
+        let e = got.err().expect("it is a check");
+        assert_eq!(Failure::of(&e).code, Code::NeedsUser, "{e:#}");
+        assert_eq!(tiers, [Tier::Quiet]);
+    }
+
+    #[tokio::test]
+    async fn a_bot_check_in_the_quiet_tier_is_never_loaded_again_in_the_browser() {
+        let check = Page {
+            title: "Just a moment...".into(),
+            ..Page::from_html(
+                "https://shield.test/a",
+                "<html><head><title>Just a moment...</title></head><body><h1>Checking your browser</h1></body></html>",
+            )
+        };
+        let fake = Fake {
+            quiet: [("shield.test", check)].into(),
+            // The browser would get through, and must not be asked.
+            pages: [("shield.test", long("https://shield.test/a"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let e = w
+            .fetch("https://shield.test/a", Extract::Auto, 0, 1000)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("it loaded; tiers {:?}", tiers(&w)));
+        assert_eq!(Failure::of(&e).code, Code::NeedsUser, "{e:#}");
+        assert_eq!(tiers(&w), [Tier::Quiet]);
+    }
+
+    #[tokio::test]
+    async fn a_page_the_quiet_tier_got_an_error_status_for_is_not_loaded_again() {
+        let gone = Page {
+            status: 404,
+            ..shell("https://gone.test/a")
+        };
+        let fake = Fake {
+            quiet: [("gone.test", gone)].into(),
+            pages: [("gone.test", long("https://gone.test/a"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let e = w
+            .fetch("https://gone.test/a", Extract::Auto, 0, 1000)
+            .await
+            .err()
+            .expect("it fails");
+        assert_eq!(Failure::of(&e).code, Code::HttpStatus, "{e:#}");
+        assert_eq!(tiers(&w), [Tier::Quiet]);
+    }
+
+    #[tokio::test]
+    async fn a_site_that_needs_a_rendered_page_skips_the_quiet_tier() {
+        let load = Load {
+            render: true,
+            ..Load::default()
+        };
+        let fake = Fake {
+            quiet: [("spa.test", long("https://spa.test/a"))].into(),
+            pages: [("spa.test", long("https://spa.test/a"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let url = Url::parse("https://spa.test/a").unwrap();
+        w.visit(&url, load, Backend::Auto, |_| ((), Ok(true)))
+            .await
+            .unwrap();
+        assert_eq!(tiers(&w), [Tier::Browser]);
     }
 
     #[tokio::test]

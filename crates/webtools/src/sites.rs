@@ -149,6 +149,15 @@ pub struct Site {
     pub page: BTreeMap<String, Rules>,
     #[serde(default)]
     pub browser: Backend,
+    /// Whether the page needs its scripts to run before it shows its results, so that ssoxy's own
+    /// browser loads it at once. Default: `false`: under the methods that use ssoxy's own
+    /// browser, a quiet HTTP request goes first, and the browser loads the page again only when
+    /// the response says it needs scripts (a `<noscript>` that asks for JavaScript, or an empty app
+    /// root with scripts) and shows no text of its own. Set it for a client-rendered site whose
+    /// first response doesn't say so: one that holds some of its results, or something that looks
+    /// like them, and not all.
+    #[serde(default)]
+    pub render: bool,
     /// Searched when the agent names no site of this kind.
     #[serde(default = "yes")]
     pub default: bool,
@@ -1875,6 +1884,7 @@ impl Site {
             ready: self.ready.clone(),
             scroll: self.scroll,
             page_request: self.page_request.as_ref().map(|r| r.path.clone()),
+            render: self.render,
             ..Load::default()
         }
     }
@@ -2523,6 +2533,18 @@ mod tests {
         }
         assert_eq!(fold("Hoteis.com"), "hoteiscom");
         assert_eq!(fold("Pão de Açúcar"), "paodeacucar");
+    }
+
+    #[test]
+    fn a_site_says_it_needs_a_rendered_page() {
+        let json = |extra: &str| {
+            format!(
+                r#"{{"id": "spa", "name": "Spa", "kind": "site", "url": "https://spa.test/?q={{query}}", "each": "li"{extra}}}"#
+            )
+        };
+        // The quiet tier goes first unless the site says otherwise.
+        assert!(!site(&json("")).load().render);
+        assert!(site(&json(r#", "render": true"#)).load().render);
     }
 
     #[test]

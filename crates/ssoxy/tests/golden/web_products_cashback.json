@@ -48,6 +48,9 @@
       }
     ],
     "via": {
+      "tiers": [
+        "browser"
+      ],
       "method": "cookies",
       "browser": "chrome"
     }

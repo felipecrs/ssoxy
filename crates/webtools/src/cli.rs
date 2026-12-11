@@ -1566,8 +1566,19 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
     let browser = Browser::new(kind, config.lang.clone(), via);
-    if via == Via::User {
-        browser.act_through(Arc::new(crate::act::extension::NativeHost));
+    match via {
+        Via::User => browser.act_through(Arc::new(crate::act::extension::NativeHost)),
+        // The quiet tier is for ssoxy's own browser alone (ADR 0058).
+        // If it can't be built, the browser still loads the pages: a line says so.
+        Via::Own if config.web_quiet() => {
+            if let Err(e) = browser.enable_quiet() {
+                ssoxy_core::eprintln!(
+                    "ssoxy web: the quiet fetch could not start ({e:#}), so pages load in ssoxy's \
+                     own browser. Set `web.quiet` to false in the config to stop this line"
+                );
+            }
+        }
+        Via::Own => {}
     }
     let web = Web::new(
         browser.clone(),
@@ -2004,6 +2015,7 @@ mod tests {
             c.web = web.map(|b| Web {
                 method: Some(Choice(Method::Extension)),
                 browser: Some(Choice(b)),
+                quiet: None,
             });
             c
         };
