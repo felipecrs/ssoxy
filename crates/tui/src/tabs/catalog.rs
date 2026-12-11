@@ -180,7 +180,7 @@ pub struct Data {
     pub last: Vec<Option<Last>>,
 }
 
-pub fn load(entries: Arc<Entries>, allow_list: &[String], events: &[Event]) -> Data {
+pub fn load(entries: Arc<Entries>, allow_list: &[String], events: &[Arc<Event>]) -> Data {
     let allowed_by = entries
         .list
         .iter()

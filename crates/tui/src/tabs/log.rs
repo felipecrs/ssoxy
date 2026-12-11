@@ -67,6 +67,7 @@ pub fn shown(app: &App) -> Vec<&Event> {
         .filter(|e| !s.errors || e.is_problem())
         .filter(|e| s.kind.as_ref().is_none_or(|k| &e.kind == k))
         .filter(|e| words.iter().all(|w| e.hay.contains(w)))
+        .map(|e| &**e)
         .collect()
 }
 
@@ -166,6 +167,12 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     }
     if app.snap.unreadable > 0 {
         title.push_str(&format!(", {} unreadable", app.snap.unreadable));
+    }
+    if app.snap.log_cut > 0 {
+        title.push_str(&format!(
+            ", the oldest {} MiB of the file are not read",
+            app.snap.log_cut.div_ceil(1024 * 1024)
+        ));
     }
     title.push(' ');
     if list.is_empty() {

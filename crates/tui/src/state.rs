@@ -236,6 +236,7 @@ impl App {
 
     /// Reads the files again now, as after a change.
     pub fn reload(&mut self) {
+        self.loader.forget();
         let mut snap = self.loader.load(&self.env, (self.env.now)());
         // The extension is the worker's to ask: it is another process.
         snap.services.ext = self.snap.services.ext.clone();

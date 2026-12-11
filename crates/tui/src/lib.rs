@@ -13,6 +13,7 @@ mod edit;
 mod fields;
 mod fmt;
 mod keys;
+mod logcache;
 mod state;
 mod tabs;
 mod theme;

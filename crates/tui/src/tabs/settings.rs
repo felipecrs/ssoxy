@@ -28,13 +28,24 @@ pub const KEYS: &[(&str, &str)] = &[
 /// flag of `run` with that name reads it, and it beats the file, a site's and the top level's
 /// alike. The commands' own parser says which, so no list is kept here.
 fn env_var(env: &Env, name: &str) -> Option<String> {
+    env_vars(env).remove(name)
+}
+
+/// Every key of `run` that has an environment variable, by the key's name: asked of the parser
+/// once for all the rows of a load, not once for each.
+fn env_vars(env: &Env) -> std::collections::HashMap<String, String> {
     let cli = (env.cli)();
-    let run = cli.find_subcommand("run")?;
-    let var = run
-        .get_arguments()
-        .find(|a| a.get_long() == Some(name))?
-        .get_env()?;
-    Some(var.to_string_lossy().into_owned())
+    let Some(run) = cli.find_subcommand("run") else {
+        return Default::default();
+    };
+    run.get_arguments()
+        .filter_map(|a| {
+            Some((
+                a.get_long()?.to_owned(),
+                a.get_env()?.to_string_lossy().into_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The keys a site takes from the top level of the file when it has none of its own.
@@ -101,14 +112,15 @@ fn show(field: &Field, v: &Value) -> String {
 /// them all, as a flag's own default does.
 fn effective(
     env: &Env,
+    vars: &std::collections::HashMap<String, String>,
     config: &Config,
     scope: &Scope,
     field: &Field,
     file: &Option<Value>,
 ) -> (String, String) {
     let name = field.name();
-    if let Some(var) = env_var(env, &name)
-        && let Some(v) = (env.var)(&var)
+    if let Some(var) = vars.get(&name)
+        && let Some(v) = (env.var)(var)
     {
         // Set but empty counts as set, as `settings::expand` has it.
         let shown = if v.is_empty() {
@@ -196,15 +208,22 @@ fn note(config: &Config, scope: &Scope, field: &Field) -> Option<String> {
     })
 }
 
-fn rows(env: &Env, config: &Config, scope: &Scope, fields: &'static [Field]) -> Vec<Row> {
-    let file_has = |f: &Field| edit::current(config, scope, &f.path);
+fn rows(
+    env: &Env,
+    vars: &std::collections::HashMap<String, String>,
+    config: &Config,
+    raw: &Option<Value>,
+    scope: &Scope,
+    fields: &'static [Field],
+) -> Vec<Row> {
+    let file_has = |f: &Field| edit::current_in(raw.as_ref(), scope, &f.path);
     fields
         .iter()
         .map(|field| {
             let file = file_has(field);
             let (effective, source) = match field.kind {
                 Kind::Hidden => ("(never shown)".to_owned(), "file".to_owned()),
-                _ => effective(env, config, scope, field, &file),
+                _ => effective(env, vars, config, scope, field, &file),
             };
             Row {
                 field,
@@ -227,14 +246,17 @@ pub fn load(env: &Env, config: &anyhow::Result<Config>) -> Data {
         Ok(config) => {
             data.found = config.found;
             data.skipped = config.warnings().iter().map(|w| clean(w)).collect();
+            // The file is parsed and the parser asked once, not once for each of the rows.
+            let raw = config.raw();
+            let vars = env_vars(env);
             data.scopes.push(ScopeData {
                 scope: Scope::Global,
-                rows: rows(env, config, &Scope::Global, fields::global()),
+                rows: rows(env, &vars, config, &raw, &Scope::Global, fields::global()),
             });
             for name in config.sites.keys() {
                 let scope = Scope::Site(name.clone());
                 data.scopes.push(ScopeData {
-                    rows: rows(env, config, &scope, fields::site()),
+                    rows: rows(env, &vars, config, &raw, &scope, fields::site()),
                     scope,
                 });
             }

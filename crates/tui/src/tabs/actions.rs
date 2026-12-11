@@ -15,6 +15,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ssoxy_core::log::Timestamp;
+use std::sync::Arc;
 
 pub const KEYS: &[(&str, &str)] = &[("/", "filter"), ("r", "reload")];
 
@@ -135,12 +136,13 @@ pub fn list_command(row: &Row<'_>) -> String {
 }
 
 /// The newest `n` lines of the log about `row`'s action: `done`, `failed`, `needs_user` and the like.
-fn runs<'a>(events: &'a [Event], row: &Row<'_>, n: usize) -> Vec<&'a Event> {
+fn runs<'a>(events: &'a [Arc<Event>], row: &Row<'_>, n: usize) -> Vec<&'a Event> {
     let what = format!("{} {}", row.entry.id, row.action.id);
     events
         .iter()
         .filter(|e| e.kind == "action" && e.what == what && e.outcome != "acting")
         .take(n)
+        .map(|e| &**e)
         .collect()
 }
 

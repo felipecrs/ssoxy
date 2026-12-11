@@ -5,17 +5,20 @@ use ssoxy_core::log::Timestamp;
 /// `text` on one line, its control characters escaped (ADR 0051: what a file says never drives the
 /// terminal).
 pub fn clean(text: &str) -> String {
-    ssoxy_core::output::printable(text)
-        .chars()
-        .map(|c| match c {
-            '\n' | '\t' => " ".to_owned(),
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' | '\t' => out.push(' '),
             // Bidirectional overrides and isolates would reorder what is drawn around them.
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
-                c.escape_unicode().to_string()
+            c if c.is_control()
+                || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') =>
+            {
+                out.extend(c.escape_unicode());
             }
-            c => c.to_string(),
-        })
-        .collect()
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `text` cut to `max` characters, with `…`.

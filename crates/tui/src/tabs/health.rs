@@ -45,7 +45,12 @@ fn check(status: Status, name: &'static str, detail: impl Into<String>) -> Check
 }
 
 /// The checks that only read files, from what the snapshot already holds and the log's size.
-pub fn quick(env: &Env, sites: &sites::Data, events: &[Event], unreadable: usize) -> Vec<Check> {
+pub fn quick(
+    env: &Env,
+    sites: &sites::Data,
+    events: &[Arc<Event>],
+    unreadable: usize,
+) -> Vec<Check> {
     let mut out = Vec::new();
     match (&sites.error, sites.found) {
         (Some(e), _) => out.push(check(

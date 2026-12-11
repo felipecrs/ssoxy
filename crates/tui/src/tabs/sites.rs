@@ -17,6 +17,7 @@ use serde_json::Value;
 use ssoxy_core::allow;
 use ssoxy_core::log::Timestamp;
 use ssoxy_core::settings::{Config, Method};
+use std::sync::Arc;
 
 pub const KEYS: &[(&str, &str)] = &[
     ("a", "allow"),
@@ -80,7 +81,12 @@ pub struct Data {
 /// How far back a turned-away host is listed.
 const BLOCKED_SECONDS: i64 = 24 * 3600;
 
-pub fn load(env: &Env, now: Timestamp, events: &[Event], config: &anyhow::Result<Config>) -> Data {
+pub fn load(
+    env: &Env,
+    now: Timestamp,
+    events: &[Arc<Event>],
+    config: &anyhow::Result<Config>,
+) -> Data {
     let mut data = Data {
         path: env.config.display().to_string(),
         default_method: Method::default().id().to_owned(),

@@ -15,7 +15,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ssoxy_core::log::Timestamp;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub const KEYS: &[(&str, &str)] = &[
     ("w", "window 5m/1h/24h"),
@@ -159,7 +160,35 @@ fn rate_line(rate: &[u32], width: usize, t: &Theme) -> Line<'static> {
 /// The kinds of line that say a site or a client used ssoxy.
 const USES: &[&str] = &["run", "mcp", "request", "cookies", "web", "tool", "action"];
 
-pub fn load(env: &Env, now: Timestamp, events: &[Event], sites: &sites::Data, ext: &[Ext]) -> Data {
+/// The commands whose `running` line has no ending line: they ran, or still run.
+pub fn unended(events: &[Arc<Event>]) -> Vec<Proc> {
+    let ended: HashSet<(&str, &str, Option<Timestamp>)> = events
+        .iter()
+        .filter(|e| e.outcome != "running" && e.pid.is_none())
+        .map(|e| (e.kind.as_str(), e.what.as_str(), e.at))
+        .collect();
+    events
+        .iter()
+        .filter(|e| e.outcome == "running")
+        .filter_map(|e| Some((e, e.pid?, e.at?)))
+        .filter(|(e, ..)| !ended.contains(&(e.kind.as_str(), e.what.as_str(), e.at)))
+        .map(|(e, pid, since)| Proc {
+            command: e.what.clone(),
+            host: e.host.clone(),
+            since,
+            pid,
+        })
+        .collect()
+}
+
+pub fn load(
+    env: &Env,
+    now: Timestamp,
+    events: &[Arc<Event>],
+    unended: &[Proc],
+    sites: &sites::Data,
+    ext: &[Ext],
+) -> Data {
     let mut data = Data {
         ext: ext.to_vec(),
         default_method: sites.default_method.clone(),
@@ -179,26 +208,15 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], sites: &sites::Data, ex
         }
     }
     // A command is running while its `running` line has no ending and its process is there.
-    let ended: HashSet<(&str, &str, Option<Timestamp>)> = events
-        .iter()
-        .filter(|e| e.outcome != "running" && e.pid.is_none())
-        .map(|e| (e.kind.as_str(), e.what.as_str(), e.at))
-        .collect();
-    for e in events.iter().filter(|e| e.outcome == "running") {
-        let (Some(pid), Some(at)) = (e.pid, e.at) else {
-            continue;
-        };
-        let own = !ended.contains(&(e.kind.as_str(), e.what.as_str(), e.at))
-            && is_that_process(env, pid, at)
-            // Written again after a rotation of the log: one entry for each.
-            && !data.running.iter().any(|p| p.pid == pid && p.since == at);
-        if own {
-            data.running.push(Proc {
-                command: e.what.clone(),
-                host: e.host.clone(),
-                since: at,
-                pid,
-            });
+    for c in unended {
+        // Written again after a rotation of the log: one entry for each.
+        if is_that_process(env, c.pid, c.since)
+            && !data
+                .running
+                .iter()
+                .any(|p| p.pid == c.pid && p.since == c.since)
+        {
+            data.running.push(c.clone());
         }
     }
     // How each site's session is read, and `ssoxy web`'s: one row for each browser and method.
@@ -232,52 +250,62 @@ pub fn load(env: &Env, now: Timestamp, events: &[Event], sites: &sites::Data, ex
             }),
         }
     }
-    // What was used, per window, newest lines first.
-    for (w, (_, seconds)) in WINDOWS.iter().enumerate() {
-        let mut used: Vec<Used> = Vec::new();
-        let mut clients: Vec<Client> = Vec::new();
-        for e in events {
-            let Some(at) = e.at else { continue };
-            if now.as_second() - at.as_second() > *seconds {
-                break;
-            }
-            if !USES.contains(&e.kind.as_str())
-                || matches!(e.outcome.as_str(), "running" | "acting")
-            {
+    // What was used, per window, newest lines first: one pass over the lines of the last day, each
+    // counted in the windows it falls in. The hosts and clients are looked up by name.
+    let longest = WINDOWS.iter().map(|(_, s)| *s).max().unwrap_or(0);
+    let mut used_at: [HashMap<&str, usize>; 3] = Default::default();
+    let mut client_at: [HashMap<&str, usize>; 3] = Default::default();
+    for e in events {
+        let Some(at) = e.at else { continue };
+        let age = now.as_second() - at.as_second();
+        if age > longest {
+            break; // newest first: the rest is older
+        }
+        if !USES.contains(&e.kind.as_str()) || matches!(e.outcome.as_str(), "running" | "acting") {
+            continue;
+        }
+        let host = if e.host.is_empty() {
+            "(no single site)"
+        } else {
+            e.host.as_str()
+        };
+        for (w, (_, seconds)) in WINDOWS.iter().enumerate() {
+            if age > *seconds {
                 continue;
             }
-            let host = if e.host.is_empty() {
-                "(no single site)"
-            } else {
-                e.host.as_str()
-            };
-            match used.iter_mut().find(|u| u.host == host) {
-                Some(u) => {
-                    u.count += 1;
-                    u.problems += usize::from(e.is_problem());
+            let used = &mut data.used[w];
+            match used_at[w].get(host) {
+                Some(&i) => {
+                    used[i].count += 1;
+                    used[i].problems += usize::from(e.is_problem());
                 }
-                None => used.push(Used {
-                    host: host.to_owned(),
-                    count: 1,
-                    problems: usize::from(e.is_problem()),
-                    last: at,
-                    last_what: e.what.clone(),
-                    last_outcome: e.outcome.clone(),
-                }),
+                None => {
+                    used_at[w].insert(host, used.len());
+                    used.push(Used {
+                        host: host.to_owned(),
+                        count: 1,
+                        problems: usize::from(e.is_problem()),
+                        last: at,
+                        last_what: e.what.clone(),
+                        last_outcome: e.outcome.clone(),
+                    });
+                }
             }
             if !e.client.is_empty() {
-                match clients.iter_mut().find(|c| c.name == e.client) {
-                    Some(c) => c.calls += 1,
-                    None => clients.push(Client {
-                        name: e.client.clone(),
-                        calls: 1,
-                        last: at,
-                    }),
+                let clients = &mut data.clients[w];
+                match client_at[w].get(e.client.as_str()) {
+                    Some(&i) => clients[i].calls += 1,
+                    None => {
+                        client_at[w].insert(&e.client, clients.len());
+                        clients.push(Client {
+                            name: e.client.clone(),
+                            calls: 1,
+                            last: at,
+                        });
+                    }
                 }
             }
         }
-        data.used[w] = used;
-        data.clients[w] = clients;
     }
     data
 }
