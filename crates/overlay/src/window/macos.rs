@@ -3,11 +3,14 @@
 //! where they were. The overlay runs its loop on the main thread, which AppKit needs.
 //!
 //! The panel is not an `NSView` subclass: the pointer is read from `NSEvent` and the button and Esc
-//! from the events the panel receives. A borderless panel cannot become the key window, so Esc works
-//! only where macOS gives it the keys; the card's × always works.
+//! from the events the panel receives. The panel is a subclass that can become the key window, so that
+//! Esc works once the user has clicked the card; it still never activates ssoxy.
 use super::{Env, Input, Surface, Waker};
 use crate::Frame;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained, runtime::AnyObject};
+use objc2::{
+    AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
+    runtime::AnyObject,
+};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBitmapFormat,
     NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventType, NSImage,
@@ -25,6 +28,23 @@ use std::{
 /// The key code of Esc, the same on every Mac keyboard.
 const KEY_ESCAPE: u16 = 53;
 
+define_class!(
+    /// The overlay's panel. A borderless panel cannot become the key window, which is what receives
+    /// Esc; this one can, and being non-activating it still never makes ssoxy the active app, so the
+    /// user's own app keeps the focus until they click the card.
+    #[unsafe(super(NSPanel))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SsoxyOverlayPanel"]
+    struct KeyPanel;
+
+    impl KeyPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            true
+        }
+    }
+);
+
 pub fn display_available() -> bool {
     // A login session has a window server; an ssh session without one cannot make an NSPanel.
     MainThreadMarker::new().is_some()
@@ -33,7 +53,7 @@ pub fn display_available() -> bool {
 pub struct Window {
     mtm: MainThreadMarker,
     app: Retained<NSApplication>,
-    panel: Retained<NSPanel>,
+    panel: Retained<KeyPanel>,
     view: Retained<NSImageView>,
     size: NSSize,
     shown: bool,
@@ -51,13 +71,17 @@ impl Window {
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
         let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
-        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-            NSPanel::alloc(mtm),
-            rect,
-            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-            NSBackingStoreType::Buffered,
-            false,
-        );
+        let this = mtm.alloc::<KeyPanel>().set_ivars(());
+        // SAFETY: the superclass's designated initializer, with valid arguments, on the main thread.
+        let panel: Retained<KeyPanel> = unsafe {
+            msg_send![
+                super(this),
+                initWithContentRect: rect,
+                styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                backing: NSBackingStoreType::Buffered,
+                defer: false
+            ]
+        };
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(false);
