@@ -7,9 +7,10 @@ end a run whose open answer was lost). Builds on [ADR 0036](0036-extension-proto
 (protocol 2, error codes), [ADR 0038](0038-one-output-contract.md) (a check is the user's) and
 [ADR 0040](0040-one-allow-list.md) (`allow`). Part of the v0.11.0 batch.
 
-Amended (2026-12-11): an MCP server also starts when the extension can't be reached at all (the
-browser isn't running, or its host isn't set up), where it exited before. See "The extension can't
-be reached" below.
+Amended (2026-12-11): an MCP server also starts when the extension can't be used for a reason the
+user puts right (the browser isn't running, ssoxy isn't set up in it, several browsers, a policy, a
+version, no answer), where it exited before, and each reason has words of its own. See "The
+extension can't be used" below.
 
 ## Context
 
@@ -82,12 +83,13 @@ version of this ADR left it out, because the elicitation said "Sign in to <origi
 the user's step. Now the proxy's 401 for a session it can't read (`session_unreadable`) carries
 fixed words as the elicitation's message, with the site only: `ssoxy can't read your session for
 <origin> yet. If the ssoxy extension lists <host> under "Requested by ssoxy", click its icon and
-click Allow there; else ssoxy's log and stderr say why`. The source's own words are never in it:
+click Allow there; else ssoxy's stderr says why`. The source's own words are never in it:
 the extension's real text is `the ssoxy extension is not allowed to read cookies for <host>. Click
 the ssoxy extension icon and click "Allow <site>" under "Requested by ssoxy", or open <origin> in
 the browser, click the icon and click "Allow <site>".`, and another source's failure can hold a
-path or a profile name, which a host and its model have no use for. They stay on stderr, in the
-log, and on ssoxy's page, which is the user's own, on the loopback. The error a host without URL
+path or a profile name, which a host and its model have no use for. They stay on stderr (the log
+holds only an error's code, ADR 0044) and, for the click, on ssoxy's page, which is the user's own,
+on the loopback. The error a host without URL
 elicitation gets has the same fixed words and the page; and the page shows the source's words with
 no "you are not signed in", no button to open a login page and a heading of its own (its check
 says `unreadable`).
@@ -249,38 +251,66 @@ no field shows an Accept button in each of them, and the whole path in a real br
 - **Asking in a dialog or a notification when the host can't elicit, for a site to allow.** Built
   by ADR 0049 for `ssoxy web` (the notification and the wait); see above for the bridge.
 
-### The extension can't be reached (`run --mcp`, `mcp`)
+### The extension can't be used (`run --mcp`, `mcp`)
 
 *Added 2026-12-11.* The same host that shows an exited server as failed also met it when ssoxy
-could not connect to the extension's host: the browser wasn't running yet (as at the start of a
-desktop session), or the host wasn't registered. A registered host with a closed browser already
-started `run --mcp` signed out (`NotReady`, ADR 0014), and so did the bridge, but the bridge told
-the host to click Allow, which is not the step. A host that isn't registered, whose registration
-points at a file that is gone, or that a policy stops, was a plain error: exit 70, and the host
-showed a failed server that nobody could restart after the user ran `ssoxy setup`.
+could not use the extension for a reason that only the user puts right: the browser wasn't running
+yet (as at the start of a desktop session), the host wasn't registered, or one of the others
+below. A registered host with a closed browser already started `run --mcp` signed out (`NotReady`,
+ADR 0014), and so did the bridge, but the bridge told the host to click Allow, which is not the
+step. The rest was a plain error: exit 70, and a failed server that nobody could restart after the
+user ran `ssoxy setup` or started the browser.
 
-Now the same switch (`start_unallowed`) makes `ExtensionSource` return `NotConnected` for all of
-them: `Unreachable`, which a plain command still stops with and which `not_connected` returns for
-the hard cases, becomes `NotConnected` under `--mcp` and for the bridge, and the soft case (a host
-registered, the browser closed) is `NotConnected` for everybody, as `NotReady` was. The proxy
-reads the cause (`Upstream::unreachable`) and answers 401 with the code `extension_not_connected`,
-the one of ADR 0036 and 0038, in place of `session_unreadable`. `run --mcp`'s 401 carries the
-source's words (which say to start the browser); the bridge gives its host fixed words, as for the
-click: `ssoxy can't reach its extension in your browser, to read your session for <origin>. Start
-the browser that has the ssoxy extension, and if it is running, click the extension's icon: it
-reconnects. If ssoxy isn't set up there, `ssoxy setup` says how; ssoxy's log and stderr say why`.
-The endpoint, the registration and the OS's words stay on stderr, in the log and on ssoxy's page.
+The extension's errors are one type, `Unavailable`, with its own words (`why`: the endpoint, the
+OS's error), what to do (`ask`: fixed words) and whether a plain command starts anyway (`soft`:
+only for a browser that isn't running, or a connected one that isn't the browser asked for).
+`ExtensionSource` hands them on as core's `NotConnected { why, ask }` when the command is an MCP
+server (`start_unallowed`) or the cause is soft; a plain command still stops with them, exit 70.
+The causes, each with its words for the host:
 
-**The bridge's shape is not ADR 0038's.** The bridge relays a remote server's own MCP, so its
-refusal is what its host already takes: `-32042` with an elicitation of ssoxy's page (or an error
-that names it), not a tool result with `needs_user`. The code is in the proxy's 401 and on the
-page's check; `needs_user` is the reading of the same state in `ssoxy web`.
+| Cause | `ask` says |
+|---|---|
+| Nothing listens, a host is registered | Start the browser (named when one is asked for), click the extension's icon if it runs, `ssoxy setup` if ssoxy isn't set up there |
+| Nothing listens, another user owns the endpoint (`PermissionDenied`, ADR 0036) | Another user owns the endpoint: run ssoxy as the user who runs the browser |
+| No host registered | ssoxy isn't set up in a browser: `ssoxy setup --browser <names>` |
+| Every registration points at a missing file | Run `ssoxy setup --browser <names>` again |
+| A policy stops the extension | The policy words, and the doc that lists them |
+| The extension is connected in other browsers only | Start the one asked for, or pass `--browser <names>` |
+| Several browsers connected, none chosen | Pick one with `--browser <names>` or `browser` in the config file |
+| The extension is old, or the protocols differ | What is old, and which side updates (the host's own words) |
+| The host closed, or did not answer in 15 s (`no_answer`) | The browser didn't answer: try again in a moment, then click the icon |
+| Any other answer of the extension | That it failed, with its code; its text is on stderr |
 
-Each call that reaches the proxy reads the session again, at most every three seconds
-(`reread_after`), so a call once the browser is up goes through, with no restart; the watch
-checks too and tells the host. What the host is told follows what stands in the way now: the
+The proxy reads the cause (`Upstream::unreachable`, the `ask`) and answers 401 with the code
+`extension_not_connected` in place of `session_unreadable`: the one of ADR 0036 and 0038, whose
+description already covers a closed browser, an old extension and an open choice of browser. So a
+plain `ssoxy run` with the browser closed, which started the command with a 401 before, answers
+`extension_not_connected` now where it said `session_unreadable`.
+
+**What leaves ssoxy is the `ask`, never the `why`.** The first version of this section put the
+source's own first line in the 401 body of `run --mcp` and in the desktop notification (`--notify
+auto`), and for the causes that used to exit 70 that first line holds the endpoint's path and the
+OS's error. A child prints its 401 and a notification is shown on the desktop, so both now carry
+the `ask`, and the page shows the `ask` too. The full `why` goes to stderr (an MCP host keeps it as
+the server's log), where the user looks for it: `ssoxy's stderr says why` ends the bridge's
+words. It is not written to `log.jsonl`, which never holds an error's text (ADR 0044).
+
+The bridge gives its host the same, as fixed words, and its refusal is not ADR 0038's: it relays a
+remote server's own MCP, so a call is refused with `-32042` and an elicitation of ssoxy's page (or an error that
+names it), where `ssoxy web` has a `needs_user` tool result. The code is in the 401 and on the
+page's check. Each call that reaches the proxy reads the session again, at most every three
+seconds (`reread_after`), so a call once the browser is up goes through, with no restart; the
+watch checks too and tells the host. What the host is told follows what stands in the way now: the
 bridge's check takes the proxy's words, so a browser that started but doesn't allow the site yet
-changes "Start the browser" into "click Allow". The retry by the host is unmeasured here too.
+changes "Start the browser" into "click Allow". The host's retry after the elicitation is
+unmeasured here too.
+
+**A startup race.** The host (the native messaging host the browser starts) listens only after the
+extension's `hello`, so ssoxy that starts before it finds nothing listening, which is the first
+row and retries on every call. `no_answer` is the host's own 15 s timeout, or a connection that
+closed: a host already listening whose extension doesn't answer, as a browser that is still
+loading its profile might. Read from `host.rs`, and not measured at a login, so it is told as a
+retry too, and it is one: the next call reads again.
 
 ## Consequences
 

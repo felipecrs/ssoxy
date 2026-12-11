@@ -223,15 +223,24 @@ impl std::fmt::Display for NotReady {
 
 impl std::error::Error for NotReady {}
 
-/// As [`NotReady`], and the reason is that ssoxy can't reach the extension it reads through: the
-/// browser is closed, or its host is not set up. Core starts the command and reads again on a
-/// request, and the proxy's 401 names the code `extension_not_connected` (ADR 0043).
+/// As [`NotReady`], and the reason is that ssoxy can't use the extension it reads through, for
+/// something the user puts right outside ssoxy: the browser is closed or not set up, several
+/// browsers are connected, a policy or a version stands in the way, or the browser didn't answer.
+/// Core starts the command and reads again on a request, and the proxy's 401 names the code
+/// `extension_not_connected` (ADR 0043).
 #[derive(Debug)]
-pub struct NotConnected(pub String);
+pub struct NotConnected {
+    /// The source's own words: a path, the OS's error. For ssoxy's stderr, never for a host, a
+    /// command's output or a notification.
+    pub why: String,
+    /// What the user does about it, in fixed words with no path or OS text: what a host, a 401 and
+    /// a notification say.
+    pub ask: String,
+}
 
 impl std::fmt::Display for NotConnected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.why)
     }
 }
 
