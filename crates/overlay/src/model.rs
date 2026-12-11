@@ -228,6 +228,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_card_is_cut_until_its_line_fits_and_keeps_its_id() {
+        let card = Card::new(
+            "signin-0123456789abcdef",
+            "a.example.com",
+            "Brave",
+            Phase::Notice {
+                title: "title ".repeat(30),
+                text: "word ".repeat(100),
+            },
+        );
+        let line = |c: &Card| serde_json::to_string(c).unwrap().len();
+        // Room enough: only the limits of each field apply.
+        let roomy = card.clone().fitted(4096);
+        let Phase::Notice { text, .. } = &roomy.phase else {
+            panic!()
+        };
+        assert_eq!(text.chars().count(), 200);
+        // Tight: cut again until the line fits, whatever it was.
+        let tight = card.clone().fitted(300);
+        assert!(line(&tight) + 64 <= 300, "{} bytes", line(&tight));
+        assert_eq!(tight.id, "signin-0123456789abcdef");
+        assert_eq!(tight.host, "a.example.com");
+        // Where nothing can fit it still ends, with the id the sender knows.
+        let hopeless = card.fitted(10);
+        assert_eq!(hopeless.id, "signin-0123456789abcdef");
+    }
+
+    #[test]
     fn the_clock_reads_minutes_and_seconds() {
         assert_eq!(clock(Duration::from_secs(42)), "0:42");
         assert_eq!(clock(Duration::from_secs(725)), "12:05");

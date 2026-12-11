@@ -6,7 +6,10 @@
 //! A window may only be opened by the overlay process (`ssoxy overlay`), and tests never do: they draw
 //! into buffers. The end-to-end tests that do open one run only in CI's VMs and containers.
 use crate::Frame;
-use std::{io, time::Duration};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod desktop;
@@ -55,6 +58,11 @@ pub trait Surface {
     /// Waits up to `timeout` for input or a wake-up, and returns the input. An error means the window
     /// system is gone (the X connection closed): the overlay ends, and its clients fall back.
     fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Input>>;
+    /// The time the loop keeps its animations and its idle exit by: the clock, unless a test runs the
+    /// loop on a clock of its own.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
     /// Whether [`Surface::waker`] ends a wait, so a wait may be long. False where the loop must look
     /// for the pointer itself.
     fn wakes(&self) -> bool {

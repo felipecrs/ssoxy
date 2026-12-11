@@ -38,6 +38,9 @@ struct Shared {
     /// The window system goes away at this wait (a closed X connection).
     fail_at_wait: Option<usize>,
     waits: usize,
+    /// When set, the loop runs on a clock of its own: each wait takes the time it was asked for, at
+    /// once, so a test of seconds takes milliseconds.
+    clock: Option<(Instant, Duration)>,
 }
 
 struct Fake(Arc<Mutex<Shared>>);
@@ -53,9 +56,24 @@ impl Surface for Fake {
     fn waker(&self) -> Waker {
         Box::new(|| {})
     }
+    fn now(&self) -> Instant {
+        match self.0.lock().unwrap().clock {
+            Some((base, passed)) => base + passed,
+            None => Instant::now(),
+        }
+    }
     fn wait(&mut self, timeout: Duration) -> std::io::Result<Vec<Input>> {
-        std::thread::sleep(timeout.min(Duration::from_millis(5)));
+        let virtual_time = self.0.lock().unwrap().clock.is_some();
+        // A moment of real time stays, for the threads that read the sockets.
+        std::thread::sleep(if virtual_time {
+            Duration::from_millis(1)
+        } else {
+            timeout.min(Duration::from_millis(5))
+        });
         let mut s = self.0.lock().unwrap();
+        if let Some((_, passed)) = &mut s.clock {
+            *passed += timeout;
+        }
         s.waits += 1;
         if s.fail_at_wait.is_some_and(|n| s.waits >= n) {
             return Err(std::io::Error::other("the X connection closed"));
@@ -174,7 +192,17 @@ fn overlay_for(
     Arc<Mutex<Shared>>,
     std::thread::JoinHandle<std::io::Result<()>>,
 ) {
-    let shared = Arc::new(Mutex::new(Shared::default()));
+    overlay_on(idle, Shared::default())
+}
+
+fn overlay_on(
+    idle: Duration,
+    shared: Shared,
+) -> (
+    Arc<Mutex<Shared>>,
+    std::thread::JoinHandle<std::io::Result<()>>,
+) {
+    let shared = Arc::new(Mutex::new(shared));
     let listener = Listener::bind().expect("bind");
     let surface = Fake(shared.clone());
     let join = std::thread::spawn(move || serve(Box::new(surface), listener, idle));
@@ -326,8 +354,15 @@ fn an_overlay_whose_window_system_goes_away_ends_and_hangs_up_on_its_clients() {
 #[test]
 fn a_still_card_is_not_drawn_again_and_an_idle_overlay_draws_nothing() {
     let _turn = one_at_a_time();
-    let (shared, overlay) = overlay_for(Duration::from_secs(60));
+    let (shared, overlay) = overlay_on(
+        Duration::from_secs(600),
+        Shared {
+            clock: Some((Instant::now(), Duration::ZERO)),
+            ..Shared::default()
+        },
+    );
     let c = client(|_| {});
+    let passed = || shared.lock().unwrap().clock.unwrap().1;
     // A failed wait does not move after its shake: nothing changes on it.
     assert!(c.show(&Card::new(
         "f",
@@ -340,21 +375,103 @@ fn a_still_card_is_not_drawn_again_and_an_idle_overlay_draws_nothing() {
     until("the card to be drawn", || {
         shared.lock().unwrap().frames.iter().any(|f| f.0 > 1)
     });
-    // The card has entered and shaken.
-    std::thread::sleep(Duration::from_millis(2500));
-    let before = shared.lock().unwrap().frames.len();
-    let waits = shared.lock().unwrap().waits;
-    std::thread::sleep(Duration::from_millis(1500));
+    // The card has entered and shaken: four seconds of the loop's own clock.
+    until("the card to settle", || passed() >= Duration::from_secs(4));
+    let (before, waits, at) = {
+        let s = shared.lock().unwrap();
+        (s.frames.len(), s.waits, s.clock.unwrap().1)
+    };
+    until("two quiet seconds", || {
+        passed() >= at + Duration::from_secs(2)
+    });
     let s = shared.lock().unwrap();
-    assert!(
-        s.waits > waits + 10,
-        "the loop kept looking: {} waits",
-        s.waits - waits
-    );
+    assert!(s.waits > waits, "the loop kept looking");
     assert_eq!(s.frames.len(), before, "a still card is not drawn again");
     drop(s);
     // Quiet: end it by the error the window system gives.
     drop(c);
     shared.lock().unwrap().fail_at_wait = Some(0);
     assert!(overlay.join().unwrap().is_err());
+}
+
+/// A client that does no counting of its own, as a hostile or a newer one would not.
+struct Raw {
+    to: ssoxy_overlay::ipc::Conn,
+    from: std::io::BufReader<ssoxy_overlay::ipc::Conn>,
+}
+
+impl Raw {
+    fn connect() -> Self {
+        use std::io::Write;
+        let mut conn = ssoxy_overlay::ipc::connect().expect("connect");
+        // A report that does not come fails the test, and does not hang it.
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut to = conn.try_clone().unwrap();
+        let mut from = std::io::BufReader::new(conn);
+        let hello = ssoxy_overlay::protocol::ToOverlay::Hello {
+            v: ssoxy_overlay::protocol::VERSION,
+        };
+        writeln!(to, "{}", ssoxy_overlay::protocol::encode(&hello)).unwrap();
+        let line = ssoxy_overlay::protocol::read_line(&mut from)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            ssoxy_overlay::protocol::decode::<FromOverlay>(&line),
+            Ok(FromOverlay::Hello { .. })
+        ));
+        Self { to, from }
+    }
+
+    fn show(&mut self, id: &str) {
+        use std::io::Write;
+        let card = Card::new(id, "a.example.com", "Brave", Phase::WaitingSignIn);
+        let message = ssoxy_overlay::protocol::ToOverlay::Show { card };
+        writeln!(self.to, "{}", ssoxy_overlay::protocol::encode(&message)).unwrap();
+        // Not faster than the overlay allows a client (50 messages a second).
+        std::thread::sleep(Duration::from_millis(60));
+    }
+
+    fn heard(&mut self) -> FromOverlay {
+        let line = ssoxy_overlay::protocol::read_line(&mut self.from)
+            .expect("a report within five seconds")
+            .expect("a report");
+        ssoxy_overlay::protocol::decode(&line).unwrap()
+    }
+}
+
+#[test]
+fn a_card_the_user_sends_away_frees_its_place_on_the_overlay_itself() {
+    let _turn = one_at_a_time();
+    let (shared, overlay) = overlay();
+    let mut raw = Raw::connect();
+    for n in 0..8 {
+        raw.show(&format!("w{n}"));
+    }
+    // Over its share, the overlay does not show the ninth, and says nothing.
+    raw.show("w8");
+    until("the cards to be drawn", || {
+        shared.lock().unwrap().frames.iter().any(|f| f.0 > 1)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    // Esc sends the front card away: the overlay reports it and the place is free, with no Close
+    // from the client (which is what a client that counts for itself would have sent).
+    shared.lock().unwrap().script.push_back(vec![Input::Escape]);
+    let FromOverlay::Dismissed { id: first } = raw.heard() else {
+        panic!("a dismissal")
+    };
+    assert_ne!(first, "w8", "the refused card was never on screen");
+    raw.show("w8");
+    // Everything on screen goes one by one: w8 is among them, so it was shown.
+    let mut gone = vec![first];
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(300));
+        shared.lock().unwrap().script.push_back(vec![Input::Escape]);
+        let FromOverlay::Dismissed { id } = raw.heard() else {
+            panic!("a dismissal")
+        };
+        gone.push(id);
+    }
+    assert!(gone.contains(&"w8".to_owned()), "w8 never showed: {gone:?}");
+    drop(raw);
+    overlay.join().unwrap().unwrap();
 }

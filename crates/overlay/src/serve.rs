@@ -220,11 +220,11 @@ fn main_loop(
     live: &AtomicUsize,
     idle_exit: Duration,
 ) -> io::Result<()> {
-    let start = Instant::now();
+    let start = surface.now();
     let mut scene = Scene::new();
     let mut conns: HashMap<u64, mpsc::SyncSender<FromOverlay>> = HashMap::new();
     let mut cards = Cards::default();
-    let mut quiet_since = Instant::now();
+    let mut quiet_since = start;
     let mut shown = false;
     let mut last_env = None;
     // `SSOXY_REDUCE_MOTION=1` asks for calm on any desktop.
@@ -240,10 +240,13 @@ fn main_loop(
         // Where a wake-up ends the wait, the wait is long: nothing moves, nothing is drawn, and the
         // loop looks only for the idle exit. Elsewhere it has to look for the pointer itself.
         let idle = if surface.wakes() { IDLE_WAIT } else { POLL };
-        let next_frame = scene.next_frame_in(start.elapsed(), reduce_motion);
+        let next_frame = scene.next_frame_in(
+            surface.now().saturating_duration_since(start),
+            reduce_motion,
+        );
         let timeout = next_frame.map_or(idle, |d| d.min(idle));
         let inputs = surface.wait(timeout)?;
-        let now = start.elapsed();
+        let now = surface.now().saturating_duration_since(start);
         // Drawn when something happened, or an animation or a clock is due; a still card is not drawn
         // again.
         let mut dirty = !inputs.is_empty() || next_frame.is_some_and(|d| d <= idle);
@@ -333,8 +336,8 @@ fn main_loop(
             }
         }
         if !scene.is_empty() || !conns.is_empty() || live.load(Ordering::Relaxed) > 0 {
-            quiet_since = Instant::now();
-        } else if quiet_since.elapsed() >= idle_exit {
+            quiet_since = surface.now();
+        } else if surface.now().saturating_duration_since(quiet_since) >= idle_exit {
             return Ok(());
         }
     }

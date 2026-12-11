@@ -108,9 +108,12 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
         "the overlay's window",
         platform::window,
     );
+    // The width the desktop's own scale setting gives the card, asked of the desktop and not got
+    // back from the window being measured.
+    let expected = WINDOW_W * platform::desktop_scale();
     assert!(
-        (seen.scale() * WINDOW_W - f64::from(seen.width)).abs() <= 2.0,
-        "the window is as wide as the card: {seen:?}"
+        (expected - f64::from(seen.width)).abs() <= 2.0,
+        "the window is as wide as the card at this desktop's scale ({expected}): {seen:?}"
     );
     assert!(seen.height > 60, "{seen:?}");
     assert_eq!(
@@ -199,6 +202,7 @@ mod platform {
         Win32::{
             Foundation::{HWND, RECT},
             UI::{
+                HiDpi::GetDpiForSystem,
                 Input::KeyboardAndMouse::{
                     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
                     MOUSEINPUT, SendInput,
@@ -215,6 +219,13 @@ mod platform {
 
     pub fn prepare() -> bool {
         true
+    }
+
+    /// The system DPI over 96, which is what this process (and so the window rectangle it reads) is
+    /// scaled by.
+    pub fn desktop_scale() -> f64 {
+        // SAFETY: a plain query.
+        f64::from(unsafe { GetDpiForSystem() }) / 96.0
     }
 
     fn hwnd() -> Option<HWND> {
@@ -340,6 +351,29 @@ mod platform {
             .atom
     }
 
+    /// `Xft.dpi` over 96 from the X server's resource database, as the desktop sets it (1 when it
+    /// sets none), within the 1 to 4 the overlay draws at.
+    pub fn desktop_scale() -> f64 {
+        let (c, n) = x11rb::connect(None).expect("the X server");
+        let root = c.setup().roots[n].root;
+        let reply = c
+            .get_property(
+                false,
+                root,
+                AtomEnum::RESOURCE_MANAGER,
+                AtomEnum::STRING,
+                0,
+                16384,
+            )
+            .ok()
+            .and_then(|r| r.reply().ok());
+        let text = reply.map(|r| String::from_utf8_lossy(&r.value).into_owned());
+        text.as_deref()
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("Xft.dpi:")))
+            .and_then(|d| d.trim().parse::<f64>().ok())
+            .map_or(1.0, |dpi| (dpi / 96.0).clamp(1.0, 4.0))
+    }
+
     pub fn window() -> Option<Seen> {
         let (c, n) = x11rb::connect(None).ok()?;
         let root = c.setup().roots[n].root;
@@ -446,6 +480,12 @@ mod platform {
 
     pub fn prepare() -> bool {
         true
+    }
+
+    /// The window server reports bounds in points, and the card is 380 of them on any display: a
+    /// Retina screen draws more pixels into the same window.
+    pub fn desktop_scale() -> f64 {
+        1.0
     }
 
     /// The overlay's windows, from the window server: owner, layer, bounds and whether it is on
