@@ -48,9 +48,7 @@ pub const CHROME_WEB_STORE_ID: &str = "bmebbacmkblggiimciojidobpipgoedi";
 pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
 /// Whether `setup` has the browser add the extension from its store, rather than writing it for
 /// the user to load unpacked.
-// TODO: turn on once both stores list the extension publicly:
-// https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
-pub const INSTALL_FROM_STORE: bool = false;
+pub const INSTALL_FROM_STORE: bool = true;
 /// Largest message accepted in either direction (what Chrome allows towards a host).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
