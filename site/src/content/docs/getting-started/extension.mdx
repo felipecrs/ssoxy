@@ -24,9 +24,11 @@ extension once per browser profile.
    ssoxy setup --browser chrome
    ```
 
-   The browser adds the extension from its store: the Chrome Web Store, or Edge Add-ons in Edge.
-   Until the extension is listed there, `setup` writes it for you to
-   [load unpacked](#load-it-unpacked) and prints the steps.
+   The browser adds the extension from its store: the
+   [Chrome Web Store](https://chromewebstore.google.com/detail/ssoxy/bmebbacmkblggiimciojidobpipgoedi),
+   or [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/ssoxy/jiblljakhldaophnamgbdkkalifdfgnj)
+   in Edge. Adding it from that page yourself works too, but run `setup` anyway: the extension
+   reaches ssoxy only through the host it registers.
 
    - On Windows the browser adds the extension within a minute, and elsewhere the next time it
      starts. On Windows and macOS it adds the extension turned off and asks first: open the
@@ -197,10 +199,9 @@ starts its servers when you sign in, before your browser, keeps the server.
 
 ## Updates and removal
 
-Once the extension comes from its store, the store keeps it up to date. The host keeps working
-across mise upgrades, because the registration points at mise's `global` or `latest` link and not
-at one version's folder. If the program the browser starts is gone, `ssoxy run` says so and prints
-the command that repairs it.
+The store keeps the extension up to date. The host keeps working across mise upgrades, because the
+registration points at mise's `global` or `latest` link and not at one version's folder. If the
+program the browser starts is gone, `ssoxy run` says so and prints the command that repairs it.
 
 `ssoxy uninstall --browser <browser>` removes the registration, and the entry that adds the store's
 copy, which the browser then removes the next time it starts. If you remove the store's copy in the
@@ -214,8 +215,8 @@ serves ssoxy at a time, and the other's popup says to close or turn off the copy
 
 ## Load it unpacked
 
-Until the extension is in the stores, and later where the browser can't add it from its store, for
-example because IT blocks extensions that other programs add, load it unpacked in Developer mode:
+Where the browser can't reach its store, or to try a change to the extension, load it unpacked in
+Developer mode:
 
 <Steps>
 

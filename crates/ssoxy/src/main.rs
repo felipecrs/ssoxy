@@ -56,8 +56,8 @@ enum Command {
     /// Check that ssoxy works, and say in plain words what is missing: which browsers have its
     /// native messaging host, whether the extension is connected in each, and which of your
     /// sites it may read. With --browser, also register the host for that browser and add the
-    /// extension to it: from its store once the extension is listed there, else written for you to
-    /// load unpacked. Run it once per browser, and again after an upgrade.
+    /// extension to it from its store, or with `--unpacked` write it for you to load unpacked. Run it
+    /// once per browser, and again after an upgrade.
     Setup(SetupCmd),
     /// Remove a browser's native messaging host registration and the entry that adds the extension
     /// from its store, and the extension's unpacked files once no browser is registered.
