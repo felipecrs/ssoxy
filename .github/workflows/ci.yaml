@@ -591,6 +591,12 @@ jobs:
           grep -q "^  \"version\": \"${extension}\",\$" "$manifest"
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
+      # BoringSSL (the quiet fetch's TLS) picks its assembly by the processor cmake reports, and the
+      # x64 cmake of the image reports AMD64 on this ARM64 runner.
+      # TODO: drop this once the image's cmake is ARM64 or btls-sys sets CMAKE_SYSTEM_PROCESSOR.
+      - if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: bash
+        run: echo "PROCESSOR_ARCHITECTURE=ARM64" >> "$GITHUB_ENV"
       - if: runner.os != 'Linux'
         shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}

@@ -53,15 +53,24 @@ async fn the_quiet_tier_and_ssoxys_own_browser_read_the_same_lab_page() {
         return;
     }
     let port = serve();
-    // Five hosts that are this machine: a host is paced apart from the others, so no load waits.
-    let hosts = [
+    // Hosts that are this machine: a host is paced apart from the others, so no load waits. macOS
+    // answers on 127.0.0.1 only, so the ones that don't answer are left out.
+    let hosts: Vec<&str> = [
         "127.0.0.1",
         "127.0.0.2",
         "127.0.0.3",
         "127.0.0.4",
         "127.0.0.5",
         "localhost",
-    ];
+    ]
+    .into_iter()
+    .filter(|h| {
+        let ip = if *h == "localhost" { "127.0.0.1" } else { h };
+        let addr = std::net::SocketAddr::new(ip.parse().unwrap(), port);
+        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+    })
+    .collect();
+    assert!(hosts.len() >= 2, "{hosts:?}");
     let url = |i: usize| Url::parse(&format!("http://{}:{port}/", hosts[i])).unwrap();
     let render = Load {
         render: true,
