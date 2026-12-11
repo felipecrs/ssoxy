@@ -591,12 +591,20 @@ jobs:
           grep -q "^  \"version\": \"${extension}\",\$" "$manifest"
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
-      # BoringSSL (the quiet fetch's TLS) picks its assembly by the processor cmake reports, and the
-      # x64 cmake of the image reports AMD64 on this ARM64 runner.
-      # TODO: drop this once the image's cmake is ARM64 or btls-sys sets CMAKE_SYSTEM_PROCESSOR.
+      # BoringSSL (the quiet fetch's TLS) builds its ARM64 assembly with clang, not with the Visual
+      # Studio generator, which links the x86_64 objects on this target. Ninja and clang-cl, which
+      # aws-lc-sys needs here too.
+      # TODO: drop this once https://github.com/0x676e67/btls fixes the Visual Studio ARM64 build.
       - if: matrix.target == 'aarch64-pc-windows-msvc'
         shell: bash
-        run: echo "PROCESSOR_ARCHITECTURE=ARM64" >> "$GITHUB_ENV"
+        run: |
+          where ninja clang-cl || true
+          {
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "CC=clang-cl"
+            echo "CXX=clang-cl"
+            echo "ASM=clang-cl"
+          } >> "$GITHUB_ENV"
       - if: runner.os != 'Linux'
         shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
