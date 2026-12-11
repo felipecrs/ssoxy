@@ -31,7 +31,9 @@ pub use setup::{BrowserStatus, HostManifest, Setup, browsers, setup, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, NotReady, select_cookies};
+use ssoxy_core::cookie::{
+    Cookie, CookieSource, Found, NoCookies, NotConnected, NotReady, select_cookies,
+};
 use std::io::{self, Read, Write};
 use std::sync::{Mutex, PoisonError};
 use url::Url;
@@ -63,13 +65,14 @@ pub fn use_browser(browser: Option<HostBrowser>) {
 }
 
 /// Whether a site the user hasn't allowed in the extension is [`NotReady`] instead of
-/// [`NotAllowed`]: for an MCP server, which its host can't restart after the user clicks Allow. One
-/// per process, set before the first read, as [`use_browser`] is.
+/// [`NotAllowed`], and an extension ssoxy can't reach at all [`NotConnected`] instead of
+/// [`Unreachable`]: for an MCP server, which its host can't restart after the user clicks Allow or
+/// starts the browser. One per process, set before the first read, as [`use_browser`] is.
 static START_UNALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// From now on [`ExtensionSource`] starts the command even while the extension may not read the
-/// site, answering each request with the extension's own words (the click to make) until a later
-/// read works (ADR 0043).
+/// site, or can't be reached, answering each request with what to do (the click to make, the
+/// browser to start) until a later read works (ADR 0043).
 pub fn start_unallowed() {
     START_UNALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -79,11 +82,13 @@ pub struct ExtensionSource;
 
 impl CookieSource for ExtensionSource {
     fn load(&self, target: &Url) -> Result<Found> {
-        load_for(target).map_err(|e| match e.downcast_ref::<NotAllowed>() {
-            Some(refused) if START_UNALLOWED.load(std::sync::atomic::Ordering::Relaxed) => {
-                NotReady(refused.0.clone()).into()
-            }
-            _ => e,
+        let starts = START_UNALLOWED.load(std::sync::atomic::Ordering::Relaxed);
+        load_for(target).map_err(|e| match (starts, e.downcast_ref::<NotAllowed>()) {
+            (true, Some(refused)) => NotReady(refused.0.clone()).into(),
+            _ => match (starts, e.downcast_ref::<Unreachable>()) {
+                (true, Some(why)) => NotConnected(why.0.clone()).into(),
+                _ => e,
+            },
         })
     }
 
@@ -494,6 +499,20 @@ impl std::fmt::Display for NotAllowed {
 
 impl std::error::Error for NotAllowed {}
 
+/// The extension can't be reached and ssoxy can say why, which the user fixes before anything
+/// works: the host is not installed, its registration is broken, or a policy stops the extension.
+/// A command stops with it; an MCP server starts anyway, as [`NotConnected`] ([`start_unallowed`]).
+#[derive(Debug)]
+pub struct Unreachable(pub String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
 /// Any other error answer of the extension or its host: its stable `code` (see [`code`]) and its
 /// text. Match `code`, never `message`.
 #[derive(Debug)]
@@ -640,7 +659,7 @@ fn open() -> Result<(Conn, Option<HostBrowser>)> {
                         .any(|c| c.browser.is_none() && c.protocol != Some(PROTOCOL));
                 match others.is_empty() {
                     true => not_connected(e, chosen),
-                    false => NotReady(elsewhere(b, &others, too_old)).into(),
+                    false => NotConnected(elsewhere(b, &others, too_old)).into(),
                 }
             }),
         };
@@ -742,7 +761,7 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
             .iter()
             .map(|b| b.name())
             .collect();
-        return anyhow::anyhow!(
+        return Unreachable(format!(
             "the ssoxy native messaging host is not installed. Run `ssoxy setup \
              --browser <{}>` once, add the extension to the browser as it says (it is at {}), \
              then try again. To read the browser's cookie store instead, set \"method\": \
@@ -751,7 +770,8 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
              that way ({e})",
             browsers.join("|"),
             store::Store::ChromeWebStore.page()
-        );
+        ))
+        .into();
     }
     let gone: Vec<_> = registered
         .iter()
@@ -770,7 +790,7 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
         .collect();
     // With every registration broken, that is the cause. Otherwise the browser may just be closed.
     if gone.len() == registered.len() {
-        return anyhow::anyhow!("{}", gone.join(". "));
+        return Unreachable(gone.join(". ")).into();
     }
     let at = match browser {
         Some(b) => endpoint(browser).map_or_else(
@@ -801,7 +821,7 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
         .collect();
     let blocked = match policy_verdict(&unreachable, &problems) {
         Ok(blocked) => blocked,
-        Err(cause) => return anyhow::anyhow!("{cause}"),
+        Err(cause) => return Unreachable(cause).into(),
     };
     let stale = registered.iter().filter_map(|r| {
         let (.., copy) = read.iter().find(|(b, ..)| *b == r.browser)?;
@@ -834,7 +854,7 @@ fn not_connected(e: io::Error, browser: Option<HostBrowser>) -> anyhow::Error {
              chrome://policy lists them",
         );
     let unread = read.iter().filter_map(|(b, p, _)| b.unread_policies(p));
-    NotReady(format!(
+    NotConnected(format!(
         "{unreachable}. Start {start}. If it is already running, click the ssoxy extension's \
          icon: it reconnects and shows what went wrong{}{}{}{}{blocked}",
         off.unwrap_or_default(),

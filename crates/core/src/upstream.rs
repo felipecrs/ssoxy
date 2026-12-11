@@ -118,6 +118,12 @@ pub trait Upstream: Send + Sync + 'static {
     fn anonymous(&self) -> Option<String> {
         None
     }
+
+    /// Whether the last read failed because ssoxy can't reach the extension it reads through
+    /// ([`crate::cookie::NotConnected`]), which is the user's to fix and no sign-in.
+    fn unreachable(&self) -> bool {
+        false
+    }
 }
 
 /// What [`Upstream::refresh`] found, which decides what the proxy does about an expired session.
@@ -181,6 +187,7 @@ impl CookieReplayUpstream {
             seen: Arc::new(Mutex::new(Seen {
                 cookies: seed.clone(),
                 failure: None,
+                unreachable: false,
             })),
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
@@ -190,6 +197,12 @@ impl CookieReplayUpstream {
             quiet: false,
             reads: Default::default(),
         })
+    }
+
+    /// The startup read found the extension it reads through unreachable.
+    pub(crate) fn unreachable_at_start(self) -> Self {
+        self.seen.lock().unwrap().unreachable = true;
+        self
     }
 
     /// Looks for the sign-in lock in `dir` instead of `state` in ssoxy's data folder.
@@ -348,6 +361,10 @@ impl Upstream for CookieReplayUpstream {
         let flags = self.source.reports_flags();
         crate::cookie::anonymous_note(&self.target_origin, &seen.cookies, flags)
     }
+
+    fn unreachable(&self) -> bool {
+        self.seen.lock().unwrap().unreachable
+    }
 }
 
 impl CookieReplayUpstream {
@@ -412,6 +429,8 @@ struct Seen {
     /// Why the reads since then failed, printed once: a client that retries, or `serve`'s sign-in
     /// page, reads every few seconds.
     failure: Option<String>,
+    /// The last read failed for want of the extension ([`crate::cookie::NotConnected`]).
+    unreachable: bool,
 }
 
 /// Reads the session from `source` again and reseeds `jar` with it. `seen` holds what the source
@@ -431,6 +450,7 @@ async fn read_session(
         Ok(Ok(found)) => {
             let mut seen = seen.lock().unwrap();
             seen.failure = None;
+            seen.unreachable = false;
             if new_only && found.cookies == seen.cookies {
                 eprintln!("ssoxy: the browser still holds the session for {origin} that expired");
                 return Refresh::LoggedOut;
@@ -449,6 +469,7 @@ async fn read_session(
         Ok(Err(e)) => {
             let why = format!("could not re-read the session for {origin}: {e:#}");
             let mut seen = seen.lock().unwrap();
+            seen.unreachable = e.is::<crate::cookie::NotConnected>();
             if seen.failure.as_ref() != Some(&why) {
                 eprintln!("ssoxy: {why}");
                 seen.failure = Some(why);

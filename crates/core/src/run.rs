@@ -4,7 +4,7 @@ use crate::{
     ask,
     code::Code,
     config::RunArgs,
-    cookie::{CookieSource, Found, NoCookies, NotReady, anonymous_note},
+    cookie::{CookieSource, Found, NoCookies, NotConnected, NotReady, anonymous_note},
     expiry::login,
     notify,
     output::{self, Json, Report},
@@ -169,6 +169,7 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     }
     let mut sign_in = None;
     let mut startup = None;
+    let mut unreachable = false;
     let seed = {
         let s = source.clone();
         let t = target.clone();
@@ -219,8 +220,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             // The browser is not running yet, as when ssoxy starts with the desktop session before
             // it. Logging in is not the fix, so open nothing: a request reads again, and until the
             // browser is up its 401 says to start it.
-            Err(e) if e.is::<NotReady>() => {
+            Err(e) if e.is::<NotReady>() || e.is::<NotConnected>() => {
                 eprintln!("ssoxy: {e:#}. {MEANWHILE}");
+                unreachable = e.is::<NotConnected>();
                 startup = Some(Refresh::Failed(notify::first_line(&e)));
                 Vec::new()
             }
@@ -233,6 +235,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
         .quiet(args.quiet);
     if let Some(outcome) = startup {
         upstream = upstream.started(Some(outcome)).await;
+    }
+    if unreachable {
+        upstream = upstream.unreachable_at_start();
     }
     serve(args, upstream, sign_in).await
 }
