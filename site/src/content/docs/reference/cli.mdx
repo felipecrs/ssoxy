@@ -78,7 +78,7 @@ Options:
           [default: 0]
 
       --notify <NOTIFY>
-          Desktop notifications: before ssoxy takes the keyboard and mouse, after it gives them back, and when you must act (log in, quit the browser, ...). `auto` turns them off when `CI` is set. stderr gets every message either way
+          The overlay card in a corner of your screen: what ssoxy waits for while you sign in, before it takes the keyboard and mouse, after it gives them back, and when you must act (log in, quit the browser, ...). `auto` turns it off when `CI` is set or there is no desktop. stderr gets every message either way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -164,7 +164,7 @@ Options:
           URL opened in the browser on session expiry (default: the server's origin)
 
       --notify <NOTIFY>
-          Desktop notifications when you must act (log in, quit the browser, ...). `auto` turns them off when `CI` is set. stderr gets every message either way
+          The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when `CI` is set or there is no desktop. stderr gets every message either way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -327,7 +327,7 @@ Options:
           URL opened in the browser when you need to log in (default: the site's origin)
 
       --notify <NOTIFY>
-          Desktop notifications when you must act (log in, quit the browser, ...). `auto` turns them off when `CI` is set. stderr gets every message either way
+          The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when `CI` is set or there is no desktop. stderr gets every message either way
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -417,7 +417,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -476,7 +476,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -546,7 +546,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -606,7 +606,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -689,7 +689,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -777,7 +777,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -863,7 +863,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -920,7 +920,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -974,7 +974,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -1036,7 +1036,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -1158,7 +1158,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -1224,7 +1224,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -1302,7 +1302,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -1352,7 +1352,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set
@@ -1415,7 +1415,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --notify <NOTIFY>
-          Desktop notifications, such as the one saying a page needs you. `auto` turns them off when `CI` is set
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop
 
           Possible values:
           - auto:   On, except when the `CI` environment variable is set

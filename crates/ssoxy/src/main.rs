@@ -310,6 +310,21 @@ fn main() -> std::process::ExitCode {
     {
         ssoxy_extension::host::main();
     }
+    // The overlay card's process, which an ssoxy that has something to show starts (ADR 0057). Not a
+    // command: it has no flags and no output, takes no cards from the command line, and runs only
+    // when started that way, so a tool called `overlay` through a shim still gets its argument.
+    if std::env::args().nth(1).as_deref() == Some("overlay")
+        && std::env::args().count() == 2
+        && std::env::var_os(ssoxy_overlay::client::PROCESS_ENV).is_some()
+    {
+        return match ssoxy_overlay::serve::run() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                ssoxy_core::eprintln!("ssoxy overlay: {e}");
+                std::process::ExitCode::from(70)
+            }
+        };
+    }
     ssoxy_core::bridge::serve_if_child();
     ssoxy_core::request::serve_if_child();
     let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);

@@ -66,8 +66,8 @@ pub struct RequestArgs {
     /// URL opened in the browser when you need to log in (default: the site's origin).
     #[arg(long)]
     pub login_url: Option<Url>,
-    /// Desktop notifications when you must act (log in, quit the browser, ...). `auto` turns them
-    /// off when `CI` is set. stderr gets every message either way.
+    /// The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when
+    /// `CI` is set or there is no desktop. stderr gets every message either way.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     pub notify: Notify,
     /// Native dialogs that guide you through signing in. `auto` turns them off when `CI` is set

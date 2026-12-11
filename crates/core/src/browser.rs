@@ -295,14 +295,20 @@ pub fn no_open() -> bool {
     }
     #[cfg(not(test))]
     {
-        use clap::builder::TypedValueParser;
-        HELD.load(std::sync::atomic::Ordering::SeqCst)
-            || std::env::var_os(NO_OPEN_ENV).is_some_and(|v| {
-                no_open_parser()
-                    .parse_ref(&clap::Command::new("ssoxy"), None, &v)
-                    .unwrap_or(false)
-            })
+        HELD.load(std::sync::atomic::Ordering::SeqCst) || no_open_env()
     }
+}
+
+/// Whether [`NO_OPEN_ENV`] is set, read with the parser `--no-open` reads it with. It also keeps the
+/// overlay window from opening ([`crate::overlay`]), which AGENTS.md says no test or agent may do.
+#[cfg_attr(test, expect(dead_code))]
+pub(crate) fn no_open_env() -> bool {
+    use clap::builder::TypedValueParser;
+    std::env::var_os(NO_OPEN_ENV).is_some_and(|v| {
+        no_open_parser()
+            .parse_ref(&clap::Command::new("ssoxy"), None, &v)
+            .unwrap_or(false)
+    })
 }
 
 /// How `--no-open` and [`NO_OPEN_ENV`] read a value.

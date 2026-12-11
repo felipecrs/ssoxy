@@ -3,20 +3,14 @@
 //! allow DevTools, ...).
 //!
 //! An MCP host starts ssoxy in the background and usually hides its stderr. So every message is a
-//! line on stderr, always, and also a desktop notification unless `--notify` / `SSOXY_NOTIFY` turns
-//! them off (`auto`, the default, turns them off when `CI` is set). Only `run` notifies: the other
-//! subcommands are diagnostics run from a terminal, which shows their stderr.
+//! line on stderr, always, and also a notice card on the overlay ([`crate::overlay`]) unless
+//! `--notify` / `SSOXY_NOTIFY` turns them off (`auto`, the default, turns them off when `CI` is set,
+//! and when there is no desktop to draw on). Only `run` notifies: the other subcommands are
+//! diagnostics run from a terminal, which shows their stderr.
 //!
-//! Each OS shows them its own way:
-//!
-//! - Windows: a toast, through WinRT's `ToastNotificationManager`. The shell shows toasts only for an
-//!   AppUserModelID it knows, and an unpackaged program has none, so ssoxy registers one under
-//!   `HKCU\Software\Classes\AppUserModelId`, the key the Windows App SDK writes for unpackaged apps.
-//! - macOS: AppleScript's `display notification`, run through `osascript`. The modern
-//!   `UNUserNotificationCenter` needs an app bundle and ssoxy is a bare binary.
-//! - Linux and the BSDs: the `org.freedesktop.Notifications` service on the session D-Bus.
-//!
-//! See docs/adr/0008-notifications.md.
+//! The card is the same on every OS; the overlay process draws it (ADR 0057). A message that is
+//! part of a wait with its own phases (renewing a session, waiting for a sign-in) is a card of that
+//! wait instead, which the code that waits shows through [`crate::overlay`] itself.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -36,12 +30,11 @@ pub enum Notify {
 }
 
 /// How long a heads-up gives the user to let go of the keyboard and mouse, counted from when it is on
-/// screen. Windows shows a notification for 5 seconds by default, so the heads-up has usually left
-/// the screen before ssoxy starts typing, and cannot catch a click meant for the browser.
+/// screen. The card is taken down before ssoxy starts typing, so it never covers the takeover.
 pub const COUNTDOWN: Duration = Duration::from_secs(5);
 
-/// The longest [`flush`] waits for notifications still going out when ssoxy exits. zbus sets no
-/// timeout on a D-Bus call, so a stuck notification daemon would otherwise hold the exit forever.
+/// The longest [`flush`] waits for notifications still going out when ssoxy exits: one that is slow
+/// to start the overlay must not hold the exit.
 pub const FLUSH: Duration = Duration::from_secs(5);
 
 #[cfg(not(test))]
@@ -61,7 +54,9 @@ static HELD: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// Turn desktop notifications on or off for this process. Core's run entry points call it, and a
 /// method that can fail before reaching them calls it first, so that failure is shown too.
 pub fn init(mode: Notify) {
-    let on = enabled(mode, std::env::var_os("CI").is_some());
+    // `auto` is off where nothing can draw a card, so a server does not warn about it on every start.
+    let on = enabled(mode, std::env::var_os("CI").is_some())
+        && (mode == Notify::Always || ssoxy_overlay::window::display_available());
     #[cfg(not(test))]
     ON.store(on, Ordering::Relaxed);
     #[cfg(test)]
@@ -83,13 +78,12 @@ fn enabled(mode: Notify, ci: bool) -> bool {
     }
 }
 
-/// Whether desktop notifications are on, so that a line ssoxy tells the user reaches their
-/// desktop. `--notify never` and `CI` turn them off.
+/// Whether notice cards are on, so that a line ssoxy tells the user reaches their desktop. `--notify never` and `CI` turn them off.
 pub fn is_on() -> bool {
     on()
 }
 
-/// Print `msg` to stderr and, when notifications are on, show it on the desktop under a title made of
+/// Print `msg` to stderr and, when notifications are on, show it on the overlay under a title made of
 /// the program's name and `status`, such as `ssoxy is done`.
 pub fn tell(status: &str, msg: &str) {
     eprintln!("ssoxy: {msg}");
@@ -118,8 +112,8 @@ pub fn heads_up(msg: &str) {
     }
 }
 
-/// Show `msg` on the desktop only, when notifications are on. It goes out on a thread of its own, so
-/// a slow or missing notification service never holds up the caller; [`flush`] waits for it.
+/// Show `msg` on the overlay only, when notifications are on. It goes out on a thread of its own, so
+/// an overlay that is slow to start never holds up the caller; [`flush`] waits for it.
 pub fn desktop(status: &str, msg: &str) {
     send(status, msg, None);
 }
@@ -172,8 +166,7 @@ fn send(status: &str, msg: &str, shown_to: Option<mpsc::SyncSender<Option<Shown>
             && !WARNED.swap(true, Ordering::Relaxed)
         {
             eprintln!(
-                "ssoxy: could not show a desktop notification ({e:#}); pass --notify never to stop \
-                 trying"
+                "ssoxy: could not show the overlay card ({e:#}); pass --notify never to stop trying"
             );
         }
         if let Some(to) = shown_to
@@ -219,7 +212,7 @@ pub(crate) fn capitalized(msg: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A notification on the desktop; [`Shown::hide`] takes it down where the OS allows.
+/// A card on the overlay; [`Shown::hide`] takes it down.
 struct Shown(Box<dyn FnOnce() + Send>);
 
 impl Shown {
@@ -228,148 +221,54 @@ impl Shown {
     }
 }
 
-/// Put a notification on the desktop. Tests get a fake instead, so no test ever shows one.
-#[cfg(not(test))]
+/// Put a notice card on the overlay. Tests get a fake overlay instead ([`crate::overlay::tests`]),
+/// so no test ever opens a window.
 fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
-    show_on_desktop(title, body)
-}
-
-#[cfg(test)]
-use tests::fake_show as show;
-
-#[cfg(windows)]
-#[cfg_attr(test, expect(dead_code))]
-fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::UI::Notifications::{
-        NotificationSetting, ToastNotification, ToastNotificationManager,
-    };
-    use windows::core::HSTRING;
-    // The Windows App SDK registers an unpackaged app for notifications with this key and a
-    // DisplayName, the name the toast shows (RegisterAssets in
-    // https://github.com/microsoft/WindowsAppSDK/blob/main/dev/AppNotifications/AppNotificationUtility.cpp).
-    // Without it the shell drops the toast. Rewritten every time: it is cheap and repairs a deleted key.
-    const AUMID: &str = "felipecrs.ssoxy";
-    windows_registry::CURRENT_USER
-        .create(format!(r"Software\Classes\AppUserModelId\{AUMID}"))?
-        .set_string("DisplayName", "ssoxy")?;
-    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?;
-    // Muted in Settings, the shell takes the toast and shows nothing, so a heads-up must not wait.
-    // Until the app's first toast, Setting() fails with "Element not found" (0x80070490, seen in
-    // the e2e VM); the app is listed in Settings, and so can be muted, only after that toast.
-    if let Ok(setting) = notifier.Setting() {
-        anyhow::ensure!(
-            setting == NotificationSetting::Enabled,
-            "notifications from ssoxy are turned off in Windows Settings"
-        );
-    }
-    // The generic toast template: a bold title line and the body under it. Built as elements, so
-    // the text is never parsed as XML.
-    let xml = XmlDocument::new()?;
-    let binding = xml.CreateElement(&HSTRING::from("binding"))?;
-    binding.SetAttribute(&HSTRING::from("template"), &HSTRING::from("ToastGeneric"))?;
-    for line in [title, body] {
-        let text = xml.CreateElement(&HSTRING::from("text"))?;
-        text.SetInnerText(&HSTRING::from(line))?;
-        binding.AppendChild(&text)?;
-    }
-    let visual = xml.CreateElement(&HSTRING::from("visual"))?;
-    visual.AppendChild(&binding)?;
-    let toast = xml.CreateElement(&HSTRING::from("toast"))?;
-    toast.AppendChild(&visual)?;
-    xml.AppendChild(&toast)?;
-    let toast = ToastNotification::CreateToastNotification(&xml)?;
-    notifier.Show(&toast)?;
-    Ok(Shown(Box::new(move || {
-        let _ = notifier.Hide(&toast);
-    })))
-}
-
-#[cfg(target_os = "macos")]
-#[cfg_attr(test, expect(dead_code))]
-fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
-    use std::process::{Command, Stdio};
-    // The text goes in as arguments, never into the script, so no message can break out of it.
-    let out = Command::new("osascript")
-        .args([
-            "-e",
-            "on run argv",
-            "-e",
-            "display notification (item 2 of argv) with title (item 1 of argv)",
-            "-e",
-            "end run",
-            title,
-            body,
-        ])
-        .stdin(Stdio::null())
-        .output()?;
-    anyhow::ensure!(
-        out.status.success(),
-        "osascript failed: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
+    use std::sync::atomic::AtomicU64;
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = format!("notice-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let card = ssoxy_overlay::Card::new(
+        &id,
+        "",
+        "",
+        ssoxy_overlay::Phase::Notice {
+            title: title.to_owned(),
+            text: body.to_owned(),
+        },
     );
-    // osascript leaves nothing to take a banner down with; macOS hides it after about 5 seconds.
-    Ok(Shown(Box::new(|| {})))
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-#[cfg_attr(test, expect(dead_code))]
-fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
-    let handle = notify_rust::Notification::new()
-        .appname("ssoxy")
-        .summary(title)
-        .body(&escape_markup(body))
-        .show()?;
-    Ok(Shown(Box::new(move || handle.close())))
-}
-
-/// The Desktop Notifications spec lets a server read the body as markup, and notify-rust sends it as
-/// it is, so a page title or an error with `<` or `&` in it could be mangled or styled.
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn escape_markup(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    anyhow::ensure!(
+        crate::overlay::show(&card),
+        "no display to draw it on, or the overlay did not start"
+    );
+    Ok(Shown(Box::new(move || crate::overlay::close(&id))))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::overlay::tests::{Fake, fake, with};
     use clap::ValueEnum;
+    use ssoxy_overlay::Phase;
 
-    /// The notifications the fake desktop showed, as `title: body`.
-    static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    /// Tests that turn notifications on or wait on the threads run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    /// Stands in for the desktop: records each notification, refuses one whose body says it cannot
-    /// be shown, and takes longer than the countdown over one whose body says it is slow.
-    pub(super) fn fake_show(title: &str, body: &str) -> anyhow::Result<Shown> {
-        anyhow::ensure!(!body.contains("unshowable"), "no notification service");
-        if body.contains("slow") {
-            std::thread::sleep(COUNTDOWN + Duration::from_millis(300));
-        }
-        let shown = format!("{title}: {body}");
-        lock(&SHOWN).push(shown.clone());
-        Ok(Shown(Box::new(move || {
-            lock(&SHOWN).push(format!("taken down: {shown}"))
-        })))
-    }
-
-    /// Runs `f` on this thread with notifications in `mode`, and returns what the fake desktop
-    /// showed meanwhile, as `title: body`.
-    pub(crate) fn shown_during(mode: Notify, f: impl FnOnce()) -> Vec<String> {
-        let _serial = lock(&SERIAL);
-        let before = lock(&SHOWN).len();
-        init(mode);
-        f();
-        flush_within(Duration::from_secs(5));
-        lock(&SHOWN)[before..].to_vec()
+    /// The notice cards the fake overlay was shown, as `title: text`.
+    fn notices() -> Vec<String> {
+        with(|o| {
+            o.shown
+                .iter()
+                .filter_map(|c| match &c.phase {
+                    Phase::Notice { title, text } => Some(format!("{title}: {text}")),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     #[test]
     fn a_heads_up_shown_too_late_is_taken_down() {
-        let _serial = lock(&SERIAL);
+        let _overlay = fake(Fake {
+            delay: COUNTDOWN + Duration::from_millis(300),
+            ..Fake::default()
+        });
         init(Notify::Always);
         let start = Instant::now();
         heads_up("a slow warning");
@@ -379,13 +278,12 @@ pub(crate) mod tests {
             "it gave up after one countdown, not two: {waited:?}"
         );
         flush_within(Duration::from_secs(5));
-        let shown = lock(&SHOWN);
-        assert!(
-            shown
-                .iter()
-                .any(|n| n.starts_with("taken down: ") && n.ends_with("A slow warning")),
-            "{shown:?}"
-        );
+        let (shown, closed) = with(|o| (o.shown.clone(), o.closed.clone()));
+        let late = shown
+            .iter()
+            .find(|c| matches!(&c.phase, Phase::Notice { text, .. } if text == "A slow warning"))
+            .expect("shown");
+        assert!(closed.contains(&late.id), "{closed:?}");
     }
 
     #[test]
@@ -408,7 +306,7 @@ pub(crate) mod tests {
 
     #[test]
     fn flush_waits_for_notifications_going_out_but_not_past_its_deadline() {
-        let _serial = lock(&SERIAL);
+        let _overlay = fake(Fake::default());
         let start = Instant::now();
         lock(&SENDING).push(std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(200))
@@ -430,7 +328,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_heads_up_that_could_not_be_shown_does_not_wait() {
-        let _serial = lock(&SERIAL);
+        let _overlay = fake(Fake {
+            down: true,
+            ..Fake::default()
+        });
         init(Notify::Always);
         let start = Instant::now();
         heads_up("an unshowable warning");
@@ -443,7 +344,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exit_shows_why_ssoxy_stopped() {
-        let _serial = lock(&SERIAL);
+        let _overlay = fake(Fake::default());
         init(Notify::Always);
         let code = crate::run::exit(Err(anyhow::anyhow!(
             "log in to the site first\nevery profile that was checked"
@@ -452,20 +353,12 @@ pub(crate) mod tests {
             format!("{code:?}"),
             format!("{:?}", std::process::ExitCode::from(70))
         );
-        let shown = lock(&SHOWN);
+        let shown = notices();
         assert!(
             shown
                 .iter()
                 .any(|n| n.ends_with(" stopped: Log in to the site first")),
             "{shown:?}"
-        );
-    }
-
-    #[test]
-    fn markup_in_a_linux_body_is_escaped() {
-        assert_eq!(
-            escape_markup("a <b>title</b> & co"),
-            "a &lt;b&gt;title&lt;/b&gt; &amp; co"
         );
     }
 

@@ -19,6 +19,8 @@ ssoxy-extension = { path = "../extension" }
 ssoxy-capture = { path = "../capture" }
 ssoxy-webtools = { path = "../webtools" }
 ssoxy-tui = { path = "../tui" }
+# `ssoxy overlay`, the process that draws the cards (ADR 0057).
+ssoxy-overlay = { path = "../overlay" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"

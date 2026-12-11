@@ -148,9 +148,10 @@ pub struct RunArgs {
     /// Local port for the proxy; 0 picks a free one.
     #[arg(long, default_value_t = 0)]
     pub port: u16,
-    /// Desktop notifications: before ssoxy takes the keyboard and mouse, after it gives them back,
-    /// and when you must act (log in, quit the browser, ...). `auto` turns them off when `CI` is set.
-    /// stderr gets every message either way.
+    /// The overlay card in a corner of your screen: what ssoxy waits for while you sign in, before
+    /// it takes the keyboard and mouse, after it gives them back, and when you must act (log in,
+    /// quit the browser, ...). `auto` turns it off when `CI` is set or there is no desktop. stderr
+    /// gets every message either way.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     pub notify: Notify,
     /// Print only errors and what needs you, not which cookies ssoxy sends. Shims run quiet unless

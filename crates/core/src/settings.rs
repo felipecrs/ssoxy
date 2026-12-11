@@ -85,7 +85,8 @@ pub struct Config {
     /// overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Choice<Ask>>,
-    /// Desktop notifications. `auto` turns them off when `CI` is set. `SSOXY_NOTIFY` overrides it.
+    /// The overlay card that shows what ssoxy waits for. `auto` turns it off when `CI` is set or
+    /// there is no desktop. `SSOXY_NOTIFY` overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Choice<Notify>>,
     /// Print only errors and what needs you. Shims are quiet unless this or `SSOXY_QUIET` says
@@ -273,7 +274,7 @@ pub struct Site {
     /// Native dialogs for this site; see the top-level `ask`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Choice<Ask>>,
-    /// Desktop notifications for this site; see the top-level `notify`.
+    /// The overlay card for this site; see the top-level `notify`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Choice<Notify>>,
     /// Print only errors and what needs you; see the top-level `quiet`.
