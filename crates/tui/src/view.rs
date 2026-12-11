@@ -11,9 +11,9 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
+use unicode_width::UnicodeWidthStr;
 
-/// The smallest terminal the dashboard draws in; a smaller one gets a note, not a broken frame. Up
-///
+/// The smallest terminal the dashboard draws in; a smaller one gets a note, not a broken frame.
 pub const MIN: (u16, u16) = (30, 8);
 
 /// Below this many lines a tab keeps only its list.
@@ -52,11 +52,15 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
     t.finish(f.buffer_mut());
 }
 
-/// A question in a box in the middle of the screen, wrapped, so that it is read whole at any width.
+/// A question in a box in the middle of the screen, wrapped to its width. Where the screen has not
+/// the lines for all of it the middle is left out, marked with `…`: the end of a question is what
+/// it asks and what else it does (which browsers read the same file), so it is never the end
+/// that is cut.
 fn question(f: &mut Frame, area: Rect, text: &str, t: &Theme) {
     let w = area.width.min(72);
     let inner = usize::from(w.saturating_sub(2)).max(1);
-    let lines: Vec<Line> = wrap(&clean(text), inner)
+    let room = usize::from(area.height.saturating_sub(2)).max(1);
+    let lines: Vec<Line> = shorten(wrap(&clean(text), inner), room)
         .into_iter()
         .map(Line::raw)
         .collect();
@@ -69,6 +73,26 @@ fn question(f: &mut Frame, area: Rect, text: &str, t: &Theme) {
             .block(t.block(" Confirm ")),
         rect,
     );
+}
+
+/// `lines` in `room` lines: the first ones and the last two, with a line of `…` between.
+fn shorten(mut lines: Vec<String>, room: usize) -> Vec<String> {
+    if lines.len() <= room {
+        return lines;
+    }
+    let tail = match room {
+        0..=2 => 1,
+        _ => 2,
+    }
+    .min(room);
+    let head = room.saturating_sub(tail + 1);
+    let last = lines.split_off(lines.len() - tail);
+    lines.truncate(head);
+    if room > tail {
+        lines.push("…".to_owned());
+    }
+    lines.extend(last);
+    lines
 }
 
 /// A `w` by `h` box in the middle of `area`.
@@ -92,12 +116,8 @@ fn pick_list(f: &mut Frame, area: Rect, app: &App, pick: &Pick, t: &Theme) {
             usize::from(area.width).saturating_sub(4)
         )
     );
-    let wide = labels
-        .iter()
-        .map(|l| l.chars().count() + 4)
-        .max()
-        .unwrap_or(0);
-    let w = wide.max(title.chars().count() + 2) as u16;
+    let wide = labels.iter().map(|l| l.width() + 4).max().unwrap_or(0);
+    let w = wide.max(title.width() + 2) as u16;
     let rect = centered(area, w, labels.len() as u16 + 2);
     let rows = usize::from(rect.height.saturating_sub(2));
     let from = window(pick.sel, labels.len(), rows);
@@ -1108,6 +1128,102 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| draw(f, a, theme)).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    /// Every mark the dashboard draws, on every tab and in each box, in the full Unicode theme.
+    fn drawn_symbols() -> std::collections::BTreeSet<String> {
+        let (_d, mut a) = app();
+        let theme = theme();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut take = |a: &App, w, h| {
+            for cell in buffer(a, w, h, &theme).content() {
+                seen.insert(cell.symbol().to_owned());
+            }
+        };
+        for (w, h) in [(120, 40), (60, 16), (40, 12), (30, 8)] {
+            for tab in Tab::ALL {
+                a.tab = tab;
+                take(&a, w, h);
+                a.help = true;
+                take(&a, w, h);
+                a.help = false;
+                a.log.detail = tab == Tab::Log;
+                take(&a, w, h);
+            }
+        }
+        // The boxes: a list of values, a question, a prompt.
+        a.log.detail = false;
+        a.key(press(KeyCode::Char('5')));
+        crate::tabs::select(&mut a, 1);
+        a.key(press(KeyCode::Enter));
+        take(&a, 60, 16);
+        a.pick = None;
+        a.confirm = Some(crate::state::Confirm::Setup {
+            id: "chrome".into(),
+            also: vec!["Brave".into()],
+        });
+        take(&a, 60, 16);
+        a.confirm = None;
+        a.key(press(KeyCode::Char('/')));
+        take(&a, 60, 16);
+        seen
+    }
+
+    #[test]
+    fn every_non_ascii_mark_the_dashboard_draws_has_an_ascii_stand_in() {
+        let marks = drawn_symbols();
+        // Letters are the text of a file or of the schema (`café`), not marks the dashboard draws.
+        let unicode: Vec<_> = marks
+            .iter()
+            .filter(|m| !m.is_ascii() && !m.chars().any(char::is_alphabetic))
+            .collect();
+        assert!(unicode.len() >= 8, "a screen draws more than {unicode:?}");
+        for mark in unicode {
+            assert_ne!(
+                crate::theme::ascii_of(mark),
+                "?",
+                "no stand-in for {mark:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_too_long_for_the_screen_loses_its_middle_and_keeps_its_end() {
+        let (_d, mut a) = app();
+        a.tab = Tab::Extension;
+        a.confirm = Some(crate::state::Confirm::Setup {
+            id: "chrome".into(),
+            also: vec!["Brave".into()],
+        });
+        for (w, h) in [(30, 8), (40, 9), (60, 12), (120, 40)] {
+            let text = screen(&a, w, h, &theme());
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains("Confirm"), "{w}x{h}\n{text}");
+            // The end of the question is always there: which browsers read the same file.
+            assert!(
+                flat.contains("use the same file, which they read as well?")
+                    || flat.contains("use the same file, which they read as well ?")
+                    || (flat.contains("same file") && flat.contains("well?")),
+                "{w}x{h}\n{text}"
+            );
+            let all = flat.contains("registry");
+            // What is left out is marked, and nothing is marked when all of it fits.
+            assert_eq!(all, !flat.contains('…'), "{w}x{h}\n{text}");
+            assert_eq!(text.lines().count(), usize::from(h));
+        }
+        let small = screen(&a, 30, 8, &theme());
+        assert!(small.contains('…'), "{small}");
+    }
+
+    #[test]
+    fn a_wide_mark_counts_as_the_cells_it_takes_in_a_box_and_a_wrap() {
+        use crate::fmt::wrap;
+        use unicode_width::UnicodeWidthStr;
+        for line in wrap("日本語の文章はここで折り返される 日本語", 10) {
+            assert!(line.width() <= 10, "{line:?}");
+        }
+        // A character wider than the line goes on a line of its own and the text goes on.
+        assert_eq!(wrap("日日", 1), ["日", "日"]);
     }
 
     #[test]

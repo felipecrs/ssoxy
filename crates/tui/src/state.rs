@@ -374,7 +374,7 @@ impl App {
                     tabs::opened(self);
                 }
             }
-            KeyCode::Char('/') if self.tab.filters() => {
+            KeyCode::Char('/') => {
                 let text = self.filter().to_owned();
                 self.input = Some(Input {
                     prompt: Prompt::Filter,

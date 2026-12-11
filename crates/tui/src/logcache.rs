@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(hosts(&log), ["h11", "h10", "h9", "h8", "h7"]);
         // The cap holds across a read from the start too.
         append(&path, "\n");
-        std::fs::write(&path, std::fs::read(&path).unwrap()[40..].to_vec()).unwrap();
+        std::fs::write(&path, &std::fs::read(&path).unwrap()[40..]).unwrap();
         assert!(cache.read(&path).events.len() <= 5);
         // The cap a log gets without asking is the one of the constant.
         assert_eq!(Cache::default().max, 0);

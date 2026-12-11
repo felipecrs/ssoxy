@@ -1,6 +1,7 @@
 //! Small text helpers shared by the tabs. Everything that came from a file goes through [`clean`]
 //! before it is drawn: a log line or a config value must not drive the terminal.
 use ssoxy_core::log::Timestamp;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// `text` on one line, its control characters escaped (ADR 0051: what a file says never drives the
 /// terminal).
@@ -32,7 +33,7 @@ pub fn clip(text: &str, max: usize) -> String {
     ssoxy_core::log::clip(text, max)
 }
 
-/// `text` broken into lines of at most `width` characters, at spaces where it can be and in the
+/// `text` broken into lines of at most `width` cells, at spaces where it can be and in the
 /// middle of a word that is longer than a line. What the help and the questions are drawn from, so
 /// that the number of lines is known and the last one is never cut.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -43,7 +44,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     for word in text.split_whitespace() {
         let mut word = word;
         loop {
-            let n = word.chars().count();
+            let n = word.width();
             let gap = usize::from(len > 0);
             if len + gap + n <= width {
                 if gap > 0 {
@@ -58,11 +59,18 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
                 len = 0;
                 continue;
             }
-            // A word longer than a line, which is cut where the line ends.
-            let at = word
-                .char_indices()
-                .nth(width)
-                .map_or(word.len(), |(i, _)| i);
+            // A word longer than a line, which is cut where the line ends (never to nothing: a
+            // character wider than the line goes on a line of its own).
+            let mut used = 0;
+            let mut at = word.len();
+            for (i, c) in word.char_indices() {
+                let w = c.width().unwrap_or(0);
+                if used + w > width && i > 0 {
+                    at = i;
+                    break;
+                }
+                used += w;
+            }
             lines.push(word[..at].to_owned());
             word = &word[at..];
         }

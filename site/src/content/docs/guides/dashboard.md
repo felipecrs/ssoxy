@@ -59,10 +59,16 @@ answers a question with yes and never leaves a prompt: `y` and `Enter` do.
 While the dashboard is open it takes the mouse from the terminal, so a drag does not select text.
 `M` gives the mouse back and takes it again; in most terminals Shift with a drag selects without it.
 
+The dashboard puts the terminal back when it quits, panics, or gets `SIGINT`, `SIGTERM` or `SIGHUP`
+(on Windows, Ctrl-Break or the closing of the console). A kill that cannot be caught (`kill -9`, the
+task manager) leaves the terminal reporting mouse movements, which shows as text such as `^[[<35;80;20M`
+on the next prompt. In a shell, `reset` fixes it, or `printf '\e[?1003l\e[?1006l\e[?1000l\e[?2004l'`
+turns the reporting off and leaves the rest as it is. On Windows, close the tab or run `cls`.
+
 ## Small terminals and plain ones
 
 The dashboard draws from 30 columns by 8 lines. A table that does not fit leaves out its least
-important columns first (in the Log, `TOOK`, then `KIND`, then the host), and the footer keeps `?`
+important columns first (in the Log, `TOOK`, then `KIND`, then `TIME`, then the host), and the footer keeps `?`
 and as many keys as fit. Under 20 lines the Services tab drops its extension and method boxes. At
 40 by 12 every tab still shows its cursor row, what matters of it, and how to get help.
 
@@ -114,9 +120,10 @@ a sample config file and log.
   process id. They write a `running` line to the log once they have run for a second; a command that
   was killed wrote no ending, and one whose process is gone (or was started at another time than the
   line says, as when the system reuses its process id) is not listed.
-- **Waiting now** appears only when a command's log line says it waits for you, such as for a
-  sign-in or for you to allow a site in the extension. It names the site, what the command waits for
-  and for how long, and it goes away when the command ends or its process is gone. The commands
+- **Waiting now** appears only when a command's log line has a `waiting` field of `allow` (for you to
+  allow a site in the extension) or `sign_in`; any other word is ignored. It names the site, what
+  the command waits for and for how long, and it goes away when the command ends, when its process
+  is gone, or when the same process writes another line (a command that keeps running goes on). The commands
   that wait do not write such a line yet ([ADR 0059](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0059-dashboard-is-cheap-live-clickable-and-narrow-safe.md)
   says what it looks like), so this strip stays hidden until they do.
 - **Extension** lists the browsers where the ssoxy extension is connected, with its version.

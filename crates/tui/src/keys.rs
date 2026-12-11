@@ -256,13 +256,26 @@ mod tests {
         let source = source.split("#[cfg(test)]").next().unwrap_or(source);
         let mut out = Vec::new();
         for part in source.split("KeyCode::Char(").skip(1) {
-            let head = part.split(')').next().unwrap_or_default();
-            // `Char(c)` and `Char(c @ '1'..='9')` bind a variable, not a key.
+            // Up to the parenthesis that closes `Char(`.
+            let mut depth = 1;
+            let end = part
+                .char_indices()
+                .find(|(_, c)| {
+                    depth += i32::from(*c == '(') - i32::from(*c == ')');
+                    depth == 0
+                })
+                .map_or(part.len(), |(i, _)| i);
+            let mut head = &part[..end];
+            // `Char(c)` binds a variable, not a key; `Char(c @ ('i' | 'u'))` binds one to keys.
             if head.starts_with(|c: char| c.is_alphabetic()) {
-                continue;
+                match head.split_once('@') {
+                    Some((_, keys)) => head = keys,
+                    None => continue,
+                }
             }
+            let head = head.trim().trim_start_matches('(').trim_end_matches(')');
             out.extend(head.split('|').filter_map(|alt| {
-                let alt = alt.trim().strip_prefix('\'')?.strip_suffix('\'')?;
+                let alt = alt.trim().strip_prefix('\'')?;
                 alt.chars().next()
             }));
         }
@@ -308,7 +321,7 @@ mod tests {
 
     #[test]
     fn the_scan_for_bound_keys_reads_what_it_should() {
-        let source = "match k.code { KeyCode::Char('q') => 1, KeyCode::Char('y' | 'Y') | KeyCode::Enter => 2, KeyCode::Char(c @ '1'..='9') => 3, KeyCode::Char(c) => 4 }\n#[cfg(test)]\nmod tests { KeyCode::Char('z') }";
-        assert_eq!(bound(source), ['q', 'y', 'Y']);
+        let source = "match k.code { KeyCode::Char('q') => 1, KeyCode::Char('y' | 'Y') | KeyCode::Enter => 2, KeyCode::Char(c @ '1'..='9') => 3, KeyCode::Char(c @ ('i' | 'u')) => 5, KeyCode::Char(c) => 4 }\n#[cfg(test)]\nmod tests { KeyCode::Char('z') }";
+        assert_eq!(bound(source), ['q', 'y', 'Y', '1', 'i', 'u']);
     }
 }

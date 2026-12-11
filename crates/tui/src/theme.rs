@@ -182,37 +182,58 @@ impl Theme {
     }
 }
 
-/// What stands for a mark that is not ASCII, when only ASCII can be drawn.
-fn ascii_of(symbol: &str) -> &'static str {
-    match symbol {
-        "│" | "▏" => "|",
-        "─" => "-",
-        "╭" | "╮" | "╰" | "╯" | "┌" | "┐" | "└" | "┘" | "├" | "┤" | "┬" | "┴" | "┼" => {
-            "+"
-        }
-        "◆" | "●" => "*",
-        "·" => ".",
-        "…" => "~",
-        "✓" => "+",
-        "✗" | "×" => "x",
-        "↑" => "^",
-        "↓" => "v",
-        "→" => ">",
-        "←" => "<",
-        "“" | "”" => "\"",
-        "‘" | "’" => "'",
-        "–" | "—" => "-",
-        // The chart of uses per minute, from none to the most.
-        "▁" => "_",
-        "▂" => ".",
-        "▃" => ":",
-        "▄" => "-",
-        "▅" => "=",
-        "▆" => "+",
-        "▇" => "*",
-        "█" => "#",
-        _ => "?",
-    }
+/// What stands for a mark that is not ASCII, when only ASCII can be drawn. A mark the dashboard
+/// draws that is not in this table shows as `?`, and a test that draws every tab fails on it.
+pub const STAND_INS: &[(&str, &str)] = &[
+    ("│", "|"),
+    ("▏", "|"),
+    ("─", "-"),
+    ("╭", "+"),
+    ("╮", "+"),
+    ("╰", "+"),
+    ("╯", "+"),
+    ("┌", "+"),
+    ("┐", "+"),
+    ("└", "+"),
+    ("┘", "+"),
+    ("├", "+"),
+    ("┤", "+"),
+    ("┬", "+"),
+    ("┴", "+"),
+    ("┼", "+"),
+    ("◆", "*"),
+    ("●", "*"),
+    ("·", "."),
+    ("…", "~"),
+    ("✓", "+"),
+    ("✗", "x"),
+    ("×", "x"),
+    ("↑", "^"),
+    ("↓", "v"),
+    ("→", ">"),
+    ("←", "<"),
+    ("“", "\""),
+    ("”", "\""),
+    ("‘", "'"),
+    ("’", "'"),
+    ("–", "-"),
+    ("—", "-"),
+    // The chart of uses per minute, from none to the most.
+    ("▁", "_"),
+    ("▂", "."),
+    ("▃", ":"),
+    ("▄", "-"),
+    ("▅", "="),
+    ("▆", "+"),
+    ("▇", "*"),
+    ("█", "#"),
+];
+
+pub fn ascii_of(symbol: &str) -> &'static str {
+    STAND_INS
+        .iter()
+        .find(|(mark, _)| *mark == symbol)
+        .map_or("?", |(_, plain)| plain)
 }
 
 #[cfg(test)]
@@ -268,15 +289,14 @@ mod tests {
     }
 
     #[test]
-    fn every_mark_the_dashboard_draws_has_a_stand_in_in_ascii() {
-        for symbol in [
-            "│", "─", "╭", "╮", "╰", "╯", "◆", "●", "·", "…", "✓", "✗", "×", "↑", "↓", "→", "▏",
-            "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█",
-        ] {
-            let plain = ascii_of(symbol);
-            assert!(plain.is_ascii() && plain != "?", "{symbol} -> {plain}");
+    fn a_stand_in_is_ascii_and_a_mark_nobody_knows_is_a_question_mark() {
+        for (mark, plain) in STAND_INS {
+            assert!(
+                !mark.is_ascii() && plain.is_ascii() && *plain != "?",
+                "{mark}"
+            );
+            assert_eq!(ascii_of(mark), *plain);
         }
-        // What is not known is a `?`, not a mark that breaks the line.
         assert_eq!(ascii_of("日"), "?");
     }
 

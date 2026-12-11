@@ -70,11 +70,6 @@ impl Tab {
         Tab::ALL[(i + delta).rem_euclid(Tab::ALL.len() as isize) as usize]
     }
 
-    /// Whether `/` narrows its list: every tab has one.
-    pub fn filters(self) -> bool {
-        true
-    }
-
     /// The keys of the tab for the footer and the help, after the ones every tab has.
     pub fn keys(self) -> &'static [(&'static str, &'static str)] {
         match self {

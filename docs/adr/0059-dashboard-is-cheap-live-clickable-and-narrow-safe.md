@@ -1,8 +1,8 @@
 # ADR 0059: The dashboard costs little per tick, follows the log, takes the mouse and fits small terminals
 
 Status: accepted (2026-12-11). Builds on [ADR 0051](0051-terminal-dashboard.md) and
-[ADR 0052](0052-dashboard-configures-everything.md). It reverses one decision of both: the dashboard
-now captures the mouse (see "The mouse"). The guarantees of 0051 stand: it refuses without a terminal
+[ADR 0052](0052-dashboard-configures-everything.md). It amends both: the dashboard now captures the
+mouse (see "The mouse"), where 0051 and 0052 left it out. The guarantees of 0051 stand: it refuses without a terminal
 on stdin and stdout, shows no cookie, query or page text, writes the config only through `edit.rs`,
 and gives an agent no screen to drive.
 
@@ -20,9 +20,12 @@ or plain terminal:
 
 ### Per-tick cost: read what was appended, rebuild what changed
 
-Measured first, in release, with 500 sites and a log of 50 MB (33,646 lines kept), by the ignored test
+Measured in release, with 500 sites and a log of 50 MB (33,646 lines kept), by the ignored test
 `data::cost::tick_cost` (`SSOXY_COST_MB=50 cargo test -p ssoxy-tui --release tick_cost -- --ignored
---nocapture`):
+--nocapture`). The "after" column is three runs of that command. The "before" column was measured once,
+on the loader of master at `ced421fb`, timing the same calls (load, unchanged load, load after an
+append, draw) against the same generated log; that loader no longer exists, so the column cannot be
+reproduced from this branch, only from that commit with the timing calls added by hand:
 
 | Step | Before | After |
 |------|-------:|------:|
@@ -52,14 +55,21 @@ What changed:
   Events are shared (`Arc`), so a snapshot copies pointers.
 - The parsed config and the settings built from it are cached on the config file's stamp, and dropped
   when the dashboard itself writes (`Loader::forget`). The list of commands still running is
-  recomputed only when the log changed.
+  recomputed only when the log changed. The worker that reads every second and the dashboard's own
+  reads after a change share one loader, so the log is in memory once.
+- The lines kept are capped at 100,000 (`MAX_EVENTS`) after every read, oldest first, so a log that
+  grows while the dashboard is open does not grow its memory.
 - `tests` in `logcache.rs` bound the cost: a 50 MB log is read from its end, `bytes_read` stays under
   `READ_CAP`, and a tick with nothing new reads 0 bytes.
 
 ### The log follows, and every tab filters
 
-The Log tab keeps its cursor as a key made of the line's time, its sequence number and its text, so
-a line that moves down as others arrive is still found. It follows the newest line, or pauses
+The Log tab keeps its cursor as a key made of the line's time and what it says (kind, name, host,
+client, result, error, time taken), plus which of the identical lines of that moment it is. Where the
+line sits in the files is not part of it, since a rotation or a prune reads the files again and numbers
+the lines anew. A line that moves down as others arrive, or after a read from the start, is still found.
+The count of lines that arrived while paused is worked out when the lines or filters change, not at
+every frame. It follows the newest line, or pauses
 where the cursor is; the title says `following`, `paused` or `paused, N new`. `f` and `Space` toggle,
 moving off the newest line pauses, and going back to it follows.
 
@@ -70,10 +80,14 @@ match, `Esc` drops the filter in the prompt and again after it. What is typed or
 
 ### The help is the key table, and a test holds them together
 
-`keys.rs` is the one table of keys. The help overlay (`?`) is drawn from it and scrolls, the docs page's
-tables are generated from it, and a test reads the source of `state.rs` and of every tab for
-`KeyCode::Char('x')` and fails when a bound key is not named in the table. The footer shows the open
-tab's keys, drops `q`, then `Tab`, then the tab's last keys as the width shrinks, and always keeps `?`.
+`keys.rs` is the one table the help overlay (`?`) and the docs page's tables are drawn from. The keys
+themselves are still dispatched by hand-written `match`es in `state.rs` and the tabs, and each tab's
+footer list (`KEYS`) is a third list: they are held together by tests, not generated from one table.
+A test reads the source of `state.rs` and of every tab for `KeyCode::Char('x')` (including
+`Char(c @ ('i' | 'u'))`) and fails when a bound key is not named in the table, and another fails when
+a footer key is not described. Generating all three from one table would put a macro or a
+function-pointer table between each key and what it does, for a list that changes a few times a year;
+the tests were the smaller change. The footer shows the open tab's keys, drops `q`, then `Tab`, then the tab's last keys as the width shrinks, and always keeps `?`.
 
 ### The mouse
 
@@ -84,8 +98,22 @@ terminals regardless), so copying a host stays possible. The mouse calls the fun
 - a click on a tab opens it; on a row moves the cursor, and on the row the cursor is on presses `Enter`;
 - a click on a key in the footer presses it, except `d`, which writes at once;
 - the wheel moves three rows, or scrolls the help or a list of values;
-- in a list of values a click chooses and a second click on the chosen line writes it; a click outside
-  cancels; a click never answers a question yes and never leaves a prompt.
+- in a list of values a click chooses a line and a second click on the line it chose writes it (the
+  line the list starts on is not chosen until it is clicked, so a double click never writes a value
+  nobody pointed at); a click outside cancels; a click never answers a question yes and never leaves a
+  prompt.
+
+Capture reports every movement of the pointer. Movements are dropped as they are read, they do not
+redraw the screen, and they never count in deciding whether a burst of keys is a paste (a terminal
+without bracketed paste, such as the Windows console, delivers a paste as keys, and the dashboard
+turns a long enough run of them into one paste so that `m`, `b` and `y` in it are not commands). The
+screen is drawn again only when an event was handled or a snapshot came in, and before a click that
+follows another event of the same batch, so a click is aimed at the screen the person saw.
+
+The terminal is put back on a panic, on exit, and on `SIGINT`, `SIGTERM` and `SIGHUP` (Unix) or
+Ctrl-Break and the closing of the console (Windows, `SetConsoleCtrlHandler`, declared in the crate so
+that no dependency is added). `SIGKILL` cannot be caught: the docs page gives the command that turns
+the mouse reporting off. A failure to turn the capture off or on with `M` is ignored, as at the start.
 
 Where things are comes from the frame just drawn (`Hits`), so a click on a row that has scrolled away
 or on a part that is not drawn does nothing. A test clicks every footer key of every tab on four rows
@@ -103,16 +131,27 @@ Color: `NO_COLOR` turns it off. Otherwise 24 bits on Windows, `COLORTERM=truecol
 256-color cube when `TERM` has `256`, and the 16 colors of the user's palette for anything else. ASCII
 only when `SSOXY_TUI_ASCII` is set, `TERM` is `linux` or `dumb`, or the locale is not UTF-8 (not on
 Windows). Where color or reverse video may not tell the cursor row, the open tab is in brackets and a
-`>` stands in the border of the cursor row. The ASCII stand-ins are applied to the drawn buffer
-(`Theme::finish`), so a symbol a tab draws that has no stand-in shows as `?` and a test fails on it.
+`>` stands in the border of the cursor row. The ASCII stand-ins are one table (`STAND_INS`) applied to
+the drawn buffer (`Theme::finish`). A test draws every tab, each box and the help, collects the marks
+that came out, and fails on one without a stand-in. Letters are the text of a file, not marks, and
+show as `?` in ASCII mode.
+
+A question that does not fit the screen (the confirm box at 30 by 8) loses its middle lines, marked
+with `…`, and keeps its last two, which say what else the command does, such as which browsers read
+the same manifest. Boxes and the wrapping of the help and questions are measured in cells
+(`unicode-width`, which ratatui uses), not characters; the table columns still count characters, so
+a wide character in a host from the log can push a column by a cell.
 
 ### The waiting strip
 
 The Services tab has a strip, "Waiting now: ssoxy needs you", for commands that wait for the person.
-A log line with outcome `running` or `waiting` and a `waiting` field (`allow`, `sign_in`, or the writer's
-own words) is a wait; it counts while it has no ending line and its process (the `pid` of the line, with
-the start time) is alive. A wait is not a use and not a problem. The reader is generic and tested with
-lines written by hand.
+A log line with outcome `running` or `waiting` and a `waiting` field of `allow` or `sign_in` is a wait;
+an outcome of `waiting` without the field is not one, and any other word in the field is ignored,
+since the log is a file anyone can write and what it says is not drawn unless the dashboard knows it.
+A wait counts while it has no ending line, its process (the `pid` of the line, with the start time) is
+alive, and the process has written no later line: a command that keeps running (`mcp`, `web mcp`)
+writes a plain `running` line when the wait is over. A wait is not a use and not a problem. The reader
+is generic and tested with lines written by hand.
 
 No command writes such a line on master yet: the allow wait of ADR 0049 and the sign-in wait are in code
 that the overlay and quiet-fetch branches are changing, so the writers go in after them. Until then the
