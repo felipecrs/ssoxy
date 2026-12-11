@@ -85,9 +85,10 @@ impl Window {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(false);
+        // `setFloatingPanel` sets the floating level (3), so the level comes after it.
+        panel.setFloatingPanel(true);
         panel.setLevel(NSStatusWindowLevel);
         panel.setHidesOnDeactivate(false);
-        panel.setFloatingPanel(true);
         panel.setAcceptsMouseMovedEvents(true);
         // SAFETY: the panel is ours and nothing else holds it, so it is not released twice.
         unsafe { panel.setReleasedWhenClosed(false) };

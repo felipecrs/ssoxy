@@ -159,7 +159,11 @@ fn send(status: &str, msg: &str, shown_to: Option<mpsc::SyncSender<Option<Shown>
     }
     let title = format!("{} {status}", program());
     let body = capitalized(msg);
+    #[cfg(test)]
+    let here = crate::overlay::tests::here();
     let thread = std::thread::spawn(move || {
+        #[cfg(test)]
+        crate::overlay::tests::set_notice_thread(here);
         let shown = show(&title, &body);
         if let Err(e) = &shown
             // Once: a machine with no notification service would otherwise repeat it every time.

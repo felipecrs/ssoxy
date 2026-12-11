@@ -222,6 +222,9 @@ pub(crate) mod tests {
         /// Whether this thread's test has put an overlay in place: [`available`] is false for the
         /// others, whatever a test running beside them holds.
         static HERE: Cell<bool> = const { Cell::new(false) };
+        /// This is the thread that shows a notice for a test's thread: the switch for notifications
+        /// is the test thread's own, and was checked before this thread started.
+        static NOTICE: Cell<bool> = const { Cell::new(false) };
     }
 
     fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
@@ -257,10 +260,22 @@ pub(crate) mod tests {
         HERE.get() && lock(&FAKE).as_ref().is_some_and(|f| !f.down)
     }
 
+    /// Whether this thread belongs to a test that has an overlay: the thread that shows a notice
+    /// takes it from the one that started it.
+    pub fn here() -> bool {
+        HERE.get()
+    }
+
+    pub fn set_notice_thread(here: bool) {
+        HERE.set(here);
+        NOTICE.set(true);
+    }
+
     pub fn fake_show(card: &Card) -> bool {
-        // As the real overlay: nothing shows while notifications are off. The thread a notice is
-        // shown on checked that already, and is not the test's own.
-        if HERE.get() && !crate::notify::is_on() {
+        // Only a test that has an overlay shows on it: a test running beside it, with none, must not
+        // put its cards on the other's. As the real overlay, nothing shows while notifications are
+        // off (the thread a notice is shown on checked that already).
+        if !HERE.get() || (!NOTICE.get() && !crate::notify::is_on()) {
             return false;
         }
         let delay = lock(&FAKE).as_ref().map(|f| f.delay).unwrap_or_default();
@@ -280,6 +295,9 @@ pub(crate) mod tests {
     }
 
     pub fn fake_close(id: &str) {
+        if !HERE.get() {
+            return;
+        }
         if let Some(f) = lock(&FAKE).as_mut() {
             f.closed.push(id.to_owned());
         }
