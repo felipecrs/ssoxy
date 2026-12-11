@@ -32,6 +32,9 @@ pub struct Env {
     pub browsers: fn() -> Vec<ssoxy_extension::BrowserStatus>,
     /// Whether the overlay process (the cards that say what ssoxy waits for) is running now.
     pub overlay: fn() -> bool,
+    /// Why no card would be shown (the mode `notify` says, `SSOXY_NO_OPEN`, `CI`, no display), or
+    /// `None` when one would.
+    pub overlay_off: fn(Option<&str>) -> Option<&'static str>,
     /// The time.
     pub now: fn() -> Timestamp,
     /// An environment variable that is set, an empty one included, as `settings::expand` counts it
@@ -55,6 +58,7 @@ impl Env {
             extension: services::connected,
             browsers: ssoxy_extension::browsers,
             overlay: ssoxy_core::overlay::running,
+            overlay_off: ssoxy_core::overlay::off_because,
             now: Timestamp::now,
             var: |k| ssoxy_core::settings::env_value(k),
             cli,
@@ -98,6 +102,8 @@ pub struct Event {
     /// What a command that is waiting waits for (`allow` or `sign_in`), from the `waiting` field of
     /// its line; empty for a line that is not a wait, and for any other word in the field.
     pub reason: String,
+    /// When the wait began, from the `since` field of a `waiting` line.
+    pub since: Option<Timestamp>,
     /// Where the line is in the files, to put lines with the same time in the order they were
     /// written ([`crate::logcache`]).
     pub seq: u64,
@@ -223,6 +229,7 @@ impl Event {
             reason: Some(s("waiting"))
                 .filter(|w| matches!(w.as_str(), "allow" | "sign_in"))
                 .unwrap_or_default(),
+            since: text(v, "since").and_then(|t| t.parse().ok()),
             pid: v
                 .get("pid")
                 .and_then(Value::as_u64)
@@ -361,10 +368,12 @@ impl Loader {
         let (config, settings, notify) = parsed;
         let sites = sites::load(env, now, &log.events, &config);
         let mut services = services::load(env, now, &log.events, &self.unended, &sites, &self.ext);
-        services.overlay = services::Overlay::of(
-            (env.var)("SSOXY_NOTIFY").or(notify).as_deref(),
-            (env.overlay)(),
-        );
+        // An empty variable is no variable, as the command line reads it.
+        let notify = (env.var)("SSOXY_NOTIFY")
+            .filter(|v| !v.is_empty())
+            .or(notify);
+        services.overlay =
+            services::Overlay::of((env.overlay_off)(notify.as_deref()), (env.overlay)());
         // With the log off the lines of what is running are old: don't show them as current.
         services.log_off = (*config).as_ref().is_ok_and(|c| !c.log_enabled());
         if services.log_off {
@@ -406,6 +415,7 @@ pub mod tests {
             extension: Vec::new,
             browsers: sample_browsers,
             overlay: || false,
+            overlay_off: |_| None,
             // The time of the fixture's log.
             now: || "2026-12-10T12:00:00Z".parse().unwrap(),
             var: |_| None,

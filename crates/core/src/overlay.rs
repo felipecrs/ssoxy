@@ -58,6 +58,41 @@ pub fn show(card: &Card) -> bool {
     return real::show(card);
 }
 
+/// Why no card would be shown now, in words, or `None` when one would: for the dashboard, which
+/// asks from outside a run, where [`available`] would say no because nothing turned notifications
+/// on. `notify` is the mode a run would have (`SSOXY_NOTIFY`, or the file's; empty or unknown is
+/// `auto`). The environment is read once: it does not change under a dashboard.
+pub fn off_because(notify: Option<&str>) -> Option<&'static str> {
+    static ENV: std::sync::OnceLock<(bool, bool, bool)> = std::sync::OnceLock::new();
+    let &(no_open, ci, display) = ENV.get_or_init(|| {
+        (
+            crate::browser::no_open(),
+            std::env::var_os("CI").is_some(),
+            ssoxy_overlay::window::display_available(),
+        )
+    });
+    let mode = notify
+        .and_then(|n| <crate::notify::Notify as clap::ValueEnum>::from_str(n, true).ok())
+        .unwrap_or(crate::notify::Notify::Auto);
+    off_for(mode, no_open, ci, display)
+}
+
+fn off_for(
+    mode: crate::notify::Notify,
+    no_open: bool,
+    ci: bool,
+    display: bool,
+) -> Option<&'static str> {
+    use crate::notify::Notify;
+    match mode {
+        Notify::Never => Some("notify is never"),
+        _ if no_open => Some("SSOXY_NO_OPEN is set"),
+        Notify::Auto if ci => Some("CI is set"),
+        _ if !display => Some("no display"),
+        _ => None,
+    }
+}
+
 /// Whether an overlay process of this user is running now, found without connecting to it (a
 /// connection would hold the overlay up): for the dashboard, which only looks.
 pub fn running() -> bool {
@@ -451,6 +486,21 @@ pub(crate) mod tests {
         collections::VecDeque,
         sync::{Mutex, MutexGuard},
     };
+
+    #[test]
+    fn a_card_is_off_for_the_first_reason_that_applies() {
+        use crate::notify::Notify::{Always, Auto, Never};
+        assert_eq!(off_for(Never, true, true, false), Some("notify is never"));
+        assert_eq!(
+            off_for(Always, true, false, true),
+            Some("SSOXY_NO_OPEN is set")
+        );
+        assert_eq!(off_for(Auto, false, true, true), Some("CI is set"));
+        // `always` does not mind CI, and no display is no card for any mode.
+        assert_eq!(off_for(Always, false, true, true), None);
+        assert_eq!(off_for(Always, false, false, false), Some("no display"));
+        assert_eq!(off_for(Auto, false, false, true), None);
+    }
 
     /// The overlay of a test: what it was shown and what the user will do.
     #[derive(Default)]

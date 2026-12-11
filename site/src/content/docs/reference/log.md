@@ -87,7 +87,8 @@ you, and must have started when the line says.
 
 A command, long-lived or not, that waits for you writes a line with `outcome: "waiting"`, a `waiting`
 field that says for what, its `pid` and the `command` and `at` of the line it writes when it ends.
-Its `host` is the site it waits on. `waiting: "allow"` is a wait for you to allow the site in the
+`since` is when the wait began: `at` is when the command did, which for a `web mcp` that serves for
+a day can be hours before. Its `host` is the site it waits on. `waiting: "allow"` is a wait for you to allow the site in the
 extension (the card that says so), and `waiting: "sign_in"` a wait for you to sign in. The wait
 ends with the next line of the same process: a `running` line when the command goes on (a `web mcp`
 call that was allowed), or the line of its end. [The dashboard's](/guides/dashboard/) "Waiting now"
@@ -108,6 +109,7 @@ or a cookie.
 | `duration_ms` | How long it took. |
 | `pid` | The process id, on a `running` or `waiting` line only. |
 | `waiting` | What a `waiting` line waits for you to do: `allow` or `sign_in`. |
+| `since` | When the wait of a `waiting` line began. A line without it (an older ssoxy's) is aged from `at`. |
 
 ### `action`
 

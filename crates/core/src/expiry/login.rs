@@ -746,6 +746,36 @@ mod tests {
         );
     }
 
+    /// The dashboard's strip of what waits for you reads the log: while the dialog is up, the log
+    /// says that the process waits for you to sign in, on the site's host, and when the guide is
+    /// over it says the process runs again.
+    #[test]
+    fn the_log_says_the_guide_waits_for_a_sign_in_until_it_is_over() {
+        answering(&[Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::log::FILE);
+        crate::log::record_waits_to(file.clone(), "run");
+        let last = || {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let line = text.lines().last().unwrap_or("null").to_owned();
+            serde_json::from_str::<serde_json::Value>(&line).unwrap()
+        };
+        let mut during = serde_json::Value::Null;
+        let read = || {
+            during = last();
+            Refresh::Renewed
+        };
+        assert_eq!(
+            run_guide(dir.path(), &SignIn::default(), read),
+            Guide::Shown
+        );
+        assert_eq!(during["outcome"], "waiting", "{during}");
+        assert_eq!(during["waiting"], "sign_in", "{during}");
+        assert_eq!(during["host"], "app.test", "{during}");
+        assert!(during["since"].is_string(), "{during}");
+        assert_eq!(last()["outcome"], "running");
+    }
+
     #[test]
     fn continue_waits_for_a_sign_in_to_settle() {
         answering(&[Answer::Yes]);

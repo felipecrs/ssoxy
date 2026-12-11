@@ -374,6 +374,10 @@ pub struct Running<'a> {
     /// What it waits for, on a `waiting` line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting: Option<WaitFor>,
+    /// When the wait began, on a `waiting` line: `at` is when the command did, which may be hours
+    /// before (a `web mcp` that serves for a day).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
 }
 
 impl Running<'_> {
@@ -392,57 +396,136 @@ pub struct Began {
     pub host: Option<String>,
 }
 
-static BEGAN: std::sync::OnceLock<Began> = std::sync::OnceLock::new();
+/// A wait for you that is not over.
+struct Open {
+    id: u64,
+    for_: WaitFor,
+    host: String,
+    since: Timestamp,
+}
+
+/// Where a process writes the lines about itself, and the waits that are open.
+struct Sink {
+    began: Began,
+    path: PathBuf,
+    open: std::sync::Mutex<Vec<Open>>,
+}
+
+/// The binary's: one for the process ([`began`]).
+static PROCESS: std::sync::OnceLock<Sink> = std::sync::OnceLock::new();
+
+thread_local! {
+    /// The sink a test chose for its thread ([`record_waits_to`]), which comes before the process's.
+    static HERE: std::cell::Cell<Option<&'static Sink>> = const { std::cell::Cell::new(None) };
+}
+
+fn sink() -> Option<&'static Sink> {
+    HERE.get().or_else(|| PROCESS.get())
+}
 
 /// Records what the command of this process is, as it begins (the binary does, once). Without it
 /// a process writes no line about itself: a test, or a library that uses ssoxy's crates.
 pub fn began(at: Timestamp, command: &str, host: Option<String>) {
-    let _ = BEGAN.set(Began {
-        at,
-        command: command.to_owned(),
-        host,
+    let Ok(paths) = Paths::get() else { return };
+    let _ = PROCESS.set(Sink {
+        began: Began {
+            at,
+            command: command.to_owned(),
+            host,
+        },
+        path: path(&paths),
+        open: Default::default(),
     });
 }
 
 /// What [`began`] recorded.
 pub fn began_as() -> Option<&'static Began> {
-    BEGAN.get()
+    PROCESS.get().map(|s| &s.began)
 }
 
-/// The waits of this process that are not over, the oldest first.
-static WAITS: std::sync::Mutex<Vec<(u64, WaitFor, String)>> = std::sync::Mutex::new(Vec::new());
+/// For a test of code that waits for you: this thread writes its waits to `path`, as the command
+/// `command`. The thread keeps the setting for as long as it lives, which is the test's.
+pub fn record_waits_to(path: PathBuf, command: &str) {
+    let sink = Box::leak(Box::new(Sink {
+        began: Began {
+            at: Timestamp::now(),
+            command: command.to_owned(),
+            host: None,
+        },
+        path,
+        open: Default::default(),
+    }));
+    HERE.set(Some(sink));
+}
+
+impl Sink {
+    /// Writes the line that says what this process is doing now, to `path`: the newest wait still
+    /// open, or running. A wait's own lines ignore a failure to write: the log is a record, and not
+    /// worth ending a wait for.
+    fn say(&self, path: &Path) -> Result<()> {
+        let began = &self.began;
+        let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        match open.last() {
+            Some(w) => Running {
+                at: began.at,
+                command: &began.command,
+                host: Some(w.host.clone()),
+                outcome: Outcome::Waiting,
+                pid: std::process::id(),
+                waiting: Some(w.for_),
+                since: Some(w.since),
+            },
+            None => Running {
+                at: began.at,
+                command: &began.command,
+                host: began.host.clone(),
+                outcome: Outcome::Running,
+                pid: std::process::id(),
+                waiting: None,
+                since: None,
+            },
+        }
+        .write(path)
+    }
+}
 
 /// A wait for you, held for as long as it lasts ([`wait`]).
 #[must_use = "the wait ends when this is dropped"]
-pub struct Wait(Option<(u64, PathBuf, &'static Began)>);
+pub struct Wait(Option<(u64, &'static Sink)>);
 
 /// Says that this process waits for you to `for_` on `host`, in the log, for the dashboard's strip
 /// of what waits for you (ADR 0059): a `waiting` line now, and, when the returned value is dropped,
 /// the process's own `running` line, or the line of the wait that is still open (a `web mcp` call
 /// for each page). Only a host is written: never a page, a query or a cookie.
 pub fn wait(for_: WaitFor, host: &str) -> Wait {
-    let (Some(began), Ok(paths)) = (BEGAN.get(), Paths::get()) else {
+    let Some(sink) = sink() else {
         return Wait(None);
     };
-    wait_in(path(&paths), began, for_, host)
-}
-
-fn wait_in(path: PathBuf, began: &'static Began, for_: WaitFor, host: &str) -> Wait {
-    let mut waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
-    let id = waits.last().map_or(0, |w| w.0 + 1);
-    waits.push((id, for_, host.to_owned()));
-    let _ = say(&path, began, &waits);
-    Wait(Some((id, path, began)))
+    let id = {
+        let mut open = sink.open.lock().unwrap_or_else(|e| e.into_inner());
+        let id = open.last().map_or(0, |w| w.id + 1);
+        open.push(Open {
+            id,
+            for_,
+            host: host.to_owned(),
+            since: Timestamp::now(),
+        });
+        id
+    };
+    let _ = sink.say(&sink.path);
+    Wait(Some((id, sink)))
 }
 
 impl Drop for Wait {
     fn drop(&mut self) {
-        let Some((id, path, began)) = self.0.take() else {
+        let Some((id, sink)) = self.0.take() else {
             return;
         };
-        let mut waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
-        waits.retain(|w| w.0 != id);
-        let _ = say(&path, began, &waits);
+        sink.open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|w| w.id != id);
+        let _ = sink.say(&sink.path);
     }
 }
 
@@ -450,35 +533,10 @@ impl Drop for Wait {
 /// ([`Running`]): `running`, or the wait it is in. The line has to follow the wait, not undo it: a
 /// `running` line written while the process waits for you would end the wait.
 pub fn say_now(path: &Path) -> Result<()> {
-    let Some(began) = BEGAN.get() else {
-        return Ok(());
-    };
-    let waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
-    say(path, began, &waits)
-}
-
-/// The line that says what this process is doing now: the newest wait still open, or running. A
-/// wait's own lines ignore a failure to write: the log is a record, and not worth ending a wait for.
-fn say(path: &Path, began: &Began, waits: &[(u64, WaitFor, String)]) -> Result<()> {
-    let line = match waits.last() {
-        Some((_, for_, host)) => Running {
-            at: began.at,
-            command: &began.command,
-            host: Some(host.clone()),
-            outcome: Outcome::Waiting,
-            pid: std::process::id(),
-            waiting: Some(*for_),
-        },
-        None => Running {
-            at: began.at,
-            command: &began.command,
-            host: began.host.clone(),
-            outcome: Outcome::Running,
-            pid: std::process::id(),
-            waiting: None,
-        },
-    };
-    line.write(path)
+    match PROCESS.get() {
+        Some(sink) => sink.say(path),
+        None => Ok(()),
+    }
 }
 
 /// The `tool` event: one call of an MCP tool of `ssoxy web mcp`, written when it ends.
@@ -519,11 +577,7 @@ mod tests {
     fn a_wait_is_a_line_until_the_next_line_of_the_process() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE);
-        let began: &'static Began = Box::leak(Box::new(Began {
-            at: "2026-12-10T11:30:00Z".parse().unwrap(),
-            command: "web mcp".to_owned(),
-            host: None,
-        }));
+        record_waits_to(file.clone(), "web mcp");
         let lines = || -> Vec<serde_json::Value> {
             std::fs::read_to_string(&file)
                 .unwrap_or_default()
@@ -531,9 +585,9 @@ mod tests {
                 .map(|l| serde_json::from_str(l).unwrap())
                 .collect()
         };
-        let first = wait_in(file.clone(), began, WaitFor::Allow, "wiki.example.com");
+        let first = wait(WaitFor::Allow, "wiki.example.com");
         // A second call waits too: the newest wait is the one the line says.
-        let second = wait_in(file.clone(), began, WaitFor::SignIn, "grafana.example.com");
+        let second = wait(WaitFor::SignIn, "grafana.example.com");
         drop(second);
         // The first is still open: its line is written again, and the process is not `running`.
         let l = lines();
@@ -541,18 +595,24 @@ mod tests {
         let last = l.last().unwrap();
         assert_eq!(last["event"], "web");
         assert_eq!(last["command"], "web mcp");
-        assert_eq!(last["at"], "2026-12-10T11:30:00Z");
         assert_eq!(last["host"], "wiki.example.com");
         assert_eq!(last["outcome"], "waiting");
         assert_eq!(last["waiting"], "allow");
         assert_eq!(last["pid"], std::process::id());
         assert_eq!(l[1]["waiting"], "sign_in");
+        // The wait has its own start, apart from the command's: the first one began before the
+        // second, and both after the command.
+        let at =
+            |v: &serde_json::Value, k: &str| v[k].as_str().unwrap().parse::<Timestamp>().unwrap();
+        assert!(at(last, "since") >= at(last, "at"));
+        assert!(at(&l[1], "since") >= at(last, "since"));
         drop(first);
         let l = lines();
         let last = l.last().unwrap();
         assert_eq!(l.len(), 4);
         assert_eq!(last["outcome"], "running");
         assert!(last.get("waiting").is_none(), "{last}");
+        assert!(last.get("since").is_none(), "{last}");
         assert!(
             last.get("host").is_none(),
             "the command's own host, which it has none of"
@@ -562,7 +622,7 @@ mod tests {
     #[test]
     fn a_process_that_did_not_begin_as_a_command_writes_no_wait() {
         // No `began` in this test binary: `wait` has nothing to say and nowhere to say it.
-        assert!(BEGAN.get().is_none());
+        assert!(PROCESS.get().is_none());
         drop(wait(WaitFor::Allow, "a.example.com"));
     }
 
