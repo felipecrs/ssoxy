@@ -340,7 +340,7 @@ async fn the_popup_takes_no_click_just_after_it_opened_by_itself() {
     };
     let requested =
         json!([{ "host": "taskwarrior.org", "allow": "taskwarrior.org", "count": 1, "agoMin": 0 }]);
-    // Opened by ssoxy a moment ago: inert, then not.
+    // Opened by ssoxy a moment ago: inert for the hold, with the list drawn, then not.
     let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
     s["requested"] = requested.clone();
     s["popupAgoMs"] = json!(100);
@@ -348,12 +348,41 @@ async fn the_popup_takes_no_click_just_after_it_opened_by_itself() {
     tab.wait("document.querySelector('#requested li')").await;
     assert_eq!(tab.eval("document.body.inert").await, true);
     tab.wait("document.body.inert === false").await;
-    // Opened from the icon: never inert.
+    // Opened from the icon: let go at once, not after the hold (the page itself starts inert).
     let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
     s["requested"] = requested;
     let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li') && document.body.inert === false")
+        .await;
+}
+
+/// More than five patterns are not offered as one click: any process that runs ssoxy can add rows,
+/// and a flood of them is not to be swept in at once. Five still are.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_offers_allow_all_for_a_few_sites_only() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let hosts = |n: usize| -> Value {
+        (0..n)
+            .map(|i| json!({ "host": format!("h{i}.example"), "allow": format!("h{i}.example"), "count": 1, "agoMin": i }))
+            .collect()
+    };
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = hosts(5);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
     tab.wait("document.querySelector('#requested li')").await;
-    assert_eq!(tab.eval("document.body.inert").await, false);
+    assert_eq!(
+        tab.buttons("#requested").await.last().unwrap(),
+        "Allow all 5 sites"
+    );
+    s["requested"] = hosts(6);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    let buttons = tab.buttons("#requested").await;
+    assert_eq!(buttons.len(), 6, "{buttons:?}");
+    assert!(buttons.iter().all(|b| b == "Allow"), "{buttons:?}");
 }
 
 /// What the worker decided about the popup is under Diagnostics, for a report, and the section is

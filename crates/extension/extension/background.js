@@ -148,7 +148,7 @@ async function request(msg) {
   const done = await answerOf(msg);
   // A site the user hasn't allowed is on the icon's badge, and the popup that lists it opens by
   // itself when ssoxy says it may (`prompt`, which an older ssoxy never sends)
-  // (docs/adr/0060-open-the-popup-for-the-allow.md). Not awaited: it must not slow the answer.
+  // (docs/adr/0061-open-the-popup-for-the-allow.md). Not awaited: it must not slow the answer.
   if (done.code === "site_not_allowed") tell(msg.prompt === true);
   return done;
 }

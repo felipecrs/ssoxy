@@ -450,7 +450,7 @@ enum Said {
     Error { code: String, text: String },
 }
 
-/// Whether the extension may open its popup for a site it refuses (ADR 0060): dialogs are on (so
+/// Whether the extension may open its popup for a site it refuses (ADR 0061): dialogs are on (so
 /// not under `--ask never`, `CI`, or a process that never started them), and ssoxy may open things
 /// on the desktop (not under `--no-open` or `SSOXY_NO_OPEN`, which tests and agents set).
 fn may_prompt() -> bool {

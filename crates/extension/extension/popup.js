@@ -27,16 +27,15 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
 
 // ssoxy may have opened this popup by itself (background.js), perhaps as the user types: nothing in
 // it takes a click or a key for a moment then, so a key pressed as the popup appears can't click an
-// Allow. The browser still asks once more before it allows anything.
+// Allow. The browser still asks once more before it allows anything. The page starts `inert` (see
+// popup.html), so nothing depends on how soon this is known; a popup the user opened is let go at once.
 const HOLD_MS = 700;
+const ALL_MAX = 5;
 globalThis.ssoxyWanted
   .opened(chrome.storage.session, 3000)
-  .then((by) => {
-    if (!by) return;
-    document.body.inert = true;
-    setTimeout(() => (document.body.inert = false), HOLD_MS);
-  })
-  .catch(() => {});
+  .catch(() => false)
+  .then((by) => new Promise((done) => setTimeout(done, by ? HOLD_MS : 0)))
+  .then(() => (document.body.inert = false));
 
 // What the worker decided about the badge and the popup, for a report when the popup doesn't open
 // by itself: no site names, only why and what the browser said.
@@ -92,9 +91,10 @@ function wantedBy(list) {
               ),
             ),
           ),
-          // Several sites, one click and one prompt of the browser: the patterns the rows show, never a
-          // wider one. Not the primary button: any process that runs ssoxy can add rows (docs/adr/0060).
-          ...(everything.length > 1
+          // A few sites, one click and one prompt of the browser: the patterns the rows show, never a
+          // wider one. Not the primary button, and not for more than ALL_MAX: any process that runs ssoxy
+          // can add rows, and a flood of them is not to be swept in with one click (docs/adr/0061).
+          ...(everything.length > 1 && everything.length <= ALL_MAX
             ? [h("button", { className: "wide", onclick: asking(everything) }, `Allow all ${everything.length} sites`)]
             : []),
         ]

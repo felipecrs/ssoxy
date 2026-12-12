@@ -171,14 +171,27 @@ const action = (opens = () => true) => {
   assert.equal(await W.opened(s, 3000, T + 13_000), false, "and not minutes later, when the user opens it");
   assert.equal(await W.nudge(s, a, true, T + 12_000), false);
   assert.equal((await W.diagnostics(s)).at(-1).text, "no popup: one opened less than five minutes ago");
-  // A refusal keeps the mark of an earlier opening, which still limits the next.
+  // A refusal after an earlier opening (older than POPUP_GAP, or it wouldn't have tried) leaves no
+  // mark either, and a grant that ran while the browser was answering is not undone by it.
   const t = area();
   const b = action(() => !b.opened);
   await W.ask(t, "a.example", "a.example", T);
   await W.nudge(t, b, true, T);
   await W.nudge(t, b, true, T + W.POPUP_GAP);
-  assert.equal(await W.opened(t, 3000, T + W.POPUP_GAP + 1000), false, "the mark is the earlier one's, put back");
-  assert.equal(t.m.get(W.POPUP), T);
+  assert.ok(!t.m.has(W.POPUP));
+  const u = area();
+  let refuse;
+  const c = action();
+  c.openPopup = () => new Promise((_, no) => (refuse = no));
+  await W.ask(u, "a.example", "a.example", T);
+  const pending = W.nudge(u, c, true, T);
+  while (!refuse) await new Promise((r) => setTimeout(r, 1));
+  await W.answered(u);
+  refuse(new Error("no window"));
+  await pending;
+  assert.ok(!u.m.has(W.POPUP), "answered() and a refusal both end with no limit");
+  c.openPopup = async () => {};
+  assert.equal(await W.nudge(u, c, true, T + 1000), true, "so the next request opens it at once");
 }
 
 // A popup that is not a function (an old Chrome) is a refusal too, and says so.

@@ -1,12 +1,13 @@
-# ADR 0060: The extension opens its popup when ssoxy waits for an Allow
+# ADR 0061: The extension opens its popup when ssoxy waits for an Allow
 
-Status: accepted (2026-12-12). The badge and the click are tried in Brave; that the popup opens by
-itself is not: see "Tried in Brave" and "Not measured". Builds on
-[ADR 0049](0049-wait-for-the-allow.md), which left `chrome.action.openPopup()` out "until someone
-measures it", on [ADR 0030](0030-extension-loads-every-page.md) and
-[ADR 0040](0040-one-allow-list.md) (the extension's per-site permission is the gate no agent can
-open), on [ADR 0036](0036-extension-protocol-v2.md) and [ADR 0029](0029-cheap-to-maintain.md) (the
-binary and the extension update apart) and on [ADR 0047](0047-no-public-suffix-in-allow.md).
+Status: accepted (2026-12-12), with one claim not yet measured: that the popup opens by itself
+when the browser is the active window. The badge and the click were tried in Brave; see "Tried in
+Brave" and "Not measured". Builds on [ADR 0049](0049-wait-for-the-allow.md), which left
+`chrome.action.openPopup()` out "until someone measures it", on
+[ADR 0030](0030-extension-loads-every-page.md) and [ADR 0040](0040-one-allow-list.md) (the
+extension's per-site permission is the gate no agent can open), on
+[ADR 0036](0036-extension-protocol-v2.md) and [ADR 0029](0029-cheap-to-maintain.md) (the binary and
+the extension update apart) and on [ADR 0047](0047-no-public-suffix-in-allow.md).
 
 ## Context
 
@@ -32,26 +33,32 @@ more itself. No agent, tool or command can set it.
    Allow. It opens at most **once in five minutes**, whatever the host (ssoxy waits five minutes for
    a click, so each wait gets one, and the popup lists every request), and again right after the
    user allows a site: a grant is an answer, and Gmail, then Calendar, then Tasks should not leave
-   the second and third to the badge. The time is written before the attempt and put back when the
-   browser refuses, so requests that come together try once and a refused attempt is tried again
-   at the next poll. A popup the user ignores or closes keeps the five minutes.
+   the second and third to the badge. The time is written before the attempt, because the popup it
+   opens reads it as it loads, and removed when the browser refuses, so requests that come together
+   try once and a refused attempt is tried again at the next poll. (Removed, not put back: an
+   earlier mark is older than the five minutes, or no attempt would have been made, so it limits
+   nothing, and removing can't undo the reset of a grant that came while the browser was
+   answering.) A popup the user ignores or closes keeps the five minutes.
 3. **When the browser refuses, nothing else happens.** That is the usual case while the user is in
    another program (see the evidence), and then the badge, ssoxy's own card and the notification
    of ADR 0049 are the signal. The extension adds no notification of its own.
-4. **The popup is safe to open under someone typing.** When the popup was opened by ssoxy (the time
-   is in `storage.session`, `popup:`), the whole popup is `inert` for 700 ms, so a key pressed as it
-   appears can't click Allow, or Remove, or anything. The popup lists the requests above the
-   connection state.
-5. **One click for several sites.** With more than one distinct pattern in the list, the popup also
+4. **The popup is safe to open under someone typing.** The page starts `inert` (`popup.html`), so
+   nothing depends on how soon the worker's mark is read. When ssoxy opened it (the time is in
+   `storage.session`, `popup:`), it is let go after 700 ms, so a key pressed as the popup appears
+   can't click Allow, or Remove, or anything; otherwise at once, as it is when the mark can't be
+   read. The popup lists the requests above the connection state.
+5. **One click for a few sites.** With two to five distinct patterns in the list, the popup also
    offers **Allow all N sites**: one gesture, one `permissions.request` with the patterns the rows
    say they allow, and the browser's one prompt names them all. A row for a host under a parent
    domain says "Allows *.example.org", as it does for its own Allow; the label counts distinct
    patterns, not rows. It never offers a pattern a row doesn't show, and never a wider one (below).
-   It is a plain button under the rows, not the primary one: the list holds up to twenty hosts that
-   any process able to run ssoxy can add, and the prominent button should stay the single Allow of
-   a row the user reads. What bounds it is that the user sees every row above it, that the label
-   counts what it allows, and that the browser's prompt, whose default button is Deny, names the
-   hosts. How the browser draws a prompt for twenty origins is not measured.
+   It is a plain button under the rows, not the primary one, and **not offered above five**: the
+   list holds up to twenty hosts that any process able to run ssoxy can add, and a flood of them
+   is not to be swept in with one click. Above five the user allows rows one by one, each with its
+   own question of the browser. Five covers a research session over a few services (Gmail,
+   Calendar, Tasks, Drive, Docs). What bounds the click otherwise is that the user sees every row
+   above it, that the label counts what it allows, and that the browser's prompt, whose default
+   button is Deny, names the origins.
 6. **The extension says why.** Whether the popup opened by itself is the question a user can't
    answer from the outside: the browser decides, and a refusal shows nothing. So `nudge` keeps the
    last eight things it decided in `storage.session` (`diag:`), and the popup shows them under
@@ -80,19 +87,21 @@ have said `--ask never` and an old ssoxy can't say it). `ssoxy setup`, `ssoxy co
 dashboard never start dialogs, so checking a config or listing cookie names shows the badge and
 opens no popup.
 
-**`ssoxy web` prompts like `run`, `request` and `mcp`.** The brief for this ADR guessed
-that the request kind (`cookies` from a command that passed `allow`, against `read` and `act` from
-`ssoxy web`, which reads no `allow`) tells whether the user agreed on ssoxy's side. It does not
-hold: ADR 0040 says an agent with a shell can run `ssoxy allow add <host>` and then `ssoxy request`,
-so a `cookies` request is no more the user's than a `read`. Both are "any program that can run
-ssoxy", the cost ADR 0049 already accepted for the list. What bounds it:
+**`ssoxy web` prompts like `run`, `request` and `mcp`.** One might expect the request kind
+(`cookies` from a command that passed `allow`, against `read` and `act` from `ssoxy web`, which
+reads no `allow`) to tell whether the user agreed on ssoxy's side. It does not: ADR 0040 says an
+agent with a shell can run `ssoxy allow add <host>` and then `ssoxy request`, so a `cookies`
+request is no more the user's than a `read`. Both are "any program that can run ssoxy", the cost
+ADR 0049 already accepted for the list. What bounds it:
 
 - Nothing is allowed without the user's click in the popup and the browser's own prompt after it.
 - The popup opens only while the user is in the browser's window (below), never over another
   program, and at most once in five minutes. The worst a hostile agent does is a popup naming the
   hosts it chose, twelve times an hour, to a user who may then click Allow on a host they know.
   That is what the notification of ADR 0049 asks for already.
-- `--ask never` and `SSOXY_NO_OPEN` turn it off, and `CI` does under `--ask auto`, so scripts, tests and CI never open one.
+- `--ask never` and `SSOXY_NO_OPEN` turn it off, and `CI` does under `--ask auto`, so scripts,
+  tests and CI never open one. `--notify never` does not: it turns ssoxy's notification cards
+  off, and the popup is the extension's own, a dialog of the kind `--ask` governs.
 
 Rejected: **`web` shows the badge only.** It keeps an agent from opening a popup for a host the
 user never named, but that is not a boundary (the same agent names it with `allow add`), and it
@@ -103,9 +112,10 @@ leaves the case that started this, a research session in `ssoxy web`, with the t
 Nothing in the manifest: `action.openPopup`, `setBadgeText`, `setBadgeBackgroundColor` and
 `setTitle` need no permission beyond the `action` key the extension already has. No `debugger`, no
 content script, no new host permission, no network request, `version` stays `0.0.1`, and
-`minimum_chrome_version` stays 119 (below). A reviewer sees about 90 lines of JavaScript: `nudge()`
-and its notes in `wanted.js`, four calls in `background.js`, and the popup's hold, button and
-Diagnostics.
+`minimum_chrome_version` stays 119 (below). A reviewer sees about 140 lines of JavaScript
+added (about 90 of them code, the rest comments): `nudge()` and its notes in `wanted.js`, four
+calls in `background.js`, and the popup's hold, button and Diagnostics, plus one rule in the
+stylesheet and a moved section in `popup.html`.
 
 ## Evidence
 
@@ -158,47 +168,46 @@ answers once more. That is ADR 0049's "the popup may close for the browser's pro
 
 ### What the tests cover
 
-`crates/extension/tests/wanted.mjs` (node, no browser) runs the real `wanted.js` against a fake
-`chrome.action`: the badge and title follow the list, the popup opens once in five minutes for
-many hosts and many requests at once and again after a grant, a refusal leaves no mark and is tried
-again, the mark of an earlier opening is put back, a missing `openPopup` is a refusal, and each of
-these leaves its line under Diagnostics (only the last eight are kept). The host test passes
-`prompt: true` on, and only that; `lib.rs` tests the four combinations of dialogs and `--no-open`;
-an end-to-end test checks that a run with `--ask never --no-open` sends none. `popup.rs` runs in CI
-only and was not run here: it checks the buttons of the list (two rows, two patterns, three
-buttons; one pattern, no "Allow all" and no stray text), that "Allow all 2 sites" grants the two
-patterns of three rows, and the Diagnostics section.
+- `crates/extension/tests/wanted.mjs` (node, no browser) runs the real `wanted.js` against a fake
+  `chrome.action`: the badge and title follow the list; the popup opens once in five minutes for
+  many hosts and many requests at once, and again after a grant; a refusal leaves no mark, is tried
+  again, and is not undone by a grant that came meanwhile; a missing `openPopup` is a refusal; each
+  of these leaves its line under Diagnostics (the last eight are kept), and a refresh of the badge
+  writes none.
+- `crates/extension/tests/act.rs` drives the real service worker: a refusal with `prompt: true`
+  tries the popup and one without gets the badge only, and the badge counts the site.
+- The host test passes `prompt: true` on and nothing else. `prompts` in `lib.rs` is tested for the
+  four combinations of dialogs and `--no-open`. The end-to-end tests check that a run sends no
+  `prompt` under `--ask never` with `--no-open`, under `--no-open` alone and under `SSOXY_NO_OPEN`
+  alone. `--ask never` alone and the positive case are not run end to end: with ssoxy free to open
+  things they could open a window on a developer's desktop, which AGENTS.md rules out.
+- `popup.rs` checks the buttons of the list (two patterns: two Allow and "Allow all 2 sites"; one:
+  no "Allow all"; five: the button; six: none), that "Allow all" grants the patterns of three rows,
+  that the page is inert after ssoxy opened it and not when the user did, and the Diagnostics
+  section. It runs in CI only and was not run here.
 
 ### Tried in Brave
 
-On 2026-12-12 the owner ran this branch's extension and a debug build of ssoxy as the host in their
-own Brave (1.101.63, Chromium 159, Windows 11), and `ssoxy web fetch` on two sites the extension
-didn't allow (`example.org`, `example.com`, `--browser brave --notify never`), twice.
+On 2026-12-12 this branch's extension ran in Brave (1.101.63, Chromium 159, Windows 11) with a
+debug build of ssoxy as its native host, and `ssoxy web fetch` went to sites the extension didn't
+allow (`example.org`, `example.com`, `example.net`, `iana.org`; `--browser brave --notify never`),
+in two rounds.
 
 | Seen | Result |
 |---|---|
-| A refusal marks the icon | Yes: a yellow badge came up on the ssoxy icon. The owner doesn't remember whether it had a number. |
-| Allow in the popup, then the browser's own question | Yes, two clicks as the ADR says; ssoxy went on by itself and printed the page (after 96 s and 73 s, the time the owner took). |
-| The popup opened by itself | **No.** The owner opened it from the badge. Not a finding about Brave: both times the command started right after the owner answered in another application, so Brave was probably visible but not the active window, which the browser's own check refuses (see the table above). The owner clicked the badge before the next poll could try again. |
+| A refusal marks the icon | Yes: a yellow badge came up on the ssoxy icon (whether it showed a number wasn't noted). |
+| Allow in the popup, then the browser's own question | Yes, two clicks as above; ssoxy went on by itself and printed the page. The browser's question has Deny as its default button. |
+| The popup opened by itself | **No**, in either round. In the first the command started right after an answer in another application, so Brave was probably visible but not the active window, which the browser's own check refuses. In the second a screenshot taken while the command waited, with Brave in front, shows the badge and no popup; that is no measurement, since taking it may have taken the window's focus, and nothing showed whether `prompt: true` had arrived. Diagnostics answers that question. |
+| The popup, opened from the badge | Showed the word `false` under the list when one pattern was listed: `replaceChildren(false)` draws a `false`. Fixed, and `popup.rs` looks for it. |
+| ssoxy's card | Came up despite `--notify never`, and its `Open browser` button opened the system's default browser, not the one the extension runs in. Neither is part of this change. |
 
-A second round the same day (`example.net`, the command started 45 s after the owner was told to
-click a page of Brave; then `iana.org`, 75 s) added:
-
-| Seen | Result |
-|---|---|
-| The popup, after the owner's click on the badge | Showed the word `false` under the list when one pattern was listed: `replaceChildren(false)` draws it. A bug of this branch, found by the owner, fixed, and the CI test now looks for it. |
-| The browser's own question | Its default button is **Deny** ("ssoxy has requested additional permissions ... Read and change your data on example.net"), so a stray key can't allow a site. |
-| ssoxy's card | Came up with `--notify never` (it should not: a separate finding in `report.md`). Its `Open browser` button opened the system's default browser, not the one the extension runs in. |
-| The popup by itself, Brave in front | A screenshot taken while the command waited shows the badge and the card and no popup. Not a measurement: the screenshot tool may have taken the window's focus, and nobody could tell whether `prompt: true` had arrived. The second run (`iana.org`) carried a trace to answer that and was not read before the trace became the Diagnostics section. |
-
-So what stays untried is the case this ADR is for: the browser as the active window when the
-refusal comes. With Diagnostics, the next try tells even when the popup doesn't open: the line says
-whether ssoxy asked and what the browser answered.
+So the case this ADR is for, the browser as the active window when the refusal comes, is untried.
 
 ### Not measured
 
 - **`openPopup` with Brave as the active window**, in Chrome and in Edge, whether the popup takes
   keyboard focus (the 700 ms hold assumes it may), and what the hold looks like.
+- How the browser draws its prompt for five origins at once ("Allow all").
 - Whether a popup the user dismisses should hold its next opening back by more than the five
   minutes. It does not.
 
@@ -207,7 +216,7 @@ whether ssoxy asked and what the browser answered.
 - With the browser in front, a refused site shows the popup with the site and one Allow, and the
   call goes on by itself (ADR 0049). With the browser behind another window it shows a badge on the
   icon, and the card that ssoxy shows.
-- The extension update waits for a store review (about 90 lines, no permission). Until then a new
+- The extension update waits for a store review (about 140 lines, no permission). Until then a new
   ssoxy with the store's extension behaves as before, and the new extension with an older ssoxy
   shows the badge only.
 - `prompt` is the first request field the host passes on that is not part of the request. A next

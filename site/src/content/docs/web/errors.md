@@ -152,12 +152,14 @@ same call goes on and loads the page: nobody has to say "try again".
 
 1. ssoxy tells you: a notice card and a line on stderr, and your MCP host's question when it can
    ask ("Accept" says you did it and ssoxy hasn't noticed; "Decline" stops the wait).
-2. You click the ssoxy icon in your browser, which shows how many sites wait on a badge, and which
-   opens its popup by itself when the browser is the window you are using (at most once every five
-   minutes). With an extension newer than 0.11.0, the popup lists the site at the top under
-   **Requested by ssoxy**, newest first, with **Allow**, and **Allow all N sites** for several;
-   with an older one, open the site first and click "Allow" there, as the message says. The browser
-   then asks once more.
+2. You click the ssoxy icon in your browser. With an extension newer than 0.11.0, the popup lists
+   the site at the top under **Requested by ssoxy**, newest first, with **Allow** (and **Allow all
+   N** for two to five sites); with an older one, open the site first and click "Allow" there, as
+   the message says. The browser then asks once more. An extension with the latest change also
+   shows how many sites asked on the icon's badge, and opens the popup by itself when the browser
+   is the window you are using, at most once every five minutes
+   ([the extension](/getting-started/extension/#the-popup-opens-by-itself)); an older one shows
+   neither.
 3. ssoxy sees the permission and goes on with the call.
 
 It waits up to five minutes, the question included. After that, or when you decline, the call ends

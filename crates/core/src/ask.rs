@@ -72,7 +72,7 @@ fn enabled(mode: Ask, ci: bool) -> bool {
 
 /// Whether dialogs are on for this process: `--ask` and `CI` allow them, and its entry point called
 /// [`init`]. [`available`] also needs a desktop that can show one. For what only needs the user to
-/// have said yes to being asked, such as the extension's popup (ADR 0060).
+/// have said yes to being asked, such as the extension's popup (ADR 0061).
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }

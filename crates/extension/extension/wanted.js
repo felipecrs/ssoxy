@@ -14,7 +14,7 @@
 //   popup:              when this worker last opened the popup by itself (`nudge`): once in POPUP_GAP,
 //                       whatever the host, since the popup lists every request, and again after the user
 //                       allowed a site. The popup reads it too, to hold its buttons for a moment
-//                       (docs/adr/0060-open-the-popup-for-the-allow.md).
+//                       (docs/adr/0061-open-the-popup-for-the-allow.md).
 //   diag:               the last few things `nudge` decided, as [{text, n, at}]: why the popup did or
 //                       didn't open, and what the browser said. No site names or addresses. The popup
 //                       shows it under "Diagnostics", for a report when it doesn't open by itself.
@@ -89,7 +89,9 @@ globalThis.ssoxyWanted = (() => {
       return true;
     } catch (e) {
       await note(store, `popup refused by the browser: ${e?.message ?? e}`, now);
-      await (was === undefined ? store.remove(POPUP) : store.set({ [POPUP]: was }));
+      // `was` is none or older than POPUP_GAP (or this would have returned above), so it limits nothing
+      // now: removing is the same as putting it back, and can't undo an `answered` that ran meanwhile.
+      await store.remove(POPUP);
       return false;
     }
   };
@@ -137,7 +139,7 @@ globalThis.ssoxyWanted = (() => {
      * the one the user is in, a popup isn't open already, and the active tab has one. `prompt` is
      * true or false for a request, and left out for a refresh of the badge, which writes no note.
      * The time is written before the attempt, because the popup it opens reads it as it loads
-     * (`opened`), and put back when the browser refuses, so the next poll tries again.
+     * (`opened`), and removed when the browser refuses, so the next poll tries again.
      */
     nudge(store, action, prompt, now = Date.now()) {
       // One at a time: the time is read and then written, across awaits.

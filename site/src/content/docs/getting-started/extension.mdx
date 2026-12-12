@@ -139,16 +139,19 @@ light or dark setting.
 ### The popup opens by itself
 
 While a site is asked for and not allowed, the ssoxy icon shows how many on a badge. When the browser
-is the window you are using, the popup also opens by itself with the list: click **Allow**, or **Allow
-all N** to allow what every row says it allows, and then answer the browser's own question. It never
-opens over another program, because the browser refuses to open it unless its window is the active
-one; then the badge and ssoxy's card are what you see. It opens at most once every five minutes,
-until you allow a site, and never under `--ask never`, `SSOXY_NO_OPEN` (or `--no-open` for `run`), or
-`CI` unless you pass `--ask always`. Nothing in the popup takes a click or a key for the first moment after it opens by itself, so a key you press as it
-appears can't click Allow
-([ADR 0060](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0060-open-the-popup-for-the-allow.md)).
-It needs the extension with that change and an ssoxy that sends the request; with an older one you
-click the icon yourself.
+is the window you are using, the popup also opens by itself with the list: click **Allow** or, when
+two to five sites are listed, **Allow all N** (what every row says it allows), and then answer the
+browser's own question. It never opens over another program, because the browser refuses to open it
+unless its window is the active one; then the badge and ssoxy's card are what you see. It opens at
+most once every five minutes, until you allow a site.
+
+`--ask never`, `SSOXY_NO_OPEN` (or `--no-open` for `run`) and `CI` (unless you pass `--ask always`)
+keep it from opening. `--notify never` does not: it turns off ssoxy's notification cards, and this
+popup is not one. Nothing in the popup takes a click or a key for the first moment after it opens by
+itself, so a key you press as it appears can't click Allow
+([ADR 0061](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0061-open-the-popup-for-the-allow.md)).
+The badge and the popup that opens by itself need an extension with this change and, for the popup,
+an ssoxy that asks for it; with an older one you click the icon yourself.
 
 If it doesn't open, expand **Diagnostics** at the bottom of the popup. It lists the last few
 decisions, such as "popup refused by the browser: Could not find an active browser window." or "badge

@@ -323,7 +323,7 @@ async fn ask(
         }
     };
     // The one field that isn't a request's own: ssoxy says the extension may open its popup for a
-    // site it refuses (ADR 0060). Only `true` goes on.
+    // site it refuses (ADR 0061). Only `true` goes on.
     if request["prompt"] == true {
         message["prompt"] = json!(true);
     }
