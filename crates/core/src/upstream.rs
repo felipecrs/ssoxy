@@ -930,12 +930,9 @@ mod tests {
         );
     }
 
-    /// What the site saw of a request sent with `--sapisid-origin https://app.example.org`, from
-    /// a session that holds `cookies` and a request that carries `headers`.
-    async fn signed_echo(
-        cookies: &[(&str, &str)],
-        headers: &[(&'static str, &'static str)],
-    ) -> serde_json::Value {
+    /// An upstream that signs as `https://app.example.org`, with a session that holds `cookies`;
+    /// the fake site it talks to goes with it.
+    fn signing(cookies: &[(&str, &str)]) -> (crate::testkit::FakeUpstream, CookieReplayUpstream) {
         let up = crate::testkit::start();
         let target = Url::parse(&up.origin()).unwrap();
         let seed = cookies
@@ -955,6 +952,14 @@ mod tests {
         let upstream = CookieReplayUpstream::new(target, seed, source)
             .unwrap()
             .sapisid_origin(Some("https://app.example.org".into()));
+        (up, upstream)
+    }
+
+    /// What the site saw of one request that carries `headers`.
+    async fn echo_of(
+        upstream: &CookieReplayUpstream,
+        headers: &[(&'static str, &'static str)],
+    ) -> serde_json::Value {
         let req = UpstreamRequest {
             method: Method::GET,
             path_and_query: "/echo".into(),
@@ -966,6 +971,14 @@ mod tests {
         };
         let body = upstream.send(req).await.unwrap().body;
         serde_json::from_slice(&body.collect().await.unwrap().to_bytes()).unwrap()
+    }
+
+    async fn signed_echo(
+        cookies: &[(&str, &str)],
+        headers: &[(&'static str, &'static str)],
+    ) -> serde_json::Value {
+        let (_site, upstream) = signing(cookies);
+        echo_of(&upstream, headers).await
     }
 
     #[tokio::test]
@@ -993,6 +1006,29 @@ mod tests {
         let echo = signed_echo(&[("SID", "abc")], &[]).await;
         assert_eq!(echo["authorization"], "");
         assert_eq!(echo["origin"], "https://app.example.org");
+    }
+
+    #[tokio::test]
+    async fn the_missing_cookie_is_reported_once_per_run_and_never_for_a_session_that_signs() {
+        let (_site, unsigned) = signing(&[("SID", "abc")]);
+        let said = || {
+            unsigned
+                .unsigned_said
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        assert!(!said());
+        echo_of(&unsigned, &[]).await;
+        assert!(said());
+        // The second request finds it said already: nothing more is printed.
+        echo_of(&unsigned, &[]).await;
+        assert!(said());
+        let (_site, signed) = signing(&[("SAPISID", "abc")]);
+        echo_of(&signed, &[]).await;
+        assert!(
+            !signed
+                .unsigned_said
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
     }
 
     #[tokio::test]

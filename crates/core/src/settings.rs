@@ -2885,10 +2885,11 @@ mod tests {
 
     #[test]
     fn a_site_s_sapisid_origin_reaches_the_run_like_the_flag() {
-        let text = r#"{"sites": {"a": {"url": "https://api.example.org",
+        let text = r#"{"sites": {"a": {"url": "https://api.example.org", "command": ["c"],
             "sapisid-origin": "https://app.example.org"}}}"#;
         let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
         let got = expand("ssoxy", &cli(), strings(&["ssoxy", "run", "a"]), &config).unwrap();
+        assert!(got.iter().any(|a| a == "--sapisid-origin"), "{got:?}");
         let m = cli().try_get_matches_from(&got).unwrap();
         let run = m.subcommand_matches("run").unwrap();
         assert_eq!(
@@ -2897,11 +2898,14 @@ mod tests {
             "{got:?}"
         );
         // And a value that is no origin is refused where the flag refuses it.
-        let bad = r#"{"sites": {"a": {"url": "https://api.example.org",
+        let bad = r#"{"sites": {"a": {"url": "https://api.example.org", "command": ["c"],
             "sapisid-origin": "http://app.example.org/x"}}}"#;
         let config = Config::read(Path::new("config.jsonc"), bad.to_owned()).unwrap();
         let got = expand("ssoxy", &cli(), strings(&["ssoxy", "run", "a"]), &config).unwrap();
-        assert!(cli().try_get_matches_from(&got).is_err(), "{got:?}");
+        // Refused for its value, not for a missing command.
+        let e = cli().try_get_matches_from(&got).unwrap_err().to_string();
+        assert!(e.contains("http://app.example.org/x"), "{e}");
+        assert!(e.contains("--sapisid-origin"), "{e}");
     }
 
     fn settings_of(config: &Config, site: &str) -> Map<String, Value> {
