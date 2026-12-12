@@ -66,6 +66,11 @@ pub struct RequestArgs {
     /// URL opened in the browser when you need to log in (default: the site's origin).
     #[arg(long)]
     pub login_url: Option<Url>,
+    /// Sign the request with Google's session header, as the web app at this origin, such as
+    /// `https://app.example.org`: the URL is the API host the app calls. ssoxy adds
+    /// `Authorization: SAPISIDHASH ...` from the session's `SAPISID` cookies.
+    #[arg(long, value_name = "ORIGIN", value_parser = crate::config::parse_origin)]
+    pub sapisid_origin: Option<String>,
     /// The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when
     /// `CI` is set or there is no desktop. stderr gets every message either way.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
@@ -125,7 +130,9 @@ impl RequestArgs {
             allow_anonymous: false, // the child sends the token on every request
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
-            no_xhr_header: false,
+            // A web app's own calls to its API host do not carry it.
+            no_xhr_header: self.sapisid_origin.is_some(),
+            sapisid_origin: self.sapisid_origin,
             mcp: false,
             // The body goes to stdout as the site sent it, which a rewritten URL would change.
             no_rewrite: true,

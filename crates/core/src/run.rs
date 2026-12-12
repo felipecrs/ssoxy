@@ -164,7 +164,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
         }
         let upstream = CookieReplayUpstream::new(target, Vec::new(), source)?
             .in_state_dir(args.state_dir.clone())
-            .quiet(args.quiet);
+            .quiet(args.quiet)
+            .sapisid_origin(args.sapisid_origin.clone());
         return serve(args, upstream.started(None).await, None).await;
     }
     let mut sign_in = None;
@@ -240,7 +241,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
 
     let mut upstream = CookieReplayUpstream::new(target, seed, source)?
         .in_state_dir(args.state_dir.clone())
-        .quiet(args.quiet);
+        .quiet(args.quiet)
+        .sapisid_origin(args.sapisid_origin.clone());
     if let Some(outcome) = startup {
         upstream = upstream.started(Some(outcome)).await;
     }

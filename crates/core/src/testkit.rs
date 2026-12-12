@@ -327,6 +327,7 @@ async fn serve(
                 "xrw": h(&req, header::HeaderName::from_static("x-requested-with")),
                 "cookie": h(&req, header::COOKIE),
                 "authorization": h(&req, header::AUTHORIZATION),
+                "authuser": h(&req, header::HeaderName::from_static("x-goog-authuser")),
                 "accept": h(&req, header::ACCEPT),
                 "csrf": csrf_headers(&req),
                 "query": req.uri().query().unwrap_or_default(),
