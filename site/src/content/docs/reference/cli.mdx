@@ -66,6 +66,9 @@ Options:
       --no-xhr-header
           Do not add `X-Requested-With: XMLHttpRequest` to upstream requests
 
+      --sapisid-origin <ORIGIN>
+          Sign requests as the Google web app at this origin, such as `https://calendar.google.com`: ssoxy sends that origin and adds `Authorization: SAPISIDHASH ...`, which it derives from the session's `SAPISID` cookies, and `X-Goog-AuthUser: 0` unless the request has one. The target is the API host the app calls, such as `https://clients6.google.com`. The command never sees the cookie, only a hash of it
+
       --mcp
           The command is a stdio MCP server: ssoxy reads what the host sends it, a message per line, and maps the site's URLs in it back to the address ssoxy gave the command, so a resource the server listed, or a link it handed out, reaches the site through ssoxy again. Without it, the command reads ssoxy's stdin itself: reading ahead, ssoxy would take what comes after, such as the next lines of a `while read` loop
 
@@ -325,6 +328,9 @@ Options:
 
       --login-url <LOGIN_URL>
           URL opened in the browser when you need to log in (default: the site's origin)
+
+      --sapisid-origin <ORIGIN>
+          Sign the request as the Google web app at this origin, such as `https://calendar.google.com`: the URL is the API host the app calls, such as `https://clients6.google.com/...`. ssoxy adds `Authorization: SAPISIDHASH ...` from the session's `SAPISID` cookies
 
       --notify <NOTIFY>
           The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when `CI` is set or there is no desktop. stderr gets every message either way

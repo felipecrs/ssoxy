@@ -272,10 +272,12 @@ pub(crate) fn parse_target(s: &str) -> Result<Url, String> {
 
 /// An `https` origin with no path: what Google's web apps send as `Origin`.
 pub(crate) fn parse_origin(s: &str) -> Result<String, String> {
-    let bad = || format!("expected a web app's origin, such as https://calendar.google.com, got {s:?}");
+    let bad =
+        || format!("expected a web app's origin, such as https://calendar.google.com, got {s:?}");
     let u = Url::parse(s).map_err(|_| bad())?;
     let origin = u.origin().ascii_serialization();
-    match u.scheme() == "https" && u.host().is_some() && u.as_str().trim_end_matches('/') == origin {
+    match u.scheme() == "https" && u.host().is_some() && u.as_str().trim_end_matches('/') == origin
+    {
         true => Ok(origin),
         false => Err(bad()),
     }

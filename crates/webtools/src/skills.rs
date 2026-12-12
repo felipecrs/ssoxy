@@ -43,6 +43,7 @@ macro_rules! page {
 const PAGES: &[(&str, &str, &str)] = &[
     page!("guides/install-tools.md" => "references/install-tools.md"),
     page!("guides/mcpproxy.md" => "references/mcpproxy.md"),
+    page!("recipes/apis/google-workspace.md" => "references/apis/google-workspace.md"),
     page!("recipes/apis/youtrack.md" => "references/apis/youtrack.md"),
     page!("recipes/cli/grafanactl.md" => "references/cli/grafanactl.md"),
     page!("recipes/cli/teamcity.md" => "references/cli/teamcity.md"),
