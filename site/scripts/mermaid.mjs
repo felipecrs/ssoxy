@@ -29,7 +29,7 @@ let blocks = 0;
 let failed = 0;
 for (const file of markdown(root)) {
   const text = readFileSync(file, "utf8").replace(/\r\n/g, "\n");
-  for (const match of text.matchAll(/^```mermaid\n([\s\S]*?)^```/gm)) {
+  for (const match of text.matchAll(/^```mermaid[ \t]*\n([\s\S]*?)^```/gm)) {
     blocks++;
     const line = text.slice(0, match.index).split("\n").length;
     try {
@@ -39,6 +39,10 @@ for (const file of markdown(root)) {
       console.error(`${file.slice(root.length)}:${line}: ${String(error.message).split("\n").slice(0, 3).join(" | ")}`);
     }
   }
+}
+if (!blocks) {
+  console.error("No Mermaid diagrams found: the fence pattern or the folders no longer match.");
+  process.exit(1);
 }
 if (failed) {
   console.error(`${failed} of ${blocks} Mermaid diagrams do not parse.`);
