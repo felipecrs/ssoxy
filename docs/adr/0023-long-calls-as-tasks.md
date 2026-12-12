@@ -64,11 +64,11 @@ Who supports it, on 2026-12-05:
   a task stops when it's dropped, not on that token: before the handoff by the request's cancel,
   after it by the task's.
 - A question that times out stays listed in the task's `inputRequests` until the call ends:
-  rmcp 3.12.1 has no way to take one back, and the spec doesn't say how either. rmcp's main branch
-  now withdraws a request when its future is dropped
+  rmcp 3.12.1 has no way to take one back, and the spec doesn't say how either. rmcp 3.13.0
+  withdraws a request when its future is dropped
   ([modelcontextprotocol/rust-sdk#1588](https://github.com/modelcontextprotocol/rust-sdk/pull/1588),
   for [#1579](https://github.com/modelcontextprotocol/rust-sdk/issues/1579)), which the timeout in
-  `Host::elicit` already relies on. A `TODO` in `mcp.rs` waits for the release with it, 3.13.0
-  ([release PR](https://github.com/modelcontextprotocol/rust-sdk/pull/1551)).
+  `Host::elicit` relies on. *Updated 2026-12-12:* the `TODO` that waited for 3.13.0 is gone with
+  the bump; the timeout is all `Host::elicit` needs.
 - Behind MCPProxy nothing changes until MCPProxy passes tasks on, and its two-minute
   `call_tool_timeout` still cuts long waits.
