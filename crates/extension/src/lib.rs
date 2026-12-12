@@ -211,15 +211,17 @@ pub fn load_for(target: &Url) -> Result<Found> {
     })
 }
 
-/// What [`load_for`] says when the extension is allowed for `host` and has no cookies for it. A
-/// site often keeps its session on the domain above (`parent_domain`, as the popup offers it as
-/// `Also allow *.domain`), which is the next thing to allow, and wide.
+/// What [`load_for`] says when the extension is allowed for `host` and has no cookies for it: log
+/// in first, the likeliest cause. A site may keep its session on the domain above
+/// (`parent_domain`), which the popup then offers as a button, and which is wide. ssoxy can't see
+/// what the popup has granted, so the sentence says what to do in each case.
 fn no_cookies(host: &str, target: &Url, also: &str) -> String {
     let parent = ssoxy_core::allow::parent_domain(host).map_or_else(String::new, |d| {
         format!(
-            " If the site keeps its session cookie on {d}, open {target} in that browser, click \
-             the ssoxy icon and press \"Also allow *.{d}\" (it covers every cookie of {d} in that \
-             profile), then try again."
+            " If you are signed in and the site keeps its session cookie on {d}, allow `*.{d}` in \
+             the ssoxy popup (\"Also allow *.{d}\" next to the host, or \"Allow *.{d} instead\"; it \
+             covers every cookie of {d} in that profile). If `*.{d}` is already allowed, the cookie \
+             is not there: log in."
         )
     });
     format!(
@@ -1295,7 +1297,7 @@ mod tests {
             match parent {
                 Some(d) => assert!(
                     said.contains(&format!(
-                        "\"Also allow *.{d}\" (it covers every cookie of {d}"
+                        "allow `*.{d}` in the ssoxy popup (\"Also allow *.{d}\" next to the host, or \"Allow *.{d} instead\"; it covers every cookie of {d}"
                     )),
                     "{host}: {said}"
                 ),
