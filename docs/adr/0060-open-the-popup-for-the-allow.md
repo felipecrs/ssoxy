@@ -1,6 +1,7 @@
 # ADR 0060: The extension opens its popup when ssoxy waits for an Allow
 
-Status: accepted (2026-12-12), not yet tried in a browser: see "Not measured". Builds on
+Status: accepted (2026-12-12). The badge and the click are tried in Brave; that the popup opens by
+itself is not: see "Tried in Brave" and "Not measured". Builds on
 [ADR 0049](0049-wait-for-the-allow.md), which left `chrome.action.openPopup()` out "until someone
 measures it", on [ADR 0030](0030-extension-loads-every-page.md) and
 [ADR 0040](0040-one-allow-list.md) (the extension's per-site permission is the gate no agent can
@@ -97,7 +98,7 @@ Read on 2026-12-12; nothing here was run in a browser.
 | Does it need a focused window? | Yes. With no `windowId` it takes the last active browser window of the profile and rejects unless `browser->GetWindow()->IsActive()`: "Cannot show popup for an inactive window". A browser in the background, or a minimized window, is not active: the call is rejected, nothing is shown and focus is not taken. It cannot raise the browser. | same source; the table of #160 (minimized and hidden windows reject) |
 | Other refusals | A popup already open (the extension's or another's) rejects ("Could not find an active browser window"); the active tab must have a popup; a window with no toolbar rejects. The API reveals an icon hidden in the extensions menu and opens the popup there. | same |
 | Firefox | `action.openPopup()` needs no user action from Firefox 149 (2026-01-20 table of #160). ssoxy's extension runs only in Chromium browsers (ADR 0027), so it matters only if that changes. | #160 |
-| Brave, Edge | Not found written down. Both build the toolbar from Chromium's `ExtensionsContainer`, which the call goes through, so the same is expected. **Not measured.** | |
+| Brave, Edge | Not found written down. Both build the toolbar from Chromium's `ExtensionsContainer`, which the call goes through, so the same is expected. Brave: see "Tried in Brave". Edge: **not measured.** | |
 
 So the popup opens exactly when the user is already looking at the browser, the moment it costs
 least, and never otherwise: a refused call costs a few storage operations at each two-second poll
@@ -142,12 +143,26 @@ earlier opening is put back, and a missing `openPopup` is a refusal. The host te
 true` on, and only that; an end-to-end test checks that a run with `--ask never --no-open` sends
 none. `popup.rs` runs in CI only and was not run here.
 
+### Tried in Brave
+
+On 2026-12-12 the owner ran this branch's extension and a debug build of ssoxy as the host in their
+own Brave (1.101.63, Chromium 159, Windows 11), and `ssoxy web fetch` on two sites the extension
+didn't allow (`example.org`, `example.com`, `--browser brave --notify never`), twice.
+
+| Seen | Result |
+|---|---|
+| A refusal marks the icon | Yes: a yellow badge came up on the ssoxy icon. The owner doesn't remember whether it had a number. |
+| Allow in the popup, then the browser's own question | Yes, two clicks as the ADR says; ssoxy went on by itself and printed the page (after 96 s and 73 s, the time the owner took). |
+| The popup opened by itself | **No.** The owner opened it from the badge. Not a finding about Brave: both times the command started right after the owner answered in another application, so Brave was probably visible but not the active window, which the browser's own check refuses (see the table above). The owner clicked the badge before the next poll could try again. |
+
+So what stays untried is the case this ADR is for: the browser as the active window when the
+refusal comes. The test to run: start the command a few seconds after clicking a page of the
+browser, and keep hands off for ten seconds.
+
 ### Not measured
 
-- **A real browser.** No browser ran for this ADR (the rules of AGENTS.md keep tests from opening a
-  window on the owner's desktop): `openPopup` in Chrome, Brave and Edge, whether the popup takes
-  keyboard focus (the 700 ms hold assumes it may), and how the browser's prompt looks after it.
-  The pull request says what was tried live and what was not.
+- **`openPopup` with Brave as the active window**, in Chrome and in Edge, whether the popup takes
+  keyboard focus (the 700 ms hold assumes it may), and what the hold looks like.
 - Whether a popup the user dismisses should hold its next opening back by more than the five
   minutes. It does not.
 
