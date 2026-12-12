@@ -1,7 +1,7 @@
 //! Google's signed session header, `Authorization: SAPISIDHASH <time>_<hash>`.
 //!
-//! Google's web apps call their API hosts (`clients6.google.com`, `*-pa.clients6.google.com`) with
-//! the session cookies and this header, which proves the page could read the `SAPISID` cookie:
+//! Google's web apps call their API hosts with the session cookies and this header, which proves
+//! the page could read the `SAPISID` cookie (ADR 0060 names the hosts):
 //! the hash is SHA-1 of `<unix seconds> <cookie value> <origin of the web app>`. A call with the
 //! cookies alone answers `401`. The proxy derives the header, so the command never sees the cookie
 //! value, only a hash of it that is good for the app's origin and about a day.
@@ -22,7 +22,7 @@ const COOKIES: [(&str, &str); 3] = [
 ];
 
 /// The `Authorization` value for a request to `url` from the web app at `origin` (such as
-/// `https://calendar.google.com`), or `None` when the session holds none of the three cookies.
+/// `https://app.example.org`), or `None` when the session holds none of the three cookies.
 pub fn authorization(jar: &Jar, url: &Url, origin: &str, unix_seconds: u64) -> Option<HeaderValue> {
     let hashes: Vec<String> = COOKIES
         .iter()

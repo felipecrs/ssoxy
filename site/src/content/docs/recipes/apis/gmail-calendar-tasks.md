@@ -1,6 +1,7 @@
-# Gmail, Calendar and Tasks
-
-<!-- Copied from site/src/content/docs/recipes/apis/google-workspace.md: edit that page, then run `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills`. -->
+---
+title: "Gmail, Calendar and Tasks"
+description: "Google's own routes for agents first (connectors, remote MCP servers, gwscli), then what ssoxy adds: Calendar's REST API on your browser's session with a signed header, and what it can't reach. What was tested and what wasn't."
+---
 
 Google has supported routes for agents on Gmail, Calendar and Tasks, and every one needs an OAuth
 client in a Google Cloud project, or a connector your AI app already has. ssoxy adds one thing: it
@@ -81,7 +82,7 @@ Things to know:
 
 `https://mail.google.com/mail/feed/atom` lists the newest unread messages of the inbox: up to 20,
 each with a title, a summary, the sender and a link. No body, no search, no other label. A
-[browser load](https://ssoxy.felipecrs.com/web/) gets it:
+[browser load](/web/) gets it:
 
 ```sh
 ssoxy web fetch https://mail.google.com/mail/feed/atom
@@ -125,3 +126,10 @@ ssoxy request --sapisid-origin https://calendar.google.com \
 A `401` says the signed request didn't pass (Google may check more than the header from outside a
 page), a `403` says Google turned the client away, and a number says it works. Please report which
 on the [issue tracker](https://github.com/felipecrs/ssoxy/issues).
+
+ssoxy's request is not the page's. The in-page script sent no `X-Requested-With`: `request` leaves it
+out when it signs, and `run` sends it unless you add `--no-xhr-header`. ssoxy's `User-Agent` and
+`Sec-Fetch-*` headers are its own, not matched to the page's, which could be why Google refuses it.
+If ssoxy warns "no SAPISID cookie", the browser's session for `clients6.google.com` holds none of
+the three cookies that sign a request: sign in to Google in that browser, or look at
+[Supported browsers](/reference/browsers/).

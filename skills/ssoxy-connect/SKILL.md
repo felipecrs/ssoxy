@@ -42,7 +42,7 @@ change the site.
   [prometheus](references/mcp-servers/prometheus.md),
   [sonarqube](references/mcp-servers/sonarqube.md),
   [teamcity](references/mcp-servers/teamcity.md), [vault](references/mcp-servers/vault.md).
-- REST APIs: [google-workspace](references/apis/google-workspace.md): Gmail, Calendar and Tasks, with
+- REST APIs: [gmail-calendar-tasks](references/apis/gmail-calendar-tasks.md): Gmail, Calendar and Tasks, with
   Google's own routes first and `--sapisid-origin` for Calendar on a browser session;
   [youtrack](references/apis/youtrack.md): a browser session gave a guest in the one
   report so far, and the page says what to use.

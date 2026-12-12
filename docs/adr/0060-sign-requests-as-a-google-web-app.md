@@ -2,7 +2,7 @@
 
 Status: accepted (2026-12-12). Narrows what `connect-a-tool` says about apps that refuse cookie-only
 calls, and sits beside the CSRF tokens of `proxy/csrf.rs`. Comes from a research session on Gmail,
-Calendar and Tasks (its notes are `report.md` on the branch that added this ADR).
+Calendar and Tasks.
 
 ## Context
 
@@ -48,10 +48,16 @@ https://calendar.google.com` (the site key `sapisid-origin`, ADR 0039's naming).
 `CookieReplayUpstream::send`, for each request:
 
 - derives `Authorization: SAPISIDHASH ...` from the session's `SAPISID` cookies for the target, and
-  sends none when the session holds none of the three (the request answers `401`, which ssoxy takes
-  for an expired session and handles as ever);
+  sends none when the session holds none of the three: ssoxy says so on stderr once per run
+  (the host, never a value), and the request answers `401`, which ssoxy takes for an expired session
+  and handles as ever;
 - sends the app's origin as `Origin` and `Referer`, which the hash is bound to;
 - adds `X-Goog-AuthUser: 0` unless the request carries one (a second signed-in account is `1`).
+
+`request` also leaves out `X-Requested-With: XMLHttpRequest` when it signs, since the web app's own
+calls to its API host do not send it (`run` keeps its default, and `--no-xhr-header` drops it). The
+rest of the header set, the `User-Agent` and the `Sec-Fetch-*` headers, is not matched to the page's:
+that is one reason a live request could still be refused.
 
 The target is the API host the app calls, `https://clients6.google.com`; the origin names the app.
 The site must be in `allow` and in the extension as for any other. The command keeps sending its
@@ -98,7 +104,10 @@ page's network tab) and the tool takes it as an argument.
 ## Consequences
 
 - `ssoxy request --sapisid-origin https://calendar.google.com 'https://clients6.google.com/calendar/v3/users/me/calendarList?key=...'`
-  lists the owner's calendars with no OAuth client and no Cloud project (live check in the recipe).
-- A site entry can set it for `run`, `mcp` and the shims like any flag.
+  should list the owner's calendars with no OAuth client and no Cloud project. It is untested through
+  ssoxy: the in-page script proved the header, and the recipe has the live check that proves the
+  proxy's request.
+- A site entry sets it for `run` and the shims (the key is `sapisid-origin`), like any flag of `run`.
+  `mcp`, which bridges a remote MCP server, has no such flag: those servers check an OAuth bearer.
 - The `connect-a-tool` page no longer says cookie-only is all ssoxy sends: it says what this one
   exception adds.

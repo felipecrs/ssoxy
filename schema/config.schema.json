@@ -221,7 +221,7 @@
           ]
         },
         "sapisid-origin": {
-          "description": "Sign requests as the Google web app at this origin, such as `https://calendar.google.com`: the site's URL is the API host the app calls, such as `https://clients6.google.com`. ssoxy adds `Authorization: SAPISIDHASH ...`, which it derives from the session's `SAPISID` cookies, so the command never sees them. Each is `--sapisid-origin`.",
+          "description": "Sign requests with Google's session header, as the web app at this origin, such as `https://app.example.org`: the site's URL is the API host the app calls. ssoxy adds `Authorization: SAPISIDHASH ...`, which it derives from the session's `SAPISID` cookies, so the command never sees them. Each is `--sapisid-origin`.",
           "type": [
             "string",
             "null"

@@ -268,10 +268,10 @@ pub struct Site {
     /// `--no-xhr-header`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xhr_header: Option<bool>,
-    /// Sign requests as the Google web app at this origin, such as `https://calendar.google.com`:
-    /// the site's URL is the API host the app calls, such as `https://clients6.google.com`. ssoxy
-    /// adds `Authorization: SAPISIDHASH ...`, which it derives from the session's `SAPISID`
-    /// cookies, so the command never sees them. Each is `--sapisid-origin`.
+    /// Sign requests with Google's session header, as the web app at this origin, such as
+    /// `https://app.example.org`: the site's URL is the API host the app calls. ssoxy adds
+    /// `Authorization: SAPISIDHASH ...`, which it derives from the session's `SAPISID` cookies, so
+    /// the command never sees them. Each is `--sapisid-origin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sapisid_origin: Option<String>,
     /// The command is a stdio MCP server: the site's URLs in what the host sends it go back to the
@@ -2881,6 +2881,27 @@ mod tests {
         let text = r#"{"sites": {"a": {"url": "https://a.test", "xhr-header": true}}}"#;
         let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
         assert!(!settings_of(&config, "a").contains_key("no-xhr-header"));
+    }
+
+    #[test]
+    fn a_site_s_sapisid_origin_reaches_the_run_like_the_flag() {
+        let text = r#"{"sites": {"a": {"url": "https://api.example.org",
+            "sapisid-origin": "https://app.example.org"}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let got = expand("ssoxy", &cli(), strings(&["ssoxy", "run", "a"]), &config).unwrap();
+        let m = cli().try_get_matches_from(&got).unwrap();
+        let run = m.subcommand_matches("run").unwrap();
+        assert_eq!(
+            run.get_one::<String>("sapisid_origin").map(String::as_str),
+            Some("https://app.example.org"),
+            "{got:?}"
+        );
+        // And a value that is no origin is refused where the flag refuses it.
+        let bad = r#"{"sites": {"a": {"url": "https://api.example.org",
+            "sapisid-origin": "http://app.example.org/x"}}}"#;
+        let config = Config::read(Path::new("config.jsonc"), bad.to_owned()).unwrap();
+        let got = expand("ssoxy", &cli(), strings(&["ssoxy", "run", "a"]), &config).unwrap();
+        assert!(cli().try_get_matches_from(&got).is_err(), "{got:?}");
     }
 
     fn settings_of(config: &Config, site: &str) -> Map<String, Value> {
