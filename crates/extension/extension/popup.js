@@ -25,6 +25,23 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
   render();
 });
 
+// ssoxy may have opened this popup by itself (background.js), perhaps as the user types: its Allow
+// buttons wait a moment then, so a key pressed as the popup appears can't click one. The browser
+// still asks once more before it allows anything.
+const HOLD_MS = 700;
+let holding = false;
+const held = globalThis.ssoxyWanted
+  .opened(chrome.storage.session, 3000)
+  .catch(() => false)
+  .then((by) => {
+    holding = by;
+    if (!by) return;
+    setTimeout(() => {
+      holding = false;
+      render();
+    }, HOLD_MS);
+  });
+
 // Asks for `patterns` first thing, as the browser wants the click itself, then draws again. The
 // popup may close for the browser's prompt: background.js records the new sites either way.
 const asking = (patterns) => () => allow(patterns).then(() => render(), () => render());
@@ -40,6 +57,7 @@ const ago = (at) => {
 // The sites ssoxy asked for and the extension refused, newest first: one click allows each, with
 // the click's own gesture, which the browser wants. The list is shown only when it has something.
 function wantedBy(list) {
+  const everything = [...new Set(list.map((e) => pattern(e.allow)))];
   $("requested").classList.toggle("hidden", !list.length);
   $("requested").replaceChildren(
     ...(list.length
@@ -62,16 +80,20 @@ function wantedBy(list) {
                   // The button allows the parent domain, which the name alone doesn't say.
                   e.allow !== e.host && [h("br"), h("span", { className: "muted small" }, `Allows ${e.allow}`)],
                 ),
-                h("button", { className: "small primary", ariaLabel: `Allow ${e.allow}`, onclick: asking([pattern(e.allow)]) }, "Allow"),
+                h("button", { className: "small primary", ariaLabel: `Allow ${e.allow}`, disabled: holding, onclick: asking([pattern(e.allow)]) }, "Allow"),
               ),
             ),
           ),
+          // Several sites, one click and one prompt of the browser: exactly the sites listed, never a wider one.
+          everything.length > 1 &&
+            h("button", { className: "primary wide", disabled: holding, onclick: asking(everything) }, `Allow all ${everything.length} sites`),
         ]
       : []),
   );
 }
 
 async function render(notSynced = false) {
+  await held;
   const [st, list] = await Promise.all([sites(), requested().catch(() => [])]);
   wantedBy(list);
   $("note").textContent = notSynced ? NOT_SYNCED : "";

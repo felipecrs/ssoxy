@@ -88,4 +88,101 @@ const hosts = async (s, now) => (await W.list(s, now)).map((e) => e.host);
   await W.ask(s, "a".repeat(254) + ".example", "x.example", T);
   assert.deepEqual(await hosts(s, T), []);
 }
+// chrome.action, as far as `nudge` uses it: it records the badge and the title, and `openPopup` does
+// what `opens` says (a browser that isn't the window in use rejects).
+const action = (opens = () => true) => {
+  const a = { badge: "", title: "", color: null, opened: 0, tried: 0 };
+  return Object.assign(a, {
+    setBadgeText: async ({ text }) => void (a.badge = text),
+    setBadgeBackgroundColor: async ({ color }) => void (a.color = color),
+    setTitle: async ({ title }) => void (a.title = title),
+    openPopup: async () => {
+      a.tried++;
+      if (!opens()) throw new Error("Cannot show popup for an inactive window.");
+      a.opened++;
+    },
+  });
+};
+
+// The badge counts the requests and goes with the last one, for every refusal; a title says it too.
+{
+  const s = area();
+  const a = action();
+  await W.ask(s, "a.example", "a.example", T);
+  assert.equal(await W.nudge(s, a, false, T), false, "no popup unless ssoxy said it may");
+  assert.deepEqual([a.badge, a.tried], ["1", 0]);
+  assert.match(a.title, /1 site is waiting/);
+  assert.ok(a.color);
+  await W.ask(s, "b.example", "b.example", T);
+  await W.nudge(s, a, false, T);
+  assert.equal(a.badge, "2");
+  assert.match(a.title, /2 sites are waiting/);
+  await W.granted(s, ["*://a.example/*", "*://b.example/*"], covers, T);
+  await W.nudge(s, a, true, T);
+  assert.deepEqual([a.badge, a.title, a.tried], ["", "ssoxy", 0], "nothing waits: no badge, and no popup for nothing");
+  // A request that went stale leaves the badge with the next look.
+  await W.ask(s, "old.example", "old.example", T);
+  await W.nudge(s, a, false, T);
+  assert.equal(a.badge, "1");
+  await W.nudge(s, a, false, T + W.DAY);
+  assert.equal(a.badge, "");
+}
+
+// The popup opens once in POPUP_GAP, whatever the host, however many ask at once.
+{
+  const s = area();
+  const a = action();
+  await W.ask(s, "a.example", "a.example", T);
+  await W.ask(s, "b.example", "b.example", T);
+  assert.equal(await W.nudge(s, a, true, T), true);
+  await W.ask(s, "c.example", "c.example", T + 1000);
+  assert.equal(await W.nudge(s, a, true, T + 1000), false, "the popup lists c.example too: no second one");
+  assert.equal(await W.nudge(s, a, true, T + W.POPUP_GAP - 1), false);
+  assert.equal(a.opened, 1);
+  assert.equal(a.badge, "3");
+  assert.equal(await W.nudge(s, a, true, T + W.POPUP_GAP), true, "the next wait gets its own");
+  assert.equal(a.opened, 2);
+  // Three requests at the same moment try once: the time is written before the browser answers.
+  const t = area();
+  const b = action();
+  await W.ask(t, "a.example", "a.example", T);
+  assert.deepEqual(await Promise.all([1, 2, 3].map(() => W.nudge(t, b, true, T))), [true, false, false]);
+  assert.equal(b.tried, 1);
+}
+
+// A browser that refuses (not the window in use, a popup open already) costs nothing: the next poll tries
+// again, and the moment it accepts the popup opens, once.
+{
+  const s = area();
+  let inUse = false;
+  const a = action(() => inUse);
+  await W.ask(s, "a.example", "a.example", T);
+  for (let i = 0; i < 5; i++) assert.equal(await W.nudge(s, a, true, T + i * 2000), false);
+  assert.deepEqual([a.tried, a.opened, a.badge], [5, 0, "1"], "the badge shows while it can't open");
+  assert.ok(!s.m.has(W.POPUP), "a refusal leaves no mark");
+  assert.equal(await W.opened(s, 3000, T + 10_000), false);
+  inUse = true;
+  assert.equal(await W.nudge(s, a, true, T + 10_000), true);
+  assert.equal(await W.opened(s, 3000, T + 11_000), true, "the popup can tell it was opened for ssoxy");
+  assert.equal(await W.opened(s, 3000, T + 13_000), false, "and not minutes later, when the user opens it");
+  assert.equal(await W.nudge(s, a, true, T + 12_000), false);
+  // A refusal keeps the mark of an earlier opening, which still limits the next.
+  const t = area();
+  const b = action(() => !b.opened);
+  await W.ask(t, "a.example", "a.example", T);
+  await W.nudge(t, b, true, T);
+  await W.nudge(t, b, true, T + W.POPUP_GAP);
+  assert.equal(await W.opened(t, 3000, T + W.POPUP_GAP + 1000), false, "the mark is the earlier one's, put back");
+  assert.equal(t.m.get(W.POPUP), T);
+}
+
+// A popup that is not a function (an old Chrome) is a refusal too.
+{
+  const s = area();
+  const a = action();
+  delete a.openPopup;
+  await W.ask(s, "a.example", "a.example", T);
+  assert.equal(await W.nudge(s, a, true, T), false);
+  assert.equal(a.badge, "1");
+}
 console.log("ok");

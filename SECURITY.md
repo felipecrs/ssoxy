@@ -423,7 +423,12 @@ other methods:
   (never an address) in the browser's session storage for a day, in memory only, so the popup can
   list it under "Requested by ssoxy" with one click to allow it ([ADR 0049](docs/adr/0049-wait-for-the-allow.md)).
   Any process of the same user that can run `ssoxy` can add a name to that list, and nothing is
-  allowed until the user clicks: the list is how an agent asks, never how it gets in.
+  allowed until the user clicks: the list is how an agent asks, never how it gets in. The same
+  process can also make the extension show a badge and, when dialogs are on (`--ask` is not
+  `never`, no `CI`, no `--no-open` or `SSOXY_NO_OPEN`), open its popup on that list, at most once
+  every five minutes and only while the browser's window is the one the user is in
+  ([ADR 0060](docs/adr/0060-open-the-popup-for-the-allow.md)): the popup shows only host names the
+  process chose, and the user's click and the browser's own prompt still grant the site.
 - The host gives the cookies of the sites allowed in the extension's popup to any process of the
   same user that connects. On Windows that goes around App-Bound Encryption
   ([above](#windows-app-bound-encryption)) for those sites. On Linux and macOS such a process can

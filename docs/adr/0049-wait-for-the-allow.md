@@ -1,6 +1,7 @@
 # ADR 0049: Wait for the user to allow a site in the extension, and list what ssoxy asked for
 
-Status: accepted (2026-12-10). Comes from [#248](https://github.com/felipecrs/ssoxy/issues/248)
+Status: accepted (2026-12-10). The popup it left out opens by itself since
+[ADR 0060](0060-open-the-popup-for-the-allow.md). Comes from [#248](https://github.com/felipecrs/ssoxy/issues/248)
 and item 2 of [#247](https://github.com/felipecrs/ssoxy/issues/247). Builds on
 [ADR 0043](0043-ask-through-the-host.md) (ask, wait, go on), [ADR 0040](0040-one-allow-list.md)
 ("Accepted": under the extension its per-site permission is the only gate) and

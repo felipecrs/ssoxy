@@ -145,11 +145,23 @@ function notServing(why, protocol, version, text) {
 // The answer of request `msg`: the payload, or {code, error}.
 async function request(msg) {
   if (status !== "ready") return fail("protocol_mismatch", status);
+  const done = await answerOf(msg);
+  // A site the user hasn't allowed is on the icon's badge, and the popup that lists it opens by
+  // itself when ssoxy says it may (`prompt`, which an older ssoxy never sends)
+  // (docs/adr/0060-open-the-popup-for-the-allow.md). Not awaited: it must not slow the answer.
+  if (done.code === "site_not_allowed") tell(msg.prompt === true);
+  return done;
+}
+
+function answerOf(msg) {
   if (msg.type === "cookies") return answer(msg.url);
   if (msg.type === "read") return readPage(msg.url, msg.read ?? {});
   if (msg.type === "act") return act(msg.act);
   return fail("unsupported", `this extension doesn't know requests of type ${msg.type}`);
 }
+
+// The badge and, with `prompt`, the popup, for what ssoxy waits on. A failure changes nothing.
+const tell = (prompt) => wanted.nudge(chrome.storage.session, chrome.action, prompt).catch(() => {});
 
 // Sends the answer to request `id`, typed as the request was; an error as `error`.
 function reply(id, answer, type) {
@@ -971,8 +983,11 @@ async function onInstall({ reason }) {
   if (reason === "install") await chrome.tabs.create({ url: chrome.runtime.getURL("welcome.html") }).catch(() => {});
 }
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === RECONNECT) connect();
-  else if (alarm.name.startsWith(KEEP)) letGo(Number(alarm.name.slice(KEEP.length)));
+  if (alarm.name === RECONNECT) {
+    connect();
+    // The badge too: a request is forgotten after a day (wanted.js), with nobody to clear it.
+    tell(false);
+  } else if (alarm.name.startsWith(KEEP)) letGo(Number(alarm.name.slice(KEEP.length)));
 });
 // Try to connect each minute; connect() does nothing while connected. The host may be installed or
 // repaired later, another profile that holds the endpoint may close, or the browser may stop this
@@ -1005,9 +1020,12 @@ function revokeSites(changes, area) {
   if (gone.length) chrome.permissions.remove({ origins: gone.map((k) => k.slice(SITE.length)) }).catch(() => {});
 }
 chrome.permissions.onAdded.addListener(recordSites);
-// What was granted is no longer asked for.
+// What was granted is no longer asked for, nor on the badge.
 chrome.permissions.onAdded.addListener(({ origins }) =>
-  wanted.granted(chrome.storage.session, (origins ?? []).filter((o) => !wide(o)), covers).catch(() => {}),
+  wanted
+    .granted(chrome.storage.session, (origins ?? []).filter((o) => !wide(o)), covers)
+    .then(() => tell(false))
+    .catch(() => {}),
 );
 chrome.storage.onChanged.addListener(revokeSites);
 // Sites allowed before the list existed, or while this worker wasn't running, join it.

@@ -51,6 +51,13 @@ sign in:
   that says to sign in as the dialog asks. For an [`mcp`](/guides/remote-mcp/) server whose host
   shows ssoxy's sign-in page, the host guides the sign-in for a tool call instead.
 
+- When a site the extension isn't allowed on is needed, ssoxy asks the extension to open its popup in
+  your browser, with the site and an **Allow** button, once every five minutes at most. The browser
+  opens it only while its window is the one you are using, so it never takes the screen from
+  another program; otherwise the extension's icon shows a badge with the number of sites that
+  wait. Your click is the one that allows the site, and the browser asks once more
+  ([the extension](/getting-started/extension/#the-popup)).
+
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run the capture method unattended. They are off when `CI` is set, unless you pass
 `--ask always`, and where no dialog can show: no desktop session, or Linux without `zenity` or

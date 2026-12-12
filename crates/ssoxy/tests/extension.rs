@@ -188,6 +188,8 @@ fn run_stops_when_the_extension_may_not_read_the_site() {
 
     let run = spawn_run(&up.origin(), &ep, &dir, &[]);
     let req = ext.recv();
+    // `--ask never` and `--no-open`: the extension is not asked to open its popup (ADR 0060).
+    assert!(req.get("prompt").is_none(), "request: {req}");
     // Said by its code: the words are the extension's, and nothing here depends on them.
     ext.send(json!({
         "type": "error",

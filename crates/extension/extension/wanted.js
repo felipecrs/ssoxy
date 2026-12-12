@@ -11,8 +11,17 @@
 //   want:<host>         {host, allow, first, last, count}: the host ssoxy asked for, the pattern the
 //                       popup offers for it (the host, or a parent domain), when it was first and
 //                       last asked, and how many separate requests that was.
+//   popup:              when this worker last opened the popup by itself (`nudge`): once in POPUP_GAP,
+//                       whatever the host, since the popup lists every request. The popup reads it
+//                       too, to hold its buttons for a moment (docs/adr/0060-open-the-popup-for-the-allow.md).
 globalThis.ssoxyWanted = (() => {
   const WANT = "want:";
+  const POPUP = "popup:";
+  // The popup opens by itself at most once in this long: ssoxy waits five minutes for a click, so
+  // each wait gets one, and whatever asks in between is on the icon's badge and in the list.
+  const POPUP_GAP = 5 * 60 * 1000;
+  // The badge's colour: the amber of the popup's "warn" (`--warn` in ssoxy.css).
+  const BADGE = "#9a6700";
   // A request is forgotten after a day.
   const DAY = 24 * 60 * 60 * 1000;
   // `ssoxy web` asks again every couple of seconds while it waits: asks closer than this are one
@@ -37,8 +46,31 @@ globalThis.ssoxyWanted = (() => {
     return live.sort((a, b) => b.last - a.last);
   };
 
+  let turn = Promise.resolve();
+  const show = async (store, action, prompt, now) => {
+    const n = (await entries(store, now)).length;
+    await Promise.all([
+      action.setBadgeText({ text: n ? String(n) : "" }),
+      action.setBadgeBackgroundColor({ color: BADGE }),
+      action.setTitle({ title: n ? `ssoxy: ${n} ${n === 1 ? "site is" : "sites are"} waiting for your Allow` : "ssoxy" }),
+    ]);
+    if (!prompt || !n) return false;
+    const was = (await store.get(POPUP))[POPUP];
+    if (typeof was === "number" && now - was < POPUP_GAP) return false;
+    await store.set({ [POPUP]: now });
+    try {
+      await action.openPopup();
+      return true;
+    } catch {
+      await (was === undefined ? store.remove(POPUP) : store.set({ [POPUP]: was }));
+      return false;
+    }
+  };
+
   return {
     WANT,
+    POPUP,
+    POPUP_GAP,
     DAY,
     GAP,
     MAX,
@@ -68,6 +100,28 @@ globalThis.ssoxyWanted = (() => {
     async granted(store, patterns, covers, now = Date.now()) {
       const done = (await entries(store, now)).filter((e) => patterns.some((p) => covers(p, e.host)));
       if (done.length) await store.remove(done.map((e) => WANT + e.host));
+    },
+
+    /**
+     * Shows on the icon (`action`, chrome.action) how many requests wait, and with `prompt` opens
+     * the popup that lists them. Resolves to whether it opened. The badge is for every refusal; the
+     * popup only when ssoxy said it may be opened (`prompt`: the user hasn't turned dialogs off),
+     * at most once in POPUP_GAP, and only if the browser accepts: it refuses unless its window is
+     * the one the user is in, a popup isn't open already, and the active tab has one. The time is
+     * written before the attempt, so a request that comes while it is made doesn't make another,
+     * and put back when the browser refuses, so the next poll tries again.
+     */
+    nudge(store, action, prompt, now = Date.now()) {
+      // One at a time: the time is read and then written, across awaits.
+      const run = turn.then(() => show(store, action, prompt, now));
+      turn = run.catch(() => {});
+      return run;
+    },
+
+    /** Whether this worker opened the popup within the last `ms`: its buttons are held then. */
+    async opened(store, ms, now = Date.now()) {
+      const at = (await store.get(POPUP))[POPUP];
+      return typeof at === "number" && now - at < ms;
     },
   };
 })();
