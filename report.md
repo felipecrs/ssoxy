@@ -269,3 +269,13 @@ The owner asked to try the browser session against `gwscli` and the remote MCP s
   try more variants, to avoid hammering the account's endpoint.
 - Cleanup for the owner, if wanted: `ssoxy allow remove gmailmcp.googleapis.com
   calendarmcp.googleapis.com tasksmcp.googleapis.com mail.google.com`.
+
+### Follow-up result (2026-12-12), after the owner allowed the hosts in Brave's extension
+
+- `gmailmcp`, `calendarmcp` and `tasksmcp.googleapis.com`: `ssoxy request` now gets past both gates and
+  stops with "the browser has no cookies for <host>". Brave holds no cookies for those hosts, as
+  predicted: the session cookies belong to `google.com`, not `googleapis.com`. So the browser session
+  has nothing to send them, and they ask for an OAuth bearer anyway. **Closed: not usable.**
+- Gmail atom feed through the proxy, retried: "session expired" again, the same as on 2026-12-10.
+  Only the browser's own navigation (`ssoxy web fetch`) gets the feed.
+- Not tried, on purpose: a computed `SAPISIDHASH` (ssoxy can't send one) and more header variants.
