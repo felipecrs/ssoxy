@@ -322,3 +322,27 @@ So, as of today:
   now with evidence that the header itself is accepted.
 - **Fragile by construction:** the key comes from the page, Google can rotate it, and the use may
   breach Google's terms (see phase 4).
+
+## Built (2026-12-12): `--sapisid-origin`
+
+The owner asked to build it. What is on this branch, no PR opened (`pr-body.md` is ready):
+
+- `crates/core/src/sapisid.rs`: derives `Authorization: SAPISIDHASH ...` (one hash per `SAPISID`,
+  `__Secure-1PAPISID`, `__Secure-3PAPISID`) from the jar; unit tests against SHA-1 values from Python.
+- `--sapisid-origin <ORIGIN>` on `run` and `request`, and the `sapisid-origin` site key
+  (`schema/config.schema.json` regenerated). `CookieReplayUpstream::send` sets the header, `Origin`,
+  `Referer` and `X-Goog-AuthUser: 0` (unless given); a test against the fake site checks that the cookie
+  never reaches the request.
+- ADR 0060, the recipe `recipes/apis/google-workspace.md` (copied to the skill), a line in
+  `connect-a-tool`, the regenerated CLI reference.
+- Checks run: `cargo test -p ssoxy-core -p ssoxy -p ssoxy-webtools` green, `cargo clippy -D warnings`
+  and `cargo fmt` clean, `pnpm build` in `site/` green with every internal link valid. Not run:
+  the whole `mise run check`, the extension and browser tests.
+
+**Open, needs the owner:** a real request through ssoxy. `ssoxy allow add clients6.google.com`, allow
+it in the extension, find the web app's `key=` in Calendar's network tab, then the recipe's live check.
+If Google answers `401` or `403` there, the signed header alone is not enough outside a page (the atom
+feed already behaved that way) and the ADR should say so.
+
+Windows build note for whoever repeats this: `btls-sys` needs `ASM_NASM` pointing at the real
+`nasm.exe` (mise's shim fails), as `CONTRIBUTING.md` says, and a first build took about 40 minutes.
