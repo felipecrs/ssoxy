@@ -1,6 +1,7 @@
 // A stand-in for the chrome.* APIs the extension's pages use, so popup.html, options.html and
 // welcome.html run in a plain browser tab (popup.rs). `window.__stub` says what the browser
-// would answer: {status, tab, granted, synced, version}, and optionally `requested` (what ssoxy
+// would answer: {status, tab, granted, synced, version}, and optionally `diag` (what the worker
+// decided about the popup, [{text, n, agoMin}]) and `requested` (what ssoxy
 // asked for: [{host, allow, count, agoMin}], in storage.session as background.js keeps it), `fastClock` (Date.now jumps
 // a minute per call) and `syncFails` (storage.sync.remove rejects, as over the quota).
 // permissions.request grants at once and writes the site list the way background.js does on
@@ -31,6 +32,8 @@
     const at = Date.now() - r.agoMin * 60000;
     session["want:" + r.host] = { host: r.host, allow: r.allow, first: at, last: at, count: r.count };
   }
+  // storage.session: what the worker decided about the popup (`diag:`), as [{text, n, agoMin}].
+  if (S.diag) session["diag:"] = S.diag.map((d) => ({ text: d.text, n: d.n, at: Date.now() - d.agoMin * 60000 }));
   window.__session = session;
   window.__granted = granted;
   window.__sync = sync;

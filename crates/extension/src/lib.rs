@@ -454,7 +454,11 @@ enum Said {
 /// not under `--ask never`, `CI`, or a process that never started them), and ssoxy may open things
 /// on the desktop (not under `--no-open` or `SSOXY_NO_OPEN`, which tests and agents set).
 fn may_prompt() -> bool {
-    ssoxy_core::ask::on() && !ssoxy_core::browser::no_open()
+    prompts(ssoxy_core::ask::on(), ssoxy_core::browser::no_open())
+}
+
+fn prompts(dialogs_on: bool, no_open: bool) -> bool {
+    dialogs_on && !no_open
 }
 
 /// `request` with `"prompt": true` when `prompt`. The extension opens its popup only when told so,
@@ -1311,6 +1315,14 @@ mod tests {
         assert_eq!(asking["prompt"], true);
         assert_eq!(asking["type"], "cookies");
         assert_eq!(asking["url"], "https://a.example/");
+        // Only with dialogs on and ssoxy allowed to open things.
+        assert!(prompts(true, false));
+        assert!(
+            !prompts(false, false),
+            "--ask never, CI, or a command that starts no dialogs"
+        );
+        assert!(!prompts(true, true), "--no-open or SSOXY_NO_OPEN");
+        assert!(!prompts(false, true));
         // Dialogs start off in a process that never called `ask::init`, as these tests are.
         assert!(!may_prompt());
     }

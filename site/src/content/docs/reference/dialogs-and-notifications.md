@@ -56,7 +56,7 @@ sign in:
   opens it only while its window is the one you are using, so it never takes the screen from
   another program; otherwise the extension's icon shows a badge with the number of sites that
   wait. Your click is the one that allows the site, and the browser asks once more
-  ([the extension](/getting-started/extension/#the-popup)).
+  ([the extension](/getting-started/extension/#the-popup-opens-by-itself)).
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run the capture method unattended. They are off when `CI` is set, unless you pass

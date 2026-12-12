@@ -275,12 +275,21 @@ async fn the_popup_lists_what_ssoxy_asked_for() {
             "a.example.orgasked once, 30 min agoAllows *.example.org"
         ])
     );
-    assert_eq!(tab.buttons("#requested").await, ["Allow", "Allow"]);
+    // Two patterns listed: one button for both, after one for each. No stray text: a `false` put
+    // into `replaceChildren` is drawn as the word.
+    assert_eq!(
+        tab.buttons("#requested").await,
+        ["Allow", "Allow", "Allow all 2 sites"]
+    );
+    assert!(!tab.text("#requested").await.contains("false"));
     // Allow: granted for good, and the host leaves the list.
     tab.click("#requested", "Allow").await;
     tab.wait("document.querySelectorAll('#requested li').length === 1")
         .await;
     assert_eq!(tab.granted().await, ["*://taskwarrior.org/*"]);
+    // One left: nothing to allow all of, and still no stray text.
+    assert_eq!(tab.buttons("#requested").await, ["Allow"]);
+    assert!(!tab.text("#requested").await.contains("false"));
     // The second, which names a parent domain, grants that.
     tab.click("#requested", "Allow").await;
     tab.wait("document.querySelector('#requested').classList.contains('hidden')")
@@ -288,6 +297,70 @@ async fn the_popup_lists_what_ssoxy_asked_for() {
     assert_eq!(
         tab.granted().await,
         ["*://taskwarrior.org/*", "*://*.example.org/*"]
+    );
+}
+
+/// With more than one site listed, one click allows exactly the patterns each row says it allows,
+/// in one request of the browser.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_allows_every_listed_pattern_with_one_click() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = json!([
+        { "host": "a.example.org", "allow": "*.example.org", "count": 1, "agoMin": 30 },
+        { "host": "b.example.org", "allow": "*.example.org", "count": 1, "agoMin": 20 },
+        { "host": "taskwarrior.org", "allow": "taskwarrior.org", "count": 3, "agoMin": 2 },
+    ]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    // Three rows, two patterns: the label counts what is allowed, not the rows.
+    assert_eq!(
+        tab.buttons("#requested").await,
+        ["Allow", "Allow", "Allow", "Allow all 2 sites"]
+    );
+    tab.click("#requested", "Allow all 2 sites").await;
+    tab.wait("document.querySelector('#requested').classList.contains('hidden')")
+        .await;
+    assert_eq!(
+        tab.granted().await,
+        ["*://taskwarrior.org/*", "*://*.example.org/*"]
+    );
+}
+
+/// What the worker decided about the popup is under Diagnostics, for a report, and the section is
+/// not there when it decided nothing.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_shows_what_the_worker_decided_about_opening_itself() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let s = state(ready("chrome"), GRAFANA, &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.eval("document.querySelector('#diag').classList.contains('hidden')")
+            .await,
+        true
+    );
+
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["diag"] = json!([
+        { "text": "popup refused by the browser: Cannot show popup for an inactive window.", "n": 4, "agoMin": 1 },
+        { "text": "popup opened", "n": 1, "agoMin": 0 },
+    ]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("!document.querySelector('#diag').classList.contains('hidden')")
+        .await;
+    let text = tab.text("#diag-text").await;
+    assert!(
+        text.contains(
+            "popup refused by the browser: Cannot show popup for an inactive window. (x4)"
+        ) && text.trim_end().ends_with("popup opened"),
+        "{text}"
     );
 }
 

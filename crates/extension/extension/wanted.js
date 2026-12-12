@@ -12,11 +12,18 @@
 //                       popup offers for it (the host, or a parent domain), when it was first and
 //                       last asked, and how many separate requests that was.
 //   popup:              when this worker last opened the popup by itself (`nudge`): once in POPUP_GAP,
-//                       whatever the host, since the popup lists every request. The popup reads it
-//                       too, to hold its buttons for a moment (docs/adr/0060-open-the-popup-for-the-allow.md).
+//                       whatever the host, since the popup lists every request, and again after the user
+//                       allowed a site. The popup reads it too, to hold its buttons for a moment
+//                       (docs/adr/0060-open-the-popup-for-the-allow.md).
+//   diag:               the last few things `nudge` decided, as [{text, n, at}]: why the popup did or
+//                       didn't open, and what the browser said. No site names or addresses. The popup
+//                       shows it under "Diagnostics", for a report when it doesn't open by itself.
 globalThis.ssoxyWanted = (() => {
   const WANT = "want:";
   const POPUP = "popup:";
+  const DIAG = "diag:";
+  // How many diagnostics are kept.
+  const DIAGS = 8;
   // The popup opens by itself at most once in this long: ssoxy waits five minutes for a click, so
   // each wait gets one, and whatever asks in between is on the icon's badge and in the list.
   const POPUP_GAP = 5 * 60 * 1000;
@@ -46,22 +53,40 @@ globalThis.ssoxyWanted = (() => {
     return live.sort((a, b) => b.last - a.last);
   };
 
+  // The same note as the last one is counted, not added: a poll repeats every two seconds.
+  const note = async (store, text, now) => {
+    const all = (await store.get(DIAG))[DIAG] ?? [];
+    const last = all[all.length - 1];
+    if (last?.text === text) Object.assign(last, { n: last.n + 1, at: now });
+    else all.push({ text, n: 1, at: now });
+    await store.set({ [DIAG]: all.slice(-DIAGS) });
+  };
+
   let turn = Promise.resolve();
   const show = async (store, action, prompt, now) => {
     const n = (await entries(store, now)).length;
     await Promise.all([
       action.setBadgeText({ text: n ? String(n) : "" }),
       action.setBadgeBackgroundColor({ color: BADGE }),
-      action.setTitle({ title: n ? `ssoxy: ${n} ${n === 1 ? "site is" : "sites are"} waiting for your Allow` : "ssoxy" }),
+      action.setTitle({ title: n ? `ssoxy: ${n} ${n === 1 ? "site" : "sites"} asked to be allowed` : "ssoxy" }),
     ]);
-    if (!prompt || !n) return false;
+    if (!n) return false;
+    if (!prompt) {
+      await note(store, "badge only: ssoxy didn't ask for the popup (dialogs off, or an older ssoxy)", now);
+      return false;
+    }
     const was = (await store.get(POPUP))[POPUP];
-    if (typeof was === "number" && now - was < POPUP_GAP) return false;
+    if (typeof was === "number" && now - was < POPUP_GAP) {
+      await note(store, "no popup: one opened less than five minutes ago", now);
+      return false;
+    }
     await store.set({ [POPUP]: now });
     try {
       await action.openPopup();
+      await note(store, "popup opened", now);
       return true;
-    } catch {
+    } catch (e) {
+      await note(store, `popup refused by the browser: ${e?.message ?? e}`, now);
       await (was === undefined ? store.remove(POPUP) : store.set({ [POPUP]: was }));
       return false;
     }
@@ -116,6 +141,14 @@ globalThis.ssoxyWanted = (() => {
       const run = turn.then(() => show(store, action, prompt, now));
       turn = run.catch(() => {});
       return run;
+    },
+
+    /** The user allowed a site: the next request may open the popup again, so a site after a site isn't left to the badge. */
+    answered: (store) => store.remove(POPUP),
+
+    /** What `nudge` decided lately, oldest first: [{text, n, at}]. */
+    async diagnostics(store) {
+      return (await store.get(DIAG))[DIAG] ?? [];
     },
 
     /** Whether this worker opened the popup within the last `ms`: its buttons are held then. */

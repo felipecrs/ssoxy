@@ -111,12 +111,12 @@ const action = (opens = () => true) => {
   await W.ask(s, "a.example", "a.example", T);
   assert.equal(await W.nudge(s, a, false, T), false, "no popup unless ssoxy said it may");
   assert.deepEqual([a.badge, a.tried], ["1", 0]);
-  assert.match(a.title, /1 site is waiting/);
+  assert.match(a.title, /1 site asked to be allowed/);
   assert.ok(a.color);
   await W.ask(s, "b.example", "b.example", T);
   await W.nudge(s, a, false, T);
   assert.equal(a.badge, "2");
-  assert.match(a.title, /2 sites are waiting/);
+  assert.match(a.title, /2 sites asked to be allowed/);
   await W.granted(s, ["*://a.example/*", "*://b.example/*"], covers, T);
   await W.nudge(s, a, true, T);
   assert.deepEqual([a.badge, a.title, a.tried], ["", "ssoxy", 0], "nothing waits: no badge, and no popup for nothing");
@@ -151,7 +151,7 @@ const action = (opens = () => true) => {
 }
 
 // A browser that refuses (not the window in use, a popup open already) costs nothing: the next poll tries
-// again, and the moment it accepts the popup opens, once.
+// again, and the moment it accepts the popup opens, once. The diagnostics say what happened.
 {
   const s = area();
   let inUse = false;
@@ -159,13 +159,18 @@ const action = (opens = () => true) => {
   await W.ask(s, "a.example", "a.example", T);
   for (let i = 0; i < 5; i++) assert.equal(await W.nudge(s, a, true, T + i * 2000), false);
   assert.deepEqual([a.tried, a.opened, a.badge], [5, 0, "1"], "the badge shows while it can't open");
+  assert.deepEqual(await W.diagnostics(s), [
+    { text: "popup refused by the browser: Cannot show popup for an inactive window.", n: 5, at: T + 8000 },
+  ]);
   assert.ok(!s.m.has(W.POPUP), "a refusal leaves no mark");
   assert.equal(await W.opened(s, 3000, T + 10_000), false);
   inUse = true;
   assert.equal(await W.nudge(s, a, true, T + 10_000), true);
+  assert.equal((await W.diagnostics(s)).at(-1).text, "popup opened");
   assert.equal(await W.opened(s, 3000, T + 11_000), true, "the popup can tell it was opened for ssoxy");
   assert.equal(await W.opened(s, 3000, T + 13_000), false, "and not minutes later, when the user opens it");
   assert.equal(await W.nudge(s, a, true, T + 12_000), false);
+  assert.equal((await W.diagnostics(s)).at(-1).text, "no popup: one opened less than five minutes ago");
   // A refusal keeps the mark of an earlier opening, which still limits the next.
   const t = area();
   const b = action(() => !b.opened);
@@ -176,7 +181,7 @@ const action = (opens = () => true) => {
   assert.equal(t.m.get(W.POPUP), T);
 }
 
-// A popup that is not a function (an old Chrome) is a refusal too.
+// A popup that is not a function (an old Chrome) is a refusal too, and says so.
 {
   const s = area();
   const a = action();
@@ -184,5 +189,53 @@ const action = (opens = () => true) => {
   await W.ask(s, "a.example", "a.example", T);
   assert.equal(await W.nudge(s, a, true, T), false);
   assert.equal(a.badge, "1");
+  assert.match((await W.diagnostics(s)).at(-1).text, /^popup refused by the browser: .*openPopup/);
+}
+
+// Without `prompt` only the badge shows, and the diagnostics say that ssoxy didn't ask.
+{
+  const s = area();
+  const a = action();
+  await W.ask(s, "a.example", "a.example", T);
+  await W.nudge(s, a, false, T);
+  await W.nudge(s, a, false, T + 2000);
+  assert.deepEqual([a.tried, a.badge], [0, "1"]);
+  const [d, ...more] = await W.diagnostics(s);
+  assert.match(d.text, /^badge only: ssoxy didn't ask for the popup/);
+  assert.deepEqual([d.n, more.length], [2, 0]);
+  // Nothing waits, nothing to report.
+  await W.granted(s, ["*://a.example/*"], covers, T);
+  const t = area();
+  await W.nudge(t, action(), true, T);
+  assert.deepEqual(await W.diagnostics(t), []);
+}
+
+// The user's grant is an answer: the next request may open the popup at once, so a second site isn't
+// left to the badge for five minutes. Without a grant it still waits.
+{
+  const s = area();
+  const a = action();
+  await W.ask(s, "gmail.example", "gmail.example", T);
+  assert.equal(await W.nudge(s, a, true, T), true);
+  await W.ask(s, "calendar.example", "calendar.example", T + 5000);
+  assert.equal(await W.nudge(s, a, true, T + 5000), false, "nobody answered yet");
+  await W.granted(s, ["*://gmail.example/*"], covers, T + 8000);
+  await W.answered(s);
+  assert.equal(await W.nudge(s, a, true, T + 9000), true, "gmail was allowed: calendar may open it again");
+  assert.equal(a.opened, 2);
+}
+
+// Only the last eight notes are kept.
+{
+  const s = area();
+  const a = action(() => false);
+  await W.ask(s, "a.example", "a.example", T);
+  for (let i = 0; i < 20; i++) {
+    a.openPopup = async () => { throw new Error(`refusal ${i}`); };
+    await W.nudge(s, a, true, T + i);
+  }
+  const notes = await W.diagnostics(s);
+  assert.equal(notes.length, 8);
+  assert.match(notes.at(-1).text, /refusal 19$/);
 }
 console.log("ok");

@@ -25,22 +25,30 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
   render();
 });
 
-// ssoxy may have opened this popup by itself (background.js), perhaps as the user types: its Allow
-// buttons wait a moment then, so a key pressed as the popup appears can't click one. The browser
-// still asks once more before it allows anything.
+// ssoxy may have opened this popup by itself (background.js), perhaps as the user types: nothing in
+// it takes a click or a key for a moment then, so a key pressed as the popup appears can't click an
+// Allow. The browser still asks once more before it allows anything.
 const HOLD_MS = 700;
-let holding = false;
-const held = globalThis.ssoxyWanted
+globalThis.ssoxyWanted
   .opened(chrome.storage.session, 3000)
-  .catch(() => false)
   .then((by) => {
-    holding = by;
     if (!by) return;
-    setTimeout(() => {
-      holding = false;
-      render();
-    }, HOLD_MS);
-  });
+    document.body.inert = true;
+    setTimeout(() => (document.body.inert = false), HOLD_MS);
+  })
+  .catch(() => {});
+
+// What the worker decided about the badge and the popup, for a report when the popup doesn't open
+// by itself: no site names, only why and what the browser said.
+globalThis.ssoxyWanted
+  .diagnostics(chrome.storage.session)
+  .then((notes) => {
+    $("diag").classList.toggle("hidden", !notes.length);
+    $("diag-text").textContent = notes
+      .map((d) => `${new Date(d.at).toTimeString().slice(0, 8)} ${d.text}${d.n > 1 ? ` (x${d.n})` : ""}`)
+      .join("\n");
+  })
+  .catch(() => {});
 
 // Asks for `patterns` first thing, as the browser wants the click itself, then draws again. The
 // popup may close for the browser's prompt: background.js records the new sites either way.
@@ -80,20 +88,20 @@ function wantedBy(list) {
                   // The button allows the parent domain, which the name alone doesn't say.
                   e.allow !== e.host && [h("br"), h("span", { className: "muted small" }, `Allows ${e.allow}`)],
                 ),
-                h("button", { className: "small primary", ariaLabel: `Allow ${e.allow}`, disabled: holding, onclick: asking([pattern(e.allow)]) }, "Allow"),
+                h("button", { className: "small primary", ariaLabel: `Allow ${e.allow}`, onclick: asking([pattern(e.allow)]) }, "Allow"),
               ),
             ),
           ),
           // Several sites, one click and one prompt of the browser: exactly the sites listed, never a wider one.
-          everything.length > 1 &&
-            h("button", { className: "primary wide", disabled: holding, onclick: asking(everything) }, `Allow all ${everything.length} sites`),
+          ...(everything.length > 1
+            ? [h("button", { className: "primary wide", onclick: asking(everything) }, `Allow all ${everything.length} sites`)]
+            : []),
         ]
       : []),
   );
 }
 
 async function render(notSynced = false) {
-  await held;
   const [st, list] = await Promise.all([sites(), requested().catch(() => [])]);
   wantedBy(list);
   $("note").textContent = notSynced ? NOT_SYNCED : "";

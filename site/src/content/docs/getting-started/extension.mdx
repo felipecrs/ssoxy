@@ -131,20 +131,29 @@ latest twenty. Anything that can run `ssoxy` can add a name to it, so allow only
 expect; nothing is allowed until you click. `ssoxy web` waits for your click and goes on by itself:
 see [a site the extension isn't allowed on](/web/errors/#a-site-the-extension-isnt-allowed-on).
 
-While a site waits, the ssoxy icon shows how many on a badge, and when the browser is the window
-you are using, the popup opens by itself with the list, so you click **Allow** (or **Allow all N
-sites**, which allows exactly the sites listed) and then the browser's own question. It never
-opens over another program: the browser refuses it unless its window is the active one, and then
-only the badge and ssoxy's card show. It opens at most once every five minutes, never under
-`--ask never`, `--no-open`, `SSOXY_NO_OPEN` or `CI`, and the buttons wait a moment so a key you
-press as it appears can't click one
-([ADR 0060](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0060-open-the-popup-for-the-allow.md)).
-It needs the extension with that change and an ssoxy that sends the request; with an older one you
-click the icon yourself. When
-the popup can't connect, it shows the browser's own error text under the command, and says where
+When the popup can't connect, it shows the browser's own error text under the command, and says where
 else the browser may be looking for the host. When you add the extension, it opens a
 welcome page that checks the connection and says what to do next. The pages follow your system's
 light or dark setting.
+
+### The popup opens by itself
+
+While a site is asked for and not allowed, the ssoxy icon shows how many on a badge. When the browser
+is the window you are using, the popup also opens by itself with the list: click **Allow**, or **Allow
+all N** to allow what every row says it allows, and then answer the browser's own question. It never
+opens over another program, because the browser refuses to open it unless its window is the active
+one; then the badge and ssoxy's card are what you see. It opens at most once every five minutes,
+until you allow a site, and never under `--ask never`, `SSOXY_NO_OPEN` (or `--no-open` for `run`) or
+`CI`. Nothing in the popup takes a click or a key for the first moment after it opens by itself, so a key you press as it
+appears can't click Allow
+([ADR 0060](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0060-open-the-popup-for-the-allow.md)).
+It needs the extension with that change and an ssoxy that sends the request; with an older one you
+click the icon yourself.
+
+If it doesn't open, expand **Diagnostics** at the bottom of the popup. It lists the last few
+decisions, such as "popup refused by the browser: Cannot show popup for an inactive window." or "badge
+only: ssoxy didn't ask for the popup", with no site names or addresses, and it is kept in memory only.
+Paste it into an issue.
 
 A wildcard permission over public suffixes (`*.com.br`, `*.github.io`, `*.amazonaws.com`) would allow sites of many owners, so the
 extension never asks for one and ignores one it has: a version before 0.11 offered `*.com.br`

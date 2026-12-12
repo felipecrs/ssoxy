@@ -46,6 +46,7 @@ code, kbd { font: .9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 .muted { color: var(--muted); }
 .small { font-size: .9em; }
 .hidden { display: none !important; }
+#diag pre { white-space: pre-wrap; margin: 4px 0; font-size: 11px; }
 
 .bar { display: flex; align-items: center; gap: .6em; margin-bottom: 12px; }
 .bar img { width: 24px; height: 24px; }

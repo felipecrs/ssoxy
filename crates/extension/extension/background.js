@@ -1020,10 +1020,11 @@ function revokeSites(changes, area) {
   if (gone.length) chrome.permissions.remove({ origins: gone.map((k) => k.slice(SITE.length)) }).catch(() => {});
 }
 chrome.permissions.onAdded.addListener(recordSites);
-// What was granted is no longer asked for, nor on the badge.
+// What was granted is no longer asked for, nor on the badge, and the user has answered: the next request may open the popup.
 chrome.permissions.onAdded.addListener(({ origins }) =>
   wanted
     .granted(chrome.storage.session, (origins ?? []).filter((o) => !wide(o)), covers)
+    .then(() => wanted.answered(chrome.storage.session))
     .then(() => tell(false))
     .catch(() => {}),
 );
