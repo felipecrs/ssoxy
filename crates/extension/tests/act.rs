@@ -1273,12 +1273,18 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
   await onMessage({ type: "ready", protocol: 2, version: "0.11.0", browser: "chrome" });
   out.ready = { status, code: statusCode, host, servedAs };
   await onMessage({ type: "cookies", id: 1, url: "BASE/" });
-  await onMessage({ type: "cookies", id: 2, url: "OTHER/" });
+  await onMessage({ type: "cookies", id: 2, url: "OTHER/", prompt: true });
   await onMessage({ type: "cookies", id: 3, url: "not a url" });
   await onMessage({ type: "read", id: 4, url: "OTHER/", read: {} });
   await onMessage({ type: "act", id: 5, act: { op: "url", run: 999, tab: 1 } });
   await onMessage({ type: "dance", id: 6 });
   out.answers = sent.splice(0);
+  // The two refusals of OTHER (ids 2 and 4) put one site on the badge. Only the first says `prompt`,
+  // so only it tries the popup, and the notes under Diagnostics say what became of each, in order
+  // (docs/adr/0061-open-the-popup-for-the-allow.md). A headless browser may open it or refuse.
+  await until(async () => ((await chrome.storage.session.get("diag:"))["diag:"] ?? []).length >= 2);
+  out.badge = await chrome.action.getBadgeText({});
+  out.diag = ((await chrome.storage.session.get("diag:"))["diag:"] ?? []).map((d) => d.text);
   // A host that speaks another protocol can't be served: it says so, and so does each request.
   await onMessage({ type: "ready", protocol: 3, version: "0.12.0" });
   await onMessage({ type: "cookies", id: 7, url: "BASE/" });
@@ -1358,6 +1364,17 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
             "status": "ready", "code": null,
             "host": { "protocol": 2, "version": "0.11.0" }, "servedAs": "chrome",
         })
+    );
+    assert_eq!(out["badge"], "1", "{out:#}");
+    let diag = out["diag"].as_array().unwrap();
+    let first = diag[0].as_str().unwrap();
+    assert!(
+        first == "popup opened" || first.starts_with("popup refused by the browser: "),
+        "a request that says `prompt` tries the popup: {out:#}"
+    );
+    assert!(
+        diag[1].as_str().unwrap().starts_with("badge only: "),
+        "one that doesn't gets the badge only: {out:#}"
     );
     let a = out["answers"].as_array().unwrap();
     assert_eq!(

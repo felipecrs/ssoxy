@@ -450,10 +450,33 @@ enum Said {
     Error { code: String, text: String },
 }
 
+/// Whether the extension may open its popup for a site it refuses (ADR 0061): dialogs are on (so
+/// not under `--ask never`, `CI`, or a process that never started them), and ssoxy may open things
+/// on the desktop (not under `--no-open` or `SSOXY_NO_OPEN`, which tests and agents set).
+fn may_prompt() -> bool {
+    prompts(ssoxy_core::ask::on(), ssoxy_core::browser::no_open())
+}
+
+fn prompts(dialogs_on: bool, no_open: bool) -> bool {
+    dialogs_on && !no_open
+}
+
+/// `request` with `"prompt": true` when `prompt`. The extension opens its popup only when told so,
+/// so an extension that doesn't know the field, and an ssoxy that doesn't send it, show only the
+/// badge. Nothing is added otherwise: the protocol is unchanged (ADR 0036).
+fn prompting(request: &serde_json::Value, prompt: bool) -> serde_json::Value {
+    let mut request = request.clone();
+    if prompt {
+        request["prompt"] = serde_json::json!(true);
+    }
+    request
+}
+
 /// Sends `request` to the host of the extension and gives what it answered, and the browser it
 /// answered in.
 fn exchange(request: &serde_json::Value) -> Result<(Said, Option<HostBrowser>)> {
     let (mut conn, browser) = open()?;
+    let request = prompting(request, may_prompt());
     conn.write_all(&encode(request.to_string().as_bytes()))
         .map_err(|e| {
             Unavailable::hard(
@@ -1278,6 +1301,30 @@ mod tests {
         let mut r = &framed[..];
         assert_eq!(read_frame(&mut r).unwrap().unwrap(), br#"{"a":1}"#);
         assert_eq!(read_frame(&mut r).unwrap(), None, "clean end of stream");
+    }
+
+    #[test]
+    fn a_request_asks_for_the_popup_only_when_it_may() {
+        let cookies = serde_json::json!({ "type": "cookies", "url": "https://a.example/" });
+        assert_eq!(
+            prompting(&cookies, false),
+            cookies,
+            "nothing is added when ssoxy may not ask"
+        );
+        let asking = prompting(&cookies, true);
+        assert_eq!(asking["prompt"], true);
+        assert_eq!(asking["type"], "cookies");
+        assert_eq!(asking["url"], "https://a.example/");
+        // Only with dialogs on and ssoxy allowed to open things.
+        assert!(prompts(true, false));
+        assert!(
+            !prompts(false, false),
+            "--ask never, CI, or a command that starts no dialogs"
+        );
+        assert!(!prompts(true, true), "--no-open or SSOXY_NO_OPEN");
+        assert!(!prompts(false, true));
+        // Dialogs start off in a process that never called `ask::init`, as these tests are.
+        assert!(!may_prompt());
     }
 
     #[test]

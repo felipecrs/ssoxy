@@ -129,11 +129,34 @@ it lists the sites you allowed, each with a Remove button. At the top it also li
 only (it is gone when the browser restarts), holds site names and never an address, and keeps the
 latest twenty. Anything that can run `ssoxy` can add a name to it, so allow only the sites you
 expect; nothing is allowed until you click. `ssoxy web` waits for your click and goes on by itself:
-see [a site the extension isn't allowed on](/web/errors/#a-site-the-extension-isnt-allowed-on). When
-the popup can't connect, it shows the browser's own error text under the command, and says where
+see [a site the extension isn't allowed on](/web/errors/#a-site-the-extension-isnt-allowed-on).
+
+When the popup can't connect, it shows the browser's own error text under the command, and says where
 else the browser may be looking for the host. When you add the extension, it opens a
 welcome page that checks the connection and says what to do next. The pages follow your system's
 light or dark setting.
+
+### The popup opens by itself
+
+While a site is asked for and not allowed, the ssoxy icon shows how many on a badge. When the browser
+is the window you are using, the popup also opens by itself with the list: click **Allow** or, when
+two to five sites are listed, **Allow all N** (what every row says it allows), and then answer the
+browser's own question. It never opens over another program, because the browser refuses to open it
+unless its window is the active one; then the badge and ssoxy's card are what you see. It opens at
+most once every five minutes, until you allow a site.
+
+`--ask never`, `SSOXY_NO_OPEN` (or `--no-open` for `run`) and `CI` (unless you pass `--ask always`)
+keep it from opening. `--notify never` does not: it turns off ssoxy's notification cards, and this
+popup is not one. Nothing in the popup takes a click or a key for the first moment after it opens by
+itself, so a key you press as it appears can't click Allow
+([ADR 0061](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0061-open-the-popup-for-the-allow.md)).
+The badge and the popup that opens by itself need an extension with this change and, for the popup,
+an ssoxy that asks for it; with an older one you click the icon yourself.
+
+If it doesn't open, expand **Diagnostics** at the bottom of the popup. It lists the last few
+decisions, such as "popup refused by the browser: Could not find an active browser window." or "badge
+only: ssoxy didn't ask for the popup", with no site names or addresses, and it is kept in memory only.
+Paste it into an issue.
 
 A wildcard permission over public suffixes (`*.com.br`, `*.github.io`, `*.amazonaws.com`) would allow sites of many owners, so the
 extension never asks for one and ignores one it has: a version before 0.11 offered `*.com.br`

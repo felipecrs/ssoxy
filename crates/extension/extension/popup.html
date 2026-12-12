@@ -3,12 +3,12 @@
 <meta charset="utf-8">
 <title>ssoxy</title>
 <link rel="stylesheet" href="ssoxy.css">
-<body class="popup">
+<body class="popup" inert>
 <header class="bar"><img src="icon-48.png" alt=""><h1>ssoxy</h1></header>
+<section id="requested" class="card hidden" aria-label="Requested by ssoxy"></section>
 <section id="status" class="card" role="status">
   <div class="status"><span class="dot" aria-hidden="true"></span><div><strong>Checking…</strong></div></div>
 </section>
-<section id="requested" class="card hidden" aria-label="Requested by ssoxy"></section>
 <section id="restore" class="card hidden"></section>
 <p id="note" class="small hidden" role="status"></p>
 <section id="site"></section>
@@ -16,6 +16,7 @@
   <h2 id="sites-title">Allowed sites</h2>
   <div id="sites"></div>
 </section>
+<details id="diag" class="small hidden"><summary>Diagnostics</summary><pre id="diag-text"></pre></details>
 <footer>
   <a href="https://ssoxy.felipecrs.com/" target="_blank" rel="noopener">Docs</a>
   <a href="options.html" id="options">All sites and sync</a>

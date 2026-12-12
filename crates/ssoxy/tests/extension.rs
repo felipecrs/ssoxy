@@ -93,11 +93,38 @@ impl FakeExtension {
 /// Starts `ssoxy run <target> --method extension <more> --env SSOXY_TOKEN={token} ... -- ssoxy
 /// probe` without waiting.
 fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir, more: &[&str]) -> Child {
-    Command::new(BIN)
-        .args(["run", target, "--method", "extension", "--no-open"])
+    spawn_run_as(
+        target,
+        endpoint,
+        state,
+        &["--no-open"],
+        &[("SSOXY_ASK", Some("never"))],
+        more,
+    )
+}
+
+/// [`spawn_run`] with `flags` in place of `--no-open` and `vars` set (`None` removes one) in place of
+/// `SSOXY_ASK=never`. Notifications stay off. A caller keeps ssoxy from opening things in some other
+/// way, as no test may open a window on a developer's desktop.
+fn spawn_run_as(
+    target: &str,
+    endpoint: &str,
+    state: &tempfile::TempDir,
+    flags: &[&str],
+    vars: &[(&str, Option<&str>)],
+    more: &[&str],
+) -> Child {
+    let mut cmd = Command::new(BIN);
+    for (name, value) in vars {
+        match value {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+    cmd.args(["run", target, "--method", "extension"])
+        .args(flags)
         .args(more)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
-        .env("SSOXY_ASK", "never") // nor dialogs
         .args(["--env", "SSOXY_TOKEN={token}"])
         .args(["--env", "SSOXY_PROBE_URL={url}"])
         .args([
@@ -188,6 +215,11 @@ fn run_stops_when_the_extension_may_not_read_the_site() {
 
     let run = spawn_run(&up.origin(), &ep, &dir, &[]);
     let req = ext.recv();
+    // `--ask never` and `--no-open`: the extension is not asked to open its popup (ADR 0061). Each
+    // alone is tried below for `--no-open` and for `SSOXY_NO_OPEN`; `--ask never` alone is not run
+    // end to end, since with ssoxy free to open things it could open one on a developer's desktop
+    // (`prompts` in the extension crate tests all four combinations).
+    assert!(req.get("prompt").is_none(), "request: {req}");
     // Said by its code: the words are the extension's, and nothing here depends on them.
     ext.send(json!({
         "type": "error",
@@ -206,6 +238,46 @@ fn run_stops_when_the_extension_may_not_read_the_site() {
     );
     assert!(out.stdout.is_empty(), "the command must not start");
     ext.disconnect();
+}
+
+/// The request of a run that the extension refuses, with dialogs on (`SSOXY_ASK=always`) and ssoxy
+/// kept from opening anything by `flags` and the `SSOXY_NO_OPEN` variable (`None` removes it). A
+/// refusal ends the run without a dialog or a page: only a missing login does either.
+fn refused_run_request(flags: &[&str], no_open: Option<&str>) -> Value {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    ext.recv(); // ready
+    let vars = [("SSOXY_ASK", Some("always")), ("SSOXY_NO_OPEN", no_open)];
+    let run = spawn_run_as(&up.origin(), &ep, &dir, flags, &vars, &[]);
+    let req = ext.recv();
+    ext.send(json!({
+        "type": "error",
+        "id": req["id"],
+        "code": "site_not_allowed",
+        "error": "allow 127.0.0.1 in the ssoxy extension, then try again",
+    }));
+    let out = run.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    ext.disconnect();
+    req
+}
+
+/// `--no-open` alone keeps the extension from being asked to open its popup (ADR 0061).
+#[test]
+fn no_open_alone_keeps_the_popup_from_opening() {
+    let req = refused_run_request(&["--no-open"], None);
+    assert_eq!(req["type"], "cookies", "request: {req}");
+    assert!(req.get("prompt").is_none(), "request: {req}");
+}
+
+/// So does `SSOXY_NO_OPEN` alone, which is how tests and agents say it.
+#[test]
+fn the_no_open_variable_alone_keeps_the_popup_from_opening() {
+    let req = refused_run_request(&[], Some("1"));
+    assert_eq!(req["type"], "cookies", "request: {req}");
+    assert!(req.get("prompt").is_none(), "request: {req}");
 }
 
 /// An MCP server starts while the extension may not read the site, as one does when signed out

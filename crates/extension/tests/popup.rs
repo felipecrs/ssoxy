@@ -275,12 +275,21 @@ async fn the_popup_lists_what_ssoxy_asked_for() {
             "a.example.orgasked once, 30 min agoAllows *.example.org"
         ])
     );
-    assert_eq!(tab.buttons("#requested").await, ["Allow", "Allow"]);
+    // Two patterns listed: one button for both, after one for each. No stray text: a `false` put
+    // into `replaceChildren` is drawn as the word.
+    assert_eq!(
+        tab.buttons("#requested").await,
+        ["Allow", "Allow", "Allow all 2 sites"]
+    );
+    assert!(!tab.text("#requested").await.contains("false"));
     // Allow: granted for good, and the host leaves the list.
     tab.click("#requested", "Allow").await;
     tab.wait("document.querySelectorAll('#requested li').length === 1")
         .await;
     assert_eq!(tab.granted().await, ["*://taskwarrior.org/*"]);
+    // One left: nothing to allow all of, and still no stray text.
+    assert_eq!(tab.buttons("#requested").await, ["Allow"]);
+    assert!(!tab.text("#requested").await.contains("false"));
     // The second, which names a parent domain, grants that.
     tab.click("#requested", "Allow").await;
     tab.wait("document.querySelector('#requested').classList.contains('hidden')")
@@ -288,6 +297,131 @@ async fn the_popup_lists_what_ssoxy_asked_for() {
     assert_eq!(
         tab.granted().await,
         ["*://taskwarrior.org/*", "*://*.example.org/*"]
+    );
+}
+
+/// With more than one site listed, one click allows exactly the patterns each row says it allows,
+/// in one request of the browser.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_allows_every_listed_pattern_with_one_click() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = json!([
+        { "host": "a.example.org", "allow": "*.example.org", "count": 1, "agoMin": 30 },
+        { "host": "b.example.org", "allow": "*.example.org", "count": 1, "agoMin": 20 },
+        { "host": "taskwarrior.org", "allow": "taskwarrior.org", "count": 3, "agoMin": 2 },
+    ]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    // Three rows, two patterns: the label counts what is allowed, not the rows.
+    assert_eq!(
+        tab.buttons("#requested").await,
+        ["Allow", "Allow", "Allow", "Allow all 2 sites"]
+    );
+    tab.click("#requested", "Allow all 2 sites").await;
+    tab.wait("document.querySelector('#requested').classList.contains('hidden')")
+        .await;
+    assert_eq!(
+        tab.granted().await,
+        ["*://taskwarrior.org/*", "*://*.example.org/*"]
+    );
+}
+
+/// A popup that ssoxy opened by itself takes no click for a moment, so a key pressed as it appears
+/// can't click Allow; one the user opened takes clicks at once.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_takes_no_click_just_after_it_opened_by_itself() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let requested =
+        json!([{ "host": "taskwarrior.org", "allow": "taskwarrior.org", "count": 1, "agoMin": 0 }]);
+    // Opened by ssoxy a moment ago: inert for the hold, with the list drawn, then not.
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = requested.clone();
+    s["popupAgoMs"] = json!(100);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    assert_eq!(tab.eval("document.body.inert").await, true);
+    tab.wait("document.body.inert === false").await;
+    // Opened from the icon: let go at once, not after the hold (the page itself starts inert).
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = requested;
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li') && document.body.inert === false")
+        .await;
+}
+
+/// More than five patterns are not offered as one click: any process that runs ssoxy can add rows,
+/// and a flood of them is not to be swept in at once. Five still are.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_offers_allow_all_for_a_few_sites_only() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let hosts = |n: usize| -> Value {
+        (0..n)
+            .map(|i| json!({ "host": format!("h{i}.example"), "allow": format!("h{i}.example"), "count": 1, "agoMin": i }))
+            .collect()
+    };
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = hosts(5);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    assert_eq!(
+        tab.buttons("#requested").await.last().unwrap(),
+        "Allow all 5 sites"
+    );
+    s["requested"] = hosts(6);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    let buttons = tab.buttons("#requested").await;
+    assert_eq!(buttons.len(), 6, "{buttons:?}");
+    assert!(buttons.iter().all(|b| b == "Allow"), "{buttons:?}");
+}
+
+/// What the worker decided about the popup is under Diagnostics, for a report, and the section is
+/// not there when it decided nothing.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_shows_what_the_worker_decided_about_opening_itself() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let s = state(ready("chrome"), GRAFANA, &[], &[]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#site button')").await;
+    assert_eq!(
+        tab.eval("document.querySelector('#diag').classList.contains('hidden')")
+            .await,
+        true
+    );
+
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["diag"] = json!([
+        { "text": "popup refused by the browser: Could not find an active browser window.", "n": 4, "agoMin": 1 },
+        { "text": "popup opened", "n": 1, "agoMin": 0 },
+    ]);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("!document.querySelector('#diag').classList.contains('hidden')")
+        .await;
+    // `textContent`: the section is closed, and a closed one has no rendered text.
+    let text = tab
+        .eval("document.querySelector('#diag-text').textContent")
+        .await
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        text.contains(
+            "popup refused by the browser: Could not find an active browser window. (x4)"
+        ) && text.trim_end().ends_with("popup opened"),
+        "{text}"
     );
 }
 
