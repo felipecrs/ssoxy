@@ -103,6 +103,7 @@ pub mod proxy;
 pub mod request;
 mod rewrite;
 pub mod run;
+pub mod sapisid;
 pub mod serve;
 pub mod settings;
 pub mod shim;

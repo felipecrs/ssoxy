@@ -162,6 +162,10 @@ pub struct CookieReplayUpstream {
     state_dir: Option<PathBuf>,
     /// `--quiet`: a read that works prints nothing.
     quiet: bool,
+    /// `--sapisid-origin`: the web app whose signed session header the requests carry.
+    sapisid_origin: Option<String>,
+    /// The session had no cookie to sign with, and the user was told once.
+    unsigned_said: Arc<std::sync::atomic::AtomicBool>,
     /// How many reads [`Self::read`] has started.
     reads: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -195,6 +199,8 @@ impl CookieReplayUpstream {
             last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
             state_dir: None,
             quiet: false,
+            sapisid_origin: None,
+            unsigned_said: Default::default(),
             reads: Default::default(),
         })
     }
@@ -214,6 +220,12 @@ impl CookieReplayUpstream {
     /// Prints nothing when a read works, as `--quiet` asks: a shim reads on every call.
     pub fn quiet(mut self, quiet: bool) -> Self {
         self.quiet = quiet;
+        self
+    }
+
+    /// Signs requests as the web app at `origin` ([`crate::sapisid`]).
+    pub fn sapisid_origin(mut self, origin: Option<String>) -> Self {
+        self.sapisid_origin = origin;
         self
     }
 
@@ -263,6 +275,35 @@ impl Upstream for CookieReplayUpstream {
                     {
                         headers.insert(name, v);
                     }
+                }
+            }
+            if let Some(origin) = &self.sapisid_origin {
+                // As the app's own page sends it: its origin, and the signed header.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                if let Some(v) = crate::sapisid::authorization(&jar, &url, origin, now) {
+                    headers.insert(header::AUTHORIZATION, v);
+                } else if !self
+                    .unsigned_said
+                    .swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    // The request goes out unsigned and the site answers 401, which reads as an
+                    // expired session: say what is missing, once, without any value.
+                    eprintln!(
+                        "ssoxy: no SAPISID cookie for {}: the session cannot sign requests for \
+                         --sapisid-origin",
+                        url.host_str().unwrap_or_default()
+                    );
+                }
+                if let Ok(v) = header::HeaderValue::from_str(origin) {
+                    headers.insert(header::ORIGIN, v);
+                }
+                if let Ok(v) = header::HeaderValue::from_str(&format!("{origin}/")) {
+                    headers.insert(header::REFERER, v);
+                }
+                if !headers.contains_key("x-goog-authuser") {
+                    headers.insert("x-goog-authuser", header::HeaderValue::from_static("0"));
                 }
             }
             jar.header_for(&url)
@@ -886,6 +927,107 @@ mod tests {
         assert_eq!(
             csrf_sent(&both, Method::POST, &mine).await,
             json!({"x-xsrf-token": "mine"})
+        );
+    }
+
+    /// An upstream that signs as `https://app.example.org`, with a session that holds `cookies`;
+    /// the fake site it talks to goes with it.
+    fn signing(cookies: &[(&str, &str)]) -> (crate::testkit::FakeUpstream, CookieReplayUpstream) {
+        let up = crate::testkit::start();
+        let target = Url::parse(&up.origin()).unwrap();
+        let seed = cookies
+            .iter()
+            .map(|&(name, value)| Cookie {
+                name: name.into(),
+                value: value.into(),
+                domain: target.host_str().unwrap().into(),
+                path: "/".into(),
+                secure: false,
+                http_only: false,
+                expires: None,
+                partition_key: None,
+            })
+            .collect();
+        let source: Arc<dyn CookieSource> = Counting::new(Duration::ZERO);
+        let upstream = CookieReplayUpstream::new(target, seed, source)
+            .unwrap()
+            .sapisid_origin(Some("https://app.example.org".into()));
+        (up, upstream)
+    }
+
+    /// What the site saw of one request that carries `headers`.
+    async fn echo_of(
+        upstream: &CookieReplayUpstream,
+        headers: &[(&'static str, &'static str)],
+    ) -> serde_json::Value {
+        let req = UpstreamRequest {
+            method: Method::GET,
+            path_and_query: "/echo".into(),
+            headers: headers
+                .iter()
+                .map(|&(k, v)| (k.parse().unwrap(), v.parse().unwrap()))
+                .collect(),
+            body: Bytes::new(),
+        };
+        let body = upstream.send(req).await.unwrap().body;
+        serde_json::from_slice(&body.collect().await.unwrap().to_bytes()).unwrap()
+    }
+
+    async fn signed_echo(
+        cookies: &[(&str, &str)],
+        headers: &[(&'static str, &'static str)],
+    ) -> serde_json::Value {
+        let (_site, upstream) = signing(cookies);
+        echo_of(&upstream, headers).await
+    }
+
+    #[tokio::test]
+    async fn sapisid_origin_signs_the_request_as_that_web_app() {
+        let echo = signed_echo(&[("SAPISID", "s3cret-cookie")], &[]).await;
+        let auth = echo["authorization"].as_str().unwrap();
+        assert!(auth.starts_with("SAPISIDHASH "), "{auth}");
+        // The hash, never the cookie it came from, goes to the command's request.
+        assert!(!auth.contains("s3cret-cookie"), "{auth}");
+        assert_eq!(echo["origin"], "https://app.example.org");
+        assert_eq!(echo["referer"], "https://app.example.org/");
+    }
+
+    #[tokio::test]
+    async fn the_signed_request_names_the_first_account_unless_it_names_one() {
+        let session = [("SAPISID", "abc")];
+        assert_eq!(signed_echo(&session, &[]).await["authuser"], "0");
+        let second = [("x-goog-authuser", "1")];
+        assert_eq!(signed_echo(&session, &second).await["authuser"], "1");
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cannot_sign_still_sends_the_request_without_the_header() {
+        // The site answers 401, which the proxy takes for an expired session as it always has.
+        let echo = signed_echo(&[("SID", "abc")], &[]).await;
+        assert_eq!(echo["authorization"], "");
+        assert_eq!(echo["origin"], "https://app.example.org");
+    }
+
+    #[tokio::test]
+    async fn the_missing_cookie_is_reported_once_per_run_and_never_for_a_session_that_signs() {
+        let (_site, unsigned) = signing(&[("SID", "abc")]);
+        let said = || {
+            unsigned
+                .unsigned_said
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        assert!(!said());
+        echo_of(&unsigned, &[]).await;
+        assert!(said());
+        // The second request finds it said already: nothing more is printed.
+        echo_of(&unsigned, &[]).await;
+        assert!(said());
+        let (_site, signed) = signing(&[("SAPISID", "abc")]);
+        echo_of(&signed, &[]).await;
+        assert!(
+            !signed
+                .unsigned_said
+                .load(std::sync::atomic::Ordering::Relaxed)
         );
     }
 

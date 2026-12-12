@@ -130,6 +130,13 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
+    /// Sign requests with Google's session header, as the web app at this origin, such as
+    /// `https://app.example.org`: ssoxy sends that origin and adds `Authorization: SAPISIDHASH ...`,
+    /// which it derives from the session's `SAPISID` cookies, and `X-Goog-AuthUser: 0` unless the
+    /// request has one. The target is the API host the app calls. The command never sees the
+    /// cookie, only a hash of it.
+    #[arg(long, value_name = "ORIGIN", value_parser = parse_origin)]
+    pub sapisid_origin: Option<String>,
     /// The command is a stdio MCP server: ssoxy reads what the host sends it, a message per line,
     /// and maps the site's URLs in it back to the address ssoxy gave the command, so a resource the
     /// server listed, or a link it handed out, reaches the site through ssoxy again. Without it, the
@@ -263,6 +270,18 @@ pub(crate) fn parse_target(s: &str) -> Result<Url, String> {
     }
 }
 
+/// An `https` origin with no path, user name, query or fragment: what a web app sends as `Origin`.
+pub(crate) fn parse_origin(s: &str) -> Result<String, String> {
+    let bad = || format!("expected a web app's origin, such as https://app.example.org, got {s:?}");
+    let u = Url::parse(s).map_err(|_| bad())?;
+    let origin = u.origin().ascii_serialization();
+    match u.scheme() == "https" && u.host().is_some() && u.as_str().trim_end_matches('/') == origin
+    {
+        true => Ok(origin),
+        false => Err(bad()),
+    }
+}
+
 fn parse_env(s: &str) -> Result<(String, String), String> {
     match s.split_once('=') {
         Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), v.to_owned())),
@@ -272,7 +291,7 @@ fn parse_env(s: &str) -> Result<(String, String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Browser, BrowserKind, parse_target};
+    use super::{Browser, BrowserKind, parse_origin, parse_target};
     use clap::ValueEnum;
 
     #[test]
@@ -312,5 +331,32 @@ mod tests {
                 .contains("http://")
         );
         assert!(parse_target("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn an_origin_is_https_with_a_host_and_nothing_after_it() {
+        for ok in [
+            "https://app.example.org",
+            "https://app.example.org/",
+            "https://app.example.org:8443",
+        ] {
+            let got = parse_origin(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+            assert!(!got.ends_with('/'), "{got}");
+        }
+        for bad in [
+            "http://app.example.org",
+            "https://app.example.org/app",
+            "https://user@app.example.org",
+            "https://app.example.org?x=1",
+            "https://app.example.org#top",
+            "app.example.org",
+            "",
+        ] {
+            assert!(parse_origin(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parse_origin("https://app.example.org/").unwrap(),
+            "https://app.example.org"
+        );
     }
 }
