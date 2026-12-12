@@ -268,6 +268,12 @@ pub struct Site {
     /// `--no-xhr-header`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xhr_header: Option<bool>,
+    /// Sign requests as the Google web app at this origin, such as `https://calendar.google.com`:
+    /// the site's URL is the API host the app calls, such as `https://clients6.google.com`. ssoxy
+    /// adds `Authorization: SAPISIDHASH ...`, which it derives from the session's `SAPISID`
+    /// cookies, so the command never sees them. Each is `--sapisid-origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sapisid_origin: Option<String>,
     /// The command is a stdio MCP server: the site's URLs in what the host sends it go back to the
     /// address ssoxy gave it. Without it, the command reads ssoxy's stdin itself.
     #[serde(default, skip_serializing_if = "is_false")]

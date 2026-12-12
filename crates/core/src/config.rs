@@ -130,6 +130,13 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
+    /// Sign requests as the Google web app at this origin, such as `https://calendar.google.com`:
+    /// ssoxy sends that origin and adds `Authorization: SAPISIDHASH ...`, which it derives from
+    /// the session's `SAPISID` cookies, and `X-Goog-AuthUser: 0` unless the request has one. The
+    /// target is the API host the app calls, such as `https://clients6.google.com`. The command
+    /// never sees the cookie, only a hash of it.
+    #[arg(long, value_name = "ORIGIN", value_parser = parse_origin)]
+    pub sapisid_origin: Option<String>,
     /// The command is a stdio MCP server: ssoxy reads what the host sends it, a message per line,
     /// and maps the site's URLs in it back to the address ssoxy gave the command, so a resource the
     /// server listed, or a link it handed out, reaches the site through ssoxy again. Without it, the
@@ -260,6 +267,19 @@ pub(crate) fn parse_target(s: &str) -> Result<Url, String> {
         Ok(u) if matches!(u.scheme(), "http" | "https") && u.host().is_some() => Ok(u),
         _ if !s.contains("://") => Err(format!("expected the site's URL, such as https://{s}")),
         _ => Err("expected an http:// or https:// URL, such as https://app.example.org".into()),
+    }
+}
+
+/// An `https` origin with no path: what Google's web apps send as `Origin`.
+pub(crate) fn parse_origin(s: &str) -> Result<String, String> {
+    let bad =
+        || format!("expected a web app's origin, such as https://calendar.google.com, got {s:?}");
+    let u = Url::parse(s).map_err(|_| bad())?;
+    let origin = u.origin().ascii_serialization();
+    match u.scheme() == "https" && u.host().is_some() && u.as_str().trim_end_matches('/') == origin
+    {
+        true => Ok(origin),
+        false => Err(bad()),
     }
 }
 

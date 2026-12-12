@@ -35,6 +35,8 @@ open = "5.4.5"
 getrandom = "0.4.3"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.
 base64 = "0.23.1"
+# Google's `SAPISIDHASH` header (src/sapisid.rs); already in the tree through other crates.
+sha1 = "0.11.0"
 dirs = "7.0.0"
 # RFC 6265 cookie jar: request-value selection and Set-Cookie parsing.
 cookie_store = "0.22.1"
