@@ -54,9 +54,11 @@ extension once per browser profile.
    [Snap and Flatpak browsers](/guides/company-machines/#snap-and-flatpak-browsers).
 
 3. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
-   piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
-   domain too; the popup lists them, down to the site's own domain (`*.example.com.br`, never a
-   public suffix such as `*.com.br`).
+   piece) and allow the site. If ssoxy then says the browser has no cookies for the site, it keeps its
+   session cookie on a parent domain: it names the domain, and the popup's **Also allow
+   `*.example.com`** button grants it. That is wide, every cookie of that domain in that browser
+   profile, so do it only then. The popup lists the parents down to the site's own domain
+   (`*.example.com.br`, never a public suffix such as `*.com.br`).
 
 4. Tell ssoxy once that the site may use your session, so it never reads a site's cookies without
    your say (`allow` in your [config file](/reference/configuration/#allowed-sites)):
