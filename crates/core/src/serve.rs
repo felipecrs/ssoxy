@@ -181,6 +181,7 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
     // Read on the first request that needs the session: a service may start before the browser.
     let upstream = CookieReplayUpstream::new(run.target.clone(), Vec::new(), source.clone())?
         .in_state_dir(run.state_dir.clone())
+        .sapisid_origin(run.sapisid_origin.clone())
         .started(None)
         .await;
     let secret = random_secret();

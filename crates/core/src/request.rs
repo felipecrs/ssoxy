@@ -66,6 +66,11 @@ pub struct RequestArgs {
     /// URL opened in the browser when you need to log in (default: the site's origin).
     #[arg(long)]
     pub login_url: Option<Url>,
+    /// Sign the request as the Google web app at this origin, such as `https://calendar.google.com`:
+    /// the URL is the API host the app calls, such as `https://clients6.google.com/...`. ssoxy
+    /// adds `Authorization: SAPISIDHASH ...` from the session's `SAPISID` cookies.
+    #[arg(long, value_name = "ORIGIN", value_parser = crate::config::parse_origin)]
+    pub sapisid_origin: Option<String>,
     /// The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when
     /// `CI` is set or there is no desktop. stderr gets every message either way.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
@@ -126,6 +131,7 @@ impl RequestArgs {
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
             no_xhr_header: false,
+            sapisid_origin: self.sapisid_origin,
             mcp: false,
             // The body goes to stdout as the site sent it, which a rewritten URL would change.
             no_rewrite: true,

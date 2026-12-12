@@ -194,4 +194,6 @@ picks the session up once you have signed in.
 
 Some apps refuse cookie-only calls to their API, for example by answering anything under their API
 path without an `Authorization` header with an empty result. ssoxy can't help with those, because
-it sends only your cookies.
+it sends only your cookies. The one exception is Google's web apps, whose API hosts want a header
+derived from a cookie: `--sapisid-origin` makes ssoxy send it (see
+[Gmail, Calendar and Tasks](/recipes/apis/google-workspace/)).

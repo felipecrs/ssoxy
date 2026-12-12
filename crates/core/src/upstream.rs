@@ -162,6 +162,8 @@ pub struct CookieReplayUpstream {
     state_dir: Option<PathBuf>,
     /// `--quiet`: a read that works prints nothing.
     quiet: bool,
+    /// `--sapisid-origin`: the Google web app whose session header the requests carry.
+    sapisid_origin: Option<String>,
     /// How many reads [`Self::read`] has started.
     reads: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -195,6 +197,7 @@ impl CookieReplayUpstream {
             last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
             state_dir: None,
             quiet: false,
+            sapisid_origin: None,
             reads: Default::default(),
         })
     }
@@ -214,6 +217,12 @@ impl CookieReplayUpstream {
     /// Prints nothing when a read works, as `--quiet` asks: a shim reads on every call.
     pub fn quiet(mut self, quiet: bool) -> Self {
         self.quiet = quiet;
+        self
+    }
+
+    /// Signs requests as the Google web app at `origin` ([`crate::sapisid`]).
+    pub fn sapisid_origin(mut self, origin: Option<String>) -> Self {
+        self.sapisid_origin = origin;
         self
     }
 
@@ -263,6 +272,24 @@ impl Upstream for CookieReplayUpstream {
                     {
                         headers.insert(name, v);
                     }
+                }
+            }
+            if let Some(origin) = &self.sapisid_origin {
+                // As the app's own page sends it: its origin, and the signed header.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                if let Some(v) = crate::sapisid::authorization(&jar, &url, origin, now) {
+                    headers.insert(header::AUTHORIZATION, v);
+                }
+                if let Ok(v) = header::HeaderValue::from_str(origin) {
+                    headers.insert(header::ORIGIN, v);
+                }
+                if let Ok(v) = header::HeaderValue::from_str(&format!("{origin}/")) {
+                    headers.insert(header::REFERER, v);
+                }
+                if !headers.contains_key("x-goog-authuser") {
+                    headers.insert("x-goog-authuser", header::HeaderValue::from_static("0"));
                 }
             }
             jar.header_for(&url)
@@ -887,6 +914,41 @@ mod tests {
             csrf_sent(&both, Method::POST, &mine).await,
             json!({"x-xsrf-token": "mine"})
         );
+    }
+
+    #[tokio::test]
+    async fn sapisid_origin_signs_the_request_as_that_web_app() {
+        let up = crate::testkit::start();
+        let target = Url::parse(&up.origin()).unwrap();
+        let session = Cookie {
+            name: "SAPISID".into(),
+            value: "s3cret-cookie".into(),
+            domain: target.host_str().unwrap().into(),
+            path: "/".into(),
+            secure: false,
+            http_only: false,
+            expires: None,
+            partition_key: None,
+        };
+        let source: Arc<dyn CookieSource> = Counting::new(Duration::ZERO);
+        let upstream = CookieReplayUpstream::new(target, vec![session], source)
+            .unwrap()
+            .sapisid_origin(Some("https://calendar.google.com".into()));
+        let req = UpstreamRequest {
+            method: Method::GET,
+            path_and_query: "/echo".into(),
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+        };
+        let body = upstream.send(req).await.unwrap().body;
+        let echo: serde_json::Value =
+            serde_json::from_slice(&body.collect().await.unwrap().to_bytes()).unwrap();
+        let auth = echo["authorization"].as_str().unwrap();
+        assert!(auth.starts_with("SAPISIDHASH "), "{auth}");
+        // The hash, never the cookie it came from, goes to the command's request.
+        assert!(!auth.contains("s3cret-cookie"), "{auth}");
+        assert_eq!(echo["origin"], "https://calendar.google.com");
+        assert_eq!(echo["referer"], "https://calendar.google.com/");
     }
 
     #[tokio::test]
