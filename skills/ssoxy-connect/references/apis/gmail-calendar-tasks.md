@@ -33,11 +33,17 @@ Calendar v3 API too, and it accepted the signed header with the web app's API ke
 ([ADR 0060](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0060-sign-requests-as-a-google-web-app.md)).
 The header is a hash of the cookie: the command never sees the cookie.
 
-1. Allow the host, in ssoxy and in the extension: `ssoxy allow add clients6.google.com`, then open
-   `https://clients6.google.com` in the browser, click the ssoxy icon and allow it.
-2. Find the web app's key: open Calendar, press F12, open the Network tab, filter on `clients6`, and
-   copy the `key=` value of any request. It is Google's key for its own web app, the same for every
-   visitor, and Google can change it.
+1. Allow the host in ssoxy: `ssoxy allow add clients6.google.com`. Then open
+   `https://clients6.google.com` in the browser, click the ssoxy icon and allow the host **and its
+   parent domain `google.com`**, which the popup offers below it. Google keeps its login cookies on
+   `google.com`, and the extension reads only the cookies of a domain you allowed: with just the host,
+   ssoxy answers "the browser has no cookies for clients6.google.com". The ssoxy allow list still
+   names only the hosts a tool may use.
+2. Take the web app's key. On 2026-12-12 Calendar's own requests to `clients6.google.com` carried
+   `AIzaSyA7GKm43l8WNxlLTjsldq9z9n80CL6KW4U`, and it worked for `calendarList` (below). It is Google's
+   key for its own web app, the same for every visitor, and Google can change it. If it stops
+   working, find the current one: open Calendar, press F12, open the Network tab, filter on
+   `clients6`, and copy the `key=` value of any request.
 3. Call the API, the web app's origin in `--sapisid-origin`:
 
 ```sh
@@ -102,9 +108,13 @@ text was read.
   answered `401 UNAUTHENTICATED` with cookies only and `200`, one calendar, with the signed header
   and the page's key. It is the call `--sapisid-origin` sends; this run was in a Calendar tab, not
   through ssoxy.
-- **Calendar through ssoxy: not yet.** It needs `clients6.google.com` allowed in `ssoxy allow` and in
-  the extension's popup. The header derivation is covered by tests against known hashes, and the proxy's
-  request, origin and header against a fake site; no request to Google went through it.
+- **Calendar through ssoxy: worked once.** 2026-12-12, Windows 11, Chrome, ssoxy 0.12.1, signed in to a
+  Google account: `ssoxy request --sapisid-origin https://calendar.google.com` on `calendarList`
+  answered `200` and four calendars (counted, no name read). It needed `google.com` allowed in the
+  extension: with only `clients6.google.com`, the extension saw three cookies and `ssoxy request`
+  said the browser had no cookies for the host. The header derivation is also covered by tests
+  against known hashes, and the proxy's request, origin and header against a fake site.
+  Not tried: events, writes, a second account, another browser, Tasks, a changed key.
 - **The remote MCP servers.** Without credentials, `initialize` and `tools/list` answer `200` and a
   tool call answers `401` with an OAuth challenge. Through ssoxy, with both permissions given,
   `ssoxy request` stopped at "the browser has no cookies for gmailmcp.googleapis.com", and the same
@@ -123,12 +133,13 @@ ssoxy request --sapisid-origin https://calendar.google.com \
 ```
 
 A `401` says the signed request didn't pass (Google may check more than the header from outside a
-page), a `403` says Google turned the client away, and a number says it works. Please report which
-on the [issue tracker](https://github.com/felipecrs/ssoxy/issues).
+page), a `403` says Google turned the client away, and a number says it works. If you get a `401` or
+a `403`, please report it on the [issue tracker](https://github.com/felipecrs/ssoxy/issues).
 
 ssoxy's request is not the page's. The in-page script sent no `X-Requested-With`: `request` leaves it
 out when it signs, and `run` sends it unless you add `--no-xhr-header`. ssoxy's `User-Agent` and
-`Sec-Fetch-*` headers are its own, not matched to the page's, which could be why Google refuses it.
+`Sec-Fetch-*` headers are its own, not matched to the page's, and the one real call above passed
+with them; if Google refuses yours, they are a place to look.
 If ssoxy warns "no SAPISID cookie", the browser's session for `clients6.google.com` holds none of
 the three cookies that sign a request: sign in to Google in that browser, or look at
 [Supported browsers](https://ssoxy.felipecrs.com/reference/browsers/).
