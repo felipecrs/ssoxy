@@ -31,7 +31,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.156"
 futures-util = { version = "0.3.34", default-features = false }
 # The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
-rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
+rmcp = { version = "3.13.0", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
 schemars = "1.2.3"
 # CSS selectors over the rendered page, for site definitions; dom_smoothie's own DOM.
 dom_query = "0.30.0"
@@ -88,7 +88,7 @@ ssoxy-core = { path = "../core", features = ["schema", "testkit"] }
 # Tests point the extension method at a host of their own with `SSOXY_ENDPOINT`.
 ssoxy-extension = { path = "../extension", features = ["test-hooks"] }
 # A host for `run_action`'s confirmation tests, over an in-memory stream.
-rmcp = { version = "3.12.1", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }
+rmcp = { version = "3.13.0", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }
 # A paused clock, for the five-minute wait for the user.
 tokio = { version = "1.54.1", features = ["test-util", "io-util"] }
 # What the quiet tier sends is measured against a local TLS server that records the bytes (ADR 0058):
