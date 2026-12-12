@@ -1,8 +1,7 @@
 # ADR 0061: The extension opens its popup when ssoxy waits for an Allow
 
-Status: accepted (2026-12-12), with one claim not yet measured: that the popup opens by itself
-when the browser is the active window. The badge and the click were tried in Brave; see "Tried in
-Brave" and "Not measured". Builds on [ADR 0049](0049-wait-for-the-allow.md), which left
+Status: accepted (2026-12-12). The badge, the click and the popup opening by itself were tried in
+Brave; Chrome and Edge were not, see "Tried in Brave" and "Not measured". Builds on [ADR 0049](0049-wait-for-the-allow.md), which left
 `chrome.action.openPopup()` out "until someone measures it", on
 [ADR 0030](0030-extension-loads-every-page.md) and [ADR 0040](0040-one-allow-list.md) (the
 extension's per-site permission is the gate no agent can open), on
@@ -66,7 +65,9 @@ more itself. No agent, tool or command can set it.
    browser: <the browser's own words>", "no popup: one opened less than five minutes ago", "badge
    only: ssoxy didn't ask for the popup". A repeat of the last line is counted, not added (the
    worker tries at every two-second poll). It holds no site name and no address, and it is kept in
-   memory only, so a user can paste it into an issue without looking at it first. Nothing is
+   memory only, so a user can paste it into an issue without looking at it first. The popup reads
+   it as it loads, so one the extension opened itself lists what came before its own opening
+   ("popup opened" is written once the browser has answered). Nothing is
    written to the console or to `log.jsonl`: the service worker's console is behind
    `brave://inspect` and is gone when the worker stops, and the binary can't see the browser's
    answer.
@@ -197,16 +198,23 @@ in two rounds.
 |---|---|
 | A refusal marks the icon | Yes: a yellow badge came up on the ssoxy icon (whether it showed a number wasn't noted). |
 | Allow in the popup, then the browser's own question | Yes, two clicks as above; ssoxy went on by itself and printed the page. The browser's question has Deny as its default button. |
-| The popup opened by itself | **No**, in either round. In the first the command started right after an answer in another application, so Brave was probably visible but not the active window, which the browser's own check refuses. In the second a screenshot taken while the command waited, with Brave in front, shows the badge and no popup; that is no measurement, since taking it may have taken the window's focus, and nothing showed whether `prompt: true` had arrived. Diagnostics answers that question. |
+| The popup opened by itself | **No**, in either of these two rounds. In the first the command started right after an answer in another application, so Brave was probably visible but not the active window, which the browser's own check refuses. In the second a screenshot taken while the command waited, with Brave in front, shows the badge and no popup; that is no measurement, since taking it may have taken the window's focus, and nothing showed whether `prompt: true` had arrived. Diagnostics answers that question. |
 | The popup, opened from the badge | Showed the word `false` under the list when one pattern was listed: `replaceChildren(false)` draws a `false`. Fixed, and `popup.rs` looks for it. |
 | ssoxy's card | Came up despite `--notify never`, and its `Open browser` button opened the system's default browser, not the one the extension runs in. Neither is part of this change. |
 
-So the case this ADR is for, the browser as the active window when the refusal comes, is untried.
+A third round (`www.iana.org`, then `www.w3.org`; with the Diagnostics section) tried the case this ADR
+is for:
+
+| Seen | Result |
+|---|---|
+| The popup opened by itself, with Brave as the active window | **Yes.** Diagnostics read "popup opened", and then "no popup: one opened less than five minutes ago (x3)" for the polls that followed. Allow in the popup, then the browser's question, and ssoxy went on. |
+| Brave not the active window | Refused: "popup refused by the browser: Could not find an active browser window. (x4)", one per two-second poll, as the Chromium source says. It opened a moment after Brave was brought to the front, at a later poll, and the user allowed the site from it. |
+| A grant clears the five minutes | The second request came two and a half minutes after the first popup, and after the user allowed the first site. It was tried at once, not held back. |
 
 ### Not measured
 
-- **`openPopup` with Brave as the active window**, in Chrome and in Edge, whether the popup takes
-  keyboard focus (the 700 ms hold assumes it may), and what the hold looks like.
+- **`openPopup` in Chrome and in Edge** (Brave is tried above), whether the popup takes keyboard
+  focus (the 700 ms hold assumes it may), and what the hold looks like.
 - How the browser draws its prompt for five origins at once ("Allow all").
 - Whether a popup the user dismisses should hold its next opening back by more than the five
   minutes. It does not.
