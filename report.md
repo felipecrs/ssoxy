@@ -279,3 +279,46 @@ The owner asked to try the browser session against `gwscli` and the remote MCP s
 - Gmail atom feed through the proxy, retried: "session expired" again, the same as on 2026-12-10.
   Only the browser's own navigation (`ssoxy web fetch`) gets the feed.
 - Not tried, on purpose: a computed `SAPISIDHASH` (ssoxy can't send one) and more header variants.
+
+## SAPISIDHASH test, in the page (2026-12-12, owner's go-ahead, Claude in Chrome)
+
+The owner approved running script inside a Google page, which ssoxy can't do. Browser: the owner's
+(the extension reports "Google Chrome" brands and no `navigator.brave`; the owner says it is Brave).
+A new tab on `calendar.google.com`, closed afterwards. About 12 read-only requests; only statuses and
+shapes were printed. No key, cookie, hash or private text is in this report. The web app's API key
+was read from a `key=` parameter in the page's own requests and used in memory.
+
+What the page itself calls: `calendar-pa.clients6.google.com/$rpc/...` and
+`tasks-pa.clients6.google.com/$rpc/google.internal.tasks.v1.TasksApiService/Sync` (protobuf-JSON,
+`$rpc`), plus `calendar.google.com/calendar/u/0/sync.sync` and `sync.prefetcheventrange`. It made no
+`calendar/v3` call on load.
+
+Header sent: `Authorization: SAPISIDHASH <ts>_<sha1("<ts> <SAPISID> https://calendar.google.com")>`
+plus the two `SAPISID1PHASH`/`SAPISID3PHASH` forms from `__Secure-1PAPISID`/`__Secure-3PAPISID`,
+space-joined, `X-Goog-AuthUser: 0`, cookies included, `?key=<the page's key>`, from a page whose
+Origin is `https://calendar.google.com`.
+
+| Request (all GET unless noted) | Cookies only | With the signed header |
+|---|---|---|
+| `clients6.google.com/calendar/v3/users/me/calendarList?maxResults=1&fields=items(id)` | `401 UNAUTHENTICATED` ("API keys are not supported...") | **`200`, `items` has 1 entry**: the real Calendar v3 API |
+| `tasks-pa.clients6.google.com/$rpc/.../TasksApiService/Sync` (POST, empty body) | `401`, `CREDENTIALS_MISSING` | `500` "Internal error" from the Tasks service itself: auth passed, my body was invalid |
+| `www.googleapis.com/calendar/v3/users/me/calendarList` | not run | `401`: the public host does not take it, as GHunt's issue 453 suggested |
+| `tasks.googleapis.com` and `tasks.clients6.google.com/tasks/v1/users/@me/lists` | not run | `400 INVALID_ARGUMENT` (not valid for that key or host) |
+| `clients6.google.com/gmail/v1/users/me/profile` | not run | `400 INVALID_ARGUMENT` |
+
+So, as of today:
+
+- **SAPISIDHASH is accepted** for Calendar (public v3 schema on `clients6.google.com`) and for the
+  Tasks internal API. Cookie-only is refused on both. This closes "does a cookie-only call work":
+  no, except the atom feed in a browser navigation.
+- **Calendar has a stock-shaped API reachable with the browser session.** A tool that speaks
+  Calendar v3 and lets you set its root URL, an extra `Authorization` header and a `key` could in
+  principle use it. Tasks has no such surface (only `$rpc` protobuf); Gmail neither (the web app uses
+  its own protocol; the key of the Calendar page is not valid for Gmail).
+- **Not tested, and the real risk for ssoxy:** the same request from outside the page, through the
+  proxy. The atom feed already failed through the proxy while the browser got it, so Google may check
+  more than cookies and the header (TLS, `Origin`, `Sec-Fetch-*`, more cookies). Only a prototype of
+  a derived-header scheme in the proxy answers it. Effort and risk as listed under option 3 above,
+  now with evidence that the header itself is accepted.
+- **Fragile by construction:** the key comes from the page, Google can rotate it, and the use may
+  breach Google's terms (see phase 4).
