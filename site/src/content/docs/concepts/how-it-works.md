@@ -42,7 +42,7 @@ sequenceDiagram
     Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
     Note over Proxy,Site: The site answers 401, redirects to a login site, or serves a login page
     Proxy->>Store: Read the cookies again, unless read moments ago, and retry once
-    Proxy-->>Tool: Still failing: the site opens in your browser to renew itself; if it does not, 401 and a sign-in dialog
+    Proxy-->>Tool: Still failing: the site opens in your browser to renew itself, and if it does not, 401 and a sign-in dialog
 ```
 
 ## When ssoxy reads your session again

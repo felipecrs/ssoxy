@@ -486,8 +486,9 @@ jobs:
           # The code that writes and removes the store entries, where it finds the browsers'
           # folders, and how the test starts them; and how the extension names its browser.
           pick store '^(crates/extension/(src/(store|install|win)|tests/(store|brands))\.rs$|crates/extension/extension/background\.js$|crates/core/src/(browser|policy)\.rs$|crates/cdp/|Cargo\.lock$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
-          # The docs site, which a master push also deploys.
-          pick site '^(site/|schema/|\.github/workflows/site\.yml$)' <<< "$changed"
+          # The docs site, which a master push also deploys. The ADRs aren't on it, but its build
+          # parses their Mermaid diagrams.
+          pick site '^(site/|schema/|docs/adr/|\.github/workflows/site\.yml$)' <<< "$changed"
 
   e2e-windows-vm:
     needs: changes

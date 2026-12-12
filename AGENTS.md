@@ -17,7 +17,7 @@ build, test and release details for everyone.
   `SSOXY_WRITE_OVERLAY=1 cargo test -p ssoxy-overlay --test golden` for the overlay's golden images
   in `crates/overlay/tests/golden/` (look at them after: they are the card as drawn).
 - The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails
-  on a broken internal link.
+  on a broken internal link and on a Mermaid diagram that does not parse.
 
 ## Never touch the user's desktop or session
 

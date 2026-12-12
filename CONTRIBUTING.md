@@ -178,7 +178,7 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm build` builds it and fails on a broken internal link.
+`pnpm build` builds it and fails on a broken internal link and on a Mermaid diagram that does not parse.
 
 ## Pull requests
 
