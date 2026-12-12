@@ -34,6 +34,8 @@
   }
   // storage.session: what the worker decided about the popup (`diag:`), as [{text, n, agoMin}].
   if (S.diag) session["diag:"] = S.diag.map((d) => ({ text: d.text, n: d.n, at: Date.now() - d.agoMin * 60000 }));
+  // storage.session: when the worker opened the popup by itself (`popup:`), ms ago.
+  if (S.popupAgoMs !== undefined) session["popup:"] = Date.now() - S.popupAgoMs;
   window.__session = session;
   window.__granted = granted;
   window.__sync = sync;

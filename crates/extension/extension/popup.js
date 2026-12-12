@@ -92,9 +92,10 @@ function wantedBy(list) {
               ),
             ),
           ),
-          // Several sites, one click and one prompt of the browser: exactly the sites listed, never a wider one.
+          // Several sites, one click and one prompt of the browser: the patterns the rows show, never a
+          // wider one. Not the primary button: any process that runs ssoxy can add rows (docs/adr/0060).
           ...(everything.length > 1
-            ? [h("button", { className: "primary wide", onclick: asking(everything) }, `Allow all ${everything.length} sites`)]
+            ? [h("button", { className: "wide", onclick: asking(everything) }, `Allow all ${everything.length} sites`)]
             : []),
         ]
       : []),

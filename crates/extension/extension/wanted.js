@@ -72,7 +72,9 @@ globalThis.ssoxyWanted = (() => {
     ]);
     if (!n) return false;
     if (!prompt) {
-      await note(store, "badge only: ssoxy didn't ask for the popup (dialogs off, or an older ssoxy)", now);
+      // Only a request says that ssoxy didn't ask; the alarm and a grant only refresh the badge, and
+      // must not write over what the last request left.
+      if (prompt === false) await note(store, "badge only: ssoxy didn't ask for the popup (dialogs off, or an older ssoxy)", now);
       return false;
     }
     const was = (await store.get(POPUP))[POPUP];
@@ -128,13 +130,14 @@ globalThis.ssoxyWanted = (() => {
     },
 
     /**
-     * Shows on the icon (`action`, chrome.action) how many requests wait, and with `prompt` opens
+     * Shows on the icon (`action`, chrome.action) how many requests asked, and with `prompt` opens
      * the popup that lists them. Resolves to whether it opened. The badge is for every refusal; the
      * popup only when ssoxy said it may be opened (`prompt`: the user hasn't turned dialogs off),
      * at most once in POPUP_GAP, and only if the browser accepts: it refuses unless its window is
-     * the one the user is in, a popup isn't open already, and the active tab has one. The time is
-     * written before the attempt, so a request that comes while it is made doesn't make another,
-     * and put back when the browser refuses, so the next poll tries again.
+     * the one the user is in, a popup isn't open already, and the active tab has one. `prompt` is
+     * true or false for a request, and left out for a refresh of the badge, which writes no note.
+     * The time is written before the attempt, because the popup it opens reads it as it loads
+     * (`opened`), and put back when the browser refuses, so the next poll tries again.
      */
     nudge(store, action, prompt, now = Date.now()) {
       // One at a time: the time is read and then written, across awaits.

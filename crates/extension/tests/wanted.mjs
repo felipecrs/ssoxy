@@ -98,7 +98,7 @@ const action = (opens = () => true) => {
     setTitle: async ({ title }) => void (a.title = title),
     openPopup: async () => {
       a.tried++;
-      if (!opens()) throw new Error("Cannot show popup for an inactive window.");
+      if (!opens()) throw new Error("Could not find an active browser window.");
       a.opened++;
     },
   });
@@ -160,7 +160,7 @@ const action = (opens = () => true) => {
   for (let i = 0; i < 5; i++) assert.equal(await W.nudge(s, a, true, T + i * 2000), false);
   assert.deepEqual([a.tried, a.opened, a.badge], [5, 0, "1"], "the badge shows while it can't open");
   assert.deepEqual(await W.diagnostics(s), [
-    { text: "popup refused by the browser: Cannot show popup for an inactive window.", n: 5, at: T + 8000 },
+    { text: "popup refused by the browser: Could not find an active browser window.", n: 5, at: T + 8000 },
   ]);
   assert.ok(!s.m.has(W.POPUP), "a refusal leaves no mark");
   assert.equal(await W.opened(s, 3000, T + 10_000), false);
@@ -203,6 +203,16 @@ const action = (opens = () => true) => {
   const [d, ...more] = await W.diagnostics(s);
   assert.match(d.text, /^badge only: ssoxy didn't ask for the popup/);
   assert.deepEqual([d.n, more.length], [2, 0]);
+  // A refresh of the badge (the alarm, a grant) writes no note over the request's: "badge only" says
+  // that ssoxy didn't ask, which a refresh can't know.
+  const u = area();
+  const b = action();
+  await W.ask(u, "a.example", "a.example", T);
+  await W.nudge(u, b, true, T);
+  await W.nudge(u, b, undefined, T + 60_000);
+  await W.nudge(u, b, undefined, T + 120_000);
+  assert.deepEqual((await W.diagnostics(u)).map((x) => x.text), ["popup opened"]);
+  assert.equal(b.badge, "1", "the refresh still draws the badge");
   // Nothing waits, nothing to report.
   await W.granted(s, ["*://a.example/*"], covers, T);
   const t = area();

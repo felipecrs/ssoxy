@@ -330,6 +330,32 @@ async fn the_popup_allows_every_listed_pattern_with_one_click() {
     );
 }
 
+/// A popup that ssoxy opened by itself takes no click for a moment, so a key pressed as it appears
+/// can't click Allow; one the user opened takes clicks at once.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_takes_no_click_just_after_it_opened_by_itself() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    let requested =
+        json!([{ "host": "taskwarrior.org", "allow": "taskwarrior.org", "count": 1, "agoMin": 0 }]);
+    // Opened by ssoxy a moment ago: inert, then not.
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = requested.clone();
+    s["popupAgoMs"] = json!(100);
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    assert_eq!(tab.eval("document.body.inert").await, true);
+    tab.wait("document.body.inert === false").await;
+    // Opened from the icon: never inert.
+    let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
+    s["requested"] = requested;
+    let tab = chrome.open("popup.html", &s, false, POPUP).await;
+    tab.wait("document.querySelector('#requested li')").await;
+    assert_eq!(tab.eval("document.body.inert").await, false);
+}
+
 /// What the worker decided about the popup is under Diagnostics, for a report, and the section is
 /// not there when it decided nothing.
 #[tokio::test]
@@ -349,16 +375,22 @@ async fn the_popup_shows_what_the_worker_decided_about_opening_itself() {
 
     let mut s = state(ready("chrome"), GRAFANA, &[], &[]);
     s["diag"] = json!([
-        { "text": "popup refused by the browser: Cannot show popup for an inactive window.", "n": 4, "agoMin": 1 },
+        { "text": "popup refused by the browser: Could not find an active browser window.", "n": 4, "agoMin": 1 },
         { "text": "popup opened", "n": 1, "agoMin": 0 },
     ]);
     let tab = chrome.open("popup.html", &s, false, POPUP).await;
     tab.wait("!document.querySelector('#diag').classList.contains('hidden')")
         .await;
-    let text = tab.text("#diag-text").await;
+    // `textContent`: the section is closed, and a closed one has no rendered text.
+    let text = tab
+        .eval("document.querySelector('#diag-text').textContent")
+        .await
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(
         text.contains(
-            "popup refused by the browser: Cannot show popup for an inactive window. (x4)"
+            "popup refused by the browser: Could not find an active browser window. (x4)"
         ) && text.trim_end().ends_with("popup opened"),
         "{text}"
     );

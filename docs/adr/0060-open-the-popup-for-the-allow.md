@@ -47,6 +47,11 @@ more itself. No agent, tool or command can set it.
    say they allow, and the browser's one prompt names them all. A row for a host under a parent
    domain says "Allows *.example.org", as it does for its own Allow; the label counts distinct
    patterns, not rows. It never offers a pattern a row doesn't show, and never a wider one (below).
+   It is a plain button under the rows, not the primary one: the list holds up to twenty hosts that
+   any process able to run ssoxy can add, and the prominent button should stay the single Allow of
+   a row the user reads. What bounds it is that the user sees every row above it, that the label
+   counts what it allows, and that the browser's prompt, whose default button is Deny, names the
+   hosts. How the browser draws a prompt for twenty origins is not measured.
 6. **The extension says why.** Whether the popup opened by itself is the question a user can't
    answer from the outside: the browser decides, and a refusal shows nothing. So `nudge` keeps the
    last eight things it decided in `storage.session` (`diag:`), and the popup shows them under
@@ -62,7 +67,7 @@ more itself. No agent, tool or command can set it.
 ### Who may trigger it
 
 The binary says it, in a new optional field of the `cookies`, `read` and `act` requests: `prompt`.
-It is `true` when dialogs are on (`ask::on()`: `--ask` is not `never`, `CI` is not set, the
+It is `true` when dialogs are on (`ask::on()`: `--ask` is not `never`, and under `--ask auto` `CI` is not set, the
 entry point started them) and ssoxy may open things on the desktop (`--no-open` and `SSOXY_NO_OPEN`
 are not set: the rule of AGENTS.md for tests and agents). Otherwise the field is not sent. The
 extension opens the popup **only** for `prompt: true`, and the host, which rebuilds each request,
@@ -87,7 +92,7 @@ ssoxy", the cost ADR 0049 already accepted for the list. What bounds it:
   program, and at most once in five minutes. The worst a hostile agent does is a popup naming the
   hosts it chose, twelve times an hour, to a user who may then click Allow on a host they know.
   That is what the notification of ADR 0049 asks for already.
-- `--ask never` and `SSOXY_NO_OPEN` turn it off, so scripts, tests and CI never open one.
+- `--ask never` and `SSOXY_NO_OPEN` turn it off, and `CI` does under `--ask auto`, so scripts, tests and CI never open one.
 
 Rejected: **`web` shows the badge only.** It keeps an agent from opening a popup for a host the
 user never named, but that is not a boundary (the same agent names it with `allow add`), and it
@@ -112,8 +117,8 @@ Read on 2026-12-12; nothing here was run in a browser.
 |---|---|---|
 | Which versions? | Policy-installed extensions only in Chrome 118 to 126; every extension from 127 (stable 2024-07-23). Before 127 a call from a normal extension finds no `openPopup` and throws. | [reference](https://developer.chrome.com/docs/extensions/reference/api/action#method-openPopup), [What's new, Chrome 127](https://developer.chrome.com/docs/extensions/whats-new), [commit f2a0df49](https://chromium.googlesource.com/chromium/src/+/f2a0df499ac990fc92dba0019aec696339cf0beb) removing the channel restriction |
 | Does it need a user gesture? | No. `ActionOpenPopupFunction::Run` checks the arguments, the window, and the popup; it never looks at a gesture. The Chrome team said the 127 launch is "without a user gesture requirement". The standards table has Chrome 143 and Firefox 149 on release as "Requires user gesture: no". | [`extension_action_api.cc`](https://github.com/chromium/chromium/blob/main/chrome/browser/extensions/api/extension_action/extension_action_api.cc), [chrome-extensions-samples#982](https://github.com/GoogleChrome/chrome-extensions-samples/issues/982), [w3c/webextensions#160](https://github.com/w3c/webextensions/issues/160) |
-| Does it need a focused window? | Yes. With no `windowId` it takes the last active browser window of the profile and rejects unless `browser->GetWindow()->IsActive()`: "Cannot show popup for an inactive window". A browser in the background, or a minimized window, is not active: the call is rejected, nothing is shown and focus is not taken. It cannot raise the browser. | same source; the table of #160 (minimized and hidden windows reject) |
-| Other refusals | A popup already open (the extension's or another's) rejects ("Could not find an active browser window"); the active tab must have a popup; a window with no toolbar rejects. The API reveals an icon hidden in the extensions menu and opens the popup there. | same |
+| Does it need a focused window? | Yes. With no `windowId` it takes the last active browser window of the profile (`FindActiveBrowserWindow`, which returns none unless `browser->GetWindow()->IsActive()`) and rejects with "Could not find an active browser window." A browser in the background, or a minimized window, is not active: the call is rejected, nothing is shown and focus is not taken. It cannot raise the browser. ("Cannot show popup for an inactive window", the other message, is for a call that names a `windowId`.) | same source, read at `main` (M161) on 2026-12-12; the table of #160 (minimized and hidden windows reject) |
+| Other refusals | A popup already open (the extension's or another's) or another failure: "Failed to show popup either because there is an existing popup or another error occurred."; the active tab must have a popup: "Extension does not have a popup on the active tab."; a window with no toolbar: "Browser window has no toolbar." The API reveals an icon hidden in the extensions menu and opens the popup there. | same |
 | Firefox | `action.openPopup()` needs no user action from Firefox 149 (2026-01-20 table of #160). ssoxy's extension runs only in Chromium browsers (ADR 0027), so it matters only if that changes. | #160 |
 | Brave, Edge | Not found written down. Both build the toolbar from Chromium's `ExtensionsContainer`, which the call goes through, so the same is expected. Brave: see "Tried in Brave". Edge: **not measured.** | |
 
@@ -202,7 +207,7 @@ whether ssoxy asked and what the browser answered.
 - With the browser in front, a refused site shows the popup with the site and one Allow, and the
   call goes on by itself (ADR 0049). With the browser behind another window it shows a badge on the
   icon, and the card that ssoxy shows.
-- The extension update waits for a store review (about 60 lines, no permission). Until then a new
+- The extension update waits for a store review (about 90 lines, no permission). Until then a new
   ssoxy with the store's extension behaves as before, and the new extension with an older ssoxy
   shows the badge only.
 - `prompt` is the first request field the host passes on that is not part of the request. A next

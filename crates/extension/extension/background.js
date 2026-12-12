@@ -986,7 +986,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT) {
     connect();
     // The badge too: a request is forgotten after a day (wanted.js), with nobody to clear it.
-    tell(false);
+    tell();
   } else if (alarm.name.startsWith(KEEP)) letGo(Number(alarm.name.slice(KEEP.length)));
 });
 // Try to connect each minute; connect() does nothing while connected. The host may be installed or
@@ -1025,7 +1025,7 @@ chrome.permissions.onAdded.addListener(({ origins }) =>
   wanted
     .granted(chrome.storage.session, (origins ?? []).filter((o) => !wide(o)), covers)
     .then(() => wanted.answered(chrome.storage.session))
-    .then(() => tell(false))
+    .then(() => tell())
     .catch(() => {}),
 );
 chrome.storage.onChanged.addListener(revokeSites);

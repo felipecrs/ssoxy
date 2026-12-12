@@ -143,15 +143,15 @@ is the window you are using, the popup also opens by itself with the list: click
 all N** to allow what every row says it allows, and then answer the browser's own question. It never
 opens over another program, because the browser refuses to open it unless its window is the active
 one; then the badge and ssoxy's card are what you see. It opens at most once every five minutes,
-until you allow a site, and never under `--ask never`, `SSOXY_NO_OPEN` (or `--no-open` for `run`) or
-`CI`. Nothing in the popup takes a click or a key for the first moment after it opens by itself, so a key you press as it
+until you allow a site, and never under `--ask never`, `SSOXY_NO_OPEN` (or `--no-open` for `run`), or
+`CI` unless you pass `--ask always`. Nothing in the popup takes a click or a key for the first moment after it opens by itself, so a key you press as it
 appears can't click Allow
 ([ADR 0060](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0060-open-the-popup-for-the-allow.md)).
 It needs the extension with that change and an ssoxy that sends the request; with an older one you
 click the icon yourself.
 
 If it doesn't open, expand **Diagnostics** at the bottom of the popup. It lists the last few
-decisions, such as "popup refused by the browser: Cannot show popup for an inactive window." or "badge
+decisions, such as "popup refused by the browser: Could not find an active browser window." or "badge
 only: ssoxy didn't ask for the popup", with no site names or addresses, and it is kept in memory only.
 Paste it into an issue.
 
