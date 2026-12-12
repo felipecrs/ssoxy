@@ -41,10 +41,32 @@ impl<B: Browse> Web<B> {
         };
         checked.took_ms = started.elapsed().as_millis() as u64;
         Ok(match read {
-            Ok((items, about, _)) => judged(checked, site, case, &items, &about),
+            Ok((items, about, ..)) => judged(checked, site, case, &items, &about),
             Err(e) => checked.failed(&Failure::of(&e)),
         })
     }
+}
+
+/// `site`'s case run against `html`, a page saved for it (`ssoxy web catalog new` saves one): the
+/// same judgment as a real run, with no browser and no network.
+pub fn saved(site: &Site, html: &str) -> Result<Checked> {
+    let case = site.test.as_ref();
+    let case = case.with_context(|| format!("`{}` has no `test`", site.id))?;
+    let checked = Checked::new(site).context("a site with a `test`")?;
+    let started = Instant::now();
+    let url = case.url(site, today())?;
+    let page = crate::page::Page::from_html(url.as_str(), html);
+    let mut checked = match site.read(&page, &case.query) {
+        Ok((items, about)) => judged(checked, site, case, &items, &about),
+        Err(_) => {
+            let mut c = checked;
+            c.code = Some(Code::Unfinished.as_str().to_owned());
+            c.why = "the saved page has no list where the entry's `each` looks".to_owned();
+            c
+        }
+    };
+    checked.took_ms = started.elapsed().as_millis() as u64;
+    Ok(checked)
 }
 
 /// `checked` with what `case` finds in the results the site's definition read.

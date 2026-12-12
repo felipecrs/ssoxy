@@ -38,6 +38,17 @@ const JSONC: ParseOptions = ParseOptions {
     allow_extended_string_escapes: false,
 };
 
+/// Which key of the file a value of `ssoxy web` comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebFrom {
+    /// `web`'s own key.
+    Web,
+    /// The top-level key of the same name.
+    Top,
+    /// Neither: the default.
+    Default,
+}
+
 /// ssoxy's config file. `sites` holds what a `run`, `mcp` or shim needs under a name to use in
 /// place of the URL. The other keys are defaults for every site and every run; a site's own value,
 /// an environment variable and a command-line flag override them, in that order.
@@ -55,19 +66,27 @@ pub struct Config {
     #[serde(rename = "$schema", default, skip_serializing)]
     pub schema: Option<String>,
     /// How ssoxy reads your session for the sites without a `method` of their own, and for
-    /// `web`: `extension` when not set.
+    /// `ssoxy web` unless `web` names another: `extension` when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
     /// The browser for every site that doesn't name its own: the one `cookies` reads and `capture`
-    /// drives, and the one whose extension `extension` asks when it runs in more than one.
+    /// drives, and the one whose extension `extension` asks when it runs in more than one. Also
+    /// the one for `ssoxy web` unless `web` names another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
+    /// The `method` and `browser` of `ssoxy web`, apart from the sites: `{"method": "extension",
+    /// "browser": "brave"}` loads web pages in Brave through the extension while `run`, `mcp`
+    /// and the shims keep the top-level values. A key left out takes the top-level one.
+    /// `--method` and `--browser` on a `web` command override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<Web>,
     /// Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through
     /// signing in. `auto` turns them off when `CI` is set or no dialog can show. `SSOXY_ASK`
     /// overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Choice<Ask>>,
-    /// Desktop notifications. `auto` turns them off when `CI` is set. `SSOXY_NOTIFY` overrides it.
+    /// The overlay card that shows what ssoxy waits for. `auto` turns it off when `CI` is set or
+    /// there is no desktop. `SSOXY_NOTIFY` overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Choice<Notify>>,
     /// Print only errors and what needs you. Shims are quiet unless this or `SSOXY_QUIET` says
@@ -92,6 +111,9 @@ pub struct Config {
     /// What `ssoxy hook` does for the agent plugin (ADR 0046).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<Hook>,
+    /// What ssoxy keeps in its local log, `log.jsonl` in its data folder (ADR 0042, ADR 0044).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<LogSettings>,
     /// The language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR` or
     /// `en-US,en`. Default: the browser's own, from the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +149,49 @@ pub struct Config {
     /// The keys skipped reading it, each with where it is, for [`Config::warn`].
     #[serde(skip)]
     warnings: Vec<String>,
+}
+
+/// `ssoxy web`'s own `method` and `browser` (ADR 0050).
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct Web {
+    /// How `ssoxy web` loads pages; see the top-level `method`. Default: the top-level one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<Choice<Method>>,
+    /// The browser `ssoxy web` uses; see the top-level `browser`. Default: the top-level one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<Choice<Browser>>,
+    /// Whether, under the `cookies` and `capture` methods, a page whose content is in the first
+    /// response is fetched with a plain HTTP request that has Chrome's TLS and HTTP/2 fingerprint,
+    /// before ssoxy's own browser is started. Default: `true`. The browser still loads a page
+    /// that came back without its content because it needs its scripts, and a page the request
+    /// couldn't reach (a proxy or a TLS inspection that only the browser gets through: turn it off
+    /// there). A captcha, a sign-in or a consent page is never loaded again another way. Under
+    /// `extension` pages always load in your browser, and this has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<bool>,
+}
+
+/// The local log's settings: `ssoxy log` shows it.
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct LogSettings {
+    /// Whether ssoxy writes to its local log. Default: `true`. `false` stops every line but an
+    /// action's, which the daily limit of an action counts; lines already written stay until you
+    /// delete them or `keep-days` ages them out. `ssoxy log` and the dashboard's "In use now" have
+    /// nothing new to show while it is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// How many days a line is kept at least, from 1 to 3650. A line goes within three times that:
+    /// the log is set aside whole once its first line is older, when no file is set aside yet, and
+    /// the file set aside is deleted once its last line is. Without it the log keeps its newest 4
+    /// to 8 MiB, however old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 3650)))]
+    pub keep_days: Option<u32>,
 }
 
 /// What the agent plugin's hook steers to ssoxy: the host's own page fetch and web search.
@@ -168,6 +233,10 @@ pub struct Site {
     /// profile name or full path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Names of cookies that are your login. ssoxy says so when none of the cookies it sends to the
+    /// site looks like one; a name here counts as one, so it stops. Each is `--login-cookie`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub login_cookie: Vec<String>,
     /// Variables for the command, as `--env KEY=VALUE` sets them, with its placeholders: `{token}`
     /// the per-run secret, `{url}` the local proxy's origin, `{proxy}` ssoxy as the command's
     /// proxy, for a command that reaches the site at `http://ssoxy.invalid` or, as its HTTPS
@@ -214,7 +283,7 @@ pub struct Site {
     /// Native dialogs for this site; see the top-level `ask`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Choice<Ask>>,
-    /// Desktop notifications for this site; see the top-level `notify`.
+    /// The overlay card for this site; see the top-level `notify`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Choice<Notify>>,
     /// Print only errors and what needs you; see the top-level `quiet`.
@@ -450,6 +519,19 @@ impl Method {
         }
     }
 
+    /// The browsers this method can't use: the capture method drives a browser's DevTools, which
+    /// Firefox doesn't have, and the extension runs in neither Firefox nor Vivaldi.
+    pub fn refused_browsers(self) -> &'static [Browser] {
+        match self {
+            Self::Capture => &[Browser::Firefox],
+            Self::Extension => &[
+                Browser::Firefox,
+                Browser::Chromium(crate::config::BrowserKind::Vivaldi),
+            ],
+            Self::Cookies => &[],
+        }
+    }
+
     /// The name `--method` takes for it.
     pub fn id(self) -> &'static str {
         match self {
@@ -619,6 +701,14 @@ impl Config {
         }
     }
 
+    /// What the file holds, as JSON with every key as written: a `false` that the structs leave
+    /// out when they write the config back is here, and so is a key this version does not know.
+    pub fn raw(&self) -> Option<Value> {
+        jsonc_parser::parse_to_serde_value(&self.text, &JSONC)
+            .ok()
+            .flatten()
+    }
+
     /// The config in `text`, read from `path`.
     fn read(path: &Path, text: String) -> Result<Self> {
         let mut config = Self::parse(&text).with_context(|| path.display().to_string())?;
@@ -653,6 +743,15 @@ impl Config {
                 );
             }
         }
+        if let Some(days) = config.log.as_ref().and_then(|l| l.keep_days)
+            && !(1..=3650).contains(&days)
+        {
+            let at = places.at(&["log", "keep-days"]);
+            bail!(
+                "`log.keep-days`{at} is {days}: it is how many days the log keeps a line, from 1 \
+                 to 3650"
+            );
+        }
         config.warnings = unknown
             .iter()
             .map(|keys| {
@@ -668,6 +767,21 @@ impl Config {
             })
             .collect();
         Ok(config)
+    }
+
+    /// Whether the local log is on: `log.enabled`, on by default.
+    pub fn log_enabled(&self) -> bool {
+        self.log.as_ref().and_then(|l| l.enabled).unwrap_or(true)
+    }
+
+    /// `log.keep-days`, when set.
+    pub fn log_keep_days(&self) -> Option<u32> {
+        self.log.as_ref().and_then(|l| l.keep_days)
+    }
+
+    /// The keys reading the file skipped, each as a sentence that says where it is.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Say on stderr which keys reading the file skipped.
@@ -686,15 +800,51 @@ impl Config {
         found.map(|(n, s)| (n.as_str(), s))
     }
 
-    /// Whether the extension has anything to do for this config: some site uses it, or there are
-    /// no sites and the top-level `method` is it (or none, which is the default).
-    pub fn uses_extension(&self) -> bool {
-        if self.sites.is_empty() {
-            return self.method.is_none_or(|m| m.0 == Method::Extension);
+    /// The method `ssoxy web` loads pages with: `web`'s `method`, else the top-level one, else the
+    /// default. A `--method` flag overrides it.
+    pub fn web_method(&self) -> Method {
+        self.web_method_from().0
+    }
+
+    /// [`web_method`](Self::web_method) and which key of the file it comes from.
+    pub fn web_method_from(&self) -> (Method, WebFrom) {
+        match (self.web.as_ref().and_then(|w| w.method), self.method) {
+            (Some(m), _) => (m.0, WebFrom::Web),
+            (None, Some(m)) => (m.0, WebFrom::Top),
+            (None, None) => (Method::default(), WebFrom::Default),
         }
-        self.sites
-            .values()
-            .any(|site| Method::of(self, site) == Method::Extension)
+    }
+
+    /// Whether `ssoxy web` fetches a page whose content is in the response with a quiet HTTP
+    /// request before it starts ssoxy's own browser: `web.quiet`, default `true`. Only for the
+    /// methods that use ssoxy's own browser.
+    pub fn web_quiet(&self) -> bool {
+        self.web.as_ref().and_then(|w| w.quiet).unwrap_or(true)
+    }
+
+    /// The browser `ssoxy web` names: `web`'s `browser`, else the top-level one. A `--browser` flag
+    /// overrides it.
+    pub fn web_browser(&self) -> Option<Browser> {
+        self.web_browser_from().0
+    }
+
+    /// [`web_browser`](Self::web_browser) and which key of the file it comes from.
+    pub fn web_browser_from(&self) -> (Option<Browser>, WebFrom) {
+        match (self.web.as_ref().and_then(|w| w.browser), self.browser) {
+            (Some(b), _) => (Some(b.0), WebFrom::Web),
+            (None, Some(b)) => (Some(b.0), WebFrom::Top),
+            (None, None) => (None, WebFrom::Default),
+        }
+    }
+
+    /// Whether the extension has anything to do for this config: `ssoxy web` uses it, or some site
+    /// does.
+    pub fn uses_extension(&self) -> bool {
+        self.web_method() == Method::Extension
+            || self
+                .sites
+                .values()
+                .any(|site| Method::of(self, site) == Method::Extension)
     }
 
     /// The sites that read the session through the extension, by name and URL: those whose own
@@ -993,6 +1143,49 @@ fn quiet(args: &[OsString]) -> bool {
         || quiet.is_ok_and(|v| !off.contains(&v.as_str()))
 }
 
+/// The value of the environment variable `var` if it is set, an empty one included: a flag whose
+/// variable is set is not given the file's setting, and the flag's parser reads the variable (and
+/// refuses an empty one). [`expand`] and the dashboard ask the same way.
+pub fn env_value(var: impl AsRef<std::ffi::OsStr>) -> Option<String> {
+    std::env::var_os(var).map(|v| v.to_string_lossy().into_owned())
+}
+
+/// Whether `config` would be accepted by the commands that read it: the site called `only`, or
+/// every site and `ssoxy web`'s own `method` and `browser` for `None`, each with every subcommand
+/// that takes a site's name (the same [`expand`] they run). For a program that changes the file
+/// and must refuse what the commands would refuse when they run. `cli` is the binary's parser.
+pub fn check(own: &str, cli: &clap::Command, config: &Config, only: Option<&str>) -> Result<()> {
+    for name in config
+        .sites
+        .keys()
+        .filter(|n| only.is_none_or(|o| o == n.as_str()))
+    {
+        for sub in BY_SITE {
+            let args = vec![own.into(), sub.into(), name.into()];
+            expand(own, cli, args, config)?;
+        }
+    }
+    let Some(web) = config.web.as_ref().filter(|_| only.is_none()) else {
+        return Ok(());
+    };
+    // As for a site, the top-level browser is for the methods that need one.
+    let method = config.web_method();
+    let browser = match (web.browser, method) {
+        (Some(b), _) => Some(b.0),
+        (None, Method::Extension) => None,
+        (None, _) => config.browser.map(|b| b.0),
+    };
+    if let Some(b) = browser.filter(|b| method.refused_browsers().contains(b)) {
+        bail!(
+            "{}: `web` reads pages with the {} method, which doesn't take the browser {}",
+            config.path.display(),
+            method.id(),
+            b.id()
+        );
+    }
+    Ok(())
+}
+
 /// `args` with the settings of `config` that the subcommand has flags for: a site's when its name
 /// stands where the URL goes, else the defaults. A setting goes before the user's arguments and only
 /// when they don't give the flag, or set its environment variable. A site's `command` follows when
@@ -1083,7 +1276,7 @@ pub fn expand(
         let Some(arg) = cmd.get_arguments().find(|a| a.get_long() == Some(flag)) else {
             continue; // `url`, `command`, `shim`, and flags this subcommand lacks
         };
-        let env = arg.get_env().is_some_and(|v| std::env::var_os(v).is_some());
+        let env = arg.get_env().is_some_and(|v| env_value(v).is_some());
         let excluded = EITHER.iter().any(|pair| {
             pair.contains(&flag.as_str()) && pair.iter().any(|f| f != flag && given.contains(f))
         });
@@ -1118,12 +1311,8 @@ pub fn expand(
         // Checked here, or clap would name a flag the user never typed and not the file. The
         // capture method drives a browser's DevTools, which Firefox doesn't have, and the
         // extension runs in neither Firefox nor Vivaldi.
-        let not = match (method, flag.as_str()) {
-            (Method::Capture, "browser") => &[Browser::Firefox][..],
-            (Method::Extension, "browser") => &[
-                Browser::Firefox,
-                Browser::Chromium(crate::config::BrowserKind::Vivaldi),
-            ],
+        let not = match flag.as_str() {
+            "browser" => method.refused_browsers(),
             _ => &[],
         };
         let choices: Vec<_> = arg
@@ -1672,6 +1861,7 @@ fn resolve(path: &Path) -> Result<Resolved> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::BrowserKind;
 
     const EDITED: &str = "// My ssoxy config, linked from dotfiles.\n{\n    \"$schema\": \"x\",\n    // Brave at home.\n    \"browser\": \"brave\",\n    \"sites\": {\n        // TeamCity at work.\n        \"teamcity\": {\n            \"url\": \"https://tc.example.org\", // the cloud one\n            \"env\": {\"TEAMCITY_URL\": \"{url}\"},\n        },\n    },\n}\n";
 
@@ -2078,6 +2268,57 @@ mod tests {
     }
 
     #[test]
+    fn check_refuses_what_the_commands_refuse_when_they_run() {
+        let read = |text: &str| Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
+        let refused = |text: &str| {
+            check("ssoxy", &cli(), &read(text), None)
+                .unwrap_err()
+                .to_string()
+        };
+        let accepted = |text: &str| check("ssoxy", &cli(), &read(text), None).unwrap();
+        // The extension runs in neither Vivaldi nor Firefox: a site's own, or the top's.
+        assert!(
+            refused(r#"{"sites":{"a":{"url":"https://a.test","browser":"vivaldi"}}}"#)
+                .contains("vivaldi")
+        );
+        assert!(
+            refused(r#"{"sites":{"a":{"url":"https://a.test","method":"extension","browser":"firefox"}}}"#)
+                .contains("firefox")
+        );
+        // The top's browser is for the sites it suits: the extension needs none.
+        accepted(r#"{"browser":"firefox","sites":{"a":{"url":"https://a.test"}}}"#);
+        // Capture drives DevTools, which Firefox lacks, even when the site gets it from the top.
+        assert!(
+            refused(
+                r#"{"browser":"firefox","sites":{"a":{"url":"https://a.test","method":"capture"}}}"#
+            )
+            .contains("gets \"browser\": \"firefox\"")
+        );
+        // A key only another method takes.
+        assert!(
+            refused(r#"{"sites":{"a":{"url":"https://a.test","profile":"Default"}}}"#)
+                .contains("profile")
+        );
+        accepted(
+            r#"{"sites":{"a":{"url":"https://a.test","method":"cookies","browser":"firefox","profile":"x"}}}"#,
+        );
+        // `ssoxy web`: its own method and browser, with the top's browser where it needs one.
+        assert!(refused(r#"{"web":{"method":"extension","browser":"firefox"}}"#).contains("`web`"));
+        assert!(refused(r#"{"browser":"firefox","web":{"method":"capture"}}"#).contains("capture"));
+        accepted(r#"{"browser":"firefox","web":{"method":"extension"}}"#);
+        accepted(r#"{"browser":"firefox","web":{"method":"cookies"}}"#);
+        accepted(r#"{}"#);
+    }
+
+    #[test]
+    fn an_empty_environment_variable_counts_as_set_like_the_flags_do() {
+        // SAFETY: a variable of this test alone.
+        unsafe { std::env::set_var("SSOXY_TEST_EMPTY_VAR", "") };
+        assert_eq!(env_value("SSOXY_TEST_EMPTY_VAR").as_deref(), Some(""));
+        assert_eq!(env_value("SSOXY_TEST_UNSET_VAR"), None);
+    }
+
+    #[test]
     fn choices_are_the_names_the_flags_take() {
         for b in Browser::value_variants() {
             let json = serde_json::to_value(Choice(*b)).unwrap();
@@ -2467,11 +2708,93 @@ mod tests {
         let uses = |text: &str| Config::parse(text).unwrap().uses_extension();
         assert!(uses(mixed) && uses(top) && uses("{}"));
         assert!(!uses(r#"{"method": "cookies"}"#));
+        // `ssoxy web` is the default method's: sites on other methods leave the extension to it.
         let cookies = r#"{"sites": {
             "a": {"url": "https://a.test", "method": "cookies"},
             "b": {"url": "https://b.test", "method": "capture", "browser": "chrome"}
         }}"#;
-        assert!(!uses(cookies));
+        assert!(uses(cookies));
+        let on_cookies = r#"{"method": "cookies", "sites": {
+            "a": {"url": "https://a.test"},
+            "b": {"url": "https://b.test", "method": "capture", "browser": "chrome"}
+        }}"#;
+        assert!(!uses(on_cookies));
+        // `web` on the extension needs it while every site is on another method, and `web` on
+        // another method does not while the sites are on the extension's.
+        let web_only = on_cookies.replacen('{', r#"{"web": {"method": "extension"}, "#, 1);
+        assert!(uses(&web_only));
+        assert!(!uses(
+            r#"{"web": {"method": "cookies"}, "method": "cookies"}"#
+        ));
+        assert!(!uses(
+            r#"{"method": "extension", "web": {"method": "cookies"}}"#
+        ));
+        let sites_only = r#"{"web": {"method": "cookies"}, "sites": {
+            "e": {"url": "https://a.test", "method": "extension"}}}"#;
+        assert!(uses(sites_only));
+    }
+
+    /// `web` has its own `method` and `browser` for `ssoxy web`, each falling back to the top-level
+    /// one, and the sites never read them.
+    #[test]
+    fn web_takes_its_method_and_browser_from_its_object_else_the_top() {
+        let of = |text: &str| Config::parse(text).unwrap();
+        let none = of("{}");
+        assert_eq!(
+            (none.web_method(), none.web_browser()),
+            (Method::Extension, None)
+        );
+        let top = of(r#"{"method": "cookies", "browser": "chrome"}"#);
+        assert_eq!(top.web_method(), Method::Cookies);
+        assert_eq!(
+            top.web_browser(),
+            Some(Browser::Chromium(BrowserKind::Chrome))
+        );
+        // The issue's case: the extension in Brave for `web`, the cookie store in Chrome elsewhere.
+        let split = of(r#"{"method": "cookies", "browser": "chrome",
+            "web": {"method": "extension", "browser": "brave"},
+            "sites": {"a": {"url": "https://a.test"}}}"#);
+        assert_eq!(split.web_method(), Method::Extension);
+        assert_eq!(
+            split.web_browser(),
+            Some(Browser::Chromium(BrowserKind::Brave))
+        );
+        assert_eq!(Method::of(&split, &split.sites["a"]), Method::Cookies);
+        // A key `web` leaves out is the top's.
+        let half = of(r#"{"method": "cookies", "browser": "edge", "web": {"browser": "brave"}}"#);
+        assert_eq!(half.web_method(), Method::Cookies);
+        assert_eq!(
+            half.web_browser(),
+            Some(Browser::Chromium(BrowserKind::Brave))
+        );
+        let other = of(r#"{"browser": "edge", "web": {"method": "capture"}}"#);
+        assert_eq!(other.web_method(), Method::Capture);
+        assert_eq!(
+            other.web_browser(),
+            Some(Browser::Chromium(BrowserKind::Edge))
+        );
+    }
+
+    /// `web` is no flag of `run` or `mcp`: a site never takes its keys, and a typo in it is
+    /// reported like any other key.
+    #[test]
+    fn the_web_object_is_not_a_setting_of_the_sites_and_its_typos_are_skipped() {
+        let config = Config::parse(
+            r#"{"web": {"method": "extension", "broswer": "brave"}, "sites": {"a": {"url": "https://a.test"}}}"#,
+        )
+        .unwrap();
+        let got = expand("ssoxy", &cli(), strings(&["ssoxy", "run", "a"]), &config).unwrap();
+        assert!(
+            got.iter().all(|a| a != "--web" && a != "--method"),
+            "{got:?}"
+        );
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(
+            config.warnings[0].starts_with("unknown key `web.broswer`"),
+            "{:?}",
+            config.warnings
+        );
+        assert!(Config::parse(r#"{"web": {"method": "nope"}}"#).is_err());
     }
 
     #[cfg(feature = "schema")]
@@ -2613,6 +2936,50 @@ mod tests {
         assert_eq!(config.allow, ["a.test", "*.b.test"]);
         assert_eq!(config.lang.as_deref(), Some("pt-BR"));
         assert!(config.warnings.is_empty());
+    }
+
+    /// Not run by default: what `log::start` costs every command, which reads the config file.
+    /// `cargo test -p ssoxy-core --release config_read_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn config_read_timing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.jsonc");
+        let sites: Vec<String> = (0..20)
+            .map(|n| {
+                format!(r#""s{n}": {{"url": "https://s{n}.example.org/", "method": "extension"}}"#)
+            })
+            .collect();
+        let text = format!(
+            r#"{{"allow": ["a.example.org", "*.example.com"], "sites": {{{}}}, "log": {{"keep-days": 30}}}}"#,
+            sites.join(",")
+        );
+        std::fs::write(&file, &text).unwrap();
+        let runs = 200;
+        let t = std::time::Instant::now();
+        for _ in 0..runs {
+            Config::load(&file).unwrap();
+        }
+        println!("{} bytes: {:?} per read", text.len(), t.elapsed() / runs);
+    }
+
+    #[test]
+    fn the_log_is_on_by_default_and_keeps_days_from_1_to_3650() {
+        let none = Config::parse("{}").unwrap();
+        assert!(none.log_enabled());
+        assert_eq!(none.log_keep_days(), None);
+        let set = Config::parse(r#"{"log": {"enabled": false, "keep-days": 30}}"#).unwrap();
+        assert!(!set.log_enabled());
+        assert_eq!(set.log_keep_days(), Some(30));
+        for bad in ["0", "3651", "-1", "1.5", "\"30\""] {
+            let text = format!(r#"{{"log": {{"keep-days": {bad}}}}}"#);
+            assert!(Config::parse(&text).is_err(), "{bad}");
+        }
+        let e = Config::parse(r#"{"log": {"keep-days": 0}}"#).unwrap_err();
+        assert!(e.to_string().contains("`log.keep-days`"), "{e}");
+        // A typo is skipped with a warning, as everywhere in the file, and the log stays on.
+        let typo = Config::parse(r#"{"log": {"enable": false}}"#).unwrap();
+        assert!(typo.log_enabled() && typo.warnings()[0].contains("log.enable"));
     }
 
     #[test]

@@ -20,6 +20,7 @@ hero:
 ---
 
 import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import HowItWorks from '../../components/HowItWorks.astro';
 
 Your company's Grafana, Argo CD or Vault sits behind single sign-on, and nobody will give you an
 API token. You can use it in your browser all day, but your agent's MCP server can't. ssoxy runs
@@ -30,6 +31,8 @@ sends to that one site.
 ssoxy run https://grafana.example.org --mcp --env 'GRAFANA_URL={url}' \
   --env 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}' -- mcp-grafana
 ```
+
+<HowItWorks />
 
 <CardGrid>
   <Card title="MCP servers" icon="puzzle">

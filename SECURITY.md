@@ -262,9 +262,9 @@ without tokens.
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
   ([below](#the-extension-method)), shims, the config file and `ssoxy web`'s own files, the only
   files `run` and `mcp` write are in the OS cache directory: a timestamp per site, used to open the login page once, and empty lock files, one per
-  site for its sign-in dialog and `screen.lock` for the capture method. On Windows it also writes
-  the registry key that names its notifications,
-  `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
+  site for its sign-in dialog and `screen.lock` for the capture method. The overlay's endpoint
+  ([below](#the-overlay)) is a named pipe on Windows and a socket in your runtime directory
+  elsewhere, not a file with content.
 - `shim add` saves the `run` line as a site in the config file, `~/.config/ssoxy/config.jsonc`
   ([ADR 0015](docs/adr/0015-config-file.md)), and puts a link, hard link or copy of ssoxy in a shim
   directory under the local data directory, where `binaries.json` and a lock file record which
@@ -279,10 +279,9 @@ without tokens.
   the shim directory ahead of the real program on `PATH`, and a shim left behind by an upgrade
   starts the binary `binaries.json` names, so a program running as you can choose what a shim runs
   by changing either file, as it could already by changing your `PATH`.
-- Desktop notifications name the site and, for the capture method, the cookie names, never values.
-  Windows and macOS keep past notifications in their notification center, and so do Linux desktops
-  such as GNOME and KDE, since ssoxy does not mark them transient. Dialogs name the site, the login
-  page and the browser.
+- The overlay card names the site and, for the capture method, the cookie names, never values. It
+  is drawn by ssoxy itself, not by the desktop's notification service, so no notification center
+  keeps it after it leaves the screen. Dialogs name the site, the login page and the browser.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 
@@ -295,13 +294,30 @@ pressed while the dialog appears does not agree to it. One ssoxy process drives 
 time, through a lock file in the OS cache directory. A program running as you can still answer the
 dialog, or take that lock and hold the capture back, as it could already type into your
 browser itself. Where no dialog can show, or with `--ask never`, ssoxy takes the screen after a
-5-second notification.
+5-second heads-up card.
 
 While it types, ssoxy watches the keyboard and mouse so it can stop when you use them: a low-level
 keyboard and mouse hook on Windows, an event tap on macOS. It looks only at what kind of event came
 (a key or button pressed, a scroll, a move) and whether ssoxy sent it, never at which key, and keeps
 nothing. The watch starts with ssoxy's first key and ends with the capture. On macOS the tap needs no
 permission beyond the Accessibility one ssoxy already uses to type.
+
+### The overlay
+
+The overlay card (`ssoxy overlay`, [ADR 0057](docs/adr/0057-overlay.md)) is one process per user that
+draws what ssoxy waits for. It approves nothing: its buttons are four fixed ones that only report a
+click back to the ssoxy process that showed the card, and a question that needs your yes is still a
+dialog or the extension's popup. A program running as you can connect to it and show a card, as it
+could already show its own window, but cannot make one that asks you to approve anything.
+
+- The endpoint is a named pipe (Windows) whose ACL names only your account, refuses remote clients
+  and is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so no other user can take its name before it;
+  elsewhere a socket in a directory only you can open, whose peer's user is checked on both ends.
+- The messages are lines of JSON of at most 4 KiB, 8 cards per connection and 16 connections, and
+  a client that sends faster than 50 messages a second or sends nonsense is hung up on.
+- Text from outside is cleaned before it is drawn: control, bidirectional and zero-width characters
+  are shown escaped, and it is cut. A card holds words and a phase, never a cookie, a query or page
+  content.
 
 ### The clipboard, for the capture method
 
@@ -365,14 +381,13 @@ The extension method gets the cookies from a companion extension in the running 
 ([ADR 0002](docs/adr/0002-browser-extension.md)). Its setup leaves more on the machine than the
 other methods:
 
-- Once the extension is listed in the Chrome Web Store and Edge Add-ons,
-  `ssoxy setup --browser <browser>` has the browser add it from its store with an external extension
-  entry that names the extension's ID and the store's update URL: on Windows an
-  `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and Chromium read too
-  (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
+- `ssoxy setup --browser <browser>` has the browser add the extension from the Chrome Web Store or
+  Edge Add-ons with an external extension entry that names the extension's ID and the store's
+  update URL: on Windows an `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and
+  Chromium read too (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
   file in the `External Extensions` folder of the browser's user data folder
   ([HKCU](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), [user data folder](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)). The browser keeps the
-  extension in its profile. Until then, and with `--unpacked`, `setup` writes the extension's
+  extension in its profile. With `--unpacked`, `setup` writes the extension's
   files to `extension` in ssoxy's data folder instead (`%LOCALAPPDATA%\ssoxy\extension` on Windows,
   `~/.local/share/ssoxy/extension` on macOS and Linux, or `SSOXY_HOME`). It writes
   the native messaging host manifest to the
@@ -404,6 +419,11 @@ other methods:
   supports (the `chromium` and `brave` snaps, and the `com.google.Chrome`, `com.microsoft.Edge`,
   `com.brave.Browser` and `org.chromium.Chromium` Flatpaks): any other snap or Flatpak app runs as
   the same user, so it could listen in its own folder and pass the same-user check.
+- When `ssoxy web` asks for a site the extension isn't allowed on, the extension keeps the site's name
+  (never an address) in the browser's session storage for a day, in memory only, so the popup can
+  list it under "Requested by ssoxy" with one click to allow it ([ADR 0049](docs/adr/0049-wait-for-the-allow.md)).
+  Any process of the same user that can run `ssoxy` can add a name to that list, and nothing is
+  allowed until the user clicks: the list is how an agent asks, never how it gets in.
 - The host gives the cookies of the sites allowed in the extension's popup to any process of the
   same user that connects. On Windows that goes around App-Bound Encryption
   ([above](#windows-app-bound-encryption)) for those sites. On Linux and macOS such a process can

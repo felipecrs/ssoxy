@@ -67,6 +67,10 @@ run = "cargo xtask e2e"
 description = "Run the screen-method end-to-end tests in a Wayland desktop container. Name the desktop (gnome or kde) first; other arguments go to the tests."
 run = "cargo xtask e2e-wayland"
 
+[tasks."winget:refresh"]
+description = "Point packaging/winget at a release: pass its version (X.Y.Z). Needs gh and bash."
+run = "bash packaging/refresh-winget.sh"
+
 [tasks."plugins:build"]
 description = "Write the tree of the felipecrs/agent-plugins repository (the agent plugin for Claude Code, Copilot and opencode) to target/agent-plugins, or to the folder named. --version X.Y.Z sets the version it names."
 run = "cargo xtask plugins"

@@ -1,0 +1,297 @@
+<!doctype html><title>probe</title><body><main id="traps"></main><script>
+// The lab page of tests/stealth.rs: it looks for what bot checks look for, and writes `checks`
+// ({ name: { ok, seen, kind } }) into #done. `kind` is `must` (a regular browser passes it and
+// ssoxy keeps it so), `host` (it depends on the machine: printed, never asserted) or `limit` (a
+// known mark ssoxy can't remove without lying about the machine: docs/adr/0056).
+//
+// The checks are written for this lab from the ideas of two MIT-licensed detectors, read as text,
+// run nowhere: rebrowser/rebrowser-bot-detector (runtime-enable leak, source URL leak, main world
+// execution, document interception, native tampering, popup blocking, IPC flooding protection,
+// storage partitioning, CDP bindings, headless signals, worker consistency) and antoinevastel's
+// fpscanner (webdriver in frames and workers, Selenium and Playwright globals, `eval.toString()`
+// length, GPU and platform mismatches, screen, languages, UTC timezone).
+(async () => {
+  const n = navigator, r = {}, checks = {};
+  const chk = (name, ok, seen, kind = 'must') => { checks[name] = { ok: !!ok, seen: seen ?? null, kind }; };
+  const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+  const first = (promise, ms = 3000) => Promise.race([promise, sleep(ms).then(() => null)]);
+  const major = s => /(\d+)/.exec(s ?? '')?.[1] ?? null;
+
+  // What touches the page's own DOM calls: a page that hooks `document.querySelector` and finds
+  // a caller with no page script in its stack has seen a DevTools client evaluate in its world.
+  const traps = [], out = document.getElementById('traps');
+  const note = (api, stack) => {
+    // Line 1 is the hook itself; the caller is line 2.
+    const lines = String(stack).split('\n');
+    traps.push({ api, auto: !(lines[2] ?? '').includes('/probe'), frames: lines.slice(2, 5).map(f => f.trim()) });
+    out.textContent = JSON.stringify(traps);
+  };
+  for (const api of ['querySelector', 'querySelectorAll', 'getElementById', 'getElementsByClassName', 'getElementsByTagName']) {
+    const real = document[api];
+    document[api] = function () { note('document.' + api, new Error().stack); return real.apply(this, arguments); };
+  }
+  for (const api of ['documentElement', 'body', 'readyState', 'title']) {
+    const get = Object.getOwnPropertyDescriptor(Document.prototype, api).get;
+    Object.defineProperty(document, api, { configurable: true, get() { note('document.' + api, new Error().stack); return get.call(this); } });
+  }
+  {
+    const real = performance.getEntriesByType;
+    performance.getEntriesByType = function () { note('performance.getEntriesByType', new Error().stack); return real.apply(this, arguments); };
+  }
+  document.querySelector('main');
+  chk('trap works', traps.some(t => !t.auto), `${traps.length} call from the page`);
+
+  // A person moves a pointer or presses a key; ssoxy sends no input, and fakes none (ADR 0056).
+  let input = 0;
+  for (const t of ['pointermove', 'mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(t, () => input++, true);
+
+  // Runtime.enable: with it on, a DevTools client serializes what the console logs. Repeated
+  // for as long as the page loads, as a detector does.
+  const leak = { stack: 0, prepare: 0, name: 0, rounds: 0 };
+  const leakRound = () => {
+    leak.rounds++;
+    const e = new Error();
+    Object.defineProperty(e, 'stack', { get() { leak.stack++; return ''; } });
+    console.debug(e);
+    const own = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
+    let probe;
+    Error.prepareStackTrace = (err, frames) => { if (err === probe) leak.prepare++; return String(err); };
+    probe = new Error('probe');
+    console.debug(probe);
+    if (own) Object.defineProperty(Error, 'prepareStackTrace', own); else delete Error.prepareStackTrace;
+    class Named extends Error { get name() { leak.name++; return 'Named'; } }
+    console.debug(new Named('probe'));
+  };
+  const leaking = setInterval(leakRound, 100);
+
+  // Automation.
+  chk('navigator.webdriver', n.webdriver === false, n.webdriver);
+  chk('navigator has no own property', Object.getOwnPropertyNames(n).length === 0, Object.getOwnPropertyNames(n).join());
+  n.webdriver = 1;
+  chk('navigator.webdriver not writable', n.webdriver !== 1, n.webdriver);
+  const seleniumNames = ['__driver_evaluate', '__webdriver_evaluate', '__selenium_evaluate', '__fxdriver_evaluate',
+    '__driver_unwrapped', '__webdriver_unwrapped', '__selenium_unwrapped', '_Selenium_IDE_Recorder', '_selenium',
+    'calledSelenium', '$chrome_asyncScriptInfo', '__webdriverFunc', 'domAutomation', 'domAutomationController',
+    '__lastWatirAlert', '_WEBDRIVER_ELEM_CACHE', 'callPhantom', '_phantom', '__nightmare'];
+  const globals = [...Object.getOwnPropertyNames(window), ...Object.getOwnPropertyNames(document)];
+  const found = globals.filter(k => seleniumNames.includes(k) || /^\$?cdc_|^__pw|^__playwright|^puppeteer_|^__puppeteer|^__webdriver|^__selenium/i.test(k));
+  chk('no driver globals (selenium, cdc_, playwright, puppeteer)', found.length === 0, found.join());
+  const unnamed = Object.getOwnPropertyNames(window).filter(k => {
+    const d = Object.getOwnPropertyDescriptor(window, k);
+    return d && typeof d.value === 'function' && d.value.name === '' && /\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(d.value));
+  });
+  chk('no CDP bindings on window (unnamed native functions)', unnamed.length === 0, unnamed.join());
+  const stacks = String(new Error('x').stack) + (() => { try { null.x; } catch (e) { return e.stack; } })();
+  chk('no automation names in error stacks', !/puppeteer|playwright|pptr:|UtilityScript|cdc_|sourceURL|__puppeteer/i.test(stacks), stacks.split('\n').slice(1, 3).join(' | '));
+  chk('eval.toString().length is V8\'s 33', eval.toString().length === 33, eval.toString().length);
+  chk('V8 error messages', (() => { try { null.usdfsh; } catch (e) { return e.message.startsWith('Cannot read properties of null'); } })());
+
+  // Native functions: not wrapped, no `prototype`, a Proxy fails the cyclic prototype test.
+  const get = (o, k) => Object.getOwnPropertyDescriptor(o, k)?.get;
+  const natives = {
+    'Navigator.webdriver': get(Navigator.prototype, 'webdriver'),
+    'Navigator.userAgent': get(Navigator.prototype, 'userAgent'),
+    'Navigator.platform': get(Navigator.prototype, 'platform'),
+    'Navigator.languages': get(Navigator.prototype, 'languages'),
+    'Navigator.plugins': get(Navigator.prototype, 'plugins'),
+    'Navigator.hardwareConcurrency': get(Navigator.prototype, 'hardwareConcurrency'),
+    'Navigator.userAgentData': get(Navigator.prototype, 'userAgentData'),
+    'Screen.width': get(Screen.prototype, 'width'),
+    'Permissions.query': Permissions.prototype.query,
+    'WebGLRenderingContext.getParameter': WebGLRenderingContext.prototype.getParameter,
+    'HTMLCanvasElement.toDataURL': HTMLCanvasElement.prototype.toDataURL,
+    'HTMLIFrameElement.contentWindow': get(HTMLIFrameElement.prototype, 'contentWindow'),
+    'Function.prototype.toString': Function.prototype.toString,
+    'Date.getTimezoneOffset': Date.prototype.getTimezoneOffset,
+    'Intl.DateTimeFormat.resolvedOptions': Intl.DateTimeFormat.prototype.resolvedOptions,
+    'Error.captureStackTrace': Error.captureStackTrace,
+  };
+  const marked = [];
+  for (const [name, fn] of Object.entries(natives)) {
+    const why = [];
+    if (!/^function [^(]*\(\) \{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(fn))) why.push('toString');
+    if (Object.prototype.hasOwnProperty.call(fn, 'prototype')) why.push('prototype');
+    try { Object.setPrototypeOf(fn, Object.create(fn)); why.push('proxy'); } catch { /* a TypeError: cyclic, as a real function */ }
+    try { fn.call(Object.create(null)); } catch (e) { if (/pptr:|UtilityScript|newHandler/.test(e.stack)) why.push('frames'); }
+    if (why.length) marked.push(`${name}: ${why}`);
+  }
+  chk('native functions are native', marked.length === 0, marked.join('; '));
+
+  // Frames and workers see what the page sees.
+  const so = document.createElement('iframe');
+  so.srcdoc = '<p></p>';
+  await first(new Promise(ok => { so.onload = ok; document.body.append(so); }));
+  const sw = so.contentWindow;
+  chk('srcdoc iframe is its own realm', sw && sw.Navigator !== Navigator, null);
+  const view = w => ({ webdriver: w.navigator.webdriver, ua: w.navigator.userAgent, platform: w.navigator.platform,
+    cores: w.navigator.hardwareConcurrency, memory: w.navigator.deviceMemory ?? null, languages: w.navigator.languages.join() });
+  r.iframe = view(sw);
+  r.top = view(window);
+  const x = document.createElement('iframe');
+  r.crossSite = await first(new Promise(ok => {
+    addEventListener('message', m => m.data.frame && ok(m.data));
+    x.src = FRAME;
+    document.body.append(x);
+  }));
+  // What a worker reads, as one async function: the same in a dedicated and a shared worker.
+  const said = `async () => { const n = navigator; return { webdriver: n.webdriver, ua: n.userAgent, platform: n.platform,
+    cores: n.hardwareConcurrency, memory: n.deviceMemory ?? null, languages: n.languages.join(),
+    brands: n.userAgentData?.brands.map(b => b.brand) ?? null,
+    full: (await n.userAgentData?.getHighEntropyValues(['fullVersionList']))?.fullVersionList.map(b => b.brand + ' ' + b.version).join() ?? null,
+    gl: (() => { try { const g = new OffscreenCanvas(1, 1).getContext('webgl'); const e = g.getExtension('WEBGL_debug_renderer_info');
+      return [g.getParameter(e.UNMASKED_VENDOR_WEBGL), g.getParameter(e.UNMASKED_RENDERER_WEBGL)]; } catch { return null; } })() }; }`;
+  // The three kinds of worker start together: the worst case is the longest wait, not their sum.
+  const dedicated = new Worker(URL.createObjectURL(new Blob(['(' + said + ')().then(postMessage)'])));
+  const shared = new SharedWorker(URL.createObjectURL(new Blob(['onconnect = e => (' + said + ')().then(v => e.ports[0].postMessage(v))'])));
+  [r.worker, r.sharedWorker, r.serviceWorker] = await Promise.all([
+    first(new Promise(ok => { dedicated.onmessage = m => ok(m.data); })),
+    first(new Promise(ok => { shared.port.onmessage = m => ok(m.data); })),
+    first((async () => {
+      await n.serviceWorker.register('/sw.js');
+      const active = (await n.serviceWorker.ready).active, ch = new MessageChannel();
+      return await new Promise(ok => { ch.port1.onmessage = m => ok(m.data); active.postMessage(0, [ch.port2]); });
+    })().catch(e => ({ error: String(e) })), 5000),
+  ]);
+  const contexts = { 'iframe': r.iframe, 'another site\'s iframe': r.crossSite, 'dedicated worker': r.worker,
+    'shared worker': r.sharedWorker, 'service worker': r.serviceWorker };
+  for (const [name, c] of Object.entries(contexts)) {
+    const kind = name === 'shared worker' || name === 'service worker' ? 'limit' : 'must';
+    chk(`${name}: user agent as the page's`, c?.ua === n.userAgent, c?.ua, kind);
+    chk(`${name}: not webdriver`, c?.webdriver !== true, c?.webdriver);
+    chk(`${name}: platform, cores, memory, languages as the page's`, c && ['platform', 'cores', 'memory', 'languages'].every(k => c[k] === r.top[k]),
+      c && ['platform', 'cores', 'memory', 'languages'].filter(k => c[k] !== r.top[k]).join() || null);
+  }
+  chk('another site\'s iframe: brands are Google Chrome\'s', r.crossSite?.brands?.includes('Google Chrome') && !r.crossSite.brands.includes('HeadlessChrome'), r.crossSite?.brands?.join());
+  chk('dedicated worker: brands are Google Chrome\'s', r.worker?.brands?.includes('Google Chrome') && !r.worker.brands.includes('HeadlessChrome'), r.worker?.brands?.join());
+
+  // User agent, client hints, platform.
+  const ua = n.userAgent, d = n.userAgentData;
+  const high = await d?.getHighEntropyValues(['fullVersionList', 'platformVersion', 'architecture', 'bitness', 'model', 'formFactors']);
+  r.high = high ?? null;
+  chk('user agent has no Headless', !/headless/i.test(ua) && !/headless/i.test(n.appVersion), ua);
+  chk('appVersion is the user agent', ua === 'Mozilla/' + n.appVersion, n.appVersion);
+  chk('brands: Google Chrome and Chromium, no Headless', d && ['Google Chrome', 'Chromium'].every(b => d.brands.some(x => x.brand === b)) && !d.brands.some(x => /headless/i.test(x.brand)), d?.brands.map(b => b.brand + ' ' + b.version).join());
+  const full = high?.fullVersionList ?? [];
+  chk('dedicated worker: fullVersionList as the page\'s', r.worker?.full === full.map(b => b.brand + ' ' + b.version).join(), r.worker?.full);
+  chk('shared worker: fullVersionList as the page\'s', r.sharedWorker?.full === full.map(b => b.brand + ' ' + b.version).join(), r.sharedWorker?.full);
+  chk('service worker: fullVersionList as the page\'s', r.serviceWorker?.full === full.map(b => b.brand + ' ' + b.version).join(), r.serviceWorker?.full);
+  chk('fullVersionList: Google Chrome and Chromium, full versions', ['Google Chrome', 'Chromium'].every(b => full.some(x => x.brand === b && x.version.split('.').length === 4)), full.map(b => b.brand + ' ' + b.version).join());
+  chk('Chrome major: user agent, brands and full versions agree', new Set([major(ua.split('Chrome/')[1]), d?.brands.find(b => b.brand === 'Chromium')?.version, major(full.find(b => b.brand === 'Chromium')?.version)]).size === 1, null);
+  const osOf = s => /Windows|Win32|Win64/i.test(s) ? 'windows' : /Mac/i.test(s) ? 'mac' : /Android/i.test(s) ? 'android' : /Linux|X11|CrOS/i.test(s) ? 'linux' : null;
+  chk('platform: user agent, navigator.platform and client hints agree', new Set([osOf(ua), osOf(n.platform), osOf(d?.platform)]).size === 1, [osOf(ua), n.platform, d?.platform].join());
+  chk('client hints say desktop', d?.mobile === false && n.maxTouchPoints === 0, `mobile=${d?.mobile} touch=${n.maxTouchPoints}`);
+  chk('platformVersion and architecture are given', typeof high?.platformVersion === 'string' && !!high?.architecture, `${high?.platformVersion} ${high?.architecture} ${high?.bitness}`);
+  chk('navigator.vendor and product', n.vendor === 'Google Inc.' && n.product === 'Gecko' && n.productSub === '20030107', `${n.vendor} ${n.product} ${n.productSub}`);
+
+  // Locale and time.
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const asZone = new Date(new Date().toLocaleString('en-US', { timeZone: zone }));
+  const offset = Math.round((asZone - new Date(new Date().toLocaleString('en-US', { timeZone: 'UTC' }))) / 60000);
+  chk('timezone: Intl and getTimezoneOffset agree', offset === -new Date().getTimezoneOffset(), `${zone} ${offset} ${-new Date().getTimezoneOffset()}`);
+  chk('timezone is not UTC', zone !== 'UTC', zone, 'host');
+  chk('navigator.language is languages[0]', n.language === n.languages[0], `${n.language} ${n.languages}`);
+  chk('Intl locale and navigator.language agree', major(Intl.DateTimeFormat().resolvedOptions().locale) === major(n.language) && Intl.DateTimeFormat().resolvedOptions().locale.split('-')[0] === n.language.split('-')[0], `${Intl.DateTimeFormat().resolvedOptions().locale} ${n.language}`);
+  r.acceptLanguage = HEADERS['accept-language'];
+  const tags = String(r.acceptLanguage ?? '').split(',').map(t => t.split(';')[0].trim());
+  chk('Accept-Language header is navigator.languages', tags.join() === [...n.languages].join(), `${r.acceptLanguage} / ${n.languages}`);
+
+  // Screen and window.
+  const s = screen;
+  chk('screen is not headless\'s 800x600', !(s.width === 800 && s.height === 600) && !(s.availWidth === 800 && s.availHeight === 600) && !(innerWidth === 800 && innerHeight === 600), `${s.width}x${s.height} avail ${s.availWidth}x${s.availHeight} inner ${innerWidth}x${innerHeight}`);
+  chk('colorDepth and pixelDepth are 24', s.colorDepth === 24 && s.pixelDepth === 24, `${s.colorDepth} ${s.pixelDepth}`);
+  chk('window: outer at least inner, screen at least avail', outerWidth >= innerWidth && outerHeight >= innerHeight && s.width >= s.availWidth && s.height >= s.availHeight && outerWidth > 0, `outer ${outerWidth}x${outerHeight} inner ${innerWidth}x${innerHeight}`);
+  chk('window: inside the screen, a toolbar above the page', outerHeight - innerHeight > 20 && outerWidth <= s.availWidth, `${outerHeight - innerHeight} px`);
+  chk('devicePixelRatio and orientation', devicePixelRatio >= 1 && s.orientation.type === 'landscape-primary', `${devicePixelRatio} ${s.orientation.type}`);
+  chk('visualViewport is the page', Math.abs(visualViewport.width - innerWidth) < 40, `${visualViewport.width}x${visualViewport.height}`);
+  chk('a pointer and hover: any-pointer fine, hover', matchMedia('(any-pointer: fine)').matches && matchMedia('(hover: hover)').matches, `fine=${matchMedia('(any-pointer: fine)').matches} none=${matchMedia('(any-pointer: none)').matches} hover=${matchMedia('(hover: hover)').matches}`, 'host');
+  chk('page has focus and is visible', document.hasFocus() && document.visibilityState === 'visible' && !document.hidden, `focus=${document.hasFocus()} ${document.visibilityState}`, 'host');
+  const probeColor = (() => { const e = document.createElement('i'); e.style.cssText = 'color: ActiveText !important; color-scheme: light !important'; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; })();
+  chk('system colors: ActiveText is the OS\'s, not Chrome\'s built-in red', !(osOf(ua) === 'windows' && probeColor === 'rgb(255, 0, 0)'), probeColor, 'host');
+
+  // The browser's own parts.
+  chk('plugins and PDF viewer', n.plugins.length > 0 && n.mimeTypes.length > 0 && n.pdfViewerEnabled === true, `${n.plugins.length} plugins ${n.mimeTypes.length} mime types`);
+  chk('window.chrome: object with app, csi, loadTimes', typeof chrome === 'object' && typeof chrome.app === 'object' && typeof chrome.csi === 'function' && typeof chrome.loadTimes === 'function', typeof chrome === 'object' ? Object.keys(chrome).join() : typeof chrome);
+  const perm = (await n.permissions.query({ name: 'notifications' })).state;
+  chk('Notification.permission matches permissions.query', Notification.permission.replace('default', 'prompt') === perm, `${Notification.permission} ${perm}`);
+  // Chrome reports 2 to 32 GB on a desktop since 2026 (blink's approximated_device_memory.cc).
+  chk('cores, memory, cookies, online', n.hardwareConcurrency > 0 && n.hardwareConcurrency <= 70 && [2, 4, 8, 16, 32].includes(n.deviceMemory) && n.cookieEnabled && n.onLine, `${n.hardwareConcurrency} cores ${n.deviceMemory} GB`);
+  chk('connection: effectiveType, rtt', !!n.connection && n.connection.effectiveType === '4g' && n.connection.rtt > 0, `${n.connection?.effectiveType} rtt=${n.connection?.rtt} downlink=${n.connection?.downlink}`, 'host');
+  chk('H.264 and AAC are played, as Google Chrome does', document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"') === 'probably' && MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E,mp4a.40.2"'), document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"'));
+  const c2 = document.createElement('canvas').getContext('2d');
+  c2.fillStyle = '#c33'; c2.fillRect(2, 2, 40, 20); c2.fillText('ssoxy lab', 4, 14);
+  chk('canvas gives the same pixels twice, not blank', c2.canvas.toDataURL() === c2.canvas.toDataURL() && c2.canvas.toDataURL().length > 200, c2.canvas.toDataURL().length);
+
+  // WebGL and WebGPU: the GPU of the machine, whatever it is.
+  const gl = document.createElement('canvas').getContext('webgl');
+  const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+  const vendor = ext && gl.getParameter(ext.UNMASKED_VENDOR_WEBGL), renderer = ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+  r.gl = [vendor, renderer];
+  chk('WebGL exists, with the debug renderer info', !!gl && !!ext, `${vendor} / ${renderer}`, 'host');
+  chk('WebGL renderer is not SwiftShader', !/swiftshader/i.test(renderer ?? ''), renderer, 'host');
+  chk('WebGL: page and worker give the same vendor and renderer', r.worker?.gl && r.worker.gl[0] === vendor && r.worker.gl[1] === renderer, r.worker?.gl?.join(' / '), 'host');
+  chk('WebGL GPU fits the platform', !(/Apple/.test(renderer ?? '') && osOf(ua) !== 'mac'), renderer);
+  // Started together, for the same reason as the workers.
+  const [adapter, voices, devices] = await Promise.all([
+    first(n.gpu?.requestAdapter?.() ?? Promise.resolve(null), 2000),
+    first(new Promise(ok => { const v = speechSynthesis.getVoices(); if (v.length) ok(v); else speechSynthesis.onvoiceschanged = () => ok(speechSynthesis.getVoices()); }), 1000),
+    first(n.mediaDevices.enumerateDevices(), 2000),
+  ]);
+  chk('WebGPU has an adapter', !!adapter, adapter ? (adapter.info?.vendor ?? 'adapter') + ' ' + (adapter.info?.architecture ?? '') : null, 'host');
+
+  // Devices.
+  chk('speech voices', (voices?.length ?? 0) > 0, voices?.length ?? 0, 'host');
+  chk('media devices: a microphone, a camera and a speaker are listed', !!devices && ['audioinput', 'videoinput', 'audiooutput'].every(k => devices.some(x => x.kind === k)), (devices ?? []).map(x => x.kind).join(), 'host');
+  const quota = (await n.storage.estimate()).quota;
+  chk('storage quota is a disk\'s, not an incognito window\'s', quota > 200 * 1024 * 1024, Math.round(quota / 1048576) + ' MB', 'host');
+  chk('Battery API exists', typeof n.getBattery === 'function', typeof n.getBattery, 'host');
+
+  // WebRTC: with no permission the host address is hidden behind an mDNS name.
+  const ice = [];
+  try {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    pc.createDataChannel('x');
+    pc.onicecandidate = e => e.candidate && ice.push(e.candidate.candidate);
+    await pc.setLocalDescription(await pc.createOffer());
+    await sleep(800);
+    pc.close();
+  } catch (e) { ice.push('error ' + e); }
+  const bare = ice.filter(c => /\b(\d{1,3}\.){3}\d{1,3}\b/.test(c.split(' ')[4] ?? '') && !c.split(' ')[4].startsWith('0.'));
+  chk('WebRTC gives no local IP address', bare.length === 0, bare.map(c => c.split(' ')[4]).join() || `${ice.length} candidates, hidden`);
+
+  // Behaviors Chrome has and a driver often drops.
+  const popup = window.open('about:blank', '_blank', 'popup,width=100,height=100');
+  popup?.close();
+  chk('popup without a click is blocked', popup === null, popup ? 'opened' : 'blocked');
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  let done = 0;
+  for (let i = 1; i <= 300; i++) { try { frame.contentWindow.history.replaceState({ i }, ''); done = frame.contentWindow.history.state?.i ?? done; } catch { break; } }
+  frame.remove();
+  chk('history.replaceState is rate limited (IPC flooding protection)', done < 300, done);
+  const nav = performance.getEntriesByType('navigation')[0];
+  chk('document came over the network (no interception)', nav.nextHopProtocol !== '' && nav.transferSize > 0, `${nav.nextHopProtocol} ${nav.transferSize}`);
+  // Third-party storage is partitioned: a frame of this site inside a frame of another site can't read ours.
+  const secret = Math.random().toString(36).slice(2);
+  localStorage.setItem('lab', secret);
+  const mid = document.createElement('iframe');
+  const stored = await first(new Promise(ok => { addEventListener('message', m => m.data.leaf && ok(m.data.value)); mid.src = MID; document.body.append(mid); }), 4000);
+  localStorage.removeItem('lab');
+  chk('third-party storage is partitioned', stored !== secret, stored === secret ? 'shared' : 'partitioned');
+
+  chk('a pointer or key event reached the page', input > 0, input + ' events', 'limit');
+
+  // Stop the console probe, and read what it saw.
+  clearInterval(leaking);
+  chk('Runtime.enable: nothing serializes the console', leak.stack === 0 && leak.prepare === 0 && leak.name / leak.rounds <= 1.5, JSON.stringify(leak));
+
+  // Keep the page busy long enough that the traps see the client's polling, then say it is done.
+  await sleep(1200);
+  r.headers = HEADERS;
+  r.later = await (await fetch('/headers')).json();
+  r.checks = checks;
+  const m = document.createElement('main');
+  m.id = 'done';
+  m.textContent = JSON.stringify(r);
+  document.body.append(m);
+})();
+</script></body>

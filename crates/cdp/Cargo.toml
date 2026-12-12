@@ -19,6 +19,13 @@ tempfile = "3.27.0"
 # `mux`: the async client that carries many commands over one connection (`ssoxy web`).
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"], optional = true }
 
+# A fake browser (this test binary, started as one) that prints the policy line after the browser
+# has answered: its own `main`, since the browser it fakes is the binary itself.
+[[test]]
+name = "late_policy"
+harness = false
+required-features = ["mux"]
+
 [features]
 mux = ["dep:tokio"]
 

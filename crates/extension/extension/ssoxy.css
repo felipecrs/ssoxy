@@ -86,3 +86,7 @@ body.page footer { margin-top: 2.5em; }
 ol.steps { padding-left: 1.4em; }
 ol.steps li { margin-bottom: 1em; padding-left: .2em; }
 ol.steps li::marker { font-weight: 600; color: var(--muted); }
+
+#requested ul.sites { max-height: 12em; }
+#requested ul.sites li { align-items: center; }
+#requested ul.sites li button { flex: none; }

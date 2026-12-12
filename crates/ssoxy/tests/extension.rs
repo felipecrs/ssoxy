@@ -243,6 +243,402 @@ fn an_mcp_server_starts_while_the_extension_may_not_read_the_site() {
     ext.disconnect();
 }
 
+/// An MCP server starts when no host listens, as when the browser isn't running yet or ssoxy isn't
+/// set up in it (a plain command exits 70 for the second, as before), and its request gets a 401
+/// that says what to do, and never the endpoint or the OS's words, which the child could print and
+/// a notification would show: they are for stderr.
+#[test]
+fn an_mcp_server_starts_while_no_host_listens_and_its_401_holds_no_path() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let out = spawn_run(&up.origin(), &ep, &dir, &["--mcp"])
+        .wait_with_output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("401"),
+        "the site is never reached: {stdout}"
+    );
+    assert!(
+        stdout.contains("extension_not_connected"),
+        "the code is the one for an extension ssoxy can't use: {stdout}"
+    );
+    assert!(
+        stdout.contains("Start the browser that has the ssoxy extension")
+            || stdout.contains("ssoxy isn't set up in a browser yet"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains(&ep) && !stdout.contains("os error"),
+        "the child is told no path: {stdout}"
+    );
+    // The source's own words, with the endpoint, are for stderr.
+    assert!(
+        stderr(&out).contains("native messaging host is not installed")
+            || stderr(&out).contains("could not reach the ssoxy browser extension"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// The bridge of `ssoxy mcp` starts too, and answers its host's `initialize` itself, naming the
+/// click: it stays up for the host to ask again once the user has allowed the site (ADR 0043).
+#[test]
+fn an_mcp_bridge_starts_while_the_extension_may_not_read_the_site() {
+    use std::io::BufRead;
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    // The host listens only once it has said `ready`: a bridge started before that finds no host
+    // and ends at once, with nothing on stdout.
+    ext.recv();
+    let FakeExtension {
+        mut host,
+        mut to_host,
+        mut from_host,
+    } = ext;
+    // Whatever the bridge reads, the extension answers that the site isn't allowed.
+    let answering = std::thread::spawn(move || {
+        while let Ok(Some(body)) = read_frame(&mut from_host) {
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            let said = json!({ "type": "error", "id": req["id"], "code": "site_not_allowed",
+                "error": "click Allow 127.0.0.1 in the ssoxy extension" });
+            let _ = to_host.write_all(&encode(said.to_string().as_bytes()));
+            let _ = to_host.flush();
+        }
+    });
+    let mut bridge = Command::new(BIN)
+        .args(["mcp", &format!("{}/mcp", up.origin())])
+        .args(["--method", "extension", "--no-open"])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never")
+        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_HOME", dir.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(dir.path(), &["127.0.0.1"]),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ssoxy mcp");
+    let mut stdin = bridge.stdin.take().unwrap();
+    // Read, so that a full pipe never holds the bridge.
+    let mut err = bridge.stderr.take().unwrap();
+    let drain = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(&mut err, &mut said);
+        said
+    });
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}});
+    writeln!(stdin, "{init}").unwrap();
+    stdin.flush().unwrap();
+    let mut out = std::io::BufReader::new(bridge.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    if line.is_empty() {
+        // The bridge ended without answering: say how, or the failure explains nothing.
+        let status = bridge.wait().unwrap();
+        let _ = host.kill();
+        panic!(
+            "the bridge ended ({status}) before it answered: {}",
+            drain.join().unwrap()
+        );
+    }
+    let answer: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+    assert_eq!(answer["result"]["serverInfo"]["name"], "ssoxy", "{answer}");
+    // Still running: the host would have shown a server that exited as failed.
+    assert!(bridge.try_wait().unwrap().is_none());
+    drop(stdin);
+    // The bridge ends with its input, or the test stops here: a hang must not stall CI.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bridge.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = bridge.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = host.kill();
+    let _ = host.wait();
+    answering.join().unwrap();
+    // The extension's own words, with the detail, are for stderr.
+    assert!(drain.join().unwrap().contains("click Allow 127.0.0.1"));
+}
+
+/// A running `ssoxy mcp` bridge, driven over its stdio as an MCP host would.
+struct McpBridge {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    answers: std::sync::mpsc::Receiver<String>,
+    stderr: std::thread::JoinHandle<String>,
+    next_id: u64,
+}
+
+impl McpBridge {
+    /// Starts it for `up` with the host(s) at `ep` (where they must have said `ready` already),
+    /// with `more` flags, and has `initialize` answered.
+    fn start(up: &common::FakeUpstream, dir: &tempfile::TempDir, ep: &str, more: &[&str]) -> Self {
+        use std::io::BufRead;
+        let mut child = Command::new(BIN)
+            .args(["mcp", &format!("{}/mcp", up.origin())])
+            .args(["--method", "extension", "--no-open"])
+            .args(more)
+            .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_ASK", "never")
+            .env("SSOXY_ENDPOINT", ep)
+            .env("SSOXY_HOME", dir.path())
+            .env(
+                "SSOXY_CONFIG",
+                common::allow_hosts(dir.path(), &["127.0.0.1"]),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ssoxy mcp");
+        let stdin = child.stdin.take();
+        let mut err = child.stderr.take().unwrap();
+        let stderr = std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(&mut err, &mut said);
+            said
+        });
+        // The bridge's answers, as they come: a read that waits for a line must not stall the test.
+        let (lines, answers) = std::sync::mpsc::channel::<String>();
+        let out = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut bridge = McpBridge {
+            child,
+            stdin,
+            answers,
+            stderr,
+            next_id: 1,
+        };
+        let first = bridge.ask(
+            "initialize",
+            json!({"protocolVersion": "2025-11-25",
+            "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+        );
+        assert_eq!(first["result"]["serverInfo"]["name"], "ssoxy", "{first}");
+        bridge
+    }
+
+    /// Sends a request and gives its answer.
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let stdin = self.stdin.as_mut().expect("the bridge's stdin is open");
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let line = self
+                .answers
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("no answer to {method}: the bridge ended or hung"));
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+
+    /// A `tools/call` of a tool the fake upstream doesn't have: all that is asked is the answer's
+    /// words, while the session can't be read.
+    fn call(&mut self) -> Value {
+        self.ask("tools/call", json!({"name": "echo", "arguments": {}}))
+    }
+
+    /// What the host is told of a refused call: the error's message.
+    fn told(&mut self) -> String {
+        let answer = self.call();
+        answer["error"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the call was not refused: {answer}"))
+            .to_owned()
+    }
+
+    fn running(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_none()
+    }
+
+    /// Ends it with its input, or kills it if it hangs, and gives what it wrote on stderr.
+    fn finish(mut self) -> String {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = self.child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.stderr.join().unwrap()
+    }
+}
+
+/// A fake extension that answers each request with `site_not_allowed`, until it is dropped.
+fn refusing(ext: FakeExtension) -> (Child, std::thread::JoinHandle<()>) {
+    answering_with(ext, "site_not_allowed")
+}
+
+/// A fake extension that answers each request with the error `code`, until it is dropped.
+fn answering_with(ext: FakeExtension, code: &'static str) -> (Child, std::thread::JoinHandle<()>) {
+    let FakeExtension {
+        host,
+        mut to_host,
+        mut from_host,
+    } = ext;
+    let answering = std::thread::spawn(move || {
+        while let Ok(Some(body)) = read_frame(&mut from_host) {
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            let said = json!({ "type": "error", "id": req["id"], "code": code,
+                "error": "click Allow 127.0.0.1 in the ssoxy extension" });
+            let _ = to_host.write_all(&encode(said.to_string().as_bytes()));
+            let _ = to_host.flush();
+        }
+    });
+    (host, answering)
+}
+
+/// The bridge of `ssoxy mcp` starts when no host listens, as when the browser isn't running yet or
+/// the host isn't set up: its host would show an exited server as failed, and can't restart it. It
+/// answers `initialize`, asks for the browser to be started when called (never telling the host the
+/// endpoint or the OS's words), and asks again the next time, so the call after the browser is up
+/// gets what it says then (ADR 0043).
+#[test]
+fn an_mcp_bridge_starts_while_no_host_listens_and_asks_again_on_each_call() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut bridge = McpBridge::start(&up, &dir, &ep, &[]);
+    let said = bridge.told();
+    // Which of the two words depends on whether a host is registered on the machine that runs
+    // this: start the browser, or set ssoxy up.
+    assert!(
+        said.contains("Start the browser that has the ssoxy extension")
+            || said.contains("ssoxy isn't set up in a browser yet"),
+        "{said}"
+    );
+    assert!(
+        !said.contains(&ep) && !said.contains("os error") && !said.contains("native messaging"),
+        "the host is told only the fixed words: {said}"
+    );
+    assert!(bridge.running(), "the bridge ended");
+
+    // The browser starts, and the extension says the site isn't allowed yet: the next calls say
+    // that instead, with no restart of the server. (The read waits a few seconds between tries.)
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    ext.recv(); // ready
+    let (mut host, answering) = refusing(ext);
+    let until = Instant::now() + Duration::from_secs(60);
+    let now_said = loop {
+        let said = bridge.told();
+        if said.contains("click its icon and click Allow") {
+            break said;
+        }
+        assert!(
+            Instant::now() < until,
+            "still not reaching the host: {said}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(!now_said.contains("Start the browser"), "{now_said}");
+    let stderr = bridge.finish();
+    let _ = host.kill();
+    let _ = host.wait();
+    answering.join().unwrap();
+    // What the source said, with the endpoint and the OS's words, is for stderr.
+    // Which of the two depends on whether a host is registered on the machine that runs this.
+    assert!(
+        stderr.contains("native messaging host is not installed")
+            || stderr.contains("could not reach the ssoxy browser extension"),
+        "{stderr}"
+    );
+}
+
+/// Two browsers with the extension connected and no `browser` chosen: ssoxy won't pick, which is
+/// the user's to say. The bridge starts anyway and tells the host to pass `--browser`, with the
+/// names, and not to start a browser or click Allow.
+#[test]
+fn an_mcp_bridge_starts_when_two_browsers_are_connected_and_says_to_choose() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut hosts = Vec::new();
+    for browser in ["chrome", "edge"] {
+        let mut ext = FakeExtension::connect(&ep, Some(browser));
+        ext.recv(); // ready
+        hosts.push(refusing(ext));
+    }
+    let mut bridge = McpBridge::start(&up, &dir, &ep, &[]);
+    let said = bridge.told();
+    assert!(said.contains("--browser chrome|edge"), "{said}");
+    assert!(
+        !said.contains("Start the browser") && !said.contains("click Allow"),
+        "{said}"
+    );
+    assert!(bridge.running(), "the bridge ended");
+    // Choosing one is what the words ask for: it then reads through that browser.
+    bridge.finish();
+    let mut chosen = McpBridge::start(&up, &dir, &ep, &["--browser", "edge"]);
+    let said = chosen.told();
+    assert!(said.contains("click its icon and click Allow"), "{said}");
+    chosen.finish();
+    for (mut host, answering) in hosts {
+        let _ = host.kill();
+        let _ = host.wait();
+        answering.join().unwrap();
+    }
+}
+
+/// An extension that never answers a read in time (the host's own `no_answer`, as for a browser
+/// that is still starting) is the browser not answering. The bridge starts and stays, and says to
+/// try again on every call, instead of exiting or telling the host to click Allow. The fake host
+/// answers each read, so no call depends on how long a read is cached.
+#[test]
+fn an_mcp_bridge_says_the_browser_did_not_answer_and_stays() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    ext.recv(); // ready
+    let (mut host, answering) = answering_with(ext, "no_answer");
+    let mut bridge = McpBridge::start(&up, &dir, &ep, &[]);
+    for _ in 0..2 {
+        let said = bridge.told();
+        assert!(said.contains("did not answer"), "{said}");
+        assert!(
+            !said.contains("click Allow") && !said.contains("Start the browser that has"),
+            "{said}"
+        );
+        // Past the time a read is kept, so the next call reads again.
+        std::thread::sleep(Duration::from_secs(4));
+    }
+    assert!(bridge.running(), "the bridge ended");
+    let stderr = bridge.finish();
+    let _ = host.kill();
+    let _ = host.wait();
+    answering.join().unwrap();
+    // The extension's own words are for stderr.
+    assert!(stderr.contains("could not read the cookies"), "{stderr}");
+}
+
 /// `ssoxy setup` asks the extension about a site only once the site is in `allow`: ssoxy would
 /// not use its session otherwise, so "allowed in Chrome" would be no answer to "what is missing".
 #[test]
@@ -322,6 +718,55 @@ fn setup_asks_the_extension_only_about_sites_in_allow() {
     assert!(said.contains("app: allowed in Chrome (1 cookie)"), "{said}");
     assert!(!said.contains("sid-value"), "no value is printed: {said}");
     ext.disconnect();
+}
+
+/// `ssoxy setup` counts `ssoxy web` as a user of the extension, in the browser `web` names: with
+/// every site on the cookies method it still wants the host there, and with `web` on the cookies
+/// method too it says the extension isn't needed (#247).
+#[test]
+fn setup_wants_the_extension_for_web_in_the_browser_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let setup = |config: Value| {
+        let file = dir.path().join("web.jsonc");
+        std::fs::write(&file, config.to_string()).unwrap();
+        let out = Command::new(BIN)
+            .args(["setup", "--json"])
+            .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_NO_OPEN", "1")
+            .env("SSOXY_ENDPOINT", endpoint(&dir))
+            .env("SSOXY_HOME", dir.path())
+            .env("SSOXY_CONFIG", &file)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_DATA_HOME", dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), said)
+    };
+    let sites =
+        json!({ "app": { "url": "https://app.test", "method": "cookies", "browser": "chrome" } });
+    let (code, said) = setup(json!({
+        "web": { "method": "extension", "browser": "brave" }, "sites": sites }));
+    let report = said["data"]["report"].as_str().unwrap();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        report.contains("`ssoxy web` loads pages through the extension, in Brave."),
+        "{report}"
+    );
+    assert!(!report.contains("None of your sites"), "{report}");
+    let missing = said["data"]["missing"].to_string();
+    assert!(missing.contains("ssoxy setup --browser brave"), "{missing}");
+    let (code, said) = setup(json!({
+        "web": { "method": "cookies" }, "sites": sites }));
+    let report = said["data"]["report"].as_str().unwrap();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        report.contains("not `ssoxy web`, uses the extension"),
+        "{report}"
+    );
+    assert_eq!(said["data"]["missing"], json!([]), "{said}");
 }
 
 #[test]

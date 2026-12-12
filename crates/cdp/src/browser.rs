@@ -57,9 +57,7 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
     match checked {
         Ok(true) => Ok(()),
         Ok(false) => Err(policy_error(browser, DEVTOOLS)),
-        Err(e) if e.downcast_ref() == Some(&Stop::PolicyBlocked) => {
-            Err(policy_error(browser, REMOTE_DEBUGGING))
-        }
+        Err(e) if e.downcast_ref() == Some(&Stop::PolicyBlocked) => Err(policy_blocked(browser)),
         Err(e) => Err(e.context(format!(
             "checking {} policies in a throwaway profile",
             browser.name()
@@ -80,8 +78,18 @@ fn attach_allowed(attached: Result<Value>) -> Result<bool> {
     }
 }
 
+/// The error for a browser that said a policy disallows remote debugging, whether the check or a
+/// later start saw it. [`Stop::PolicyBlocked`] stays in its chain, for `downcast_ref`.
+pub fn policy_blocked(browser: BrowserKind) -> anyhow::Error {
+    anyhow::Error::from(Stop::PolicyBlocked).context(policy_message(browser, REMOTE_DEBUGGING))
+}
+
 fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
-    anyhow!(
+    anyhow!(policy_message(browser, policy))
+}
+
+fn policy_message(browser: BrowserKind, policy: &str) -> String {
+    format!(
         "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot load pages \
          in its own browser, and does not work around it. See {}://policy.",
         if policy == DEVTOOLS {

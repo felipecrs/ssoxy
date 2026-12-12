@@ -42,7 +42,7 @@ sequenceDiagram
     Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
     Note over Proxy,Site: The site answers 401, redirects to a login site, or serves a login page
     Proxy->>Store: Read the cookies again, unless read moments ago, and retry once
-    Proxy-->>Tool: Still failing: 401, and the login page opens in your browser
+    Proxy-->>Tool: Still failing: the site opens in your browser to renew itself; if it does not, 401 and a sign-in dialog
 ```
 
 ## When ssoxy reads your session again
@@ -128,7 +128,9 @@ accepts JSON or sends no `Accept`:
 {"error": "session_expired", "message": "ssoxy: the session for … expired; log in at …"}
 ```
 
-Other clients get plain text. API clients read error bodies as JSON, so the message reaches the
+Other clients get plain text. When the cookies ssoxy sends held none that looks like a login, the
+message says so too ([why](/reference/browsers/#when-no-cookie-looks-like-a-login)). API clients
+read error bodies as JSON, so the message reaches the
 model instead of a parse error. Vault's clients send `X-Vault-Request: true` and print only an
 `errors` list, so they get the message in `errors` too.
 

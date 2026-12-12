@@ -1,6 +1,6 @@
 # ADR 0030: Under the extension, every page loads in the user's browser
 
-Status: accepted (2026-12-09). Supersedes the plain request of ADR 0025's "Webtools backends" for
+Status: accepted (2026-12-09). [ADR 0058](0058-quiet-fetch.md) (2026-12-11) adds a quiet HTTP tier to ssoxy's own browser and keeps this rule: under `extension` no quiet client exists, and a test (`crates/webtools/tests/no_fallback.rs`) reads the source to keep it so. Supersedes the plain request of ADR 0025's "Webtools backends" for
 pages outside the catalog. Limits ADR 0026 to the methods that use ssoxy's own browser. Its `webtools.allow` is the top-level `allow` of [ADR 0040](0040-one-allow-list.md) (2026-12-09), which `ssoxy web` with the extension does not read: the extension's permission stays the only check there.
 
 ## Context
@@ -43,9 +43,13 @@ subdomains (`*.kde.org` for bugs.kde.org). A redirect to another site stops ther
 loads as a page of its own, which needs its own permission, and so does the next redirect after it,
 for up to five other sites (a shortener, then a tracker, then the page). Each loads with the full
 flow of any page: a bot check there gets the same look, below. A longer chain fails as
-`unsupported`. When the browser hides where the tab went (the user didn't allow it there), the call
-fails with `site_not_allowed`, names the site that sent it on, and says to open the page and allow
-the site it ends on.
+`unsupported`. A chain that has run for the five minutes one page may wait (a bot check) starts no
+further hop and fails as `unfinished`: each hop has its own wait, so six slow ones would otherwise
+take six times as long. The time the user took to allow a site in the extension (ADR 0049) is not
+counted, as it has a wait of its own. The limit is checked when a hop escapes, so a chain can run
+about twice as long (up to one more page's wait) before it stops. When the browser hides where the
+tab went (the user didn't allow it there), the call fails with `site_not_allowed`, names the site
+that sent it on, and says to open the page and allow the site it ends on.
 
 **ADR 0026 applies to `cookies` and `capture` only.** Under `extension` ssoxy's own browser never
 starts, so the disguise doesn't come into play there. Its status line said "proposed", although
@@ -105,9 +109,11 @@ ssoxy only looks. It never answers a check, and never looks for another way arou
   answer that lists sites or stores, each failed one has none: the answer's own `via` covers them.
 - A page that is an image or another file with no text is `unsupported`, with no retry time, since
   waiting never gives it text. Only a web page that shows none is `empty_page`.
-- An action whose list is a public JSON endpoint (ADR 0019) still reads it with a plain request.
-  It is data an API serves, not a page a site can turn a browser away from, and nothing falls back
-  to it. An action's list that is a page loads as any page does.
+- An action whose list is a public JSON endpoint (ADR 0019) still reads it with a plain request,
+  under every method (Epic's free games, today). It is data an API serves, not a page a site can
+  turn a browser away from, and nothing falls back to it. An action's list that is a page loads as
+  any page does. ADR 0058's audit found it to be the one HTTP request in `ssoxy-webtools` and
+  `no_fallback.rs` names it as the one exception.
 
 ## Alternatives
 

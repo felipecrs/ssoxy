@@ -6,8 +6,11 @@ xtask = "run --package xtask --"
 # have no Visual C++ redistributable. Applied to every build of these targets (x86_64 and ARM64), so
 # dev, CI, the e2e VM and the release all produce the same shippable binary. See
 # https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes.
+#
+# The main thread's stack is 8 MB, as on Linux and macOS, not Windows' 1 MB: a debug build of `ssoxy
+# web mcp` overflowed 1 MB at startup as its code grew by a field (docs/adr/0052).
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"]
 
 # Cargo does not consider a version published less than three days ago when it resolves dependencies,
 # the same three days Renovate waits (renovate.json). Respected as of Rust 1.100, which mise.toml pins.

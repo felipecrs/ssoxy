@@ -1,0 +1,34 @@
+{
+  "ok": true,
+  "data": {
+    "id": "shop",
+    "name": "Shop",
+    "host": "shop.example",
+    "kind": "shop",
+    "source": "markup",
+    "url": "https://shop.example/search?q={query}",
+    "draft": "// A first draft from `ssoxy web catalog new`: https://ssoxy.felipecrs.com/web/new/\n// Read it, edit it, then run `ssoxy web catalog check` for the real site.\n//\n// Each result is an element the page repeats; the fields are read inside it.\n{\n  \"$schema\": \"https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json\",\n  \"entries\": [\n    {\n      \"id\": \"shop\",\n      \"name\": \"Shop\",\n      \"kind\": \"shop\",\n      // A sample query and what a good answer has: `ssoxy web catalog check` runs it.\n      \"test\": {\"query\":\"mouse\",\"min\":5,\"fields\":[\"title\",\"url\",\"price\"]},\n      // The results page. `{query}` is what is searched for.\n      \"url\": \"https://shop.example/search?q={query}\",\n      // Wait for the results to be drawn.\n      \"ready\": \"li.card\",\n      \"each\": \"li.card\",\n      \"fields\": {\n        \"title\": \"h3\",\n        \"url\": {\"css\":\"a[href]\",\"attr\":\"href\"},\n        \"price\": \"span.price\"\n      }\n    }\n  ]\n}\n",
+    "results": 10,
+    "complete": 10,
+    "min": 5,
+    "saved_page_bytes": 1085,
+    "could_not": [
+      "the prices' sign names no currency (a bare `$`): add `currency`, such as \"USD\"",
+      "paging: the draft reads the first page only; add `paging` for the rest"
+    ],
+    "via": {
+      "tiers": [
+        "browser"
+      ],
+      "method": "extension",
+      "browser": "chrome"
+    },
+    "warnings": [
+      "the saved page keeps the first ten results as the page showed them, cut to what the draft reads: a result can show your name or place. Read it before you share it"
+    ],
+    "saved_page": "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><ul class=\"results\"><li class=\"card\"><a href=\"/p/1\"><h3>Mouse number 1</h3></a><span class=\"price\">$ 19.90</span></li><li class=\"card\"><a href=\"/p/2\"><h3>Mouse number 2</h3></a><span class=\"price\">$ 29.90</span></li><li class=\"card\"><a href=\"/p/3\"><h3>Mouse number 3</h3></a><span class=\"price\">$ 39.90</span></li><li class=\"card\"><a href=\"/p/4\"><h3>Mouse number 4</h3></a><span class=\"price\">$ 49.90</span></li><li class=\"card\"><a href=\"/p/5\"><h3>Mouse number 5</h3></a><span class=\"price\">$ 59.90</span></li><li class=\"card\"><a href=\"/p/6\"><h3>Mouse number 6</h3></a><span class=\"price\">$ 69.90</span></li><li class=\"card\"><a href=\"/p/7\"><h3>Mouse number 7</h3></a><span class=\"price\">$ 79.90</span></li><li class=\"card\"><a href=\"/p/8\"><h3>Mouse number 8</h3></a><span class=\"price\">$ 89.90</span></li><li class=\"card\"><a href=\"/p/9\"><h3>Mouse number 9</h3></a><span class=\"price\">$ 99.90</span></li><li class=\"card\"><a href=\"/p/10\"><h3>Mouse number 10</h3></a><span class=\"price\">$ 109.90</span></li></ul></body></html>\n"
+  },
+  "warnings": [
+    "the saved page keeps the first ten results as the page showed them, cut to what the draft reads: a result can show your name or place. Read it before you share it"
+  ]
+}

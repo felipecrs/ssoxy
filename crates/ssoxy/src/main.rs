@@ -38,7 +38,8 @@ enum Command {
     /// Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session
     /// for its site attached to every request. With --port, serve it over HTTP instead.
     Mcp(McpCmd),
-    /// Print the names (never values) of the cookies ssoxy would send to SITE.
+    /// Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none
+    /// looks like a login.
     Cookies(CookiesCmd),
     /// Make one HTTP request to a site with your browser session, as curl would, and print the
     /// answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and
@@ -55,8 +56,8 @@ enum Command {
     /// Check that ssoxy works, and say in plain words what is missing: which browsers have its
     /// native messaging host, whether the extension is connected in each, and which of your
     /// sites it may read. With --browser, also register the host for that browser and add the
-    /// extension to it: from its store once the extension is listed there, else written for you to
-    /// load unpacked. Run it once per browser, and again after an upgrade.
+    /// extension to it from its store, or with `--unpacked` write it for you to load unpacked. Run it
+    /// once per browser, and again after an upgrade.
     Setup(SetupCmd),
     /// Remove a browser's native messaging host registration and the entry that adds the extension
     /// from its store, and the extension's unpacked files once no browser is registered.
@@ -75,6 +76,13 @@ enum Command {
     /// machine and accounts, and the JSON Schema of the `data` it prints with `--json`. Generated
     /// from the commands themselves, so it is never out of date. Name a command to see one.
     Schema(SchemaCmd),
+    /// Open the terminal dashboard, which `ssoxy` with no command opens in a terminal: what is in
+    /// use now, the sites and the allow list, the log and the health checks.
+    ///
+    /// It has keys to allow a host and to set a site's method and browser, as `ssoxy allow` and
+    /// the config file do. For a person only: without a terminal on stdin and stdout it is a usage
+    /// error (exit 2), and a script or an agent runs `ssoxy` with no command to get the help.
+    Tui,
     /// Show what ssoxy did for you, from its local log: the commands it ran, the pages and tools
     /// agents used, and the actions it took, with the site, how each ended and how long it took.
     /// It holds no cookie, no query string and no page content. Newest last.
@@ -134,6 +142,21 @@ struct Source {
     /// removed one counts): then it reads that profile.
     #[arg(long)]
     profile: Option<String>,
+    /// The name of a cookie that is your login, such as the one the site's own page sets when you
+    /// sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches
+    /// it yours. Repeatable.
+    #[arg(long, value_name = "NAME", value_parser = cookie_name)]
+    login_cookie: Vec<String>,
+}
+
+/// A cookie's name for `--login-cookie`: what the browser stores, and no wildcard or space.
+fn cookie_name(name: &str) -> Result<String, String> {
+    match name.is_empty() || name.contains(|c: char| c.is_whitespace() || "*=;,".contains(c)) {
+        true => {
+            Err("a cookie's name, such as `session`, with no space, `*`, `=`, `;` or `,`".into())
+        }
+        false => Ok(name.to_owned()),
+    }
 }
 
 /// `--method` for the commands that make no use of the screen (`capture` takes the keyboard and
@@ -287,11 +310,42 @@ fn main() -> std::process::ExitCode {
     {
         ssoxy_extension::host::main();
     }
+    // The overlay card's process, which an ssoxy that has something to show starts (ADR 0057). Not a
+    // command: it has no flags and no output, takes no cards from the command line, and runs only
+    // when started that way, so a tool called `overlay` through a shim still gets its argument.
+    if std::env::args().nth(1).as_deref() == Some("overlay")
+        && std::env::args().count() == 2
+        && std::env::var_os(ssoxy_overlay::client::PROCESS_ENV).is_some()
+    {
+        return match ssoxy_overlay::serve::run() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                ssoxy_core::eprintln!("ssoxy overlay: {e}");
+                std::process::ExitCode::from(70)
+            }
+        };
+    }
     ssoxy_core::bridge::serve_if_child();
     ssoxy_core::request::serve_if_child();
     let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
     // After the shim's name is resolved: `tool probe ...` is `ssoxy run tool -- ... probe ...`.
     ssoxy_core::probe_if_asked(&args);
+    // The log's switch and retention, from the config file, before anything is written to it.
+    ssoxy_core::log::start();
+    // No command, at a terminal: the dashboard. In a pipe or a script, the help as ever.
+    if args.len() == 1 && ssoxy_tui::interactive() {
+        match ssoxy_tui::run(Cli::command) {
+            // A terminal that can't be put in raw mode (Git Bash's): the help, as in a pipe.
+            Ok(ssoxy_tui::Opened::NoTerminal(why)) => ssoxy_core::eprintln!("ssoxy: {why}"),
+            result => {
+                return ssoxy_core::run::exit_as(
+                    result.map(|_| 0),
+                    Json::default(),
+                    ssoxy_webtools::failure::Failure::report,
+                );
+            }
+        }
+    }
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(e) => return usage_error(&e, &args),
@@ -342,6 +396,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             allowed(&run.target, &run.seed_cookie)?;
             starts_unallowed(&run);
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
+            record::running();
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Mcp(McpCmd {
@@ -358,6 +413,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             // take the screen.
             allowed(mcp.site()?, &[])?;
             let source = method_source_no_screen(&method, mcp.site()?, "mcp --port")?;
+            record::running();
             let serve = ssoxy_core::serve::ServeArgs {
                 url: mcp.site()?.clone(),
                 port,
@@ -378,6 +434,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             allowed(&run.target, &run.seed_cookie)?;
             starts_unallowed(&run);
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
+            record::running();
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Cookies(cmd) => {
@@ -387,11 +444,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
             match source.method() {
                 Method::Cookies => {
                     let src = source_args(&source, &cmd.site)?;
-                    ssoxy_cookies::load_for(&cmd.site, &src)?.print_names(&cmd.site, cmd.json);
+                    ssoxy_cookies::load_for(&cmd.site, &src)?
+                        .print_names(&cmd.site, cmd.json, true);
                 }
                 Method::Extension => {
                     ssoxy_extension::use_browser(extension_browser(source.browser)?);
-                    ssoxy_extension::load_for(&cmd.site)?.print_names(&cmd.site, cmd.json);
+                    ssoxy_extension::load_for(&cmd.site)?.print_names(&cmd.site, cmd.json, true);
                 }
                 Method::Capture => unreachable!("`cookies` has no `capture` to take"),
             }
@@ -403,14 +461,23 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let run = request.into_run()?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
-        Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
+        Command::Web(cmd) => {
+            if cmd.words() == "web mcp" {
+                record::running();
+            }
+            ssoxy_webtools::cli::run(cmd)
+        }
         Command::Allow(cmd) => ssoxy_core::allow::command(cmd),
         Command::Hook(cmd) => ssoxy_webtools::hook::run(cmd),
         Command::Setup(SetupCmd { setup: args }) => {
-            let (sites, wanted) = configured_sites();
-            setup(args, &sites, wanted)
+            let (sites, wanted, web) = configured_sites();
+            setup(args, &sites, wanted, web)
         }
         Command::Uninstall(UninstallCmd { uninstall: args }) => uninstall(args),
+        Command::Tui => match ssoxy_tui::run(Cli::command)? {
+            ssoxy_tui::Opened::Closed => Ok(0),
+            ssoxy_tui::Opened::NoTerminal(why) => bail_usage!("{why}"),
+        },
         Command::Log(args) => ssoxy_core::log::view::command(args),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Schema(cmd) => {
@@ -429,12 +496,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
     }
 }
 
-/// A local MCP server (`run --mcp`) starts even while the user hasn't allowed the site in the
-/// extension: its host can't restart it after they click, and answers the agent's calls with what
-/// to click until they do (ADR 0043). Not `mcp`, whose bridge would tell the host to sign in, nor
-/// a plain command: those stop at once, with the same words.
+/// An MCP server (`run --mcp`, or `mcp`'s bridge) starts even while the user hasn't allowed the
+/// site in the extension: its host can't restart it after they click, and answers the agent's
+/// calls with what to click until they do (ADR 0043). A plain command stops at once, with the same
+/// words.
 fn starts_unallowed(run: &RunArgs) {
-    if run.mcp && !run.bridge {
+    if run.mcp || run.bridge {
         ssoxy_extension::start_unallowed();
     }
 }
@@ -480,16 +547,31 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
     Ok(0)
 }
 
-/// What `setup` checks of the config file: the sites that use the extension, by name and URL, and
-/// whether the config uses the extension at all. A file that can't be read is the check of ssoxy
-/// alone, with the extension wanted.
-fn configured_sites() -> (Vec<(String, Url)>, bool) {
+/// What `setup` checks of the config file: the sites that use the extension, by name and URL,
+/// whether the config uses the extension at all, and whether `ssoxy web` does, with the browser the
+/// config names for it. A file that can't be read is the check of ssoxy alone, with the extension
+/// wanted.
+fn configured_sites() -> (Vec<(String, Url)>, bool, Option<Option<HostBrowser>>) {
     let config = ssoxy_core::settings::Paths::get()
         .and_then(|paths| ssoxy_core::settings::Config::load(&paths.config));
     match config {
-        Ok(config) => (config.extension_sites(), config.uses_extension()),
-        Err(_) => (Vec::new(), true),
+        Ok(config) => (
+            config.extension_sites(),
+            config.uses_extension(),
+            web_on_the_extension(&config),
+        ),
+        Err(_) => (Vec::new(), true, None),
     }
+}
+
+/// `Some` when `ssoxy web` loads pages through the extension, with the browser the config names for
+/// it, if the extension runs in it.
+fn web_on_the_extension(config: &ssoxy_core::settings::Config) -> Option<Option<HostBrowser>> {
+    (config.web_method() == Method::Extension).then(|| {
+        ssoxy_webtools::cli::extension_browser(None, config)
+            .ok()
+            .flatten()
+    })
 }
 
 /// The source `run` and `mcp` read the session with, the capture method's included: for `target`,
@@ -585,6 +667,8 @@ impl Source {
 /// Refuses a flag the method doesn't take, rather than ignore it: of `s`, and of `more`, each
 /// flag's name and whether it was given.
 fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
+    // Every command that reads a session gets here first: the cookies it reads are judged by it.
+    ssoxy_core::cookie::teach_login_names(&s.login_cookie);
     let given = [
         ("browser", s.browser.is_some()),
         ("profile", s.profile.is_some()),

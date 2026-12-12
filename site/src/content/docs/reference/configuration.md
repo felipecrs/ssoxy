@@ -13,7 +13,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   "$schema": "https://ssoxy.felipecrs.com/schema/v0/config.json",
   // Defaults for every site.
   "method": "cookies",
-  "browser": "brave",
+  "browser": "chrome",
+  // `ssoxy web` on its own: the extension, in Brave.
+  "web": {"method": "extension", "browser": "brave"},
   // The sites that may use your session, with every method.
   "allow": ["app.example.org", "teamcity.example.org"],
   "sites": {
@@ -44,6 +46,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   be named `config`: `ssoxy mcp config` is [its own command](/guides/mcp-host-config/).
 - `port` is the proxy's port for `run`. For `mcp` it makes `ssoxy mcp <site>` serve over HTTP on
   that port, as [`--port`](/guides/remote-mcp/#over-http-ssoxy-mcp-port) does.
+- `login-cookie` lists the names of cookies that are your login (`--login-cookie`, repeatable).
+  ssoxy [says so](/reference/browsers/#when-no-cookie-looks-like-a-login) when none of the cookies it
+  sends to a site looks like one; a name here counts as one for that site, so it stops.
 - `env` takes the placeholders `--env` takes: `{token}`, `{url}`, `{proxy}` and `{ca}`. Keep a
   tool's own token out of the file, which may end up in a public repository; the tool still reads it
   from its config or your environment.
@@ -59,9 +64,18 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - `command` is what `run <site>` runs when no `--` follows, by default the site's name. Its program
   is a name on `PATH`, a full path, or a path under `~/`. ssoxy refuses another relative path, which
   would run a different program in each directory you call it from.
+- `web` is the `method` and `browser` of `ssoxy web` (`--method` and `--browser`), apart from the
+  sites: `"web": {"method": "extension", "browser": "brave"}` loads web pages in Brave through the
+  extension while `run`, `mcp` and the shims keep the top-level values. A key `web` leaves out is
+  the top-level one, and then the default. Without it, `ssoxy web` takes the top-level `method` and
+  `browser`, as before. See [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
+  off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
+  ssoxy's own browser starts (default `true`; `extension` never has one).
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
 - `hook` sets what the [agent plugin's hook](/guides/agent-plugin/) stops: `"fetch": false` leaves the
   host's own page fetch alone, and `"search": true` sends its web search to ssoxy too.
+- `log` sets what ssoxy keeps in [its local log](/reference/log/#settings): `"enabled": false` stops
+  writing to it, and `"keep-days": 30` ages lines out.
 - `lang` is the language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR`: see
   [Which browser loads the pages](/web/browsers/).
 - `points-value` says what 1,000 points or miles of each program are worth in reais, as Brazil
@@ -119,7 +133,9 @@ own browser, so a site works the same everywhere or fails the same way:
 
 A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`. A
 variable you set with `--env` replaces the site's of that name. A site's own value wins over the
-defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
+defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`. For `ssoxy web`, `--method`
+and `--browser` win over `web`, which wins over the top-level `method` and `browser`; there is no
+environment variable for either, and the sites never read `web`.
 
 ## Format
 

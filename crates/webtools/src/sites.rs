@@ -128,6 +128,10 @@ pub struct Site {
     /// Screens to scroll down before reading, for pages that load more as they scroll.
     #[serde(default)]
     pub scroll: u8,
+    /// The results from the request the page itself makes for them, in place of the page it draws.
+    /// `each` and `fields` still read the page's HTML, for a browser that can't replay it.
+    #[serde(default)]
+    pub page_request: Option<PageRequest>,
     /// Each result: a CSS selector, `{"schema": "Product"}` for schema.org items, or
     /// `{"script": pattern, "pointer": "/path/to/the/array"}` for the data a script holds. None
     /// for a site that only has actions.
@@ -145,6 +149,15 @@ pub struct Site {
     pub page: BTreeMap<String, Rules>,
     #[serde(default)]
     pub browser: Backend,
+    /// Whether the page needs its scripts to run before it shows its results, so that ssoxy's own
+    /// browser loads it at once. Default: `false`: under the methods that use ssoxy's own
+    /// browser, a quiet HTTP request goes first, and the browser loads the page again only when
+    /// the response says it needs scripts (a `<noscript>` that asks for JavaScript, or an empty app
+    /// root with scripts) and shows no text of its own. Set it for a client-rendered site whose
+    /// first response doesn't say so: one that holds some of its results, or something that looks
+    /// like them, and not all.
+    #[serde(default)]
+    pub render: bool,
     /// Searched when the agent names no site of this kind.
     #[serde(default = "yes")]
     pub default: bool,
@@ -327,6 +340,64 @@ pub struct Paging {
 
 fn ten() -> u32 {
     10
+}
+
+/// The request the page itself makes for its results, read in place of the page it draws
+/// (docs/adr/0048-replay-the-pages-own-request.md). A page that draws its results lazily, or
+/// only for a tab in front, still fetches all of them at load.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PageRequest {
+    /// The path the request ends with, on the site's own origin, such as
+    /// `/api/v4/search/search_items`. In the page, the extension finds the latest request the page
+    /// made to it, calls it again with `GET` (the page's own `fetch` signs it) and hands over the
+    /// body, which must be JSON. A browser that can't (an older extension) reads the page's HTML
+    /// instead, with a warning.
+    pub path: String,
+    /// The JSON Pointer of the array of results in the body.
+    pub each: String,
+    /// How to read each result of the array: `pointer` and `template` rules on JSON, as for an
+    /// `each` of data. `divide` turns a price written in small units into the price.
+    pub fields: BTreeMap<String, Rules>,
+}
+
+impl PageRequest {
+    /// The results the browser returned for this request: `None` when it returned none (it was not
+    /// asked, or doesn't know the step), else the list in the body, or why there is none, as the
+    /// note that goes with the HTML read that stands in. The body is parsed once.
+    fn list(&self, page: &Page) -> Result<Option<Vec<Value>>, String> {
+        let what = format!("the page's own request to `{}`", self.path);
+        let instead = "so ssoxy read the page's HTML, which may hold only some of the results";
+        match &page.request {
+            None => Ok(None),
+            Some(Err(why)) => Err(format!("{what} could not be read ({why}), {instead}")),
+            Some(Ok(body)) => serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| Some(lookup(&v, &self.each)?.as_array()?.clone()))
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "{what} gave no list of results at `{}`, {instead}",
+                        self.each
+                    )
+                }),
+        }
+    }
+}
+
+/// What reading a page gave.
+#[derive(Debug, Default)]
+pub struct Read {
+    /// The results.
+    pub items: Vec<Item>,
+    /// The page's own fields.
+    pub about: Item,
+    /// The results come from the page's own request: JSON numbers, written as JSON writes them,
+    /// whatever the entry's `decimal` says of its pages (see [`Site::style_for`]).
+    pub requested: bool,
+    /// Why the page's own request could not be read, when the entry has one and the browser
+    /// returned something that is no list: the HTML was read instead.
+    pub problem: Option<String>,
 }
 
 /// The most adults a trip takes.
@@ -609,6 +680,9 @@ pub struct Rule {
     /// The link has a protobuf message in a query parameter: read a field of it, such as the
     /// dates Google's link says it priced.
     protobuf: Option<proto::Read>,
+    /// JSON items: the value is a number written in small units, so divide it by this and round it
+    /// to two decimals: a price of `7836000` in hundred-thousandths is `78.36` with `100000`.
+    divide: Option<f64>,
     /// Text to put before the value, once `matches` has cut it: a site's address before an id.
     prefix: Option<String>,
     /// Text to put after it: `.html` after an id.
@@ -1567,6 +1641,20 @@ impl Site {
         if let Some(Items::Css(s)) = &self.each {
             css(s).context("each")?;
         }
+        if let Some(req) = &self.page_request {
+            if !path(&req.path) || req.path.starts_with("//") {
+                bail!(
+                    "`page_request.path` is a URL path without a query, such as \
+                     \"/api/v4/search\""
+                );
+            }
+            if !req.each.starts_with('/') {
+                bail!("`page_request.each` is a JSON Pointer to the array: it starts with `/`");
+            }
+            if req.fields.is_empty() {
+                bail!("`page_request.fields` says how to read a result: give at least `title`");
+            }
+        }
         if let Some(place) = &self.place {
             css(&place.each).context("place.each")?;
             if let Some(w) = &place.ready {
@@ -1585,7 +1673,9 @@ impl Site {
         // fields read the data the results come from, when they come from a script's data, else
         // the page's elements; product page fields always read its elements.
         let element = matches!(self.each, Some(Items::Css(_)));
-        let fields = self.fields.iter().map(|f| (f, element));
+        let requested = self.page_request.iter().flat_map(|r| &r.fields);
+        let fields =
+            (self.fields.iter().map(|f| (f, element))).chain(requested.map(|f| (f, false)));
         let product = self
             .product
             .iter()
@@ -1646,6 +1736,14 @@ impl Site {
                     if let Some(s) = r.css.as_deref().filter(|s| element && *s != ".") {
                         css(s)?;
                     }
+                    if let Some(d) = r.divide {
+                        if element {
+                            bail!("`divide` is for JSON data: these results are elements");
+                        }
+                        if !(d.is_finite() && d > 0.0) {
+                            bail!("`divide` is a number above 0");
+                        }
+                    }
                     if r.unwrap.iter().any(|u| u.param.is_empty()) {
                         bail!("`unwrap` names a query parameter, such as \"url\"");
                     }
@@ -1679,7 +1777,13 @@ impl Site {
     /// How this site writes its prices and counts. Results read from JSON write numbers as
     /// JSON does, whatever the site shows: `261.81`.
     pub fn style(&self) -> dom::Style<'_> {
-        self.style_of(self.each.as_ref().is_some_and(Items::json))
+        self.style_for(false)
+    }
+
+    /// [`Site::style`] for results that `requested` says come from the page's own request
+    /// ([`Read::requested`]): JSON too, whatever the entry's `each` reads.
+    pub fn style_for(&self, requested: bool) -> dom::Style<'_> {
+        self.style_of(requested || self.each.as_ref().is_some_and(Items::json))
     }
 
     /// How its pages write money: results read from JSON write numbers as JSON does.
@@ -1779,12 +1883,64 @@ impl Site {
         Load {
             ready: self.ready.clone(),
             scroll: self.scroll,
+            page_request: self.page_request.as_ref().map(|r| r.path.clone()),
+            render: self.render,
             ..Load::default()
         }
     }
 
-    /// The results on `page`, and the page's own fields. An error when an `each` `script` gives
-    /// no list, which is not an empty result.
+    /// The results the page's own request gave, read with its `fields`.
+    fn read_list(&self, req: &PageRequest, list: &[Value], page: &Page, query: &str) -> Vec<Item> {
+        let ctx = Ctx {
+            query,
+            caches: Default::default(),
+        };
+        let mut items = vec![Item::new(); list.len()];
+        for (k, r) in &req.fields {
+            for (item, v) in items.iter_mut().zip(list) {
+                if let Some(t) = r.on_json(v, &ctx) {
+                    item.insert(k.clone(), t);
+                }
+            }
+        }
+        for item in &mut items {
+            if let Some(u) = item.get_mut("url") {
+                *u = link(u, &page.url, req.fields.get("url"));
+            }
+        }
+        items
+    }
+
+    /// The results on `page` and its own fields, from the page's own request when the site has
+    /// one and the browser returned it, else from its HTML; and why it was not the request, when
+    /// it returned something unusable. The page's `page` fields read the HTML only.
+    pub fn read_page(&self, page: &Page, query: &str) -> Result<Read, embedded::Unread> {
+        let mut problem = None;
+        if let Some(req) = &self.page_request {
+            match req.list(page) {
+                Ok(Some(list)) => {
+                    return Ok(Read {
+                        items: self.read_list(req, &list, page, query),
+                        about: Item::new(),
+                        requested: true,
+                        problem: None,
+                    });
+                }
+                Ok(None) => {}
+                Err(why) => problem = Some(why),
+            }
+        }
+        let (items, about) = self.read(page, query)?;
+        Ok(Read {
+            items,
+            about,
+            requested: false,
+            problem,
+        })
+    }
+
+    /// The results on `page`'s HTML, and the page's own fields. An error when an `each` `script`
+    /// gives no list, which is not an empty result.
     pub fn read(&self, page: &Page, query: &str) -> Result<(Vec<Item>, Item), embedded::Unread> {
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
@@ -2047,7 +2203,13 @@ impl Rule {
             (None, Some(p)) => text(lookup(v, p)?)?,
             (None, None) => text(v)?,
         };
-        self.finish(&raw, ctx)
+        match self.divide {
+            Some(by) => {
+                let n = (raw.trim().parse::<f64>().ok()).filter(|n| n.is_finite())?;
+                self.finish(&format!("{:.2}", n / by), ctx)
+            }
+            None => self.finish(&raw, ctx),
+        }
     }
 
     fn finish(&self, raw: &str, ctx: &Ctx) -> Option<String> {
@@ -2371,6 +2533,18 @@ mod tests {
         }
         assert_eq!(fold("Hoteis.com"), "hoteiscom");
         assert_eq!(fold("Pão de Açúcar"), "paodeacucar");
+    }
+
+    #[test]
+    fn a_site_says_it_needs_a_rendered_page() {
+        let json = |extra: &str| {
+            format!(
+                r#"{{"id": "spa", "name": "Spa", "kind": "site", "url": "https://spa.test/?q={{query}}", "each": "li"{extra}}}"#
+            )
+        };
+        // The quiet tier goes first unless the site says otherwise.
+        assert!(!site(&json("")).load().render);
+        assert!(site(&json(r#", "render": true"#)).load().render);
     }
 
     #[test]
@@ -3491,6 +3665,51 @@ mod tests {
             r#"{{{base}, "each": "li", "paging": {{"param": "p", "step": 0}}}}"#
         ));
         assert!(e.contains("`paging.step` must be more than 0"), "{e}");
+
+        // A `page_request` is a path on the site, a pointer to the list and rules for JSON.
+        let reqs = {
+            let p = |path: &str, each: &str, fields: &str| {
+                format!(r#"{{"path": "{path}", "each": "{each}", "fields": {fields}}}"#)
+            };
+            let ok = r#"{"title": "/name"}"#;
+            [
+                p("/api/items?q=x", "/items", ok),
+                p("api/items", "/items", ok),
+                p("//evil.example/api", "/items", ok),
+                p("/api/items", "items", ok),
+                p("/api/items", "/items", "{}"),
+                p("/api/items", "/items", r#"{"title": {"css": "h2"}}"#),
+                p(
+                    "/api/items",
+                    "/items",
+                    r#"{"price": {"pointer": "/p", "divide": 0}}"#,
+                ),
+                p(
+                    "/api/items",
+                    "/items",
+                    r#"{"price": {"pointer": "/p", "divide": -2}}"#,
+                ),
+            ]
+        };
+        let hints = [
+            "`page_request.path`",
+            "`page_request.path`",
+            "`page_request.path`",
+            "`page_request.each`",
+            "`page_request.fields`",
+            "read elements",
+            "`divide` is a number above 0",
+            "`divide` is a number above 0",
+        ];
+        for (r, hint) in reqs.iter().zip(hints) {
+            let e = bad(&format!(r#"{{{base}, "each": "li", "page_request": {r}}}"#));
+            assert!(e.contains(hint), "{r}: {e}");
+        }
+        // `divide` reads numbers, not elements.
+        let e = bad(&format!(
+            r#"{{{base}, "each": "li", "fields": {{"price": {{"css": "b", "divide": 100}}}}}}"#
+        ));
+        assert!(e.contains("`divide` is for JSON data"), "{e}");
     }
 
     #[test]

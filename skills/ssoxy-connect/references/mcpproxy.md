@@ -124,10 +124,10 @@ List only the variables you have.
 
 | Variable | What happens without it |
 | --- | --- |
-| `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` (Linux) | The browser ssoxy starts for the login page can't open a window. GDM and SDDM keep the X authority file somewhere other than `~/.Xauthority`, so `XAUTHORITY` matters there. |
-| `DBUS_SESSION_BUS_ADDRESS` (Linux) | Notifications use `$XDG_RUNTIME_DIR/bus`, the usual address on systemd desktops, and so does the cookies method when it reads Chrome's cookie key from Secret Service or KWallet. If your session bus is elsewhere, pass it, or ssoxy can't decrypt Chrome's cookies. |
+| `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` (Linux) | The browser ssoxy starts for the login page can't open a window, and the overlay card can't be drawn. GDM and SDDM keep the X authority file somewhere other than `~/.Xauthority`, so `XAUTHORITY` matters there. |
+| `DBUS_SESSION_BUS_ADDRESS` (Linux) | The cookies method uses `$XDG_RUNTIME_DIR/bus`, the usual address on systemd desktops, when it reads Chrome's cookie key from Secret Service or KWallet. If your session bus is elsewhere, pass it, or ssoxy can't decrypt Chrome's cookies. |
 | `MISE_DATA_DIR` and other `MISE_*` | mise looks in its default folders, and runs whatever version of ssoxy it finds there, or none. |
-| `SSOXY_NOTIFY` | ssoxy keeps its default, notifications on. To turn them off, add `--notify never` to `args`. |
+| `SSOXY_NOTIFY` | ssoxy keeps its default, the overlay card on. To turn it off, add `--notify never` to `args`. |
 | `HTTPS_PROXY` and the other proxy variables | mcpproxy forwards them only with `"forward_proxy_env": true` in its config, and then strips any `user:password@` from them. For a proxy that needs a password, set `HTTPS_PROXY` in the server's `env`. |
 
 ## Logging in and expiry
@@ -164,12 +164,12 @@ logged in.
   quarantined server. If you leave it open longer than the 30 seconds mcpproxy gives a server to
   start, the start fails; restart the server once you've answered.
 - The extension method opens the login page in your default browser. Log in in the browser that runs
-  the extension; if that isn't your default browser, open the address from the notification there.
+  the extension; if that isn't your default browser, open the address from the card there.
 - On Windows, mcpproxy ends a server's whole process tree when it stops or restarts the server. A
   browser that ssoxy started for the login page, because it wasn't running yet, closes with it.
   With the extension method the browser is already running, so the page opens as a tab and stays.
 - When several ssoxy servers find the session missing at once, you get one login page and one
-  notification.
+  card.
 
 ## Signing in from mcpproxy
 
@@ -184,7 +184,7 @@ less often the longer it waits, at most every 30 seconds, so a sign-in minutes l
 about 30 seconds to show.
 
 With `"client_features": ["elicitation"]` in the server's entry, mcpproxy also tells ssoxy that it
-shows such pages, and ssoxy opens no login page, dialog or notification for that server's tool
+shows such pages, and ssoxy opens no login page, dialog or card for that server's tool
 calls. At start and for a tool listing, ssoxy still asks you itself, since other hosts, such as
 Claude Code, don't show a refused listing. mcpproxy lists the tools again right after a refused
 call, so either way you get both: mcpproxy's "Sign-in required" and ssoxy's own prompt. Both lead

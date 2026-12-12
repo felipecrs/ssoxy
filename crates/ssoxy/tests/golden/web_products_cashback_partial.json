@@ -44,6 +44,9 @@
           "retry_after_s": 60,
           "agent": "Try again in 60 seconds, or use another source.",
           "via": {
+            "tiers": [
+              "browser"
+            ],
             "method": "cookies",
             "browser": "chrome"
           }
@@ -51,6 +54,9 @@
       }
     ],
     "via": {
+      "tiers": [
+        "browser"
+      ],
       "method": "cookies",
       "browser": "chrome"
     },

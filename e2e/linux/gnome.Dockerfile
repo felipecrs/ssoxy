@@ -9,7 +9,7 @@ RUN if [ -n "$UBUNTU_MIRROR" ]; then \
     fi \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-       gnome-shell xdg-desktop-portal xdg-desktop-portal-gnome at-spi2-core dbus-daemon \
+       gnome-shell xwayland xdg-desktop-portal xdg-desktop-portal-gnome at-spi2-core dbus-daemon \
        ca-certificates curl fonts-dejavu-core python3-gi gir1.2-atspi-2.0 python3-dbus \
     && curl -fsSLo /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/chrome.deb \

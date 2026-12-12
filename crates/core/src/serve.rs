@@ -778,8 +778,8 @@ impl Front {
                 // With the session out, the host must go through the sign-in page again, unless
                 // the user has signed in again since.
                 let out = self.signed_out.lock().unwrap().is_some();
-                if out && let Some((_, why)) = self.probe().await {
-                    return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", &why);
+                if out && let Some(refused) = self.probe().await {
+                    return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", &refused.why);
                 }
                 let owner = self
                     .grants
@@ -879,7 +879,7 @@ impl Front {
             }
             let (status, resp_headers) = (resp.status(), resp.headers().clone());
             let bytes = resp.bytes().await.unwrap_or_default();
-            let Some((_, why)) = sign_in_message(&bytes) else {
+            let Some(Refusal { why, .. }) = sign_in_message(&bytes) else {
                 return buffered(status, &resp_headers, bytes);
             };
             // As the bridge does: a read of the session due within 3 seconds may find a login
@@ -947,9 +947,9 @@ impl Front {
     }
 
     /// Reads the session through the proxy ([`probe`]), and logs a sign-out.
-    async fn probe(&self) -> Option<(String, String)> {
+    async fn probe(&self) -> Option<Refusal> {
         let out = probe(&self.client, &self.proxy, &self.secret, false).await;
-        self.note(out.clone().map(|(_, why)| why));
+        self.note(out.clone().map(|r| r.why));
         out
     }
 
@@ -993,7 +993,7 @@ pub(crate) async fn probe(
     url: &str,
     secret: &str,
     watch: bool,
-) -> Option<(String, String)> {
+) -> Option<Refusal> {
     let sent = client
         .post(url)
         .bearer_auth(secret)
@@ -1006,10 +1006,11 @@ pub(crate) async fn probe(
         .send()
         .await;
     match sent {
-        Err(e) => Some((
-            "unchecked".to_owned(),
-            format!("ssoxy could not check the session: {e}"),
-        )),
+        Err(e) => Some(Refusal {
+            code: "unchecked".to_owned(),
+            why: format!("ssoxy could not check the session: {e}"),
+            host: None,
+        }),
         Ok(r) if !matches!(r.status().as_u16(), 401 | 503) => None,
         Ok(r) => sign_in_message(&r.bytes().await.unwrap_or_default()),
     }
@@ -1088,13 +1089,14 @@ const PAGE: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Sign in to {site} - ssoxy</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>{theme}</style></head>
-<body><h1>Sign in to {site}</h1>
+<body><h1 id="title" data-unreadable="ssoxy can't read your session for {site} yet">Sign in to {site}</h1>
 <p>{who} wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
 <div id="checking"><p>Checking your session…</p></div>
-<div id="out" hidden><p>You are not signed in to {site} where ssoxy reads your session.</p>
+<div id="out" hidden><p id="notin">You are not signed in to {site} where ssoxy reads your session.</p>
 <p class="small" id="why"></p>
-<p><button id="open" class="primary" type="button">Open the sign-in page in {browser}</button></p>
-<p class="small">Or open <code>{login}</code> in {browser} yourself. {guide} This page goes on by itself once ssoxy finds your session.</p></div>
+<div id="steps"><p><button id="open" class="primary" type="button">Open the sign-in page in {browser}</button></p>
+<p class="small">Or open <code>{login}</code> in {browser} yourself. {guide}</p></div>
+<p class="small">This page goes on by itself once ssoxy finds your session.</p></div>
 <div id="in" hidden>{done}</div>
 <script nonce="{script_nonce}">
 async function check() {
@@ -1106,6 +1108,12 @@ async function check() {
     document.getElementById("out").hidden = s.signed_in;
     document.getElementById("in").hidden = !s.signed_in;
     document.getElementById("why").textContent = s.message;
+    // A session ssoxy can't read (a browser to start, a site to allow in the extension) is no
+    // sign-in: the message above is the step.
+    const title = document.getElementById("title");
+    if (s.unreadable === true) title.textContent = title.dataset.unreadable;
+    document.getElementById("notin").hidden = s.unreadable === true;
+    document.getElementById("steps").hidden = s.unreadable === true;
     if (s.signed_in) return;
   } catch (e) {}
   setTimeout(check, 2000);
@@ -1116,19 +1124,38 @@ check();
 "#;
 
 /// The code and message of ssoxy's own answer that asks for a sign-in, as the proxy sends it.
-pub(crate) fn sign_in_message(body: &[u8]) -> Option<(String, String)> {
+pub(crate) fn sign_in_message(body: &[u8]) -> Option<Refusal> {
     let v: Value = serde_json::from_slice(body).ok()?;
-    let ours = ["session_expired", "session_unreadable", "screen_declined"];
+    let ours = [
+        "session_expired",
+        proxy::SESSION_UNREADABLE,
+        proxy::EXTENSION_NOT_CONNECTED,
+        "screen_declined",
+    ];
     let code = v["error"].as_str().filter(|c| ours.contains(c))?;
-    let msg = v["message"].as_str().unwrap_or_default();
-    Some((code.to_owned(), msg.to_owned()))
+    Some(Refusal {
+        code: code.to_owned(),
+        why: v["message"].as_str().unwrap_or_default().to_owned(),
+        host: v["sign_in"]["message"].as_str().map(str::to_owned),
+    })
+}
+
+/// A proxy answer that asks for a sign-in, or says the session can't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub code: String,
+    /// The proxy's message, for whoever runs ssoxy or reads its page.
+    pub why: String,
+    /// What it tells a host that signs in on ssoxy's page, when it asks for one: fixed words,
+    /// where `why` may be the source's own.
+    pub host: Option<String>,
 }
 
 /// What the sign-in page shows of a probe's answer. The page says itself that the user is signed
 /// out, and the proxy's text for that is for the host: only why the session could not be read.
-pub(crate) fn on_page(out: Option<&(String, String)>) -> &str {
+pub(crate) fn on_page(out: Option<&Refusal>) -> &str {
     match out {
-        Some((code, why)) if code != "session_expired" => why,
+        Some(r) if r.code != "session_expired" => &r.why,
         _ => "",
     }
 }
@@ -1849,12 +1876,12 @@ mod tests {
     #[test]
     fn only_ssoxy_s_own_sign_in_answers_send_the_host_to_sign_in() {
         let expired = br#"{"error":"session_expired","message":"ssoxy: log in"}"#;
-        let (code, msg) = sign_in_message(expired).unwrap();
+        let refused = sign_in_message(expired).unwrap();
         assert_eq!(
-            (code.as_str(), msg.as_str()),
+            (refused.code.as_str(), refused.why.as_str()),
             ("session_expired", "ssoxy: log in")
         );
-        assert_eq!(on_page(Some(&(code, msg))), "");
+        assert_eq!(on_page(Some(&refused)), "");
         assert_eq!(sign_in_message(br#"{"error":"invalid_token"}"#), None);
         assert_eq!(sign_in_message(b"log in"), None);
     }

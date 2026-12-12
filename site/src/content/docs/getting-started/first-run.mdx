@@ -14,6 +14,10 @@ so it is a quick way to check that ssoxy works.
 
 1. [Install ssoxy](/getting-started/install/) and [set up the extension](/getting-started/extension/).
 
+   Then run `ssoxy setup`. It ends with `Everything works.` or with what is missing, in the order to
+   fix it, and tells you the next step: the extension, the host and each site of your config file
+   are checked [as described there](/getting-started/extension/#check-the-setup).
+
 2. Sign in at [en.wikipedia.org](https://en.wikipedia.org) in your browser, and allow the site in
    the ssoxy extension: click its icon and click Allow.
 
@@ -55,6 +59,9 @@ To see which cookies ssoxy would send, names only:
 ```sh
 ssoxy cookies https://en.wikipedia.org
 ```
+
+When none of them looks like a login, it says so: you may not be signed in with the browser and
+profile ssoxy reads ([details](/reference/browsers/#when-no-cookie-looks-like-a-login)).
 
 ## Next
 

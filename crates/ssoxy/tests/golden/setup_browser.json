@@ -11,8 +11,9 @@
         "Load the extension: chrome://extensions, Load unpacked."
       ]
     },
-    "missing": [
-      "Allow the site in the extension's popup."
+    "missing": [],
+    "next": [
+      "Try a site you allowed: `ssoxy run https://<host> -- <command>`."
     ],
     "report": "Chrome\n  native messaging host: registered\n"
   },

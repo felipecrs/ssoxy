@@ -34,6 +34,13 @@ mise run build          # release binary
 mise run install:local  # cargo install of this checkout; run it again after a git pull to update
 ```
 
+The quiet fetch (`ssoxy web`, ADR 0058) links BoringSSL, which `btls-sys` builds from source: you
+need CMake, a C++ compiler, `libclang`, Git, and NASM on Windows x86_64 (the CI runners have
+them; `mise.toml` doesn't install them, and a NASM that is a shim fails: point `ASM_NASM` at the
+real `nasm.exe`). On Windows ARM64 set `CMAKE_GENERATOR=Ninja`,
+`CC=clang-cl`, `CXX=clang-cl` and `ASM=clang-cl` first, as the `build` job does. A debug build of
+it takes a few minutes the first time.
+
 `install:local` puts `ssoxy` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows), which has to
 be on the `PATH` your browser and MCP host see. On Windows it first moves a running `ssoxy.exe`
 aside as `ssoxy.old.exe`, which you can delete once the browser and the MCP host have closed. If it
@@ -55,7 +62,7 @@ e2e, the benchmarks, a manual try) is `cargo build -p ssoxy --features test-hook
 ssoxy writes is in one data folder that `SSOXY_HOME` moves, so a test points it at a temporary
 folder.
 
-Five files are generated from the code or the site files, and a test fails when one is stale:
+Six kinds of file are generated from the code or the site files, and a test fails when one is stale:
 
 | File | Regenerate with |
 |------|-----------------|
@@ -64,6 +71,7 @@ Five files are generated from the code or the site files, and a test fails when 
 | `site/src/content/docs/reference/cli.mdx` | `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference` |
 | `site/src/content/docs/web/catalog.md` | `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` |
 | `crates/extension/extension/suffixes.js` | `node crates/extension/gen-suffixes.mjs`, after a `psl` update (the extension's copy of the Public Suffix List; the `scopes` test needs node) |
+| `crates/overlay/tests/golden/*.png` | `SSOXY_WRITE_OVERLAY=1 cargo test -p ssoxy-overlay --test golden`, then look at the images: they are the overlay card as drawn, in pixels, with no window ([ADR 0057](docs/adr/0057-overlay.md)) |
 
 `psl` is pinned exactly (`=x.y.z`, the same in core, webtools and extension), because its list is
 bundled in the extension and a change to the list is an extension upload. Renovate updates it alone
@@ -71,6 +79,48 @@ once a month and never automerges it (`renovate.json`): in that PR run
 `node crates/extension/gen-suffixes.mjs`, commit `suffixes.js`, and bump the three `Cargo.toml`
 entries together if Renovate didn't. The licence of the list is MPL-2.0, and `deny.toml` has the
 exception for `ssoxy-extension`.
+
+## The dashboard
+
+`ssoxy` with no command opens a terminal dashboard ([ADR 0051](docs/adr/0051-terminal-dashboard.md),
+user page [The dashboard](site/src/content/docs/guides/dashboard.md)). It is the crate
+`crates/tui`: `data.rs` builds a `Snapshot` from files, `state.rs` turns keys into changes,
+`view.rs` and `theme.rs` draw, `edit.rs` writes, `fields.rs` reads the config's fields from its JSON
+Schema, `keys.rs` holds the keys the help and the docs list, and `tabs/` has a module for each tab.
+
+- **Never start it** while you work on it: it takes the terminal. `cargo test -p ssoxy-tui` draws
+  every tab into a ratatui `TestBackend` and reads the screen text, presses keys on an `App` built
+  over a temp folder, and tries the config writes on temp files. `crates/ssoxy/tests/tui.rs` runs the
+  binary with piped stdio.
+- To see frames, as text: `SSOXY_TUI_PREVIEW=frames.txt SSOXY_TUI_SIZE=100x24 cargo test -p ssoxy-tui preview`.
+- To add a tab, add `tabs/<name>.rs` (its `Data` + `load`, `State` + `key`, `draw` and `KEYS`) and
+  its arms in `tabs/mod.rs`; that file lists the four places. Describe its keys in `keys.rs` and run
+  `SSOXY_WRITE_DASHBOARD_DOC=1 cargo test -p ssoxy-tui keys` after adding a `<!-- keys: Name -->` block to
+  the docs page: a test fails when the page and the help differ. `view::tests` draws every tab in
+  `Tab::ALL` at every size, so the new tab is covered by being listed.
+- A tab shows only what went through `fmt::clean` (and, for a log line, `data::scrub`). Add a secret
+  to the fixture of `view::tests::a_secret_in_the_log_or_the_config_never_reaches_the_screen` when
+  the tab shows a new kind of value.
+
+## Dependency updates
+
+A release is held for three days before it can reach the repository, so a compromised or yanked
+version has time to be caught. Renovate (`renovate.json`) works on Monday mornings (UTC) and
+waits by the release date its source gives:
+
+| Dependency | Release date from | Waits three days |
+|------------|-------------------|------------------|
+| npm packages | the npm registry; `site/pnpm-workspace.yaml` makes pnpm refuse younger ones too | yes |
+| crates | crates.io; `.cargo/config.toml` makes cargo refuse younger ones too | yes |
+| GitHub Actions | the tag's date on GitHub | yes |
+| mise tools (node, rust, zig, cargo-zigbuild, mr-boxington) | nodejs.org, static.rust-lang.org, GitHub | yes |
+| Docker Hub images and digests | the date a tag was last pushed | yes |
+| Quay images (Argo CD, oauth2-proxy) | none: Renovate reads only tag names from Quay | no |
+| git dependencies | none | no, and none exist: `deny.toml` refuses git crates |
+
+Renovate holds an update that has no date for ever, so a rule names a source that gives one and a
+source without one gets its own rule with the reason. Add a rule when you add a dependency from a
+new source. Vulnerability fixes skip the wait.
 
 ## Sites
 

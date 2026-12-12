@@ -1,6 +1,6 @@
 # ADR 0011: Ask in native dialogs before taking the screen, and to guide a sign-in
 
-Status: accepted (2026-12-02). Amended by ADR 0014 (2026-12-03): `serve`'s sign-in page, and a host that shows `mcp`'s sign-in page, replace the sign-in dialog. The `ssoxy-ui`, `ssoxy-browser` and `ssoxy-devtools` cases went with ADR 0025 (2026-12-05).
+Status: accepted (2026-12-02). Amended by ADR 0057 (2026-12-11): where ssoxy can read the session without the user, the sign-in is a card that watches for it, and no Continue is clicked. Amended by ADR 0049 (2026-12-10): the site gets a try at renewing its own session before the sign-in dialog shows. Amended by ADR 0014 (2026-12-03): `serve`'s sign-in page, and a host that shows `mcp`'s sign-in page, replace the sign-in dialog. The `ssoxy-ui`, `ssoxy-browser` and `ssoxy-devtools` cases went with ADR 0025 (2026-12-05).
 
 ## Context
 

@@ -65,11 +65,21 @@ pub struct FakeUpstream {
     pub tokens: Arc<AtomicUsize>,
     /// Each request's path and query, as they arrived.
     pub requests: Arc<std::sync::Mutex<Vec<String>>>,
+    held: Arc<AtomicBool>,
 }
 
 impl FakeUpstream {
     pub fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// A call that lets the requests whose query has a `hold` parameter through. Until it is
+    /// called each is left unanswered, however long that takes: a test that needs the browser to
+    /// sit at a page while it sets something up (another app in front) holds the page and
+    /// releases it once that is so, instead of racing the browser with a clock.
+    pub fn releaser(&self) -> impl Fn() + Send + 'static {
+        let held = self.held.clone();
+        move || held.store(true, Ordering::SeqCst)
     }
 }
 
@@ -97,6 +107,8 @@ pub fn start() -> FakeUpstream {
     let tokens = Arc::new(AtomicUsize::new(0));
     let requests: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let (counted, handed, logged) = (rotations.clone(), tokens.clone(), requests.clone());
+    let held = Arc::new(AtomicBool::new(false));
+    let released = held.clone();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -112,7 +124,7 @@ pub fn start() -> FakeUpstream {
                 let (stream, _) = listener.accept().await.unwrap();
                 let (flaky, slow) = (flaky.clone(), slow.clone());
                 let (rotations, tokens) = (counted.clone(), handed.clone());
-                let logged = logged.clone();
+                let (logged, released) = (logged.clone(), released.clone());
                 tokio::spawn(async move {
                     let svc = service_fn(move |req: Request<Incoming>| {
                         if let Some(p) = req.uri().path_and_query() {
@@ -120,7 +132,14 @@ pub fn start() -> FakeUpstream {
                             log.push(p.as_str().to_owned());
                         }
                         let counts = (rotations.clone(), tokens.clone());
-                        serve(req, flaky.clone(), slow.clone(), counts, port)
+                        serve(
+                            req,
+                            flaky.clone(),
+                            slow.clone(),
+                            counts,
+                            port,
+                            released.clone(),
+                        )
                     });
                     hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                         .serve_connection(TokioIo::new(stream), svc)
@@ -135,6 +154,7 @@ pub fn start() -> FakeUpstream {
         rotations,
         tokens,
         requests,
+        held,
     }
 }
 
@@ -262,7 +282,14 @@ async fn serve(
     slow: Arc<AtomicUsize>,
     (rotations, tokens): (Arc<AtomicUsize>, Arc<AtomicUsize>),
     port: u16,
+    released: Arc<AtomicBool>,
 ) -> Result<Response<Full<Bytes>>, std::io::Error> {
+    // `?hold` waits for `FakeUpstream::release`.
+    if (req.uri().query()).is_some_and(|q| q.split('&').any(|p| p == "hold")) {
+        while !released.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     // Hangs up without an answer, which a browser's fetch reports as a network error.
     if req.uri().path() == "/hangup" {
         return Err(std::io::Error::other("hung up"));
@@ -1026,8 +1053,43 @@ pub fn golden(name: &str, stdout: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::time::Duration;
+
+    #[test]
+    fn a_held_page_is_answered_only_once_released() {
+        let up = super::start();
+        let release = up.releaser();
+        let mut held = std::net::TcpStream::connect(("127.0.0.1", up.port)).unwrap();
+        held.write_all(
+            b"GET /login?from=steal&hold HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+        // It reached the server, which answers nothing yet (a slow machine can only make this
+        // pass for a shorter wait, never fail).
+        let seen = || {
+            up.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.ends_with("&hold"))
+        };
+        while !seen() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        held.set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        assert!(
+            held.read(&mut [0; 1]).is_err(),
+            "answered before the release"
+        );
+        release();
+        held.set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut answer = String::new();
+        held.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
 
     #[test]
     fn the_redirect_waits_past_connections_that_send_nothing() {

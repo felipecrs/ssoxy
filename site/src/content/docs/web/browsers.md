@@ -16,21 +16,59 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   A site you haven't allowed in the extension fails with `site_not_allowed`, which names the host
   and the click ("Allow"), and when the extension doesn't answer the error is
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
-  extension versions. When the extension runs in more than one browser, `--browser` or the config
-  file's `browser` picks one.
+  extension versions. When the extension runs in more than one browser, `--browser`, the config
+  file's `web.browser` or its `browser` picks one.
   The one plain request left is an action's list that is a public JSON endpoint (ADR 0019): data, not
   a page, and nothing falls back to it.
-- `cookies` or `capture`: **ssoxy's own browser**,
-  started without a window on the first request, on a new temporary profile that ssoxy deletes
+- `cookies` or `capture`: **ssoxy's own browser**, behind [a quiet fetch](#the-quiet-fetch),
+  started without a window on the first request that needs it, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
-  and closed after five idle minutes. Nothing shows on screen. Pages, their frames and their
+  and closed after five idle minutes. Nothing shows on screen. Pages, their frames, the windows they open and their
   dedicated workers see no `navigator.webdriver`, no `HeadlessChrome` in its user agent, and a
-  desktop's screen; shared and service workers still see `HeadlessChrome`
-  ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)). Until a live check shows it passes
+  desktop's screen, and ssoxy reads a page in a JavaScript world of its own, which the page's
+  scripts can't see into. Shared and service workers still see `HeadlessChrome` in
+  `navigator.userAgent`, it sends no mouse or key events, and the graphics card, voices and devices a page
+  reads are the machine's own
+  ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md),
+  [ADR 0056](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0056-own-browser-lab-and-leaks.md): the checks
+  of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Until a live check shows it passes
   their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
   Magazine Luiza, Casas Bahia, Shopee, Booking.com) never load in it: searches leave them out and list each under
   `skipped`, and an agent that names one gets a `extension_required` error that says how to
   switch to `extension`.
+
+`ssoxy web` takes its own method and browser: `web.method` and `web.browser` in the config file, else
+the top-level `method` and `browser`, with `--method` and `--browser` over both. That keeps `ssoxy run`
+and `ssoxy mcp` on another method and browser without a line on each site, as in
+`{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`.
+
+## The quiet fetch
+
+Under `cookies` and `capture`, a page whose content is in the first response needs no browser to
+render it. ssoxy fetches it with a plain HTTP request that has the TLS and HTTP/2 fingerprint and
+the headers of a Chrome (the version nearest your installed browser's, at most Chrome 149), and
+reads the response as it reads a browser's DOM. ssoxy's own browser starts only for a page that
+says in its markup that its scripts draw it (a `<noscript>` that asks for JavaScript, or an empty
+app root with scripts to fill it, and no text of its own), and for a site whose file says
+`"render": true` ([the catalog format](/web/sites/)). A short page, a page of no results and a
+blank page load once, in the quiet fetch. Each answer's `via.tiers` says which loaded
+its pages: `quiet`, `browser`, or both.
+([ADR 0058](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0058-quiet-fetch.md).)
+
+- It is never a way around a check. A captcha, a bot check, a sign-in, a consent page, a rate
+  limit or any HTTP error is judged as a browser's page is, and stays `needs_user` or the error it
+  is: ssoxy doesn't load it again another way. Neither is a bot-management product's header or
+  cookie on a response that is an error or shows no text: that is a check too, and a blank page
+  with no sign of scripts may be one, so it is the answer, with a warning.
+- It goes at the pace of the browser (one page load per host every 1.5 seconds, four at a time),
+  sends the cookies your session holds for the hosts that may see it (and none elsewhere), reads
+  at most 8 MiB of a page (as it unpacks), and uses no proxy. When a proxy is set on your machine,
+  the quiet fetch doesn't start, a line says so, and your browser loads the pages.
+- Under `extension` there is no quiet fetch: your browser loads every page, and when the extension
+  can't be reached the call fails, as above, instead of loading the page another way.
+- `"web": {"quiet": false}` in the config file turns it off. Do that where only a browser gets
+  through to a site: a network that inspects TLS, or a firewall that lets only the browser out,
+  makes the quiet fetch fail with a message that says so.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and
@@ -50,7 +88,8 @@ With `extension`, the extension's own permission is the gate. Your browser is yo
 with the session it holds, and only on a site you allowed in the extension: for a site outside the
 catalog, the tab may roam that site's own domain and its subdomains and nothing else, and a redirect
 to another site loads as a page of its own, which needs its own permission. A link shortener or a
-tracker in front of a page works that way, through up to five other sites; past that, the call
+tracker in front of a page works that way, through up to five other sites; past that, or when the
+chain has gone on for five minutes (each page may wait that long for a check or for you), the call
 fails. If your browser doesn't say where the tab went (you didn't allow that site), the call fails
 as `site_not_allowed` and says which site sent it on. `allow` changes nothing there but
 where a tab may go.

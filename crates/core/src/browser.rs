@@ -270,7 +270,7 @@ pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
 }
 
 /// Opens `url` in the system's default browser: through Explorer on Windows, as [`start`] does.
-pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
+pub fn open_default(url: &Url) -> std::io::Result<()> {
     if no_open() {
         return Ok(());
     }
@@ -295,14 +295,25 @@ pub fn no_open() -> bool {
     }
     #[cfg(not(test))]
     {
-        use clap::builder::TypedValueParser;
-        HELD.load(std::sync::atomic::Ordering::SeqCst)
-            || std::env::var_os(NO_OPEN_ENV).is_some_and(|v| {
-                no_open_parser()
-                    .parse_ref(&clap::Command::new("ssoxy"), None, &v)
-                    .unwrap_or(false)
-            })
+        no_open_when(&HELD, no_open_env)
     }
+}
+
+/// [`no_open`], with what it reads given: `--no-open` alone is enough, whatever the environment says.
+fn no_open_when(held: &std::sync::atomic::AtomicBool, env: impl Fn() -> bool) -> bool {
+    held.load(std::sync::atomic::Ordering::SeqCst) || env()
+}
+
+/// Whether [`NO_OPEN_ENV`] is set, read with the parser `--no-open` reads it with. It also keeps the
+/// overlay window from opening ([`crate::overlay`]), which AGENTS.md says no test or agent may do.
+#[cfg_attr(test, expect(dead_code))]
+pub(crate) fn no_open_env() -> bool {
+    use clap::builder::TypedValueParser;
+    std::env::var_os(NO_OPEN_ENV).is_some_and(|v| {
+        no_open_parser()
+            .parse_ref(&clap::Command::new("ssoxy"), None, &v)
+            .unwrap_or(false)
+    })
 }
 
 /// How `--no-open` and [`NO_OPEN_ENV`] read a value.
@@ -329,6 +340,56 @@ pub fn running_as_us(pid: u32) -> bool {
     {
         false
     }
+}
+
+/// When process `pid` started, to tell it from another that was given the same id later. `None`
+/// when it can't be told: the process is gone, or isn't this user's to ask about. On Unix it asks
+/// `ps -o etime=`, which POSIX defines (`[[dd-]hh:]mm:ss` since the start), so it is good to the
+/// second.
+pub fn process_started(pid: u32) -> Option<jiff::Timestamp> {
+    #[cfg(windows)]
+    {
+        shell::started(pid)
+    }
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "etime=", "-p", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let seconds = parse_etime(&String::from_utf8_lossy(&out.stdout))?;
+        let seconds = i64::try_from(seconds).ok()?;
+        jiff::Timestamp::now()
+            .checked_sub(jiff::SignedDuration::from_secs(seconds))
+            .ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The seconds in `ps`'s `etime` (`[[dd-]hh:]mm:ss`).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_etime(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (days, rest) = match text.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, text),
+    };
+    let parts: Vec<u64> = rest
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let [h, m, s] = match parts.as_slice() {
+        [m, s] => [0, *m, *s],
+        [h, m, s] => [*h, *m, *s],
+        _ => return None,
+    };
+    Some(((days * 24 + h) * 60 + m) * 60 + s)
 }
 
 /// Starting a program through Explorer.
@@ -452,6 +513,23 @@ mod shell {
         }
     }
 
+    /// When the process began, from the time Windows keeps for it.
+    pub(super) fn started(pid: u32) -> Option<jiff::Timestamp> {
+        use windows::Win32::System::Threading::GetProcessTimes;
+        // SAFETY: Owned closes the handle, and GetProcessTimes only writes the four times.
+        unsafe {
+            let process =
+                Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+            let (mut created, mut exited, mut kernel, mut user) = Default::default();
+            GetProcessTimes(*process, &mut created, &mut exited, &mut kernel, &mut user).ok()?;
+            // 100 ns ticks since 1601-01-01, where the Unix epoch is 11,644,473,600 s later.
+            let ticks =
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+            let since_unix = ticks.checked_sub(116_444_736_000_000_000)?;
+            jiff::Timestamp::from_nanosecond(i128::from(since_unix) * 100).ok()
+        }
+    }
+
     pub(crate) fn same_user(pid: u32) -> bool {
         // SAFETY: Owned closes the handle.
         unsafe {
@@ -545,6 +623,26 @@ mod shell {
 #[cfg(test)]
 mod running_tests {
     #[test]
+    fn a_process_knows_when_it_started() {
+        let started = super::process_started(std::process::id()).expect("this process");
+        let age = jiff::Timestamp::now().duration_since(started).as_secs();
+        assert!((0..86_400).contains(&age), "{started}");
+        assert!(super::process_started(0).is_none() || cfg!(unix));
+    }
+
+    #[test]
+    fn etime_is_read_in_every_form_ps_prints_it() {
+        assert_eq!(super::parse_etime("  05:07\n"), Some(307));
+        assert_eq!(super::parse_etime("01:02:03"), Some(3723));
+        assert_eq!(
+            super::parse_etime("2-03:04:05"),
+            Some(2 * 86_400 + 3 * 3600 + 4 * 60 + 5)
+        );
+        assert_eq!(super::parse_etime(""), None);
+        assert_eq!(super::parse_etime("abc"), None);
+    }
+
+    #[test]
     fn a_process_that_exited_is_not_running() {
         assert!(super::running_as_us(std::process::id()));
         let mut gone = match cfg!(windows) {
@@ -557,6 +655,19 @@ mod running_tests {
         gone.wait().unwrap();
         // `gone` still holds its handle on Windows: the process can be opened, but it exited.
         assert!(!super::running_as_us(gone.id()));
+    }
+}
+
+#[cfg(test)]
+mod no_open_tests {
+    #[test]
+    fn no_open_alone_keeps_the_windows_off_whatever_the_environment_says() {
+        use std::sync::atomic::AtomicBool;
+        let flag = AtomicBool::new(false);
+        assert!(!super::no_open_when(&flag, || false));
+        assert!(super::no_open_when(&flag, || true));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(super::no_open_when(&flag, || false), "--no-open alone");
     }
 }
 

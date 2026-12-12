@@ -1,0 +1,10 @@
+<!doctype html><title>csp</title><link id="ref" rel="alternate" href="/headers"><body><script>
+// The page's policy allows no external script: a browser that obeys it refuses /ran.js. A client
+// that bypasses the policy (`Page.setBypassCSP`) lets it run.
+const s = document.createElement('script');
+const done = ran => { const m = document.createElement('main'); m.id = 'done'; m.textContent = JSON.stringify({ ran }); document.body.append(m); };
+s.src = '/ran.js';
+s.onload = () => done(true);
+s.onerror = () => done(false);
+document.head.append(s);
+</script></body>

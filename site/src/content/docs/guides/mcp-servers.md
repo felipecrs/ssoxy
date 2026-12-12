@@ -43,9 +43,19 @@ command reads ssoxy's stdin itself. See [Links show the site's URL](/concepts/ho
 When you're signed out at start, ssoxy starts the server anyway and asks you to sign in, so the host
 lists it as connected instead of failed (see
 [When you're signed out](/guides/connect-a-tool/#when-youre-signed-out)). It does the same when you
-haven't allowed the site in the [extension](/getting-started/extension/) yet (`run --mcp`; `ssoxy mcp`
-still stops): the server runs, its requests answer with the click to make ("Allow" on the site, in
-the extension's popup), and they work as soon as you have made it, with no restart.
+haven't allowed the site in the [extension](/getting-started/extension/) yet (`run --mcp` and
+`ssoxy mcp`): the server runs, its requests answer with the click to make ("Allow" on the site, in
+the extension's popup), and they work as soon as you have made it, with no restart. A host that
+opens URLs shows `ssoxy mcp`'s answer as a question that opens ssoxy's page, which shows the click,
+and tells the server's tools are back once you have made it.
+
+The same goes whenever ssoxy can't use the extension for something you put right outside ssoxy: the
+browser isn't running yet, as at the start of a desktop session, ssoxy isn't set up in it, two
+browsers have the extension and none is chosen, a policy of your organization stops it, or the
+browser didn't answer. The server still starts, each request says which it is and what to do (start
+the browser, run `ssoxy setup`, pass `--browser`, try again), and they work once you have, with no
+restart of the server. The details, with paths and the system's own error, are on the server's
+stderr, which your host keeps as its log.
 
 ## Tested servers
 

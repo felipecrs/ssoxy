@@ -7,6 +7,11 @@ end a run whose open answer was lost). Builds on [ADR 0036](0036-extension-proto
 (protocol 2, error codes), [ADR 0038](0038-one-output-contract.md) (a check is the user's) and
 [ADR 0040](0040-one-allow-list.md) (`allow`). Part of the v0.11.0 batch.
 
+Amended (2026-12-11): an MCP server also starts when the extension can't be used for a reason the
+user puts right (the browser isn't running, ssoxy isn't set up in it, several browsers, a policy, a
+version, no answer), where it exited before, and each reason has words of its own. See "The
+extension can't be used" below.
+
 ## Context
 
 When a call needs the user (a check in a page, a site the extension isn't allowed on, a run's tab
@@ -18,7 +23,7 @@ stopped at a sign-in), what ssoxy did depended on where it happened. Read from t
 | `ssoxy web mcp`, a page with a captcha, sign-in or consent | Already right: the tab is kept, brought to the front, the host is asked (form elicitation), the tool call waits up to five minutes and goes on (`wait_for_user`). |
 | `ssoxy web mcp`, a site the extension isn't allowed on | `site_not_allowed` at once, the agent told to ask the user and call again. No wait. |
 | `ssoxy web mcp` actions, a run's tab stopped at a check | `Acts::hold` was `None` for an extension tab: the item stopped at `needs_user`, and the agent ran the action again. The act protocol had no op to free the tab for the user or to bring it forward. |
-| `ssoxy run --mcp`, `ssoxy mcp`, the extension isn't allowed on the site | The first cookie read failed and ssoxy exited, so the MCP host showed the server as failed, and the user had to restart it after clicking Allow. Only `NoCookies` started signed out. |
+| `ssoxy run --mcp`, `ssoxy mcp`, the extension isn't allowed on the site | (Before this ADR.) The first cookie read failed and ssoxy exited, so the MCP host showed the server as failed, and the user had to restart it after clicking Allow. Only `NoCookies` started signed out. |
 | `ssoxy mcp`, signed out | Already right: a URL elicitation to ssoxy's sign-in page, and the call goes on (`bridge/sign_in.rs`). |
 | An extension run whose `open` answer is lost | The native host gives up on `open` after 45 s, but the extension may have opened the run. ssoxy never learned its id (the extension chose it: the first tab's id), so the run, its tab and its `declarativeNetRequest` rules lasted until the idle timeout (6 minutes). |
 
@@ -28,7 +33,8 @@ stopped at a sign-in), what ssoxy did depended on where it happened. Read from t
 
 When a call reaches a state only the user can end, and somebody can be asked, ssoxy asks, waits,
 and goes on with the same call. When nobody can be asked, it stops at once with the failure that
-says what to do, and never tries another way.
+says what to do, and never tries another way. The one exception is the `ssoxy mcp` bridge for a site
+to allow, which answers at once and lets the host retry (see below).
 
 "Can be asked" is, in order: the MCP host supports form elicitation (the tool call carries
 `ASK`, `crates/webtools/src/mcp.rs`), or, for a page that needs the user, a person at a terminal or
@@ -60,21 +66,47 @@ A site that is not in ssoxy's own `allow` list is a different question, with a d
 unchanged. It is asked only in ssoxy's own browser. Under the extension the extension's
 permission is the gate (ADR 0040, "Accepted").
 
-### A local MCP server whose site the extension isn't allowed on (`run --mcp`)
+### An MCP server whose site the extension isn't allowed on (`run --mcp`, `mcp`)
 
 The command starts anyway, as it does when signed out, and answers each request with the
-extension's own words (which name the click) until a later read works. `ssoxy run --mcp` calls
-`ssoxy_extension::start_unallowed()` (a per-process switch, as `use_browser` is), which makes
+extension's own words (which name the click) until a later read works. `ssoxy run --mcp` and the
+bridge of `ssoxy mcp` call `ssoxy_extension::start_unallowed()` (a per-process switch, as `use_browser` is), which makes
 `ExtensionSource` turn `NotAllowed` into `NotReady`, which `run_with_cookie_source` already treats
 this way (ADR 0014). The user clicks Allow and the next request works, with no restart. The MCP
 host sees a running server, not a failed one. A plain `ssoxy run` in a terminal still stops with
 `site_not_allowed` and exit 1, which is the better answer to a person who typed it.
 
-`ssoxy mcp` (the bridge to a remote server) is **not** changed: it still stops with
-`site_not_allowed`. The bridge treats the 401 that `NotReady` gives as a signed-out session, and
-would send the host a URL elicitation "Sign in to <origin>" that opens the site's login page, when
-the user's step is the extension's Allow. Asking the right thing there needs the sign-in page and
-the elicitation to take their words from the source; that is a change to the bridge, left out.
+**The bridge (`ssoxy mcp`).** It treats the 401 that `NotReady` gives as a signed-out session
+(ADR 0014): it answers `initialize` itself, refuses a request with a URL elicitation of ssoxy's
+page on the proxy, checks for the session (`watch`), and tells the host once it is back. The first
+version of this ADR left it out, because the elicitation said "Sign in to <origin>", which is not
+the user's step. Now the proxy's 401 for a session it can't read (`session_unreadable`) carries
+fixed words as the elicitation's message, with the site only: `ssoxy can't read your session for
+<origin> yet. If the ssoxy extension lists <host> under "Requested by ssoxy", click its icon and
+click Allow there; else ssoxy's stderr says why`. The source's own words are never in it:
+the extension's real text is `the ssoxy extension is not allowed to read cookies for <host>. Click
+the ssoxy extension icon and click "Allow <site>" under "Requested by ssoxy", or open <origin> in
+the browser, click the icon and click "Allow <site>".`, and another source's failure can hold a
+path or a profile name, which a host and its model have no use for. They stay on stderr (the log
+holds only an error's code, ADR 0044) and, for the click, on ssoxy's page, which is the user's own,
+on the loopback. The error a host without URL
+elicitation gets has the same fixed words and the page; and the page shows the source's words with
+no "you are not signed in", no button to open a login page and a heading of its own (its check
+says `unreadable`).
+
+**An exception to "One rule".** The bridge doesn't ask, wait and go on with the same call: it
+refuses the call at once with the elicitation, as for a sign-in, and relies on the host retrying
+after the `notifications/elicitation/complete` that the bridge sends when a check finds the site
+allowed. **That retry is not measured**: what a host does with `-32042` is its own (Claude Code
+2.1.334 shows it only for a `tools/call`, and only logs it for a listing). So the five minutes of
+`ssoxy web` (ADR 0049) don't apply: the checks run for as long as the host is there, at most every
+30 seconds, and read only where a read costs the user nothing, which the extension's does
+(`reads_silently`, covered by the test).
+
+The user who isn't told by the host is told by the proxy's notification (once a minute per site,
+unless the host opens URLs). **`--ask never` doesn't affect it**, because nothing waits: it differs
+from ADR 0049, where `--ask never` wins over a terminal because that wait would hold the call.
+`--notify never` and `CI` silence it; `SSOXY_NO_OPEN` doesn't, as in ADR 0049.
 
 ### A run's tab stopped at a check (`ssoxy web mcp` actions, the extension)
 
@@ -135,9 +167,10 @@ waits for review; nothing here changes what 0.4.0 gets.
 
 ### What this ADR doesn't do
 
-- **`ssoxy mcp` and an extension that isn't allowed on the site**: see above, still exits.
-- **A dialog or a notification when the host can't elicit**, for a site to allow, is not built:
-  the page checks have it (`attended`), this question doesn't. The failure's `user` says the click.
+- **A dialog when the host can't elicit**, for a site to allow, is not built for `ssoxy web`: ADR
+  0049 added the wait for a terminal or a notification (`attended`, `--ask never` and `CI` stop it),
+  which tells the user in a notification and polls, so a dialog would add a button for nothing: the
+  click that matters is in the browser. The bridge's notification is the proxy's (see above).
 - **A site not in `allow`, for `run` and `mcp`**, is still `site_not_allowed` at once, before
   anything starts (ADR 0040). Asking for it through the host would need the bridge to start before
   the check, and a way for the answer to write `allow` that no tool call can reach. It is the
@@ -146,9 +179,19 @@ waits for review; nothing here changes what 0.4.0 gets.
   would need a host that opens a `chrome-extension://` address, and a page that can call
   `chrome.permissions.request` (it needs a click on an extension page). Neither was checked with a
   real host: the answer to #164's first open question is "unknown".
-- **The questions of #164 about `request` and an unset-up site** are not answered here.
-- **Actions not allowed in the extension**: an action's `goto` on a site the extension isn't
-  allowed on fails the item (the extension's `site_not_allowed`). Asking there is not built.
+- **`ssoxy request` and a site not in `allow`**: `request` stops at once with `site_not_allowed`,
+  and `ssoxy web` (ADR 0040) asks "Allow once / Always / No" only because it has the MCP host to
+  ask. A plain command has none, and a dialog that writes `allow` on the user's behalf is a
+  different decision (the list is the user's own config, and a program that can run `ssoxy` must
+  not widen it by clicking a dialog it opened). `ssoxy allow add` stays the way.
+- **`ssoxy request` and the extension**: it stops with `site_not_allowed` and the click in the
+  error. A wait would sleep inside the blocking read of `run_with_cookie_source`, with no
+  clock a test can move, for a command a person or a script just typed. Not built.
+- **Actions not allowed in the extension**: an action that lists items reads its page first (the
+  plan), through the same wait as `fetch`, so the site is allowed by the time it acts. One with no
+  list goes straight to `goto`, which fails the item with the extension's `site_not_allowed`. A
+  wait there needs a hook in the steps' `Tab`, or a wrapper that forwards its seven methods, for
+  an action nobody has been seen to run first. Not built.
 
 ## Evidence
 
@@ -170,7 +213,22 @@ All of it headless: no MCP host and no browser were available.
   `forget_hold` send.
 - `extension/src/lib.rs`: a connection that ends without an answer reads as `no_answer`.
 - `crates/ssoxy/tests/extension.rs`: `run --mcp` starts while the extension answers
-  `site_not_allowed`, and its request gets a 401 with the extension's words.
+  `site_not_allowed`, and its request gets a 401 with the extension's words; so does the bridge of
+  `ssoxy mcp`, which stays up and answers `initialize`. The same bridge started with no host
+  listening (the case that exited 70 with "not installed") answers `initialize`, tells a call to
+  start the browser without the endpoint or the OS's words, and, once a fake host runs and says the
+  site isn't allowed, tells the next call to click Allow.
+- `bridge.rs`: a source that can't reach the extension until a flag flips: `initialize` answered,
+  a listing and a call get `-32042` with the fixed words, the page's check shows the source's
+  words, and the call after the flag flips works.
+- `bridge.rs` tests (a source that says what the extension says, with a detail, reads silently
+  and reads a session once a flag flips): a host that opens URLs gets `-32042` for a listing and
+  for a `tools/call`, with the fixed words naming the site and the click, never "Sign in to" or
+  the detail; the page's check says `unreadable` and shows the extension's words, and the page its
+  own heading; the host hears `notifications/elicitation/complete` once the flag flips and its next
+  call works; a host that opens no URL reads the fixed words in the error. The wait for the watch
+  is real time (about three seconds): the loopback proxy's requests share the clock, so a paused
+  one would end their timeouts at once.
 - `crates/extension/tests/act.rs` (needs Chrome, CI only, **not run here**): the id the host
   chooses, a `close` that arrives while the run opens, `hold` freeing the rule and the next `goto`
   guarding it again, the hold's alarm and session entry gone once the tab is guarded again (or it
@@ -190,12 +248,80 @@ no field shows an Accept button in each of them, and the whole path in a real br
   both already, and the extension stays smaller with `hold` only freeing the rule.
 - **Holding the tab while keeping its rule** (the user's sign-in redirect to an identity
   provider would be blocked). Rejected: it breaks the sign-ins this wait is for.
-- **Asking in a dialog or a notification when the host can't elicit, for a site to allow.** Not
-  built: the page checks do (`attended`), and nothing in an MCP host without elicitation asks for
-  more than the failure's `user` text. Open for a later change.
+- **Asking in a dialog or a notification when the host can't elicit, for a site to allow.** Built
+  by ADR 0049 for `ssoxy web` (the notification and the wait); see above for the bridge.
+
+### The extension can't be used (`run --mcp`, `mcp`)
+
+*Added 2026-12-11.* The same host that shows an exited server as failed also met it when ssoxy
+could not use the extension for a reason that only the user puts right: the browser wasn't running
+yet (as at the start of a desktop session), the host wasn't registered, or one of the others
+below. A registered host with a closed browser already started `run --mcp` signed out (`NotReady`,
+ADR 0014), and so did the bridge, but the bridge told the host to click Allow, which is not the
+step. The rest was a plain error: exit 70, and a failed server that nobody could restart after the
+user ran `ssoxy setup` or started the browser.
+
+The extension's errors are one type, `Unavailable`, with its own words (`why`: the endpoint, the
+OS's error), what to do (`ask`: fixed words) and whether a plain command starts anyway (`soft`:
+only for a browser that isn't running, or a connected one that isn't the browser asked for).
+`ExtensionSource` hands them on as core's `NotConnected { why, ask }` when the command is an MCP
+server (`start_unallowed`) or the cause is soft; a plain command still stops with them, exit 70.
+The causes, each with its words for the host:
+
+| Cause | `ask` says |
+|---|---|
+| Nothing listens, a host is registered | Start the browser (named when one is asked for), click the extension's icon if it runs, `ssoxy setup` if ssoxy isn't set up there |
+| Nothing listens, another user owns the endpoint (`PermissionDenied`, ADR 0036) | Another user owns the endpoint: run ssoxy as the user who runs the browser |
+| No host registered | ssoxy isn't set up in a browser: `ssoxy setup --browser <names>` |
+| Every registration points at a missing file | Run `ssoxy setup --browser <names>` again |
+| A policy stops the extension | The policy words, and the doc that lists them |
+| The extension is connected in other browsers only | Start the one asked for, or pass `--browser <names>` |
+| Several browsers connected, none chosen | Pick one with `--browser <names>` or `browser` in the config file |
+| The extension is old, or the protocols differ | What is old, and which side updates (the host's own words) |
+| The host closed, or did not answer in 15 s (`no_answer`) | The browser didn't answer: try again in a moment, then click the icon |
+| Any other answer of the extension | That it failed, with its code; its text is on stderr |
+| The site isn't allowed, and a policy stops the extension in some of the browsers only | The click, as without a policy; the policy words are beside it on stderr |
+
+The proxy reads the cause (`Upstream::unreachable`, the `ask`) and answers 401 with the code
+`extension_not_connected` in place of `session_unreadable`: the one of ADR 0036 and 0038, whose
+description already covers a closed browser, an old extension and an open choice of browser. So a
+plain `ssoxy run` with the browser closed, which started the command with a 401 before, answers
+`extension_not_connected` now where it said `session_unreadable`.
+
+**Known gap.** An answer the host sent that doesn't parse (a malformed frame, which no released host
+or extension sends) is still a plain error: exit 70 at startup, and "click Allow" on a later read.
+Giving it words of its own ("update ssoxy and the extension") waits for a case that happens.
+
+**What leaves ssoxy is the `ask`, never the `why`.** The first version of this section put the
+source's own first line in the 401 body of `run --mcp` and in the desktop notification (`--notify
+auto`), and for the causes that used to exit 70 that first line holds the endpoint's path and the
+OS's error. A child prints its 401 and a notification is shown on the desktop, so both now carry
+the `ask`, and the page shows the `ask` too. The full `why` goes to stderr (an MCP host keeps it as
+the server's log), where the user looks for it: `ssoxy's stderr says why` ends the bridge's
+words. It is not written to `log.jsonl`, which never holds an error's text (ADR 0044).
+
+The bridge gives its host the same, as fixed words, and its refusal is not ADR 0038's: it relays a
+remote server's own MCP, so a call is refused with `-32042` and an elicitation of ssoxy's page (or an error that
+names it), where `ssoxy web` has a `needs_user` tool result. The code is in the 401 and on the
+page's check. Each call that reaches the proxy reads the session again, at most every three
+seconds (`reread_after`), so a call once the browser is up goes through, with no restart; the
+watch checks too and tells the host. What the host is told follows what stands in the way now: the
+bridge's check takes the proxy's words, so a browser that started but doesn't allow the site yet
+changes "Start the browser" into "click Allow". The host's retry after the elicitation is
+unmeasured here too.
+
+**A startup race.** The host (the native messaging host the browser starts) listens only after the
+extension's `hello`, so ssoxy that starts before it finds nothing listening, which is the first
+row and retries on every call. `no_answer` is the host's own 15 s timeout, or a connection that
+closed: a host already listening whose extension doesn't answer, as a browser that is still
+loading its profile might. Read from `host.rs`, and not measured at a login, so it is told as a
+retry too, and it is one: the next call reads again.
 
 ## Consequences
 
+- An MCP server whose browser isn't running yet, or whose host isn't set up, shows as running and
+  says what to do, instead of failing and needing a restart. `ssoxy run --mcp` and `ssoxy mcp`
+  with no host exit 0 until the host stops them, where they exited 70 (`ssoxy run` still does).
 - `ssoxy web mcp` no longer ends a call that the user could end in half a minute, in a host that
   can ask. The agent's own retry is the fallback for the rest.
 - An MCP server that waits on the user's click shows as running to its host. Its first requests

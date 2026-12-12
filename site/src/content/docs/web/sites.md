@@ -13,6 +13,9 @@ one `.jsonc` file per site, read in file-name order. They use the format of the
 commands and MCP servers `run` and `mcp` take in place of a URL; both kinds of id follow
 [one rule](#ids).
 
+To start an entry for a site that isn't in the catalog, let ssoxy draft one from a results page:
+[Draft an entry for a new site](/web/new/).
+
 To add an entry someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
 it, shows which hosts will load with your signed-in session, which hosts its actions act on
 when it has any, the marks it adds for
@@ -67,7 +70,9 @@ A catalog file looks like this:
 | `place` | For a `stay`: how to read a place's own page, which a result's `url` opens. `each` is a CSS selector for each offer on it (and `ready` one that matches once they are in); `fields` read each offer, with `provider`, `price` (a night), `cancellation` (when the offer is free to cancel) and `guests`; `page` reads the page's own `address` and `neighborhood`. `search_stays` opens the first `offers` places this way, and notes the places whose page listed no offer. |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `ready` | A CSS selector that matches once results are on the page. |
-| `scroll` | Screens to scroll first, for pages that load more as they scroll. |
+| `scroll` | Screens to scroll first, for pages that load more as they scroll. A site with one loads in a browser, never in the quiet fetch. |
+| `render` | `true` for a site whose page needs its scripts to run before it shows its results, so that ssoxy's own browser loads it at once. Under `cookies` and `capture`, ssoxy first fetches a page with a plain HTTP request that has Chrome's fingerprint ([how](/web/browsers/#the-quiet-fetch)) and loads it again in the browser only when the response says it needs scripts (a `<noscript>` that asks for JavaScript, or an empty app root with scripts to fill it, and no text of its own). Default `false`: set it yourself for a client-rendered site whose first response doesn't say so, such as one that holds some of the results, or something that looks like them, and not all. Under `extension` it changes nothing. |
+| `page_request` | For a site whose page draws only some of its results, but loads all of them from a request of its own: `{ "path", "each", "fields" }`. In your browser, once the page has loaded, the extension finds the latest `fetch` or XHR request the page made to its own site with a path ending in `path` (`/api/v4/search/search_items`), calls it again in the page with `GET`, so the page's own scripts sign it as they do their own, and hands ssoxy the body, which must be JSON. `each` is the JSON Pointer of the array of results in it and `fields` read each one, as for an `each` of data: a `pointer` or `template` rule, a plain string being a pointer. Only requests of the page's own origin are picked, and an answer that came from another origin (a redirect) is dropped; the extension reads nothing of what it hands over (up to 4,194,304 characters). It waits at most 5 seconds for the page to have made the request, and doesn't look on a page that needs you (a captcha, a sign-in). The `fields` write numbers as JSON does, whatever the entry's `decimal` says of its pages, and the entry's `page` fields read only the HTML, so a result from the request has none. Shopee's `sponsored` isn't read: its ad fields (`adsid`, `display_ad_tag`) did not match the page's own "Anúncio" labels when checked, 2026-12-10. The entry's own `each` and `fields` stay: a browser that can't replay the request (an older extension, a page that made none, an answer that isn't the list) reads the page's HTML as before, and the answer's `warnings` say so. [Shopee's definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/shopee.jsonc) has one. ssoxy's own browser doesn't replay it yet. To find a site's `path` and its pointers, probe the page: [Find where a page's data comes from](/web/probe/). |
 | `each` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "pointer": "/results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) matches just before the data, such as `app\.init\(`: the data (a `{` or `[`) follows the match, spaces aside, or a quoted string right after it holds the data as text from its first `{` or `[`. Each match reads one value, up to where its brackets close. Every match is tried, and a list with entries wins over an empty one; reading stops after 8 MB of script over every match on a page, and ssoxy then says the page was too long to read rather than that it found nothing. The data may be written as JavaScript: an unquoted key, a name or a number such as `200`, reads as that key, any other bare name (`undefined`, `NaN`, `-Infinity`, a variable) or `@12` reference reads as `null`, and `.5`, `5.` and `+1` read as numbers. Strings in single quotes, escapes JSON lacks (`\x41`, `\'`), hex numbers (`0x1F`), BigInts (`1n`), `5.e3`, `1_000`, `- Infinity` with a space, sums (`1+2`), calls such as `new Date()`, comments and trailing commas don't read, and one of them anywhere in the value leaves the page without its data. A number key keeps its spelling: `{1e3: 1}` reads as key `1e3`, where JavaScript has `1000`. Such data is in the page as soon as it loads, so it needs no `ready`, and a tab in the background reads it before drawing. A page without it, or without a list at `pointer`, may not have finished loading, and ssoxy says so; only an empty list there is an empty result. |
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. With `each` from a script's data, they read that data (pointers from its top, such as `/results/paging/total`); else the page's elements. A `shop`'s `related`, when it finds a value, says the store found nothing for the query: its products come marked `related`, and its `products_total` count leaves them out. A product whose title holds every word of the query (case and accents aside) is a match all the same. A `stay`'s `checkin`, `checkout` (as `yyyy-mm-dd`) and `adults` say what the page priced: the answer's `observed`, which `search_stays` compares with the trip asked. |
@@ -139,6 +144,7 @@ or a list of these, where the first that finds a value wins.
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
 | `strip_params` | For URLs: drop these query parameters, such as `["srsltid"]`, and keep the rest. |
 | `protobuf` | For a link that keeps a message in a query parameter: `{ "param": "ts", "path": "3.2.2.1", "date": true }` reads the field at the path (field numbers from the top, joined by dots; a list's first value) of the message in `param`. `date` reads a message of year (1), month (2) and day (3) as `yyyy-mm-dd`; `count` reads how many times the field is there. Nothing when the link lacks the parameter, the message or the field. |
+| `divide` | For JSON items: the value is a number in small units; divide it by this number and round to two decimals. Shopee writes `7836000` for R$ 78,36, so its `price` has `"divide": 100000`. |
 | `prefix`, `suffix` | Text put before and after the value once `matches` has cut it, such as a site's address before an id and `.html` after it. |
 
 ssoxy checks the file when it starts: a bad selector (also inside a template's braces), a bad
@@ -187,6 +193,12 @@ CompareMania's "Somente assinantes podem visualizar". On a page that holds none 
 asked for, the tool answers `needs_user` with the reason `subscription` instead of an empty result; a page with results is
 read as usual, whatever else it says.
 
+`captcha` also takes `headers`: lowercase pieces of what the quiet fetch's response said of itself,
+a header line (`cf-mitigated: challenge`) or a cookie's name (`cookie datadome`), as a bot-management
+product sets them. They mean a check only when the response is an error (401, 403, 405, 429, 503) or
+a success that shows no text of its own, because a protected site sets the cookies on its
+ordinary pages too. A browser's page has none.
+
 Each of `captcha`, `sign_in`, `consent` and `subscription` takes `hosts` (the host starts with one), `paths` (the
 path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
 page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
@@ -202,7 +214,7 @@ or article text`.
 
 Two built-in sites rely on this. Shopee (`search_products`, only when named) draws its results with
 scripts and shows a bot check, or its sign-in page, to a browser that isn't signed in to it; the
-definition lists `shopee.com.br` as its `session` and waits for a product link. A Shopee search returns only its first few results (3 to 4 on 2026-12-10): your browser reads it in a background tab, and Shopee draws the rest of its cards only when they scroll into view, which a hidden tab never does. Booking.com
+definition lists `shopee.com.br` as its `session` and waits for a product link. Shopee draws only its first few result cards in a background tab (3 to 4 on 2026-12-10), so its definition reads the data the page loads instead: its `page_request` replays the page's own search request, which lists all of them (58 to 60 in the two searches measured). An extension that is too old for that step reads the cards, with a warning. Booking.com
 (`search_website`, as `booking` or `booking.com`) loads only in your browser and names its own
 CAPTCHA page. When either shows a check, the tool says the page needs you and, in your running
 browser, waits for you to answer it there.

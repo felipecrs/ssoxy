@@ -2,7 +2,8 @@
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
 use crate::browser::{Browser, Via};
-use crate::check::{Checked, Results, Run};
+use crate::check::{Checked, Env, Results, Run};
+use crate::draft;
 use crate::failure::{Code, Failure};
 use crate::items::Detail;
 use crate::markdown::Extract;
@@ -55,6 +56,27 @@ pub enum Command {
         /// The most characters to print.
         #[arg(long, default_value_t = mcp::MAX_LENGTH)]
         max_length: usize,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Tell how a page can be read, by its structure: the requests it makes, the shape of the
+    /// JSON it carries, the names of its cookies and what CSS selectors match, never a value.
+    /// For finding where a site's data comes from before writing its catalog entry. Needs the
+    /// extension: the page loads in your browser.
+    Probe {
+        url: String,
+        /// A CSS selector to try on the page's HTML: how many elements match, and the tag and
+        /// attribute names of the first. Repeatable, at most 10. Structural only (tags, #ids,
+        /// .classes, `[attr]` being there, combinators, :not() :is() :where() :has(),
+        /// :nth-child()): one that tests a text or a value would tell it, a guess at a time.
+        #[arg(long = "select")]
+        selects: Vec<String>,
+        /// A URL path, such as `/api/v4/search`: the shape of what the page's own request to a
+        /// path ending with it answers, as JSON, never a value. ssoxy calls that request again
+        /// in the page, once, with your session, as a `page_request` of a catalog entry does: a
+        /// `GET`, which a page that changes something on a `GET` would do again.
+        #[arg(long)]
+        request: Option<String>,
         #[command(flatten)]
         out: Out,
     },
@@ -236,6 +258,37 @@ pub enum CatalogCommand {
         /// it.
         #[arg(long, value_name = "FILE")]
         write_status: Option<std::path::PathBuf>,
+        /// Run each case against the page `web catalog new` saved for the entry, in the
+        /// `fixtures` folder of your catalog, with no browser and no network. Without entries,
+        /// every one of yours that has a saved page.
+        #[arg(long, conflicts_with_all = ["report", "write_status"])]
+        saved: bool,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Draft an entry for a site that isn't in the catalog, from a results page of it. Search for
+    /// something on the site, then pass the address of the page and the words you searched for:
+    /// ssoxy loads it in your browser, finds where the results are (schema.org data, the elements
+    /// the page repeats, the JSON in its scripts, or the request it makes), writes an entry that
+    /// reads them with a test case, and a saved page to check it by with `catalog check --saved`.
+    /// It saves nothing before you say yes, asks again before it replaces a file (`--yes` never
+    /// does), and says what it could not draft. The saved page keeps only the first ten results, cut to what the draft reads: read
+    /// it before sharing it. See https://ssoxy.felipecrs.com/web/new/.
+    New {
+        /// The address of a results page of the site, for the text you searched for.
+        url: String,
+        /// The text you searched for there, which becomes `{query}` in the address.
+        #[arg(long)]
+        query: String,
+        /// The entry's id, and its file's name. Default: from the site's name.
+        #[arg(long)]
+        id: Option<String>,
+        /// Print the draft, and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Save it without asking. It still refuses to replace a file: remove it first.
+        #[arg(long, conflicts_with = "dry_run")]
+        yes: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -287,14 +340,19 @@ fn param(s: &str) -> Result<(String, String), String> {
 
 #[derive(Args, Debug)]
 pub struct BrowserArgs {
+    /// How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file,
+    /// else `method`, else `extension`.
+    #[arg(long, value_enum)]
+    method: Option<Method>,
     /// ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods.
-    /// Default: `browser` in the ssoxy config file when it is Chromium-based, else the first of
-    /// these that is installed. Under the `extension` method, pages load in the browser that
-    /// runs the extension: this one, or the config file's, when it runs in more than one.
+    /// Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based,
+    /// else the first of these that is installed. Under the `extension` method, pages load in the
+    /// browser that runs the extension: this one, or the config file's, when it runs in more
+    /// than one.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
-    /// Desktop notifications, such as the one saying a page needs you. `auto` turns them off when
-    /// `CI` is set.
+    /// The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is
+    /// set or there is no desktop (and `never` leaves only the line on stderr).
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     notify: Notify,
     /// Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns
@@ -328,6 +386,7 @@ impl Command {
             Command::Mcp(_) => "web mcp",
             Command::Search { .. } => "web search",
             Command::Fetch { .. } => "web fetch",
+            Command::Probe { .. } => "web probe",
             Command::Products { .. } => "web products",
             Command::Stays { .. } => "web stays",
             Command::Flights { .. } => "web flights",
@@ -338,6 +397,7 @@ impl Command {
                 CatalogCommand::List { .. } => "web catalog list",
                 CatalogCommand::Add { .. } => "web catalog add",
                 CatalogCommand::Check { .. } => "web catalog check",
+                CatalogCommand::New { .. } => "web catalog new",
             },
             Command::Actions { command } => match command {
                 ActionsCommand::List { .. } => "web actions list",
@@ -351,7 +411,11 @@ impl Command {
     /// search, which loads the engine's.
     pub fn host(&self) -> Option<String> {
         let address = match self {
-            Command::Fetch { url, .. } => url,
+            Command::Fetch { url, .. }
+            | Command::Probe { url, .. }
+            | Command::Catalog {
+                command: CatalogCommand::New { url, .. },
+            } => url,
             // A domain or URL, or the id of a catalog entry, which names no host.
             Command::Website { website, .. } if website.contains(['.', ':']) => website,
             _ => return None,
@@ -366,10 +430,11 @@ impl Command {
             Command::Mcp(_) => Json::default(),
             Command::Catalog { command } => match command {
                 CatalogCommand::List { json } | CatalogCommand::Add { json, .. } => *json,
-                CatalogCommand::Check { out, .. } => out.json,
+                CatalogCommand::Check { out, .. } | CatalogCommand::New { out, .. } => out.json,
             },
             Command::Search { out, .. }
             | Command::Fetch { out, .. }
+            | Command::Probe { out, .. }
             | Command::Products { out, .. }
             | Command::Stays { out, .. }
             | Command::Flights { out, .. }
@@ -393,7 +458,10 @@ pub fn run(command: Command) -> Result<u8> {
 
 fn dispatch(command: Command) -> Result<u8> {
     let rt = ssoxy_core::run::runtime()?;
-    let done = rt.block_on(async_dispatch(command));
+    // On the heap: `block_on` keeps its future on the main thread's stack, and every command's
+    // future is in this one. At 1 MB on Windows, a debug build overflowed it as the results grew
+    // by a field.
+    let done = rt.block_on(Box::pin(async_dispatch(command)));
     // The MCP server's read of stdin holds a thread until the host writes or closes it: waiting
     // for that thread would keep a run that Ctrl-C or SIGTERM stopped alive.
     rt.shutdown_background();
@@ -436,14 +504,22 @@ async fn async_dispatch(command: Command) -> Result<u8> {
                 yes,
                 json,
             } => return add(file, *force, *yes, *json).await,
+            // Loads no page: the saved ones are read.
+            CatalogCommand::Check {
+                saved: true,
+                entries,
+                out,
+                ..
+            } => return check_saved(entries, out),
             // Loads pages: it goes on to the browser below.
-            CatalogCommand::Check { .. } => {}
+            CatalogCommand::Check { .. } | CatalogCommand::New { .. } => {}
         }
     }
     let args = match &command {
         Command::Mcp(b) => b,
         Command::Search { out, .. }
         | Command::Fetch { out, .. }
+        | Command::Probe { out, .. }
         | Command::Products { out, .. }
         | Command::Stays { out, .. }
         | Command::Flights { out, .. }
@@ -451,7 +527,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         | Command::Website { out, .. }
         | Command::Cashback { out, .. }
         | Command::Catalog {
-            command: CatalogCommand::Check { out, .. },
+            command: CatalogCommand::Check { out, .. } | CatalogCommand::New { out, .. },
         } => &out.browser,
         Command::Actions { command } => match command {
             ActionsCommand::List { out, .. }
@@ -465,7 +541,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
     // deletes the profile it left (`browser::sweep`).
     let done = tokio::select! {
-        done = serve(command, web) => done,
+        done = Box::pin(serve(command, web)) => done,
         code = stopped() => {
             // A question still open, such as a capture's for the screen, closes as Not now.
             ssoxy_core::ask::close();
@@ -521,16 +597,19 @@ async fn stopped() -> u8 {
 async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
     match command {
         Command::Mcp(_) => {
-            // The host keeps stderr as the server's log: say how each page went there.
-            (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
-            let server = Server::new(web, acting()?);
-            server
-                .serve(rmcp::transport::stdio())
-                .await
-                .context("starting the MCP server")?
-                .waiting()
-                .await?;
-            Ok(0)
+            Box::pin(async move {
+                // The host keeps stderr as the server's log: say how each page went there.
+                (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
+                let server = Server::new(web, acting()?);
+                server
+                    .serve(rmcp::transport::stdio())
+                    .await
+                    .context("starting the MCP server")?
+                    .waiting()
+                    .await?;
+                Ok(0)
+            })
+            .await
         }
         Command::Search {
             query,
@@ -538,8 +617,11 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             page,
             out,
         } => {
-            let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.search(&query, engine.as_deref(), page.max(1))).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Fetch {
             url,
@@ -548,12 +630,27 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             max_length,
             out,
         } => {
-            let extract = match extract {
-                ExtractArg::Auto => Extract::Auto,
-                ExtractArg::Page => Extract::Page,
-            };
-            let got = web.fetch(&url, extract, start_index, max_length).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let extract = match extract {
+                    ExtractArg::Auto => Extract::Auto,
+                    ExtractArg::Page => Extract::Page,
+                };
+                let got = Box::pin(web.fetch(&url, extract, start_index, max_length)).await?;
+                answer(&out, &got)
+            })
+            .await
+        }
+        Command::Probe {
+            url,
+            selects,
+            request,
+            out,
+        } => {
+            Box::pin(async move {
+                let got = Box::pin(web.probe(&url, &selects, request.as_deref())).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Products {
             query,
@@ -564,9 +661,19 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             cashback,
             out,
         } => {
-            let got =
-                (web.shop_at(&query, &sources, sort, per_source.max(1), cashback, detail)).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.shop_at(
+                    &query,
+                    &sources,
+                    sort,
+                    per_source.max(1),
+                    cashback,
+                    detail,
+                ))
+                .await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Stays {
             place,
@@ -580,9 +687,9 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             cashback,
             out,
         } => {
-            let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
-            let mut got = web
-                .stays(
+            Box::pin(async move {
+                let trip = crate::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
+                let mut got = Box::pin(web.stays(
                     &place,
                     &trip,
                     adults.is_some(),
@@ -590,12 +697,14 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     sort,
                     per_source.max(1),
                     offers,
-                )
+                ))
                 .await?;
-            if cashback {
-                web.stays_cashback(&mut got).await;
-            }
-            answer(&out, &got)
+                if cashback {
+                    Box::pin(web.stays_cashback(&mut got)).await;
+                }
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Flights {
             from,
@@ -609,28 +718,39 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             cashback,
             out,
         } => {
-            let journey =
-                crate::tools::journey(&from, &to, &depart, ret.as_deref(), adults.unwrap_or(1))?;
-            let mut got = (web.flights(
-                &journey,
-                adults.is_some(),
-                &sources,
-                sort,
-                per_source.max(1),
-            ))
-            .await?;
-            if cashback {
-                web.flights_cashback(&mut got, sort).await;
-            }
-            answer(&out, &got)
+            Box::pin(async move {
+                let journey = crate::tools::journey(
+                    &from,
+                    &to,
+                    &depart,
+                    ret.as_deref(),
+                    adults.unwrap_or(1),
+                )?;
+                let mut got = Box::pin(web.flights(
+                    &journey,
+                    adults.is_some(),
+                    &sources,
+                    sort,
+                    per_source.max(1),
+                ))
+                .await?;
+                if cashback {
+                    Box::pin(web.flights_cashback(&mut got, sort)).await;
+                }
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Promos {
             program,
             sources,
             out,
         } => {
-            let got = web.promos(program.as_deref(), &sources).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.promos(program.as_deref(), &sources)).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Website {
             website,
@@ -638,12 +758,15 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             page,
             out,
         } => {
-            let got = web.search_site(&website, &query, page.max(1)).await?;
+            let got = Box::pin(web.search_site(&website, &query, page.max(1))).await?;
             answer(&out, &got)
         }
         Command::Cashback { store, out } => {
-            let got = web.cashback(&store).await?;
-            answer(&out, &got)
+            Box::pin(async move {
+                let got = Box::pin(web.cashback(&store)).await?;
+                answer(&out, &got)
+            })
+            .await
         }
         Command::Catalog {
             command:
@@ -651,14 +774,43 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     entries,
                     report,
                     write_status,
+                    saved: _,
                     out,
                 },
         } => {
-            // Nobody is asked to answer a page here: an entry that needs the user is its result.
-            let web = web.attended(false);
-            check(&web, &entries, report, write_status.as_deref(), &out).await
+            Box::pin(async move {
+                // Nobody is asked to answer a page here: an entry that needs the user is its result.
+                let web = web.attended(false);
+                Box::pin(check(&web, &entries, report, write_status.as_deref(), &out)).await
+            })
+            .await
         }
-        Command::Actions { command } => actions(command, web).await,
+        Command::Catalog {
+            command:
+                CatalogCommand::New {
+                    url,
+                    query,
+                    id,
+                    dry_run,
+                    yes,
+                    out,
+                },
+        } => {
+            Box::pin(async move {
+                Box::pin(new_entry(
+                    &web,
+                    &url,
+                    &query,
+                    id.as_deref(),
+                    dry_run,
+                    yes,
+                    &out,
+                ))
+                .await
+            })
+            .await
+        }
+        Command::Actions { command } => Box::pin(actions(command, web)).await,
         Command::Catalog { .. } => unreachable!("handled before"),
     }
 }
@@ -754,6 +906,265 @@ async fn check(
     Ok(run.exit_code())
 }
 
+/// `ssoxy web catalog check --saved`: each chosen entry's case, run against the page saved for it.
+fn check_saved(ids: &[String], out: &Out) -> Result<u8> {
+    let dir = catalog(&Paths::get()?);
+    let sites = Sites::load(&dir)?;
+    let saved =
+        |id: &str| std::fs::read_to_string(dir.join("fixtures").join(format!("{id}.html"))).ok();
+    let chosen: Vec<&Site> = match ids.is_empty() {
+        true => sites
+            .iter()
+            .filter(|s| s.source.is_some() && s.test.is_some() && saved(&s.id).is_some())
+            .collect(),
+        false => chosen(&sites, ids)?,
+    };
+    if chosen.is_empty() {
+        ssoxy_core::bail_usage!(
+            "no entry of yours has a saved page in {}: `ssoxy web catalog new` saves one",
+            dir.join("fixtures").display()
+        );
+    }
+    let mut done = Vec::<Checked>::new();
+    for site in chosen {
+        let Some(html) = saved(&site.id) else {
+            ssoxy_core::bail_usage!(
+                "`{}` has no saved page: {} is where `ssoxy web catalog new` saves it",
+                site.id,
+                dir.join("fixtures")
+                    .join(format!("{}.html", site.id))
+                    .display()
+            );
+        };
+        let got = crate::tools::saved(site, &html)?;
+        if !out.json.json {
+            println!("{}", printable(&got.line()));
+        }
+        done.push(got);
+    }
+    let run = Run::new(Env::here("saved page", None), done);
+    if out.json.json {
+        show(out, run.exit_code() == 0, &run, "", &[]);
+    } else {
+        println!("{}", run.summary());
+        for line in run.todo() {
+            println!("{}", printable(&line));
+        }
+    }
+    Ok(run.exit_code())
+}
+
+/// `ssoxy web catalog new`: the draft of an entry, shown, and saved in the user's catalog once
+/// they say yes (or `yes`). A file that is there is replaced only when the user says so at a
+/// terminal: `yes` never replaces one.
+async fn new_entry(
+    web: &Web<Browser>,
+    url: &str,
+    query: &str,
+    id: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+    out: &Out,
+) -> Result<u8> {
+    use std::io::IsTerminal as _;
+    let tty = std::io::stdin().is_terminal();
+    let dir = catalog(&Paths::get()?);
+    // What can stop the save is known before a page loads.
+    if !dry_run
+        && let Some(host) = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+    {
+        let id = id.map_or_else(|| draft::names(&host).id, str::to_owned);
+        ready(&dir, &id, yes, tty)?;
+    }
+    let mut got = web.draft(url, query, id).await?;
+    if dry_run {
+        let page = match &got.saved_page {
+            Some(html) => {
+                let lines: Vec<&str> = html.lines().collect();
+                let more = lines.len().saturating_sub(DRY_RUN_LINES);
+                let tail = if more > 0 {
+                    format!("\n… {more} more lines")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "\nThe saved page ({} bytes):\n{}{tail}\n",
+                    html.len(),
+                    lines[..lines.len().min(DRY_RUN_LINES)].join("\n")
+                )
+            }
+            None => String::new(),
+        };
+        let text = format!("{}{}{}", got.draft, todo_lines(&got.could_not), page);
+        show(out, true, &got, &text, &got.warnings);
+        return Ok(0);
+    }
+    if !yes {
+        eprintln!("{}", printable(&got.draft));
+        for line in todo_lines(&got.could_not).lines() {
+            eprintln!("{}", printable(line));
+        }
+        match &got.saved_page {
+            Some(_) => eprintln!(
+                "\nThe saved page ({} bytes) keeps the first {} results, cut to what the draft reads. \
+                 Read it before you share it: a page can show your name or your location.",
+                got.saved_page_bytes.unwrap_or(0),
+                draft::KEPT
+            ),
+            None => eprintln!("\nThere is no saved page for it."),
+        }
+    }
+    let mut ask = |question: &str| -> Result<bool> {
+        eprint!("{question} [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+    };
+    save(&dir, &mut got, yes, tty, &mut ask)?;
+    // The saved page is on disk now: the answer says where, not what is in it.
+    got.saved_page = None;
+    let written = got.written.as_ref().expect("saved");
+    let text = format!(
+        "Saved {}{}\n{}Next: `ssoxy web catalog check {}`{}",
+        written.entry,
+        written
+            .saved_page
+            .as_ref()
+            .map_or(String::new(), |p| format!(" and {p}")),
+        todo_lines(&got.could_not),
+        got.id,
+        match &written.saved_page {
+            Some(_) => format!(
+                ", or `ssoxy web catalog check {} --saved` with no browser",
+                got.id
+            ),
+            None => String::new(),
+        }
+    );
+    show(out, true, &got, &text, &got.warnings);
+    Ok(0)
+}
+
+/// How many lines of the saved page `--dry-run` prints.
+const DRY_RUN_LINES: usize = 60;
+
+/// Whether the entry `id` can be saved in `dir`: with `yes`, none of its files may be there (it
+/// never replaces one), and without it there must be a terminal to ask at.
+fn ready(dir: &std::path::Path, id: &str, yes: bool, tty: bool) -> Result<()> {
+    if yes {
+        let files = [
+            dir.join(format!("{id}.jsonc")),
+            dir.join("fixtures").join(format!("{id}.html")),
+        ];
+        if let Some(p) = files.iter().find(|p| p.exists()) {
+            let f = Failure::new(
+                Code::InvalidInput,
+                format!(
+                    "{} is there already: --yes doesn't replace a file",
+                    p.display()
+                ),
+            )
+            .agent("Remove the file, or pick another id with `--id`.");
+            return Err(f.into());
+        }
+    } else if !tty {
+        return Err(Failure::new(
+            Code::Declined,
+            "not saved: pass --yes to save it without a terminal to ask in, or --dry-run to print it",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Writes the draft's saved page and then its entry in `dir`, after `ask` says yes to saving
+/// them, and to replacing a file that is there (`yes` skips the first question and never
+/// replaces). A file is created, never opened over one that appeared meanwhile, and a saved page
+/// made here goes again when the entry can't be written: no entry is left whose case has no page.
+pub(crate) fn save(
+    dir: &std::path::Path,
+    got: &mut crate::tools::Drafted,
+    yes: bool,
+    tty: bool,
+    ask: &mut dyn FnMut(&str) -> Result<bool>,
+) -> Result<()> {
+    ready(dir, &got.id, yes, tty)?;
+    let entry = dir.join(format!("{}.jsonc", got.id));
+    let fixture = got
+        .saved_page
+        .as_ref()
+        .map(|_| dir.join("fixtures").join(format!("{}.html", got.id)));
+    let files: Vec<&std::path::PathBuf> = [Some(&entry), fixture.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let there: Vec<&std::path::PathBuf> = files.iter().copied().filter(|p| p.exists()).collect();
+    let declined = |why: &str| -> anyhow::Error { Failure::new(Code::Declined, why).into() };
+    if !yes {
+        let names: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+        if !ask(&format!("Save {}?", names.join(" and ")))? {
+            return Err(declined("not saved: you didn't say yes"));
+        }
+        if !there.is_empty() {
+            let names: Vec<String> = there.iter().map(|p| p.display().to_string()).collect();
+            if !ask(&format!(
+                "{} is there already. Replace it?",
+                names.join(" and ")
+            ))? {
+                return Err(declined("not saved: you didn't say replace"));
+            }
+        }
+    }
+    std::fs::create_dir_all(dir.join("fixtures"))
+        .with_context(|| format!("creating {}", dir.display()))?;
+    let write = |path: &std::path::Path, text: &str| -> Result<()> {
+        use std::io::Write as _;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        match path.exists() {
+            true => options.truncate(true),
+            false => options.create_new(true),
+        };
+        let mut file = options
+            .open(path)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.write_all(text.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
+    };
+    let mut made: Vec<&std::path::PathBuf> = Vec::new();
+    if let (Some(path), Some(html)) = (&fixture, &got.saved_page) {
+        let new = !path.exists();
+        write(path, html)?;
+        if new {
+            made.push(path);
+        }
+    }
+    if let Err(e) = write(&entry, &got.draft) {
+        for path in made {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(e);
+    }
+    got.written = Some(crate::tools::Written {
+        entry: entry.display().to_string(),
+        saved_page: fixture.as_ref().map(|p| p.display().to_string()),
+    });
+    Ok(())
+}
+
+/// What the draft could not do, as lines to finish.
+fn todo_lines(could_not: &[String]) -> String {
+    match could_not.is_empty() {
+        true => String::new(),
+        false => {
+            let lines: Vec<String> = could_not.iter().map(|l| format!("- {l}")).collect();
+            format!("\nTo finish:\n{}\n", lines.join("\n"))
+        }
+    }
+}
+
 async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
     match command {
         ActionsCommand::List {
@@ -762,34 +1173,40 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             params,
             out,
         } => {
-            let got = match entry {
-                None => web.catalog(None)?,
-                Some(entry) => {
-                    let params = params.into_iter().collect();
-                    web.list_actions(&entry, action.as_deref(), &params).await?
-                }
-            };
-            show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
-            Ok(u8::from(got.partial()))
+            Box::pin(async move {
+                let got = match entry {
+                    None => web.catalog(None)?,
+                    Some(entry) => {
+                        let params = params.into_iter().collect();
+                        Box::pin(web.list_actions(&entry, action.as_deref(), &params)).await?
+                    }
+                };
+                show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
+                Ok(u8::from(got.partial()))
+            })
+            .await
         }
         ActionsCommand::Notify { out } => {
-            let (mut all, mut notes) = (Vec::new(), Vec::new());
-            for a in web.catalog(None)?.actions {
-                if a.params.is_empty() {
-                    let got = web
-                        .list_actions(&a.site, Some(&a.action), &BTreeMap::new())
-                        .await?;
-                    all.extend(got.actions);
-                    notes.extend(got.warnings);
+            Box::pin(async move {
+                let (mut all, mut notes) = (Vec::new(), Vec::new());
+                for a in web.catalog(None)?.actions {
+                    if a.params.is_empty() {
+                        let got =
+                            Box::pin(web.list_actions(&a.site, Some(&a.action), &BTreeMap::new()))
+                                .await?;
+                        all.extend(got.actions);
+                        notes.extend(got.warnings);
+                    }
                 }
-            }
-            let got = Actions {
-                actions: all,
-                warnings: notes,
-            };
-            tell_new(&got);
-            show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
-            Ok(u8::from(got.partial()))
+                let got = Actions {
+                    actions: all,
+                    warnings: notes,
+                };
+                tell_new(&got);
+                show(&out, !got.partial(), &got, &listed(&got), &got.warnings);
+                Ok(u8::from(got.partial()))
+            })
+            .await
         }
         ActionsCommand::Run {
             entry,
@@ -798,23 +1215,26 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             items,
             out,
         } => {
-            let params = params.into_iter().collect();
-            let plan = web.plan_action(&entry, &action, &params, &items).await?;
-            let Some(confirmed) = confirm_here(&plan).await? else {
-                let f = Failure::new(Code::Declined, "you didn't confirm, so nothing was done");
-                return Err(f.into());
-            };
-            // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
-            let stop = &crate::actions::CancellationToken::new();
-            let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
-            show(
-                &out,
-                ran.exit_code() == 0,
-                &ran,
-                &outcomes(&ran),
-                &ran.warnings,
-            );
-            Ok(ran.exit_code())
+            Box::pin(async move {
+                let params = params.into_iter().collect();
+                let plan = Box::pin(web.plan_action(&entry, &action, &params, &items)).await?;
+                let Some(confirmed) = Box::pin(confirm_here(&plan)).await? else {
+                    let f = Failure::new(Code::Declined, "you didn't confirm, so nothing was done");
+                    return Err(f.into());
+                };
+                // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
+                let stop = &crate::actions::CancellationToken::new();
+                let ran = Box::pin(web.act(&plan, &acting()?, confirmed, None, stop)).await?;
+                show(
+                    &out,
+                    ran.exit_code() == 0,
+                    &ran,
+                    &outcomes(&ran),
+                    &ran.warnings,
+                );
+                Ok(ran.exit_code())
+            })
+            .await
         }
     }
 }
@@ -1119,7 +1539,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     config.warn();
     crate::browser::check_allow(&config.allow)?;
     // One browser loads every page, the one the method names: never the other (ADR 0025).
-    let method = config.method.map_or_else(Method::default, |m| m.0);
+    let method = b.method.unwrap_or_else(|| config.web_method());
     // Only ssoxy's own browser needs one installed: the extension's loads the pages, so `kind`
     // goes unused there.
     let kind = match method {
@@ -1135,7 +1555,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
             let src = ssoxy_cookies::SourceArgs {
                 // Unread: each read names its own target.
                 target: Url::parse("about:blank")?,
-                browser: config.browser.map_or(AnyBrowser::Chromium(kind), |b| b.0),
+                browser: cookies_browser(b.browser, kind, &config),
                 profile: None,
             };
             (
@@ -1146,8 +1566,19 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
     let browser = Browser::new(kind, config.lang.clone(), via);
-    if via == Via::User {
-        browser.act_through(Arc::new(crate::act::extension::NativeHost));
+    match via {
+        Via::User => browser.act_through(Arc::new(crate::act::extension::NativeHost)),
+        // The quiet tier is for ssoxy's own browser alone (ADR 0058).
+        // If it can't be built, the browser still loads the pages: a line says so.
+        Via::Own if config.web_quiet() => {
+            if let Err(e) = browser.enable_quiet() {
+                ssoxy_core::eprintln!(
+                    "ssoxy web: the quiet fetch could not start ({e:#}), so pages load in ssoxy's \
+                     own browser. Set `web.quiet` to false in the config to stop this line"
+                );
+            }
+        }
+        Via::Own => {}
     }
     let web = Web::new(
         browser.clone(),
@@ -1155,6 +1586,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         &config.allow,
     )
     .attended(attended)
+    .ask_never(b.ask == ssoxy_core::ask::Ask::Never)
     .saving_allow(Arc::new(save_allow))
     .with_points_value(config.points_value.clone());
     let web = match cookies {
@@ -1223,15 +1655,24 @@ fn exit_of(got: &impl Answer) -> u8 {
     u8::from(got.failed() || got.partial())
 }
 
-/// The browser whose extension loads the pages: `--browser`, else the config file's `browser` when
-/// the extension runs in it, else none, for the one that is connected. Never the first installed.
-pub(crate) fn extension_browser(
+/// The browser whose cookie store `ssoxy web` reads: `--browser`, else the config file's
+/// `web.browser` or `browser`, which may be Firefox, else `kind`, the one `pick` found.
+fn cookies_browser(flag: Option<BrowserKind>, kind: BrowserKind, config: &Config) -> AnyBrowser {
+    let flag = flag.map(AnyBrowser::Chromium);
+    flag.or_else(|| config.web_browser())
+        .unwrap_or(AnyBrowser::Chromium(kind))
+}
+
+/// The browser whose extension loads the pages: `--browser`, else the config file's `web.browser`
+/// or `browser` when the extension runs in it, else none, for the one that is connected. Never the
+/// first installed.
+pub fn extension_browser(
     flag: Option<BrowserKind>,
     config: &Config,
 ) -> Result<Option<ssoxy_extension::HostBrowser>> {
     use ssoxy_extension::HostBrowser;
     let Some(kind) = flag else {
-        return Ok(match config.browser.map(|b| b.0) {
+        return Ok(match config.web_browser() {
             Some(AnyBrowser::Chromium(kind)) => HostBrowser::of(kind),
             _ => None,
         });
@@ -1250,15 +1691,13 @@ pub(crate) fn extension_browser(
     })
 }
 
-/// `--browser`, else the config file's `browser` when it is Chromium-based, else the first
-/// Chromium-based browser installed.
+/// `--browser`, else the config file's `web.browser` or `browser` when it is Chromium-based, else
+/// the first Chromium-based browser installed.
 fn pick(flag: Option<BrowserKind>, config: &Config) -> Result<BrowserKind> {
     if let Some(b) = flag {
         return Ok(b);
     }
-    if let Some(choice) = config.browser
-        && let AnyBrowser::Chromium(b) = choice.0
-    {
+    if let Some(AnyBrowser::Chromium(b)) = config.web_browser() {
         return Ok(b);
     }
     BrowserKind::value_variants()
@@ -1325,6 +1764,165 @@ mod tests {
         assert_eq!(exit_of(&got), 0);
         w.shop_cashback(&mut got, Sort::Price).await;
         assert_eq!(exit_of(&got), 1);
+    }
+
+    fn drafted(id: &str, saved_page: bool) -> crate::tools::Drafted {
+        crate::tools::Drafted {
+            id: id.into(),
+            name: "Shop".into(),
+            host: "shop.example".into(),
+            kind: "shop".into(),
+            source: draft::Source::Markup,
+            url: "https://shop.example/s?q={query}".into(),
+            draft: "{ \"entries\": [] }\n".into(),
+            results: Some(5),
+            complete: Some(5),
+            min: 2,
+            saved_page_bytes: saved_page.then_some(5),
+            could_not: Vec::new(),
+            written: None,
+            via: Default::default(),
+            warnings: Vec::new(),
+            saved_page: saved_page.then(|| "<html></html>".to_owned()),
+        }
+    }
+
+    fn code(e: &anyhow::Error) -> Code {
+        Failure::of(e).code
+    }
+
+    #[test]
+    fn a_draft_is_saved_with_its_page_after_two_yeses_for_a_file_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (entry, page) = (
+            dir.path().join("shop.jsonc"),
+            dir.path().join("fixtures/shop.html"),
+        );
+        let mut asked = Vec::new();
+        let mut yes = |q: &str| {
+            asked.push(q.to_owned());
+            Ok(true)
+        };
+        let mut got = drafted("shop", true);
+        save(dir.path(), &mut got, false, true, &mut yes).unwrap();
+        assert_eq!(std::fs::read_to_string(&entry).unwrap(), got.draft);
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), "<html></html>");
+        assert_eq!(
+            got.written.as_ref().unwrap().entry,
+            entry.display().to_string()
+        );
+        // One question when nothing is there; a second to replace.
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        let mut again = drafted("shop", true);
+        again.draft = "new\n".into();
+        asked.clear();
+        let mut yes = |q: &str| {
+            asked.push(q.to_owned());
+            Ok(true)
+        };
+        save(dir.path(), &mut again, false, true, &mut yes).unwrap();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[1].contains("Replace"), "{asked:?}");
+        assert_eq!(std::fs::read_to_string(&entry).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn yes_never_replaces_a_file_and_a_script_without_a_terminal_is_declined() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut never = |_: &str| -> Result<bool> { panic!("asked") };
+        // No terminal and no --yes: nothing is saved.
+        let e = save(
+            dir.path(),
+            &mut drafted("shop", true),
+            false,
+            false,
+            &mut never,
+        )
+        .unwrap_err();
+        assert_eq!(code(&e), Code::Declined);
+        assert!(!dir.path().join("shop.jsonc").exists());
+        // --yes saves what is not there, with no question.
+        save(
+            dir.path(),
+            &mut drafted("shop", true),
+            true,
+            false,
+            &mut never,
+        )
+        .unwrap();
+        // And is invalid_input for the entry that is there, and for a saved page alone.
+        let mut other = drafted("shop", true);
+        other.draft = "other\n".into();
+        let e = save(dir.path(), &mut other, true, false, &mut never).unwrap_err();
+        assert_eq!(code(&e), Code::InvalidInput);
+        assert_eq!(Failure::of(&e).code.exit_code(), 2);
+        std::fs::remove_file(dir.path().join("shop.jsonc")).unwrap();
+        let e = save(dir.path(), &mut other, true, false, &mut never).unwrap_err();
+        assert_eq!(code(&e), Code::InvalidInput);
+        assert_ne!(
+            std::fs::read_to_string(dir.path().join("fixtures/shop.html")).unwrap(),
+            "other\n"
+        );
+        assert!(!dir.path().join("shop.jsonc").exists());
+    }
+
+    #[test]
+    fn a_no_to_either_question_saves_nothing_and_keeps_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut no = |_: &str| Ok(false);
+        let e = save(dir.path(), &mut drafted("shop", true), false, true, &mut no).unwrap_err();
+        assert_eq!(code(&e), Code::Declined);
+        assert!(!dir.path().join("shop.jsonc").exists() && !dir.path().join("fixtures").exists());
+        std::fs::write(dir.path().join("shop.jsonc"), "mine\n").unwrap();
+        // Yes to saving, no to replacing.
+        let mut n = 0;
+        let mut second_no = |_: &str| {
+            n += 1;
+            Ok(n == 1)
+        };
+        let e = save(
+            dir.path(),
+            &mut drafted("shop", true),
+            false,
+            true,
+            &mut second_no,
+        )
+        .unwrap_err();
+        assert_eq!(code(&e), Code::Declined);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("shop.jsonc")).unwrap(),
+            "mine\n"
+        );
+        assert!(!dir.path().join("fixtures/shop.html").exists());
+    }
+
+    #[test]
+    fn an_entry_that_cant_be_written_leaves_no_saved_page_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the entry goes: replacing it fails after the saved page was written.
+        std::fs::create_dir(dir.path().join("shop.jsonc")).unwrap();
+        let mut yes = |_: &str| Ok(true);
+        let e = save(
+            dir.path(),
+            &mut drafted("shop", true),
+            false,
+            true,
+            &mut yes,
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("shop.jsonc"), "{e:#}");
+        assert!(!dir.path().join("fixtures/shop.html").exists());
+    }
+
+    #[test]
+    fn a_draft_with_no_saved_page_saves_only_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut yes = |_: &str| Ok(true);
+        let mut got = drafted("shop", false);
+        save(dir.path(), &mut got, false, true, &mut yes).unwrap();
+        assert!(dir.path().join("shop.jsonc").exists());
+        assert!(!dir.path().join("fixtures/shop.html").exists());
+        assert!(got.written.unwrap().saved_page.is_none());
     }
 
     #[test]
@@ -1403,6 +2001,68 @@ mod tests {
         // The config's Firefox is for the cookies method.
         let firefox = config(Some(AnyBrowser::Firefox));
         assert_eq!(extension_browser(None, &firefox).unwrap(), None);
+    }
+
+    /// `ssoxy web` takes its browser from `--browser`, else the config's `web.browser`, else its
+    /// top-level `browser`, for the extension, the cookies method and the pick of ssoxy's own.
+    #[test]
+    fn web_browser_is_the_flag_then_the_web_object_then_the_top() {
+        use ssoxy_core::settings::{Choice, Web};
+        use ssoxy_extension::HostBrowser;
+        let config = |top: Option<AnyBrowser>, web: Option<AnyBrowser>| {
+            let mut c = Config::default();
+            c.browser = top.map(Choice);
+            c.web = web.map(|b| Web {
+                method: Some(Choice(Method::Extension)),
+                browser: Some(Choice(b)),
+                quiet: None,
+            });
+            c
+        };
+        let (chrome, brave, edge) = (BrowserKind::Chrome, BrowserKind::Brave, BrowserKind::Edge);
+        let split = config(
+            Some(AnyBrowser::Chromium(chrome)),
+            Some(AnyBrowser::Chromium(brave)),
+        );
+        assert_eq!(
+            extension_browser(None, &split).unwrap(),
+            Some(HostBrowser::Brave)
+        );
+        assert_eq!(
+            extension_browser(Some(edge), &split).unwrap(),
+            Some(HostBrowser::Edge)
+        );
+        assert_eq!(pick(None, &split).unwrap(), brave);
+        assert_eq!(pick(Some(edge), &split).unwrap(), edge);
+        let cookies = |flag, config: &Config| cookies_browser(flag, chrome, config);
+        assert_eq!(cookies(None, &split), AnyBrowser::Chromium(brave));
+        assert_eq!(cookies(Some(edge), &split), AnyBrowser::Chromium(edge));
+        // With no `web`, the top-level browser, which may be Firefox, is the cookies method's.
+        let top = config(Some(AnyBrowser::Firefox), None);
+        assert_eq!(cookies(None, &top), AnyBrowser::Firefox);
+        assert_eq!(cookies(Some(edge), &top), AnyBrowser::Chromium(edge));
+        assert_eq!(
+            cookies(None, &Config::default()),
+            AnyBrowser::Chromium(chrome)
+        );
+    }
+
+    /// `--method` is on every `web` command that loads pages, beside `--browser`, and takes the
+    /// three methods.
+    #[test]
+    fn every_web_command_that_loads_pages_takes_method_beside_browser() {
+        use clap::Subcommand;
+        let mut web = Command::augment_subcommands(clap::Command::new("web"));
+        web.build();
+        let mut seen = 0;
+        let mut each = vec![&web];
+        while let Some(cmd) = each.pop() {
+            each.extend(cmd.get_subcommands());
+            let has = |long: &str| cmd.get_arguments().any(|a| a.get_long() == Some(long));
+            assert_eq!(has("browser"), has("method"), "{}", cmd.get_name());
+            seen += usize::from(has("method"));
+        }
+        assert!(seen > 5, "{seen}");
     }
 
     #[test]

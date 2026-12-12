@@ -9,7 +9,7 @@ use crate::settings::{self, Config, Paths};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
 use jsonc_parser::cst::CstInputValue;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use url::Url;
 
 /// Whether `host` is the host `pattern` names: itself, `*.domain` for the domain and its
@@ -159,6 +159,11 @@ impl Allow {
         Self::of(&Config::load(&paths.config)?)
     }
 
+    /// How many host patterns the user allowed.
+    pub fn count(&self) -> usize {
+        self.patterns.len()
+    }
+
     /// Whether the user allowed `host`.
     pub fn allows(&self, host: &str) -> bool {
         self.patterns.iter().any(|p| matches(p, host))
@@ -296,48 +301,57 @@ pub fn command(cmd: Cmd) -> Result<u8> {
             );
         }
         Cmd::Add { hosts } => {
-            let config = Config::load(&paths.config)?;
-            let hosts = hosts
-                .iter()
-                .map(|h| written(h, &config))
-                .collect::<Result<Vec<_>>>()?;
-            // What `allow` accepted, for the local log: never the argument as it was typed.
-            accepted(hosts.clone());
-            let _lock = paths.lock()?;
-            let saved = save(&hosts, &[])?;
-            for host in &hosts {
-                match saved.allow.contains(host) {
-                    true => println!("Allowed {host}"),
-                    false => bail!("{host} was not saved"),
-                }
+            for host in add(&paths, &hosts)? {
+                println!("Allowed {host}");
             }
         }
         Cmd::Remove { hosts } => {
-            let _lock = paths.lock()?;
-            let before = Config::load(&paths.config)?;
-            let hosts: Vec<String> = hosts.iter().map(|h| named(h, &before)).collect();
-            let saved = save(&[], &hosts)?;
-            accepted(
-                hosts
-                    .iter()
-                    .filter(|h| before.allow.contains(h))
-                    .cloned()
-                    .collect(),
-            );
-            let mut missing = false;
-            for host in &hosts {
-                match before.allow.contains(host) && !saved.allow.contains(host) {
-                    true => println!("Removed {host}"),
-                    false => {
-                        missing = true;
-                        crate::eprintln!("{host} was not in `allow`");
-                    }
-                }
+            let (removed, missing) = remove(&paths, &hosts)?;
+            for host in &removed {
+                println!("Removed {host}");
             }
-            return Ok(u8::from(missing));
+            for host in &missing {
+                crate::eprintln!("{host} was not in `allow`");
+            }
+            return Ok(u8::from(!missing.is_empty()));
         }
     }
     Ok(0)
+}
+
+/// Adds `hosts`, as `allow add` takes them (a host, a URL, a site's name), to `allow` in the config
+/// file of `paths`, and returns the patterns written. The one code path of `ssoxy allow add` and
+/// of the dashboard.
+pub fn add(paths: &Paths, hosts: &[String]) -> Result<Vec<String>> {
+    let config = Config::load(&paths.config)?;
+    let hosts = hosts
+        .iter()
+        .map(|h| written(h, &config))
+        .collect::<Result<Vec<_>>>()?;
+    // What `allow` accepted, for the local log: never the argument as it was typed.
+    accepted(hosts.clone());
+    let _lock = paths.lock()?;
+    let saved = save_in(&paths.config, &hosts, &[])?;
+    for host in &hosts {
+        if !saved.allow.contains(host) {
+            bail!("{host} was not saved");
+        }
+    }
+    Ok(hosts)
+}
+
+/// Takes `hosts`, as `allow remove` takes them, out of `allow`: the patterns removed, and those
+/// that were not there.
+pub fn remove(paths: &Paths, hosts: &[String]) -> Result<(Vec<String>, Vec<String>)> {
+    let _lock = paths.lock()?;
+    let before = Config::load(&paths.config)?;
+    let hosts: Vec<String> = hosts.iter().map(|h| named(h, &before)).collect();
+    let saved = save_in(&paths.config, &[], &hosts)?;
+    let (removed, missing): (Vec<String>, Vec<String>) = hosts
+        .into_iter()
+        .partition(|h| before.allow.contains(h) && !saved.allow.contains(h));
+    accepted(removed.clone());
+    Ok((removed, missing))
 }
 
 /// The host a URL, or a site's name in `config`, stands for: its URL's.
@@ -376,9 +390,13 @@ fn written(arg: &str, config: &Config) -> Result<String> {
 /// Adds `add` to `allow` in the config file and removes `remove`, each only where it changes the
 /// list. Hold [`Paths::lock`] around it.
 pub fn save(add: &[String], remove: &[String]) -> Result<Config> {
-    let paths = Paths::get()?;
+    save_in(&Paths::get()?.config, add, remove)
+}
+
+/// [`save`] in the config file at `config`.
+pub fn save_in(config: &Path, add: &[String], remove: &[String]) -> Result<Config> {
     settings::update(
-        &paths.config,
+        config,
         |top| {
             let allow = top.array_value_or_set("allow");
             let holds = |e: &jsonc_parser::cst::CstNode, host: &str| {

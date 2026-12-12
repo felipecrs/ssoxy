@@ -28,6 +28,12 @@ ssoxy web search "rust html to markdown" --json
 | `error` | Instead of `data`, when there is no answer: `{"code", "message", …}`, the same object every failure is ([When a site says no](/web/errors/)). `code` is what to branch on; `agent` says what to do next, `user` what to ask the person. |
 | `warnings` | Anything to know about the run, said once: a list of strings, always there. |
 
+`ssoxy` with no command opens [a dashboard](/guides/dashboard/) at a terminal, and only there: an
+agent that runs `ssoxy` through pipes has no terminal on stdin and stdout, so it gets the help, and
+`ssoxy tui` is a usage error that says so. An agent in a pseudo-terminal it controls (tmux, `script`)
+could still open it, which is no more than it can do with `ssoxy allow add` or the config file: the
+permission its host asks for a shell command or a file write is what guards the allow list.
+
 `--json` is the only thing that chooses. A pipe doesn't turn it on, and a terminal doesn't turn it
 off. Without it, the data is plain text on stdout, and every message for a person goes to stderr.
 With it, stdout has the one object and nothing else.
@@ -61,6 +67,13 @@ with the click in `user`. It never looks for another way around a check by itsel
 neither should the agent before the person has answered: ask them, name the site, then call
 again.
 
+## Finding where a site's data comes from
+
+`ssoxy web probe <url>` (the MCP tool `probe`) answers how a page can be read, by its structure: the
+requests it makes, the shape of its JSON, the names of its cookies, and what `--select` selectors
+match. It never gives a value and runs no script of yours: [Find where a page's data comes
+from](/web/probe/). Use it, not a debugger, before writing a catalog entry.
+
 ## What a command takes and changes
 
 ```sh
@@ -82,7 +95,7 @@ One scheme, in every answer:
 | `<list>_first` | The 1-based position of the first item shown, in the source's own order. |
 | `more` | The source has more than it showed. |
 | `warnings` | Something to know about this answer, said once. |
-| `via` | How the pages were loaded: `{"method", "browser"}`, the browser by its id (`chrome`). |
+| `via` | How the pages were loaded: `{"method", "browser", "tiers"}`, the browser by its id (`chrome`). `tiers` is what loaded them: `quiet` for an HTTP request that held the content, `browser` for a browser (both when a page came back short of its content and a browser loaded it again), and absent when every page came from the cache. Under `extension` it is always `browser`. |
 | `host` | The host an error is about. |
 
 ## Versioning

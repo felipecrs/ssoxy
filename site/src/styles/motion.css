@@ -1,0 +1,7 @@
+/* A cross-fade between pages, by the browser: cross-document view transitions. Browsers without
+   them ignore the rule, and whoever asks for less motion keeps a plain page switch. */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+}

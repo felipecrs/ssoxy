@@ -36,9 +36,9 @@ administrator rights to run.
   cookies with App-Bound Encryption, which ssoxy doesn't read
   (see [App-Bound Encryption](#app-bound-encryption)), so use the extension method with them.
 - `ssoxy setup` registers its native messaging host for your user only (`HKCU` on
-  Windows, the browser's data folder in your home on macOS and Linux). Until the extension is
-  listed in the Chrome Web Store and Edge Add-ons, you load it unpacked, which needs Developer
-  mode; once it is listed, `setup` has the browser add it from its store, for your user.
+  Windows, the browser's data folder in your home on macOS and Linux), and has the browser add the
+  extension from the Chrome Web Store or Edge Add-ons, for your user. Loading it unpacked instead
+  (`setup --unpacked`) needs Developer mode.
   Policies can stop each of these (next section).
 - The capture method needs the Accessibility permission on macOS for the app that runs it. Granting it there takes an administrator, or IT with a profile
   ([below](#accessibility-and-other-privacy-permissions)).
@@ -95,7 +95,7 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 |---|---|---|
 | `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | Only allowed extensions install, and no unpacked one loads, even one on the allowlist | Put the store ID on `ExtensionInstallAllowlist`. See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
 | `ExtensionInstallBlocklist` contains the extension's ID | The extension can't load | Remove it |
-| `BlockExternalExtensions` is `true` | Once the extension is listed, the browser ignores the entry `setup` writes, so it doesn't add the extension | Add it from its store page, which `setup` prints, or have IT force-install it |
+| `BlockExternalExtensions` is `true` | The browser ignores the entry `setup` writes, so it doesn't add the extension | Add it from its store page, which `setup` prints, or have IT force-install it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
 | `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting`, `tabGroups`, `declarativeNetRequest` or `storage` | The extension can't load | When the `*` entry blocks them, give the extension an entry of its own without them, with `"installation_mode": "allowed"`, since it otherwise takes `*`'s. Otherwise take them off the entry that lists them: the extension's own or the update URL's, which add up |
 | `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `setup --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
@@ -188,7 +188,14 @@ It writes the host manifest here:
 |---|---|---|---|
 | Chrome | `C:\Program Files\ssoxy\chrome\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts` | `/Library/Google/Chrome/NativeMessagingHosts` | `/etc/opt/chrome/native-messaging-hosts` |
 | Edge | `C:\Program Files\ssoxy\edge\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts` | `/Library/Microsoft/Edge/NativeMessagingHosts` | `/etc/opt/edge/native-messaging-hosts` |
-| Chromium, Brave | `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Chromium\NativeMessagingHosts` | `/Library/Application Support/Chromium/NativeMessagingHosts` | `/etc/chromium/native-messaging-hosts`, which the Chromium snap reads too |
+| Chromium | `C:\Program Files\ssoxy\chromium\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Chromium\NativeMessagingHosts` | `/Library/Application Support/Chromium/NativeMessagingHosts` | `/etc/chromium/native-messaging-hosts`, which the Chromium snap reads too |
+| Brave | `C:\Program Files\ssoxy\brave\NativeMessagingHosts`, and the same Chromium key | Chrome's: `/Library/Google/Chrome/NativeMessagingHosts` | Chrome's: `/etc/opt/chrome/native-messaging-hosts` |
+
+Brave reads Chrome's machine-wide folder on macOS and Linux because brave-core overrides Chromium's
+`DIR_NATIVE_MESSAGING` there
+([`PreSandboxStartup`](https://github.com/brave/brave-core/blob/18ab535/app/brave_main_delegate.cc#L142-L164)),
+so `--system` for Brave and for Chrome write the same file. On Windows it keeps Chromium's key
+(checked with Brave 158).
 
 Install ssoxy itself somewhere every user can read and no user can write, such as
 `C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it
@@ -196,8 +203,7 @@ names. `setup --system` warns when someone other than an administrator could cha
 macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
 Windows when it is outside Program Files. The Windows folder doesn't count, because users can
 create files in some of its folders, such as `C:\Windows\Temp`. Each user still runs
-`ssoxy setup --browser chrome` for the extension itself, and loads it unpacked until it
-is listed in the stores.
+`ssoxy setup --browser chrome` for the extension itself.
 `ssoxy uninstall --browser chrome --system` removes the registration.
 
 ### When extensions are blocked by default
@@ -213,7 +219,7 @@ The extension from the store gets past the block once IT allows its store ID
 ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallBlocklist)):
 
 - On `ExtensionInstallAllowlist`, or with an `ExtensionSettings` entry of its own that allows it.
-  Once the extension is listed, `ssoxy setup` has the browser add it as usual.
+  `ssoxy setup` then has the browser add it as usual.
 - With an `ExtensionSettings` entry that allows every extension from its store, by the store's
   update URL: `update_url:https://clients2.google.com/service/update2/crx` for the Chrome Web Store
   and `update_url:https://edge.microsoft.com/extensionwebstorebase/v1/crx` for Edge Add-ons.
@@ -244,6 +250,12 @@ and stops with the policy's name:
 | `DeveloperToolsAvailability` is `2` | Set it to `0` or `1` |
 
 The capture method needs DevTools too, so `DeveloperToolsAvailability` = `2` stops it as well.
+
+A policy from a cloud-managed Chrome (Chrome Browser Cloud Management) can reach a new profile
+seconds after the browser started, past that check. ssoxy then ends its own browser as soon as it
+prints "remote debugging is disallowed by the system admin", and every call after that fails with
+the same policy message, never with a profile error, until `ssoxy web mcp` restarts. Use the
+extension method there.
 
 ### `UserDataDir`
 
@@ -326,31 +338,54 @@ carry no Authenticode signature, so a publisher rule can't match them. Ask IT fo
 ### Claude Desktop and other Store apps
 
 Claude Desktop on Windows is a Microsoft Store (MSIX) app. A process that runs with its package
-identity may see a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and the `HKCU` registry: a read
-falls through to the real file or key until something inside the app writes it, and from then on
-the private copy hides the real one. The stdio MCP servers that the current Claude Desktop starts
-had no package identity where this was checked, so they most likely see the real folders; only
-Desktop's own processes, and what runs inside them, carry it. For a process that has the identity,
-this is what it means for ssoxy:
+identity sees a private copy of `%APPDATA%`, `%LOCALAPPDATA%` and the `HKCU` registry, which your
+terminal and browser do not see. Whether ssoxy is affected depends on how Desktop started it.
 
-- **Your config file** is in `~/.config/ssoxy`, which is not redirected: a terminal and Claude
-  Desktop read the same one.
-- **`ssoxy setup --browser`** writes the native messaging host's manifest and registry keys and the
-  unpacked extension, which your browser (not a Store app) must see. Run it in a normal terminal,
-  not from a tool of Claude Desktop. When ssoxy finds it is running inside a packaged app, `setup`
-  and `uninstall` say so in a warning.
-- **The rest of ssoxy's data folder** (`%LOCALAPPDATA%\ssoxy`: the lock, the sign-in state, the
-  log and what actions remember) and the notification key under `HKCU` are separate for runs that
-  have the identity. They are state, so nothing breaks, but those runs don't share a lock with
-  your terminal's, their `log.jsonl` is in the private copy, and the first notification may not
-  list "ssoxy" under Settings.
+**What Microsoft documents** (read on 2026-12-10 from
+[how packaged apps run](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)
+and [flexible virtualization](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization)):
 
-ssoxy writes nothing to the OS's cache folder since
-[ADR 0037](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0037-the-command-tree.md).
-This comes from reading the code and Microsoft's documentation, and from a report by another tool
-that is hit by it. Not verified: ssoxy run inside Claude Desktop (for example an extension, MCPB,
-server run through Desktop's own Node), and the packaged-app check in `setup` inside a real Store
-app.
+- New files and folders under `AppData` (`Local`, `Roaming`) go to a private per-user, per-app
+  location. A read tries that location first and then the real file. On Windows 10 1903 and later,
+  an existing real file is modified in place.
+- All writes under `HKCU` go to a private hive that reads merge with the real one.
+- The rest of the user profile, such as `~/.config`, is not redirected: "the app can write to any
+  location where the user has write access".
+- Not documented: `%TEMP%`, named pipes, whether a file replaced by a rename lands in the private
+  copy, and whether a process the app starts inherits any of this.
+
+**What I observed** (Windows 11 26300, Claude Desktop 18.57950.2, 2026-12-10, read-only):
+
+- Desktop's package folder holds private `Roaming` and `Local` copies. Neither has an `ssoxy`
+  folder, so nothing of ssoxy's has been written there.
+- Every process in the tree under Desktop's `claude.exe` that I asked (`claude.exe` of the Code
+  tab, `cmd`, `mcpproxy`, `wsl`, `python`, `ssoxy`) reports no package identity
+  (`GetPackageFullName`). In one check, a process from that tree and one started outside Desktop
+  saw the same `%LOCALAPPDATA%`: a folder that exists only in Desktop's private copy was missing
+  for both. That is one read of one folder, and the docs do not say whether a process a Store app
+  starts inherits the redirection, so I did not conclude that ssoxy started this way is safe.
+- Private copies of other tools (`pnpm`, `ms-playwright`, `scrapy`) do exist in that folder, so
+  something in or under Desktop has written there. Which launch path does it is not known.
+- Desktop's own manifest turns the redirection off for its own folders and its browser host's
+  keys, and for none of ssoxy's.
+
+The warnings in `setup`, `uninstall` and `shim` fire only for a process that itself has a package
+identity. They do not detect a process that Desktop starts, such as the MCP servers and shims from
+its config, so they may stay silent in the case that matters. Not verified: ssoxy started with a
+package identity, or inheriting Desktop's redirection without one. This is what it would mean for
+each place ssoxy writes:
+
+| Where | Written by | With the identity |
+|---|---|---|
+| `~/.config/ssoxy` (config file, `catalog`) | you, `allow`, `shim` | Not redirected: terminal and Desktop read the same. |
+| `%LOCALAPPDATA%\ssoxy\hosts`, `extension`, `HKCU\Software\<browser>\NativeMessagingHosts` | `setup` | Private: your browser never sees them. `setup` and `uninstall` warn if the process has the identity. |
+| `%LOCALAPPDATA%\ssoxy\shims`, `binaries.json` | `shim add`, `sync`, `remove` | Private: a terminal's `PATH` never sees the shims. They warn if the process has the identity. |
+| `config.lock`, `state\` (sign-in dedupe, locks) | `run`, `web` | Private: no lock shared with your terminal, so a sign-in page may open twice. |
+| `log.jsonl`, `actions-seen.json` | every command | A file that exists is changed in place; a new one starts private. |
+| `\\.\pipe\ssoxy-extension-<SID>` | the extension host | Not a file or key: the docs say nothing, not tested. |
+| `\\.\pipe\ssoxy-overlay-<SID>` | the overlay card | Not a file or key: the docs say nothing, not tested. A process the packaged app starts may not share it with one started from a terminal, and then each draws its own card. |
+
+Run `setup` and `shim` in a normal terminal, not from a tool of Claude Desktop.
 
 ## macOS
 

@@ -13,7 +13,7 @@ use ssoxy_webtools::check::Run;
 use ssoxy_webtools::cli::{Added, Listed};
 use ssoxy_webtools::tools::actions::{Actions, Ran};
 use ssoxy_webtools::tools::{
-    Cashback, Fetched, Flown, Promos, Searched, Shopped, SiteSearched, Stayed,
+    Cashback, Drafted, Fetched, Flown, Probed, Promos, Searched, Shopped, SiteSearched, Stayed,
 };
 
 /// What a command does besides print: for the agent to weigh before it runs it.
@@ -103,6 +103,12 @@ pub const CONTRACTS: &[Contract] = &[
         effects: &[],
         data: None,
     },
+    // The dashboard (ADR 0051): it prints no data. Without a terminal it is a usage error.
+    Contract {
+        command: "tui",
+        effects: &[WritesFiles],
+        data: None,
+    },
     Contract {
         command: "web mcp",
         effects: &[LoadsPages, ChangesAccounts, Serves, AsksUser],
@@ -117,6 +123,11 @@ pub const CONTRACTS: &[Contract] = &[
         command: "web fetch",
         effects: &[LoadsPages, AsksUser],
         data: data!(Fetched),
+    },
+    Contract {
+        command: "web probe",
+        effects: &[LoadsPages, AsksUser],
+        data: data!(Probed),
     },
     Contract {
         command: "web products",
@@ -157,6 +168,11 @@ pub const CONTRACTS: &[Contract] = &[
         command: "web catalog add",
         effects: &[WritesFiles, AsksUser],
         data: data!(Added),
+    },
+    Contract {
+        command: "web catalog new",
+        effects: &[LoadsPages, WritesFiles, AsksUser],
+        data: data!(Drafted),
     },
     Contract {
         command: "web catalog check",

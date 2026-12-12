@@ -17,6 +17,7 @@ export default defineConfig({
       description:
         'Run CLIs, MCP servers and scrapers with the session you are already signed in to in your browser.',
       favicon: '/favicon.svg',
+      customCss: ['./src/styles/motion.css'],
       logo: { src: './public/favicon.svg' },
       social: [
         { icon: 'github', label: 'GitHub', href: repo },
@@ -35,6 +36,7 @@ export default defineConfig({
           items: [
             { label: 'MCP servers', items: [{ autogenerate: { directory: 'recipes/mcp-servers' } }] },
             { label: 'CLIs', items: [{ autogenerate: { directory: 'recipes/cli' } }] },
+            { label: 'REST APIs', items: [{ autogenerate: { directory: 'recipes/apis' } }] },
           ],
         },
         { label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },

@@ -477,9 +477,9 @@ jobs:
           # Whether a path on stdin matches the extended regex $2.
           pick() { if grep -qE "$2"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"; }
           # windows-vm also scans the release binary with Defender, so every crate in it counts.
-          pick windows-vm "^($core|crates/(ui|capture|cookies|extension|webtools|cdp|ssoxy/src)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
-          pick macos "^($core|crates/(ui|capture|ssoxy/src)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
-          pick wayland "^($core|crates/(ui|capture|ssoxy/src)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
+          pick windows-vm "^($core|crates/(ui|capture|cookies|extension|webtools|cdp|overlay|ssoxy/src)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
+          pick macos "^($core|crates/(ui|capture|overlay|ssoxy/src)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
+          pick wayland "^($core|crates/(ui|capture|overlay|ssoxy/src)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
           pick sso '^(crates/(core|cookies|ssoxy/src)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
           # Dependencies, build settings and this workflow, for the build job.
           pick build '(^|/)(Cargo\.(toml|lock)|build\.rs)$|^(\.cargo/|mise\.toml$|\.mbx\.toml$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yaml$)' <<< "$changed"
@@ -591,6 +591,23 @@ jobs:
           grep -q "^  \"version\": \"${extension}\",\$" "$manifest"
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
+      # BoringSSL (the quiet fetch's TLS) builds its ARM64 assembly with clang, not with the Visual
+      # Studio generator, which links the x86_64 objects on this target. Ninja and clang-cl, which
+      # aws-lc-sys needs here too.
+      # TODO: drop this once a btls-sys newer than 0.5.6 is out with
+      # https://github.com/0x676e67/btls/pull/256 (the fix of
+      # https://github.com/0x676e67/btls/issues/255, our `aes-gcm-avx2-x86_64-apple.obj` error) and
+      # wreq uses it; then check that the build passes without these variables.
+      - if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: bash
+        run: |
+          where ninja clang-cl || true
+          {
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "CC=clang-cl"
+            echo "CXX=clang-cl"
+            echo "ASM=clang-cl"
+          } >> "$GITHUB_ENV"
       - if: runner.os != 'Linux'
         shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
@@ -620,15 +637,25 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: codesign --force --sign - "target/${{ matrix.target }}/release/ssoxy"
+      # The size of what ships, so a pull request's job summary says what it added (ADR 0057).
+      - name: Report the binary's size
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/ssoxy"
+          [ "$RUNNER_OS" = Windows ] && bin="$bin.exe"
+          size=$(stat -c%s "$bin" 2>/dev/null || stat -f%z "$bin")
+          echo "${{ matrix.target }}: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Package the binary
         shell: bash
         run: |
           cd "target/${{ matrix.target }}/release"
+          # The overlay's font is Inter, under the SIL Open Font License, whose notice goes with it.
+          cp "$GITHUB_WORKSPACE/crates/overlay/assets/Inter-LICENSE.txt" .
           asset="ssoxy-${{ matrix.target }}"
           if [ "$RUNNER_OS" = Windows ]; then
-            7z a "$GITHUB_WORKSPACE/${asset}.zip" ssoxy.exe
+            7z a "$GITHUB_WORKSPACE/${asset}.zip" ssoxy.exe Inter-LICENSE.txt
           else
-            tar -czf "$GITHUB_WORKSPACE/${asset}.tar.gz" ssoxy
+            tar -czf "$GITHUB_WORKSPACE/${asset}.tar.gz" ssoxy Inter-LICENSE.txt
           fi
       - uses: actions/upload-artifact@v7
         with:

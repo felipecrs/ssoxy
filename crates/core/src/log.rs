@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 pub use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub mod view;
@@ -42,9 +42,51 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The event whose lines are state, not just record: an action's daily limit counts them
+/// (ADR 0042), so the off switch leaves them on.
+const ALWAYS: &str = "action";
+
+/// Whether the log is on (`log.enabled` in the config file, which [`start`] reads): on until it
+/// is told otherwise.
+static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets the log on or off for this process. Off, every event is dropped but `action`'s.
+pub fn enable(on: bool) {
+    OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the log is on.
+pub fn enabled() -> bool {
+    !OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reads `log` from the config file once, as a command starts: turns the log off if it says so,
+/// and applies the retention. A config that can't be read leaves the defaults; the command reports
+/// it itself.
+pub fn start() {
+    let config = Paths::get().and_then(|paths| {
+        let config = crate::settings::Config::load(&paths.config)?;
+        Ok((path(&paths), config))
+    });
+    let Ok((path, config)) = config else { return };
+    enable(config.log_enabled());
+    if let Some(days) = config.log_keep_days() {
+        prune(&path, days, Timestamp::now());
+    }
+}
+
 /// Appends one line to the log at `path`: the JSON object `fields` serialize to, with `event`
-/// first. `fields` must serialize as an object.
+/// first. `fields` must serialize as an object. Nothing is written while the log is off, but for
+/// the lines the daily limit of an action counts.
 pub fn append(path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
+    append_if(enabled(), path, event, fields)
+}
+
+/// [`append`] with the switch given, so a test needn't flip the one the process has.
+fn append_if(on: bool, path: &Path, event: &str, fields: &impl Serialize) -> Result<()> {
+    if !on && event != ALWAYS {
+        return Ok(());
+    }
     append_capped(path, event, fields, MAX_BYTES)
 }
 
@@ -111,17 +153,69 @@ fn rotate(path: &Path, max: u64) {
     if !big() {
         return;
     }
-    let Ok(lock) = std::fs::OpenOptions::new()
+    if let Some(_lock) = lock(path)
+        && big()
+    {
+        let _ = std::fs::rename(path, older(path));
+    }
+}
+
+/// The lock that rotation and pruning hold, so that two processes don't both set the log aside.
+fn lock(path: &Path) -> Option<std::fs::File> {
+    let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(sibling(path, ".lock"))
-    else {
+        .ok()?;
+    lock.lock().ok().map(|()| lock)
+}
+
+/// Applies a retention of `keep_days`: a line is kept at least that long, and goes within three
+/// times that. It costs a `stat` and a read of the first line, once per process, and rewrites
+/// nothing: the log is set aside when its first line is older than the retention, and the file set
+/// aside is deleted once its last line is. Lines written meanwhile are never touched.
+///
+/// A line's `at` is when its command began, not when it was written, so a command that ran longer
+/// than the retention can put an old line first in a fresh log. The log is therefore never set
+/// aside over a file that is still young: that would destroy lines inside the retention (and an
+/// action's lines, which its daily limit counts). It waits until the file set aside has aged out.
+pub fn prune(path: &Path, keep_days: u32, now: Timestamp) {
+    if !may_write(path) {
         return;
+    }
+    let cutoff = now.as_second() - i64::from(keep_days) * 86_400;
+    let first_old = || first_at(path).is_some_and(|at| at.as_second() < cutoff);
+    let older_old = || {
+        let modified = std::fs::metadata(older(path)).and_then(|m| m.modified());
+        modified.is_ok_and(|m| Timestamp::try_from(m).is_ok_and(|m| m.as_second() < cutoff))
     };
-    if lock.lock().is_ok() && big() {
+    if !first_old() && !older_old() {
+        return;
+    }
+    let Some(_lock) = lock(path) else { return };
+    if older_old() {
+        let _ = std::fs::remove_file(older(path));
+    }
+    if first_old() && !older(path).exists() {
         let _ = std::fs::rename(path, older(path));
     }
+}
+
+/// The `at` of the first line of the log at `path`.
+fn first_at(path: &Path) -> Option<Timestamp> {
+    use std::io::{BufRead, BufReader};
+    let mut line = String::new();
+    BufReader::new(std::fs::File::open(path).ok()?)
+        .take(8192)
+        .read_line(&mut line)
+        .ok()?;
+    serde_json::from_str::<Value>(&line)
+        .ok()?
+        .get("at")?
+        .as_str()?
+        .parse()
+        .ok()
 }
 
 /// The `event` of a log line, when it is a JSON object that has one.
@@ -201,6 +295,11 @@ pub enum Outcome {
     /// It ended with a code other than 0 and no error of ssoxy's: a command's own code, or a
     /// partial answer's 1.
     Exited,
+    /// It has begun and keeps running: the line of [`Running`], which the line of its end follows.
+    Running,
+    /// It waits for you (to sign in, to allow a site): the line of [`Running`] with a `waiting`
+    /// field, which the next line of the same process ends.
+    Waiting,
 }
 
 impl Outcome {
@@ -246,6 +345,200 @@ impl Command<'_> {
     }
 }
 
+/// What a command waits for you to do (ADR 0059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitFor {
+    /// Click Allow for the site in the extension (ADR 0049).
+    Allow,
+    /// Sign in to the site, so that ssoxy can read the session (ADR 0057).
+    SignIn,
+}
+
+/// The line a process writes about itself while it runs, so that what is in use right now can be
+/// told from what ended: the same words and `at` as the line it writes when it ends, and the
+/// process's id. A command that keeps running (`run`, `mcp`, `web mcp`) writes it once it has begun
+/// (`outcome: "running"`). A command that waits for you (`outcome: "waiting"`, `waiting` says for
+/// what) writes it with the host that waits, and a `running` one again when the wait is over. A
+/// process that is gone and wrote no end line was killed.
+#[derive(Debug, Serialize)]
+pub struct Running<'a> {
+    pub at: Timestamp,
+    pub command: &'a str,
+    /// The site's host: the one the command uses your session for, and for a wait the one it waits
+    /// on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub outcome: Outcome,
+    pub pid: u32,
+    /// What it waits for, on a `waiting` line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitFor>,
+    /// When the wait began, on a `waiting` line: `at` is when the command did, which may be hours
+    /// before (a `web mcp` that serves for a day).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+}
+
+impl Running<'_> {
+    /// Writes the line, named after the command's first word.
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let name = self.command.split(' ').next().unwrap_or(self.command);
+        append(path, name, self)
+    }
+}
+
+/// What the command this process runs says of itself.
+#[derive(Debug)]
+pub struct Began {
+    pub at: Timestamp,
+    pub command: String,
+    pub host: Option<String>,
+}
+
+/// A wait for you that is not over.
+struct Open {
+    id: u64,
+    for_: WaitFor,
+    host: String,
+    since: Timestamp,
+}
+
+/// Where a process writes the lines about itself, and the waits that are open.
+struct Sink {
+    began: Began,
+    path: PathBuf,
+    open: std::sync::Mutex<Vec<Open>>,
+}
+
+/// The binary's: one for the process ([`began`]).
+static PROCESS: std::sync::OnceLock<Sink> = std::sync::OnceLock::new();
+
+thread_local! {
+    /// The sink a test chose for its thread ([`record_waits_to`]), which comes before the process's.
+    static HERE: std::cell::Cell<Option<&'static Sink>> = const { std::cell::Cell::new(None) };
+}
+
+fn sink() -> Option<&'static Sink> {
+    HERE.get().or_else(|| PROCESS.get())
+}
+
+/// Records what the command of this process is, as it begins (the binary does, once). Without it
+/// a process writes no line about itself: a test, or a library that uses ssoxy's crates.
+pub fn began(at: Timestamp, command: &str, host: Option<String>) {
+    let Ok(paths) = Paths::get() else { return };
+    let _ = PROCESS.set(Sink {
+        began: Began {
+            at,
+            command: command.to_owned(),
+            host,
+        },
+        path: path(&paths),
+        open: Default::default(),
+    });
+}
+
+/// What [`began`] recorded.
+pub fn began_as() -> Option<&'static Began> {
+    PROCESS.get().map(|s| &s.began)
+}
+
+/// For a test of code that waits for you: this thread writes its waits to `path`, as the command
+/// `command`. The thread keeps the setting for as long as it lives, which is the test's.
+pub fn record_waits_to(path: PathBuf, command: &str) {
+    let sink = Box::leak(Box::new(Sink {
+        began: Began {
+            at: Timestamp::now(),
+            command: command.to_owned(),
+            host: None,
+        },
+        path,
+        open: Default::default(),
+    }));
+    HERE.set(Some(sink));
+}
+
+impl Sink {
+    /// Writes the line that says what this process is doing now, to `path`: the newest wait still
+    /// open, or running. A wait's own lines ignore a failure to write: the log is a record, and not
+    /// worth ending a wait for.
+    fn say(&self, path: &Path) -> Result<()> {
+        let began = &self.began;
+        let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        match open.last() {
+            Some(w) => Running {
+                at: began.at,
+                command: &began.command,
+                host: Some(w.host.clone()),
+                outcome: Outcome::Waiting,
+                pid: std::process::id(),
+                waiting: Some(w.for_),
+                since: Some(w.since),
+            },
+            None => Running {
+                at: began.at,
+                command: &began.command,
+                host: began.host.clone(),
+                outcome: Outcome::Running,
+                pid: std::process::id(),
+                waiting: None,
+                since: None,
+            },
+        }
+        .write(path)
+    }
+}
+
+/// A wait for you, held for as long as it lasts ([`wait`]).
+#[must_use = "the wait ends when this is dropped"]
+pub struct Wait(Option<(u64, &'static Sink)>);
+
+/// Says that this process waits for you to `for_` on `host`, in the log, for the dashboard's strip
+/// of what waits for you (ADR 0059): a `waiting` line now, and, when the returned value is dropped,
+/// the process's own `running` line, or the line of the wait that is still open (a `web mcp` call
+/// for each page). Only a host is written: never a page, a query or a cookie.
+pub fn wait(for_: WaitFor, host: &str) -> Wait {
+    let Some(sink) = sink() else {
+        return Wait(None);
+    };
+    let id = {
+        let mut open = sink.open.lock().unwrap_or_else(|e| e.into_inner());
+        let id = open.last().map_or(0, |w| w.id + 1);
+        open.push(Open {
+            id,
+            for_,
+            host: host.to_owned(),
+            since: Timestamp::now(),
+        });
+        id
+    };
+    let _ = sink.say(&sink.path);
+    Wait(Some((id, sink)))
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        let Some((id, sink)) = self.0.take() else {
+            return;
+        };
+        sink.open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|w| w.id != id);
+        let _ = sink.say(&sink.path);
+    }
+}
+
+/// Writes the line that says what this process is doing now, for a command that keeps running
+/// ([`Running`]): `running`, or the wait it is in. The line has to follow the wait, not undo it: a
+/// `running` line written while the process waits for you would end the wait.
+pub fn say_now(path: &Path) -> Result<()> {
+    match PROCESS.get() {
+        Some(sink) => sink.say(path),
+        None => Ok(()),
+    }
+}
+
 /// The `tool` event: one call of an MCP tool of `ssoxy web mcp`, written when it ends.
 #[derive(Debug, Serialize)]
 pub struct Tool<'a> {
@@ -263,6 +556,10 @@ pub struct Tool<'a> {
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<&'a str>,
+    /// What loaded the call's pages (`quiet`, `browser`), as the answer's `via.tiers` says: a
+    /// word of ssoxy's own, never a page or a query.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<String>,
     pub duration_ms: u64,
 }
 
@@ -275,6 +572,59 @@ impl Tool<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_is_a_line_until_the_next_line_of_the_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        record_waits_to(file.clone(), "web mcp");
+        let lines = || -> Vec<serde_json::Value> {
+            std::fs::read_to_string(&file)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+        let first = wait(WaitFor::Allow, "wiki.example.com");
+        // A second call waits too: the newest wait is the one the line says.
+        let second = wait(WaitFor::SignIn, "grafana.example.com");
+        drop(second);
+        // The first is still open: its line is written again, and the process is not `running`.
+        let l = lines();
+        assert_eq!(l.len(), 3, "{l:?}");
+        let last = l.last().unwrap();
+        assert_eq!(last["event"], "web");
+        assert_eq!(last["command"], "web mcp");
+        assert_eq!(last["host"], "wiki.example.com");
+        assert_eq!(last["outcome"], "waiting");
+        assert_eq!(last["waiting"], "allow");
+        assert_eq!(last["pid"], std::process::id());
+        assert_eq!(l[1]["waiting"], "sign_in");
+        // The wait has its own start, apart from the command's: the first one began before the
+        // second, and both after the command.
+        let at =
+            |v: &serde_json::Value, k: &str| v[k].as_str().unwrap().parse::<Timestamp>().unwrap();
+        assert!(at(last, "since") >= at(last, "at"));
+        assert!(at(&l[1], "since") >= at(last, "since"));
+        drop(first);
+        let l = lines();
+        let last = l.last().unwrap();
+        assert_eq!(l.len(), 4);
+        assert_eq!(last["outcome"], "running");
+        assert!(last.get("waiting").is_none(), "{last}");
+        assert!(last.get("since").is_none(), "{last}");
+        assert!(
+            last.get("host").is_none(),
+            "the command's own host, which it has none of"
+        );
+    }
+
+    #[test]
+    fn a_process_that_did_not_begin_as_a_command_writes_no_wait() {
+        // No `began` in this test binary: `wait` has nothing to say and nowhere to say it.
+        assert!(PROCESS.get().is_none());
+        drop(wait(WaitFor::Allow, "a.example.com"));
+    }
 
     #[test]
     fn a_line_names_its_event_first() {
@@ -343,6 +693,92 @@ mod tests {
         std::fs::write(&stuck, "x".repeat(200)).unwrap();
         append_capped(&stuck, "x", &line(1), 85).unwrap();
         assert!(read(&stuck).ends_with("\"n\":1}\n"));
+    }
+
+    fn put(path: &Path, at: &str) {
+        let line = serde_json::json!({"event": "run", "at": at});
+        std::fs::write(path, format!("{line}\n{line}\n")).unwrap();
+    }
+
+    fn age(path: &Path, at: &str) {
+        let t: Timestamp = at.parse().unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::try_from(t).unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn retention_sets_aside_a_log_whose_first_line_is_old_and_drops_an_old_set_aside_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
+        let exists = |p: &Path| p.exists();
+        // Nothing is old: nothing happens.
+        put(&file, "2026-12-05T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(exists(&file) && !exists(&older(&file)));
+        // The first line is past 30 days: the log is set aside whole, so that no line is rewritten.
+        put(&file, "2026-11-01T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(!exists(&file) && exists(&older(&file)));
+        // The set-aside file stays while its last write is within the retention...
+        age(&older(&file), "2026-11-20T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(exists(&older(&file)));
+        // ...and goes once that is older than it.
+        age(&older(&file), "2026-11-09T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(!exists(&older(&file)));
+        // A first line that can't be read, or has no time, sets nothing aside.
+        std::fs::write(&file, "{broken\n").unwrap();
+        prune(&file, 1, now);
+        assert!(exists(&file) && !exists(&older(&file)));
+        // A shorter retention reaches the same file the longer one left.
+        put(&file, "2026-12-05T00:00:00Z");
+        prune(&file, 3, now);
+        assert!(!exists(&file));
+    }
+
+    #[test]
+    fn off_drops_every_event_but_the_one_a_limit_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let line = serde_json::json!({"at": "t"});
+        for (on, event) in [
+            (false, "run"),
+            (false, "tool"),
+            (false, "action"),
+            (true, "run"),
+        ] {
+            append_if(on, &file, event, &line).unwrap();
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let events: Vec<String> = text.lines().filter_map(event).collect();
+        assert_eq!(events, ["action", "run"]);
+    }
+
+    #[test]
+    fn retention_never_sets_the_log_aside_over_a_file_that_is_still_young() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let now: Timestamp = "2026-12-10T12:00:00Z".parse().unwrap();
+        // The log starts with a line of a command that began 40 days ago and ended just now,
+        // while the file set aside holds yesterday's lines.
+        put(&file, "2026-10-31T00:00:00Z");
+        put(&older(&file), "2026-12-09T00:00:00Z");
+        age(&older(&file), "2026-12-09T12:00:00Z");
+        let (log, set_aside) = (
+            std::fs::read_to_string(&file).unwrap(),
+            std::fs::read_to_string(older(&file)).unwrap(),
+        );
+        prune(&file, 30, now);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), log);
+        assert_eq!(std::fs::read_to_string(older(&file)).unwrap(), set_aside);
+        // Once the file set aside has aged out, it goes and the log takes its place.
+        age(&older(&file), "2026-11-01T00:00:00Z");
+        prune(&file, 30, now);
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(older(&file)).unwrap(), log);
     }
 
     #[test]
@@ -419,6 +855,7 @@ mod tests {
             site: None,
             outcome: Outcome::NeedsUser,
             error: Some("needs_user"),
+            tiers: vec!["quiet".into()],
             duration_ms: 3,
         }
         .write(&file)
@@ -431,7 +868,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            r#"{"event":"tool","at":"2026-12-10T10:00:00Z","tool":"fetch","client":"claude-code","host":"www.example.com","outcome":"needs_user","error":"needs_user","duration_ms":3}"#
+            r#"{"event":"tool","at":"2026-12-10T10:00:00Z","tool":"fetch","client":"claude-code","host":"www.example.com","outcome":"needs_user","error":"needs_user","tiers":["quiet"],"duration_ms":3}"#
         );
     }
 

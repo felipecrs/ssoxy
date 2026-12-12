@@ -1,0 +1,74 @@
+{
+  "_synthetic": "Hand-made, shaped as the answer of GET /api/v4/search/search_items was on 2026-12-10 (issue 239): the fields the catalog entry reads, with made-up names and numbers. price is in 1/100000 of a real.",
+  "error": null,
+  "total_count": 6,
+  "items": [
+    {
+      "item_basic": {
+        "itemid": 4000500600,
+        "shopid": 100200300,
+        "name": "Mouse Sem Fio Exemplo 2.4G Recarregável",
+        "price": 2990000,
+        "price_before_discount": 5990000,
+        "discount": "50%",
+        "historical_sold": 1200,
+        "sold": 150,
+        "stock": 80,
+        "item_rating": { "rating_star": 4.876543 },
+        "shop_name": "Loja Exemplo",
+        "shop_location": "São Paulo",
+        "is_official_shop": false
+      }
+    },
+    {
+      "item_basic": {
+        "itemid": 4000500601,
+        "shopid": 100200301,
+        "name": "Mouse Gamer Exemplo RGB 7200 DPI",
+        "price": 7836000,
+        "price_before_discount": 0,
+        "discount": null,
+        "historical_sold": 10250,
+        "sold": 900,
+        "stock": 12,
+        "item_rating": { "rating_star": 4.5 },
+        "shop_name": "Exemplo Oficial",
+        "shop_location": "Rio de Janeiro",
+        "is_official_shop": true
+      }
+    },
+    {
+      "item_basic": {
+        "itemid": 4000500602,
+        "shopid": 100200302,
+        "name": "Mouse Óptico Exemplo com Fio",
+        "price": 1599000,
+        "price_before_discount": 0,
+        "historical_sold": 0,
+        "sold": 0,
+        "stock": 300,
+        "item_rating": { "rating_star": 0 },
+        "shop_name": "Outra Loja Exemplo"
+      }
+    },
+    {
+      "item_basic": {
+        "itemid": 4000500603,
+        "shopid": 100200303,
+        "name": "Mouse Esgotado Exemplo",
+        "price": 0,
+        "price_before_discount": 0,
+        "historical_sold": 35,
+        "stock": 0,
+        "shop_name": "Loja Sem Estoque"
+      }
+    },
+    {
+      "item_basic": {
+        "shopid": 100200304,
+        "name": "Item sem identificador",
+        "price": 1000000
+      }
+    }
+  ]
+}

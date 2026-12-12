@@ -19,6 +19,8 @@ export const DOCS = "https://ssoxy.felipecrs.com";
 // pattern on a public suffix, such as `*.com.br`, that older popups offered.
 export const { covers, scopes, wide } = globalThis.ssoxyScopes;
 const { scopeOf } = globalThis.ssoxyScopes;
+// The request list and the "once" marks (wanted.js, a classic script the page loads second).
+const wanted = globalThis.ssoxyWanted;
 
 /** `grafana.example.org` -> `*://grafana.example.org/*` */
 export const pattern = (scope) => `*://${scope}/*`;
@@ -47,8 +49,17 @@ export async function sites() {
  */
 export const allow = (patterns) => {
   const origins = patterns.filter((p) => !wide(p));
-  return origins.length ? chrome.permissions.request({ origins }) : Promise.resolve(false);
+  if (!origins.length) return Promise.resolve(false);
+  return chrome.permissions.request({ origins });
 };
+
+/** The sites ssoxy asked for that this browser still doesn't allow, newest first. */
+export async function requested() {
+  const all = await wanted.list(chrome.storage.session);
+  // An entry whose pattern the browser rejects stays listed rather than hide the others.
+  const here = await Promise.allSettled(all.map((e) => chrome.permissions.contains({ origins: [pattern(e.allow)] })));
+  return all.filter((_, i) => here[i].value !== true);
+}
 
 /** A note for a pattern the extension ignores: it covers sites of many owners. */
 export const tooWide = (p) => wide(p) && h("span", { className: "muted small" }, "covers public suffixes, so ssoxy ignores it");
@@ -70,7 +81,8 @@ export const NOT_SYNCED = "Removed here, but the sync storage refused the change
 
 /**
  * What background.js's answer to "status" means to the user: a dot color, a title, the reason with
- * what to do (`detail`, a command to run in `command`) and how the user sees the fix (`after`).
+ * what to do (`detail`, a command to run in `command`), the browser's own error text (`said`) with
+ * what else to try (`hint`), and how the user sees the fix (`after`).
  */
 export function connection({ status, code, host, protocol, needs, browser, name }, after) {
   if (status === "ready") {
@@ -89,8 +101,21 @@ export function connection({ status, code, host, protocol, needs, browser, name 
     return {
       state: "bad",
       title: "Not connected",
-      detail: ["ssoxy isn't set up for this browser. Run this:"],
+      detail: ["ssoxy isn't set up for this browser, or the browser can't find it. Run this:"],
       command: `ssoxy setup --browser ${name ?? "<browser>"}`,
+      // The browser's own words, which name what it looked for: the same text for a host that was
+      // never registered and one registered where this browser doesn't look (it can't tell them
+      // apart, and neither can an extension, which can't read the manifest).
+      said: String(status),
+      hint: [
+        "Already ran it? Then the browser looks for the host in another folder than the one ssoxy wrote to: ",
+        h("code", {}, "ssoxy setup"),
+        " lists what is registered.",
+        // Brave reads Chrome's folder on macOS and Linux (brave/brave-browser#5272).
+        ...(name === "brave" && /^(macOS|Linux)$/.test(globalThis.navigator?.userAgentData?.platform ?? "")
+          ? [" Brave reads Chrome's folder here, so also run ", h("code", {}, "ssoxy setup --browser chrome"), "."]
+          : []),
+      ],
       after,
     };
   }
@@ -134,6 +159,8 @@ export const statusLine = (c) =>
       h("strong", {}, c.title),
       h("p", { className: "muted" }, ...c.detail),
       c.command && h("p", {}, h("code", {}, c.command)),
+      c.said && h("p", { className: "muted small" }, `The browser says: “${c.said}”`),
+      c.hint && h("p", { className: "muted small" }, ...c.hint),
       c.after && h("p", { className: "muted small" }, c.after),
     ),
   );

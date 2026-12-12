@@ -220,6 +220,13 @@ impl Checked {
     fn allow_step(&self, failure: &Failure) -> String {
         let host = failure.host.as_deref().or(self.host.as_deref());
         let host = host.unwrap_or("the site");
+        // The refusal was for the site `host` sent the browser on to, and the extension can't
+        // name it: allowing `host` itself changes nothing (ADR 0049).
+        if failure.hop {
+            return format!(
+                "allow the site {host} sends the browser on to, in the ssoxy extension's popup"
+            );
+        }
         match failure.via.as_ref().map(|via| via.method.as_str()) {
             Some("extension") => format!("allow {host} in the ssoxy extension's popup"),
             Some(_) => format!("run `ssoxy allow add {host}`"),
@@ -850,6 +857,7 @@ mod tests {
                 Box::new(crate::tools::Loaded {
                     method: method.into(),
                     browser: None,
+                    ..Default::default()
                 })
             });
             checked(id, Status::Broken).failed(&failure)
@@ -881,6 +889,7 @@ mod tests {
         hostless.via = Some(Box::new(crate::tools::Loaded {
             method: "cookies".into(),
             browser: None,
+            ..Default::default()
         }));
         let got = checked("five", Status::Broken).failed(&hostless);
         assert_eq!(got.why, "run `ssoxy allow add www.five.test`");
@@ -891,6 +900,27 @@ mod tests {
             [
                 "one: allow one.test in the ssoxy extension's popup, then check it again.",
                 "two: run `ssoxy allow add two.test`, then check it again.",
+            ]
+        );
+    }
+
+    /// A refusal for a site the start page sent the browser on to is not for the start host, which
+    /// is allowed already: the sentence says to allow the site it ends on, with no host to name.
+    #[test]
+    fn a_refused_hop_says_to_allow_the_site_it_ends_on() {
+        let failure = Failure::new(Code::SiteNotAllowed, "x")
+            .host("one.test")
+            .hop();
+        let got = checked("one", Status::Broken).failed(&failure);
+        assert_eq!(got.status, Status::Allow);
+        assert_eq!(
+            got.why,
+            "allow the site one.test sends the browser on to, in the ssoxy extension's popup"
+        );
+        assert_eq!(
+            run(vec![got]).todo(),
+            [
+                "one: allow the site one.test sends the browser on to, in the ssoxy extension's popup, then check it again."
             ]
         );
     }
@@ -934,6 +964,7 @@ mod tests {
         let via = crate::tools::Loaded {
             method: "extension".into(),
             browser: Some("ViaBrowser".into()),
+            ..Default::default()
         };
         let failure = Failure {
             via: Some(Box::new(via)),
