@@ -70,6 +70,21 @@ fn is_suffix(domain: &str) -> bool {
     suffix(domain) == Some(domain.len()) || suffix(&format!("x.{domain}")) > Some(domain.len())
 }
 
+/// The domain a site may keep its session cookie on above `host`: its registrable domain (the
+/// widest parent the extension's popup offers, ADR 0047), when `host` is a name below it and
+/// `*.domain` passes [`check_pattern`]. `None` for an IP address, a public suffix and a registrable
+/// domain itself. A domain that only an explicit suffix rule makes wide (`salesforce.com`: see
+/// `is_suffix`) is returned too, though the popup offers it as a host alone, so its hint names a
+/// button the popup doesn't have (the limit of docs/adr/0047-no-public-suffix-in-allow.md).
+pub fn parent_domain(host: &str) -> Option<String> {
+    let Ok(url::Host::Domain(host)) = url::Host::parse(host) else {
+        return None;
+    };
+    let domain = psl::domain_str(&host).filter(|d| *d != host)?;
+    check_pattern(&format!("*.{domain}")).ok()?;
+    Some(domain.to_owned())
+}
+
 /// [`check_pattern`] without the hints for a port or a leading dot, so it never calls itself.
 fn pattern(p: &str) -> Result<()> {
     let not_host = || {
@@ -532,6 +547,29 @@ mod tests {
         check_pattern("*.amazonaws.com").unwrap();
         for bad in ["*", "*.", ".com.br", "*.*.com.br", "", "com.br."] {
             check_pattern(bad).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn the_parent_domain_is_the_registrable_one_above_a_host() {
+        for (host, parent) in [
+            ("a.example.org", Some("example.org")),
+            ("a.b.example.org", Some("example.org")),
+            ("example.org", None),
+            ("a.b.example.co.uk", Some("example.co.uk")),
+            ("example.co.uk", None),
+            ("co.uk", None),
+            ("a.alice.github.io", Some("alice.github.io")),
+            ("x.github.io", None),
+            ("a.b.blogspot.com", Some("b.blogspot.com")),
+            // An explicit suffix rule is out of the `psl` crate's sight: today it is named.
+            ("login.salesforce.com", Some("salesforce.com")),
+            ("localhost", None),
+            ("127.0.0.1", None),
+            ("[::1]", None),
+            ("", None),
+        ] {
+            assert_eq!(parent_domain(host).as_deref(), parent, "{host}");
         }
     }
 

@@ -25,8 +25,9 @@ login: that needs the account's owner to create one. What ran is in [What was te
 ## Allow Notion in the extension
 
 [Set up the extension](https://ssoxy.felipecrs.com/getting-started/extension/) in the browser where you read Notion, then open
-`https://app.notion.com`, click the ssoxy icon and allow it. If the popup offers the parent domain
-`notion.com`, allow that too.
+`https://app.notion.com`, click the ssoxy icon and allow it. If ssoxy then says the browser has no
+cookies for it, log in first; if you are signed in, press the popup's **Also allow `*.notion.com`**
+button (or **Allow `*.notion.com` instead**).
 
 Notion is moving its web app from `www.notion.so` to `app.notion.com`: a Notion engineer wrote in
 August 2026 that the old domain is being decommissioned

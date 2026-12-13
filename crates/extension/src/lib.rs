@@ -203,17 +203,31 @@ pub fn load_for(target: &Url) -> Result<Found> {
             Some(Blocked { why, .. }) => format!(" {why}."),
             None => String::new(),
         };
-        return Err(NoCookies(format!(
-            "the browser has no cookies for {host}. Log in to {target} in the browser that runs \
-             the ssoxy extension, then try again. If the site keeps its session cookie on a \
-             parent domain, allow that domain in the extension too.{also}"
-        ))
-        .into());
+        return Err(NoCookies(no_cookies(host, target, &also)).into());
     }
     Ok(Found {
         profile: "the ssoxy browser extension".to_owned(),
         cookies: selected,
     })
+}
+
+/// What [`load_for`] says when the extension is allowed for `host` and has no cookies for it: log
+/// in first, the likeliest cause. A site may keep its session on the domain above
+/// (`parent_domain`), which the popup then offers as a button, and which is wide. ssoxy can't see
+/// what the popup has granted, so the sentence says what to do in each case.
+fn no_cookies(host: &str, target: &Url, also: &str) -> String {
+    let parent = ssoxy_core::allow::parent_domain(host).map_or_else(String::new, |d| {
+        format!(
+            " If you are signed in and the site keeps its session cookie on {d}, allow `*.{d}` in \
+             the ssoxy popup (\"Also allow *.{d}\" next to the host, or \"Allow *.{d} instead\"; it \
+             covers every cookie of {d} in that profile). If `*.{d}` is already allowed, the cookie \
+             is not there: log in."
+        )
+    });
+    format!(
+        "the browser has no cookies for {host}. Log in to {target} in the browser that runs the \
+         ssoxy extension, then try again.{parent}{also}"
+    )
 }
 
 /// [`load_for`]'s error for the extension's error answer `code` with `text`. `policy` finds the
@@ -1264,6 +1278,33 @@ fn map(host: &str, c: ExtCookie) -> Option<Cookie> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_no_cookies_hint_names_the_parent_domain_to_allow_or_none() {
+        for (host, parent) in [
+            ("a.example.org", Some("example.org")),
+            ("a.b.example.org", Some("example.org")),
+            ("example.org", None),
+            ("a.b.example.co.uk", Some("example.co.uk")),
+            ("example.co.uk", None),
+            ("localhost", None),
+            ("127.0.0.1", None),
+        ] {
+            let target = Url::parse(&format!("https://{host}/")).unwrap();
+            let said = no_cookies(host, &target, " A policy.");
+            assert!(said.starts_with(&format!("the browser has no cookies for {host}. ")));
+            assert!(said.ends_with(" A policy."), "{said}");
+            match parent {
+                Some(d) => assert!(
+                    said.contains(&format!(
+                        "allow `*.{d}` in the ssoxy popup (\"Also allow *.{d}\" next to the host, or \"Allow *.{d} instead\"; it covers every cookie of {d}"
+                    )),
+                    "{host}: {said}"
+                ),
+                None => assert!(!said.contains("Also allow"), "{host}: {said}"),
+            }
+        }
+    }
 
     #[test]
     fn what_ssoxy_sees_names_each_browser_and_its_extension() {

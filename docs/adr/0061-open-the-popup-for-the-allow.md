@@ -88,7 +88,7 @@ have said `--ask never` and an old ssoxy can't say it). `ssoxy setup`, `ssoxy co
 dashboard never start dialogs, so checking a config or listing cookie names shows the badge and
 opens no popup.
 
-**`ssoxy web` prompts like `run`, `request` and `mcp`.** One might expect the request kind
+**`ssoxy web` prompts and waits; `run`, `request` and `mcp` prompt too but don't wait:** the first two stop at once with `site_not_allowed`, `mcp` answers each request with the click to make, so the popup is ready for the next try. One might expect the request kind
 (`cookies` from a command that passed `allow`, against `read` and `act` from `ssoxy web`, which
 reads no `allow`) to tell whether the user agreed on ssoxy's side. It does not: ADR 0040 says an
 agent with a shell can run `ssoxy allow add <host>` and then `ssoxy request`, so a `cookies`
