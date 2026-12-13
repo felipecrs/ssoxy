@@ -5,7 +5,7 @@
 set -euo pipefail
 version="${1:?usage: refresh-winget.sh X.Y.Z}"
 dir="$(cd "$(dirname "$0")/winget" && pwd)"
-old="$(sed -n 's/^PackageVersion: //p' "$dir/Felipecrs.Ssoxy.yaml")"
+old="$(sed -n 's/^PackageVersion: //p' "$dir/FelipeSantos.Ssoxy.yaml")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 gh release download "v$version" -R felipecrs/ssoxy --pattern '*windows*' -D "$tmp"
@@ -19,8 +19,8 @@ sed -i \
   -e "s#/releases/tag/v[^/]*\$#/releases/tag/v$version#" \
   -e "/Architecture: x64/,/InstallerSha256/ s/InstallerSha256: .*/InstallerSha256: $x64/" \
   -e "/Architecture: arm64/,/InstallerSha256/ s/InstallerSha256: .*/InstallerSha256: $arm/" \
-  "$dir"/Felipecrs.Ssoxy*.yaml
-if [ "$old" != "$version" ] && grep -nF "$old" "$dir"/Felipecrs.Ssoxy*.yaml; then
+  "$dir"/FelipeSantos.Ssoxy*.yaml
+if [ "$old" != "$version" ] && grep -nF "$old" "$dir"/FelipeSantos.Ssoxy*.yaml; then
   echo "refresh-winget.sh: $old is still in the manifests" >&2
   exit 1
 fi

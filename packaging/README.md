@@ -65,7 +65,7 @@ it keeps only the executable, the notice is still in the release's zip and in th
 To send the first version, the repository owner:
 
 1. Forks `microsoft/winget-pkgs` and copies these three files to
-   `manifests/f/Felipecrs/Ssoxy/0.11.1/`, or a newer version with its URLs and SHA-256s: `mise run winget:refresh -- X.Y.Z`
+   `manifests/f/FelipeSantos/Ssoxy/0.12.2/`, or a newer version with its URLs and SHA-256s: `mise run winget:refresh -- X.Y.Z`
    (`packaging/refresh-winget.sh`) points the three files at a release, with the SHA-256s of its real
    assets, and `winget validate --manifest packaging/winget` checks them. The files use manifest schema
    1.28.0, the newest in [winget-pkgs' schema docs](https://github.com/microsoft/winget-pkgs/tree/master/doc/manifest/schema)
@@ -79,6 +79,6 @@ Once it is in, have the release workflow send each new version with a tool made 
 ## With winget
 
 ```powershell
-winget install Felipecrs.Ssoxy
+winget install FelipeSantos.Ssoxy
 ```
 ````
