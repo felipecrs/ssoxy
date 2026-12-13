@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
-PackageIdentifier: Felipecrs.Ssoxy
-PackageVersion: 0.12.1
+PackageIdentifier: FelipeSantos.Ssoxy
+PackageVersion: 0.12.2
 PackageLocale: en-US
-Publisher: felipecrs
+Publisher: Felipe Santos
 PublisherUrl: https://github.com/felipecrs
 PublisherSupportUrl: https://github.com/felipecrs/ssoxy/issues
 PackageName: ssoxy
@@ -17,6 +17,6 @@ Tags:
   - mcp
   - proxy
   - sso
-ReleaseNotesUrl: https://github.com/felipecrs/ssoxy/releases/tag/v0.12.1
+ReleaseNotesUrl: https://github.com/felipecrs/ssoxy/releases/tag/v0.12.2
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

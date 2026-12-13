@@ -53,32 +53,40 @@ Until the repository has its first push, the install commands on
 
 ## winget
 
-`winget/` holds the manifest of v0.11.1 as a portable package, so winget puts `ssoxy.exe` on `PATH`.
-`winget validate --manifest packaging/winget` accepts it. Nothing here has been sent to
-[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs).
+`winget/` holds the manifest of the latest release as a portable package, so winget puts `ssoxy.exe` on
+`PATH`. The package is `FelipeSantos.Ssoxy`, with the publisher "Felipe Santos", like the other packages of
+the same author. `winget validate --manifest packaging/winget` accepts it. The first version was sent to
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) in
+[#505636](https://github.com/microsoft/winget-pkgs/pull/505636).
 
 The zip also holds `Inter-LICENSE.txt`, the notice of the overlay's font (SIL Open Font License).
 The Homebrew formula installs it into the keg. Whether winget keeps the files of the zip other than
 `ssoxy.exe` next to it is not verified: check the installed folder after the first release, and if
 it keeps only the executable, the notice is still in the release's zip and in the repository.
+`winget install --manifest` was not run for the first version: it needs `LocalManifestFiles`, which an
+administrator enables.
 
-To send the first version, the repository owner:
+`mise run winget:refresh -- X.Y.Z` (`packaging/refresh-winget.sh`) points the three files at a release,
+with the SHA-256s of its real assets. The files use manifest schema 1.28.0, the newest in
+[winget-pkgs' schema docs](https://github.com/microsoft/winget-pkgs/tree/master/doc/manifest/schema) on
+2026-12-10, and go in `manifests/f/FelipeSantos/Ssoxy/<version>/` of a fork of winget-pkgs.
 
-1. Forks `microsoft/winget-pkgs` and copies these three files to
-   `manifests/f/Felipecrs/Ssoxy/0.11.1/`, or a newer version with its URLs and SHA-256s: `mise run winget:refresh -- X.Y.Z`
-   (`packaging/refresh-winget.sh`) points the three files at a release, with the SHA-256s of its real
-   assets, and `winget validate --manifest packaging/winget` checks them. The files use manifest schema
-   1.28.0, the newest in [winget-pkgs' schema docs](https://github.com/microsoft/winget-pkgs/tree/master/doc/manifest/schema)
-   on 2026-12-10.
-2. Opens a pull request. winget's maintainers review it.
-
-Once it is in, have the release workflow send each new version with a tool made for it, such as
-`wingetcreate` or `komac`, and a token kept for that. Then add this to the install page:
+Once the first version is in, have the release workflow send each new version with a tool made for it,
+such as `wingetcreate` or `komac`. Opening a pull request in another repository needs a token kept for
+that: a deploy key on the fork can push the branch, but not open the pull request. Then add this to the
+install page:
 
 ````md
 ## With winget
 
 ```powershell
-winget install Felipecrs.Ssoxy
+winget install FelipeSantos.Ssoxy
+```
+````
+
+## With winget
+
+```powershell
+winget install FelipeSantos.Ssoxy
 ```
 ````
