@@ -53,7 +53,7 @@ windows-sys = { version = "0.101.0", features = [
 
 # The Linux and BSD window: X11 over a pure-Rust connection, which needs no libX11 or libxcb.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-x11rb = { version = "0.13.2", default-features = false, features = ["randr"] }
+x11rb = { version = "0.14.0", default-features = false, features = ["randr"] }
 
 # The macOS window: a non-activating panel drawn with AppKit, through `objc2`.
 [target.'cfg(target_os = "macos")'.dependencies]
