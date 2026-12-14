@@ -1,7 +1,7 @@
 # ADR 0063: A redirect to the site's own login page answers a JSON client as an expired session
 
 Status: accepted (2026-12-14). Reproduced with a local fake site; the reporter's Grafana behind an
-SSO perimeter is not measured. Builds on [ADR 0013](0013-proxy-authorization.md) (what a 401 means)
+SSO perimeter is not measured, and the issue stays open for that check. Builds on [ADR 0013](0013-proxy-authorization.md) (what a 401 means)
 and [ADR 0049](0049-let-the-site-renew-first.md) (what happens once a response is judged expired).
 
 ## Context
@@ -22,12 +22,13 @@ to it and `/login` with an HTML `200`:
 | `text/html` or `*/*` | `302` passes | `302` passes |
 
 So when the follow-up reaches ssoxy with the client's `Accept`, the rule "an HTML page served with
-`2xx` to a client that asked for JSON" already catches it, and the reporter's answer came from a
-follow-up ssoxy never judged. What we can name: a `Location` that is not rewritten to ssoxy's
-address (`rewrite_location` compares the whole origin, `judge` only the host and port, so
-`http://host/login` for an `https://host` target leaves ssoxy), or a client that does not send the
-same `Accept` on the follow-up. We could not tell which from the report. Judging the redirect
-itself covers every one of them, since the client never gets to follow it.
+`2xx` to a client that asked for JSON" already catches it. This change fixes one shape that fits
+the report: a same-host redirect to a login page, for a JSON client, which the client then follows
+out of ssoxy's sight (for example when `rewrite_location`, which compares the whole origin while
+`judge` compares host and port, leaves `http://host/login` for an `https://host` target alone).
+The reporter's exact answer was not reproduced. The HTML in the issue may also come from the SSO
+perimeter or the sub path setup, since Grafana may answer an unauthenticated `/api/*` with a `401`
+itself and redirect only page paths. It needs the owner's live check.
 
 ## Decision
 
@@ -35,7 +36,8 @@ A `3xx` whose `Location` is on the same host and names a login page is `Expired`
 asked for JSON. A login page is a path with a segment `login`, `signin`, `sign-in`, `sign_in`,
 `log-in` or `logon`, or ending in `oauth2/start`: whole segments, compared in lower case, so
 `/loginfo` and `/docs?next=/login` don't match. No site is named; the words are what apps and
-gateways call that page.
+gateways call that page. It is a heuristic: `login.html`, `login.jsp` or `/session/new` are not
+matched, a known limit.
 
 - **Only for a JSON client.** A browser's page load and a scraper that takes `*/*` are sent to
   `/login` by the site, and following it is their job: those answers pass as before. This also
@@ -62,5 +64,5 @@ gateways call that page.
 
 ## Not measured
 
-A real Grafana behind an SSO perimeter, and which of the shapes above the reporter's client took.
+A real Grafana behind an SSO perimeter, and what the reporter's client got.
 The owner's setup tells.

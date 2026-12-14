@@ -78,8 +78,8 @@ An expired session is one of these:
 
 - a `401`,
 - a redirect to another host,
-- a redirect to the site's own login page (a path with a `login`, `signin`, `sign-in` or `sign_in`
-  segment, or ending in `oauth2/start`), for a client that asked for JSON: it would follow the
+- a redirect to the site's own login page (a path with a `login`, `signin`, `sign-in`, `sign_in`,
+  `log-in` or `logon` segment, or ending in `oauth2/start`), for a client that asked for JSON: it would follow the
   redirect by itself and take the page for the answer,
 - an HTML page served with `2xx` to a client that asked for JSON.
 
