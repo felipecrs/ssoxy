@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use url::Url;
 use wreq::cookie::Jar;
 use wreq::header::{ACCEPT_LANGUAGE, HeaderValue, LOCATION};
+use wreq::tls::trust::CertStore;
 use wreq_util::{Emulation, Platform, Profile};
 
 /// How many redirects one load follows.
@@ -90,6 +91,38 @@ fn installed(kind: BrowserKind) -> Option<u32> {
     text.trim().split('.').next()?.parse().ok()
 }
 
+/// What the quiet client trusts: the Mozilla roots wreq bundles, and every root the machine
+/// trusts (ADR 0064), so a company's TLS inspection that the browser accepts is accepted here.
+/// The machine's store is read as the proxy's client reads it (`SSL_CERT_FILE` and `SSL_CERT_DIR`
+/// replace it). Never fewer than the bundled roots: when the store can't be read, a line says so
+/// and the client keeps what it had. Verification is never off.
+fn platform_roots() -> Option<CertStore> {
+    let native = rustls_native_certs::load_native_certs();
+    if let Some(first) = native.errors.first() {
+        ssoxy_core::eprintln!(
+            "ssoxy web: the system's trusted certificates were not all read ({} problems, the first: \
+             {first}), so the quiet fetch may not trust a network that inspects TLS",
+            native.errors.len()
+        );
+    }
+    match roots_with(native.certs.iter().map(|c| &**c)) {
+        Ok(store) => Some(store),
+        Err(e) => {
+            ssoxy_core::eprintln!("ssoxy web: the quiet fetch uses its bundled certificates: {e}");
+            None
+        }
+    }
+}
+
+/// The bundled roots and `extra`, one store.
+fn roots_with<'a>(extra: impl Iterator<Item = &'a [u8]>) -> wreq::Result<CertStore> {
+    CertStore::from_der_certs(
+        (webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter())
+            .map(|c| &**c)
+            .chain(extra),
+    )
+}
+
 /// The HTTP client of the quiet tier, and the session cookies it sends.
 pub(crate) struct Quiet {
     /// With the jar: for the pages of the hosts that may see the user's session.
@@ -108,16 +141,22 @@ impl Quiet {
     /// asks for. It takes the proof that the browser is ssoxy's own: nothing else makes one
     /// ([`OwnBrowser`]), so no code of the extension's path can make this client.
     pub(crate) fn new(_own: OwnBrowser, kind: BrowserKind, lang: Option<&str>) -> Result<Quiet> {
-        Quiet::with(kind, lang, None)
+        Quiet::build(kind, lang, platform_roots())
     }
 
-    /// [`Quiet::new`] that trusts only the DER certificate `root`, when given: a test's server.
+    /// A client that uses wreq's bundled roots, or trusts only the DER certificate `root` when
+    /// given: a test's server.
+    #[cfg(test)]
     fn with(kind: BrowserKind, lang: Option<&str>, root: Option<&[u8]>) -> Result<Quiet> {
-        let (major, profile) = choose(installed(kind));
         let roots = match root {
             Some(der) => Some(wreq::tls::trust::CertStore::from_der_certs([der])?),
             None => None,
         };
+        Quiet::build(kind, lang, roots)
+    }
+
+    fn build(kind: BrowserKind, lang: Option<&str>, roots: Option<CertStore>) -> Result<Quiet> {
+        let (major, profile) = choose(installed(kind));
         let platform = match () {
             _ if cfg!(windows) => Platform::Windows,
             _ if cfg!(target_os = "macos") => Platform::MacOS,
@@ -460,11 +499,12 @@ fn accept_language(lang: &str) -> Option<HeaderValue> {
 /// What to try when the site did not answer the quiet client in time or at all.
 const HINT_REACH: &str = "If the browser reaches the site where the quiet client can't, because a \
     firewall or a proxy lets only the browser through, set `web.quiet: false` in ssoxy's config";
-/// What to try when a connection's TLS fails: a network that re-signs certificates with its own
-/// root, which the browser trusts and the quiet client doesn't. ssoxy never skips the check.
-const HINT_TLS: &str = "A network that inspects TLS and re-signs certificates with its own root \
-    needs `web.quiet: false` in ssoxy's config, so that the browser loads pages; ssoxy never \
-    skips the certificate check";
+/// What to try when a connection's TLS fails: a network that re-signs certificates with a root the
+/// browser trusts and the system's store doesn't have. ssoxy never skips the check.
+const HINT_TLS: &str = "The quiet client trusts the roots of the system's certificate store \
+    (`SSL_CERT_FILE` or `SSL_CERT_DIR` replace it): install the root of a network that inspects \
+    TLS there, or set `web.quiet: false` in ssoxy's config so that the browser loads pages; ssoxy \
+    never skips the certificate check";
 /// What to try when a name does not resolve.
 const HINT_DNS: &str = "Check the address and the network";
 
@@ -478,7 +518,11 @@ fn failed(url: &Url, e: &wreq::Error) -> anyhow::Error {
     }
     let (kind, hint) = match () {
         _ if e.is_dns() => ("could not find the host", HINT_DNS),
-        _ if e.is_tls() => ("failed the TLS handshake", HINT_TLS),
+        // wreq files a refused certificate under `Connect`, with BoringSSL's error stack as the
+        // cause; only a handshake it ran itself is `Tls`.
+        _ if e.is_tls() || format!("{cause:?}").starts_with("ErrorStack(") => {
+            ("failed the TLS handshake", HINT_TLS)
+        }
         _ if e.is_timeout() => ("timed out", HINT_REACH),
         _ if e.is_connect() => ("could not connect", HINT_REACH),
         _ if e.is_redirect() => ("redirected too often", HINT_REACH),

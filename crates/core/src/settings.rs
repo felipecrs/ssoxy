@@ -166,8 +166,9 @@ pub struct Web {
     /// response is fetched with a plain HTTP request that has Chrome's TLS and HTTP/2 fingerprint,
     /// before ssoxy's own browser is started. Default: `true`. The browser still loads a page
     /// that came back without its content because it needs its scripts, and a page the request
-    /// couldn't reach (a proxy or a TLS inspection that only the browser gets through: turn it off
-    /// there). A captcha, a sign-in or a consent page is never loaded again another way. Under
+    /// couldn't reach (a proxy that only the browser gets through, or a TLS inspection whose root
+    /// is only in the browser: turn it off there; a root in the system's certificate store is
+    /// trusted). A captcha, a sign-in or a consent page is never loaded again another way. Under
     /// `extension` pages always load in your browser, and this has no effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,

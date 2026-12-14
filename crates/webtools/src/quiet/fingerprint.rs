@@ -408,6 +408,29 @@ async fn the_quiet_client_opens_a_connection_as_chrome_does() {
     assert!(h2.accept_encoding.contains("br"), "{h2:?}");
 }
 
+/// A server whose certificate no bundled root vouches for fails the handshake, with a hint that
+/// names where to install the root; once its root is in what the client trusts (the platform's
+/// store, in a run), the same server answers. The bundled roots stay in either case (ADR 0064).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_the_machine_trusts_is_trusted_and_the_check_is_never_off() {
+    let lab = lab().await;
+    let url = Url::parse(&format!("https://localhost:{}/", lab.port)).unwrap();
+    let fetch = |extra: Option<&[u8]>| {
+        let roots = roots_with(extra.into_iter()).unwrap();
+        let quiet = Quiet::build(BrowserKind::Chrome, None, Some(roots)).unwrap();
+        let url = url.clone();
+        async move { quiet.fetch(&url, &Load::default(), &Mutex::default()).await }
+    };
+    let err = fetch(None).await.unwrap_err().to_string();
+    assert!(err.contains("failed the TLS handshake"), "{err}");
+    assert!(
+        err.contains("SSL_CERT_FILE") && err.contains("web.quiet"),
+        "{err}"
+    );
+    let page = fetch(Some(&lab.cert)).await.unwrap();
+    assert_eq!((page.status, page.html.as_str()), (200, "ok"));
+}
+
 /// A language the config sets changes the value of `Accept-Language` and nothing of how the
 /// request is sent: the same headers in the same order, as Chrome with `--lang` sends them.
 #[tokio::test(flavor = "multi_thread")]
