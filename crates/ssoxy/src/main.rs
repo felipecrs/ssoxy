@@ -530,13 +530,11 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
     } else {
         "ssoxy".to_owned()
     };
-    let (text, note) = ssoxy_core::mcp_config::entry(args, &config, &exe)?;
+    let ssoxy_core::mcp_config::Rendered { text, config, note } =
+        ssoxy_core::mcp_config::entry(args, &config, &exe)?;
     // The note is for a person, on stderr with `--json` too; `data` holds it as well.
     eprintln!("{note}");
-    let printed = ssoxy_core::mcp_config::Printed {
-        config: serde_json::from_str(&text)?,
-        note,
-    };
+    let printed = ssoxy_core::mcp_config::Printed { config, note };
     output::emit(
         args.json,
         true,

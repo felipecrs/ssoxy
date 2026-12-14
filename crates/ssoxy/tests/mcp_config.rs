@@ -136,3 +136,49 @@ fn an_absolute_path_names_this_ssoxy_for_a_host_without_your_path() {
     assert!(command.contains("ssoxy"), "{command}");
     assert_ne!(command, "\"ssoxy\"", "a full path, not the bare name");
 }
+
+fn text(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+#[test]
+fn hermes_gets_yaml_for_config_yaml_with_the_environment_it_filters() {
+    let out = config(&["--host", "hermes", "tc"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        text(&out),
+        r#"mcp_servers:
+  "tc":
+    command: "ssoxy"
+    args: ["run", "tc"]
+    timeout: 900
+    env:
+      "SSOXY_HOME": "${SSOXY_HOME}"
+      "SSOXY_CONFIG": "${SSOXY_CONFIG}"
+      "DISPLAY": "${DISPLAY}"
+      "WAYLAND_DISPLAY": "${WAYLAND_DISPLAY}"
+      "XAUTHORITY": "${XAUTHORITY}"
+      "DBUS_SESSION_BUS_ADDRESS": "${DBUS_SESSION_BUS_ADDRESS}"
+"#
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("config.yaml"), "{stderr}");
+    // A site with a port is a URL, and no process of Hermes' to give an environment to.
+    assert_eq!(
+        text(&config(&["--host", "hermes", "served"])),
+        "mcp_servers:\n  \"served\":\n    url: \"http://127.0.0.1:8931/mcp\"\n    timeout: 900\n"
+    );
+    // `--json` holds the entry as data, under Hermes' key.
+    let out = config(&["--host", "hermes", "tc", "--json"]);
+    let v = json(&out);
+    assert_eq!(v["data"]["config"]["mcp_servers"]["tc"]["args"], json!(["run", "tc"]));
+    assert_eq!(v["data"]["config"]["mcp_servers"]["tc"]["env"]["SSOXY_HOME"], "${SSOXY_HOME}");
+}
+
+#[test]
+fn a_hermes_entry_behind_a_shim_names_this_ssoxy_by_its_path() {
+    let out = config(&["--host", "hermes", "tc", "--absolute"]);
+    let text = text(&out);
+    let command = text.lines().find(|l| l.trim_start().starts_with("command:")).unwrap();
+    assert!(command.contains("ssoxy") && !command.ends_with("\"ssoxy\""), "{command}");
+}
