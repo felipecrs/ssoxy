@@ -127,11 +127,11 @@ The popup says whether ssoxy is connected, and when it isn't, why and what to ru
 the current tab it offers one button to allow it, with the parent domains below its public suffix as the other
 choices, and
 it lists the sites you allowed, each with a Remove button. At the top it also lists the sites that
-`ssoxy web` asked for and the extension refused, under **Requested by ssoxy**, newest first, each with
+`ssoxy web`, `ssoxy request` and `ssoxy run` asked for and the extension refused, under **Requested by ssoxy**, newest first, each with
 **Allow**, so one click is enough without opening the site first. A request leaves the list when you allow the site (or goes unlisted once the browser says it is allowed), and after a day. The list is kept in memory
 only (it is gone when the browser restarts), holds site names and never an address, and keeps the
 latest twenty. Anything that can run `ssoxy` can add a name to it, so allow only the sites you
-expect; nothing is allowed until you click. `ssoxy web` waits for your click and goes on by itself:
+expect; nothing is allowed until you click. `ssoxy web`, `request` and `run` wait for your click and go on by itself:
 see [a site the extension isn't allowed on](/web/errors/#a-site-the-extension-isnt-allowed-on).
 
 When the popup can't connect, it shows the browser's own error text under the command, and says where

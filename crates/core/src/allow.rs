@@ -268,19 +268,22 @@ pub async fn load_waiting(
             )));
         }
         if !std::mem::replace(&mut told, true) {
-            let how = crate::notify::first_line(&e);
-            crate::notify::tell(
-                "needs you",
-                &format!(
-                    "{host} needs the ssoxy extension to be allowed in your browser, and it isn't. \
-                     To allow it: {}. ssoxy goes on by itself once you have, for up to {minutes} \
-                     minutes. Only you can allow a site: ssoxy never does.",
-                    how.trim_end_matches('.')
-                ),
-            );
+            crate::notify::tell("needs you", &allow_notice(&e, minutes));
         }
         tokio::time::sleep(POLL.min(left)).await;
     }
+}
+
+/// What the user is told while a call waits: the extension's own words, which name the site and the
+/// click ("the ssoxy extension is not allowed to read cookies for X. Click ..."), then that ssoxy
+/// goes on by itself.
+fn allow_notice(refused: &anyhow::Error, minutes: u64) -> String {
+    let said = crate::notify::first_line(refused);
+    format!(
+        "{}. ssoxy goes on by itself once you have allowed it, for up to {minutes} minutes. \
+         Only you can allow a site: ssoxy never does.",
+        said.trim_end_matches('.')
+    )
 }
 
 /// The sites that may use your session: ssoxy never reads a site's cookies, or copies its
@@ -721,6 +724,27 @@ mod tests {
         let start = tokio::time::Instant::now();
         assert!(load_waiting(&source, &target, true).await.is_err());
         assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    /// The notice reads well with what the extension really says (`background.js`), and with the
+    /// shorter words of a fake.
+    #[test]
+    fn the_notice_follows_the_extensions_own_words() {
+        let real = "the ssoxy extension is not allowed to read cookies for a.test. Click the ssoxy \
+                    extension icon and click \"Allow a.test\" under \"Requested by ssoxy\", or open \
+                    https://a.test in the browser, click the icon and click \"Allow a.test\".";
+        assert_eq!(
+            allow_notice(&anyhow::anyhow!(real), 5),
+            format!(
+                "{real} ssoxy goes on by itself once you have allowed it, for up to 5 minutes. \
+                 Only you can allow a site: ssoxy never does."
+            )
+        );
+        let short = allow_notice(&anyhow::anyhow!("click Allow a.test"), 5);
+        assert!(
+            short.starts_with("click Allow a.test. ssoxy goes on"),
+            "{short}"
+        );
     }
 
     #[test]

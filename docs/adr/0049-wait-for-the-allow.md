@@ -168,7 +168,8 @@ the wait apply to them as much, so they now wait the same way, with the same con
   and CI are unchanged.
 - **How.** `ssoxy_core::allow::load_waiting` wraps the read at the start of `run_with_cookie_source`
   (which `request` also calls). It tells the user once, on stderr and as a notification unless
-  `--notify never`, in the words of ADR 0049 with the extension's own click; reads again every
+  `--notify never`, in the extension's own words (they name the site and the click) followed by
+  that ssoxy goes on by itself; reads again every
   `POLL` (2 s); goes on with the same call the moment the extension serves the host; and after
   `ANSWER_WITHIN` (5 minutes) ends with the refusal, `site_not_allowed` and exit 1, its message
   starting with that the user didn't allow the host within 5 minutes. Each look carries `prompt`
