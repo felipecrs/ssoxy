@@ -66,7 +66,7 @@ enum Command {
     /// under it. See `shim add --help`.
     #[command(subcommand)]
     Shim(ssoxy_core::shim::Cmd),
-    /// What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode
+    /// What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code, opencode and Hermes Agent
     /// (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit
     /// codes, not `--json`'s: it exits 0 whatever happens, even for arguments it can't read, and fails
     /// open.
@@ -498,8 +498,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
 
 /// An MCP server (`run --mcp`, or `mcp`'s bridge) starts even while the user hasn't allowed the
 /// site in the extension: its host can't restart it after they click, and answers the agent's
-/// calls with what to click until they do (ADR 0043). A plain command stops at once, with the same
-/// words.
+/// calls with what to click until they do (ADR 0043). A plain command waits for the click where
+/// somebody can be told (ADR 0049), and else stops at once, with the same words.
 fn starts_unallowed(run: &RunArgs) {
     if run.mcp || run.bridge {
         ssoxy_extension::start_unallowed();
@@ -530,13 +530,11 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
     } else {
         "ssoxy".to_owned()
     };
-    let (text, note) = ssoxy_core::mcp_config::entry(args, &config, &exe)?;
+    let ssoxy_core::mcp_config::Rendered { text, config, note } =
+        ssoxy_core::mcp_config::entry(args, &config, &exe)?;
     // The note is for a person, on stderr with `--json` too; `data` holds it as well.
     eprintln!("{note}");
-    let printed = ssoxy_core::mcp_config::Printed {
-        config: serde_json::from_str(&text)?,
-        note,
-    };
+    let printed = ssoxy_core::mcp_config::Printed { config, note };
     output::emit(
         args.json,
         true,

@@ -15,8 +15,8 @@ anyhow = "1.0.105"
 ssoxy-overlay = { path = "../overlay" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
-hyper = { version = "1.13.0", features = ["http1", "http2", "server"] }
-hyper-util = { version = "0.1.21", features = ["tokio", "server-auto"] }
+hyper = { version = "1.13.1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "server-auto"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
 # Upstream client: rustls with the OS certificate verifier (survives corporate TLS inspection),
@@ -30,9 +30,9 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
 # Timestamps in the local log (src/log.rs); already in the tree through ssoxy-webtools.
-jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 open = "5.4.5"
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.
 base64 = "0.23.1"
 # Google's `SAPISIDHASH` header (src/sapisid.rs); already in the tree through other crates.
@@ -52,7 +52,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 # `preserve_order`: the `--json` envelope prints `ok`, then `data` or `error`, then `warnings`, in that
 # order (ADR 0038), and the golden files hold it. Another crate in the tree turns the feature on, which
 # kept it working in a workspace build; `-p ssoxy-core` alone printed the keys sorted.
-serde_json = { version = "1.0.156", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # The config file (src/settings.rs): JSONC read into typed settings with line and column in errors,
 # and edited in place through its CST so comments and layout stay. +122 KB on a size-optimized
 # binary that already has serde_json, against +162 KB for toml_edit (docs/adr/0015-config-file.md).
@@ -74,7 +74,7 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 # HTTPS through {proxy} (src/proxy/tunnel.rs): a per-run CA, limited to the site's host, signs the
 # site's certificate, and tokio-rustls serves it with aws-lc-rs, the provider above. tokio-rustls and
 # time are already in the tree, through reqwest and rcgen.
-rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 
@@ -94,7 +94,7 @@ system-configuration = "0.8.0"
 # NO_PROXY rules. Windows reads its settings with windows-registry, above.
 # TODO: drop this and system-configuration for reqwest's `system-proxy` once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback, Windows' per-protocol `ProxyServer` (one upstream issue drafted for these three), and `ALL_PROXY` over the system proxy (another upstream issue drafted); the owner files both.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-hyper-util = { version = "0.1.21", features = ["client-proxy"] }
+hyper-util = { version = "0.1.22", features = ["client-proxy"] }
 
 # Passing a SIGTERM or SIGINT on to the child and telling a terminal's Ctrl-C (tcgetpgrp,
 # tcgetattr) from a `kill -INT` (src/run.rs); on Linux, ending the child and dialogs with ssoxy
@@ -118,5 +118,7 @@ test-hooks = []
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# Paused time, for the timing of the wait for an Allow (src/allow.rs).
+tokio = { version = "1.54.1", features = ["test-util"] }
 # The integration tests in tests/ use the testkit too.
 ssoxy-core = { path = ".", features = ["testkit", "schema", "test-hooks"] }

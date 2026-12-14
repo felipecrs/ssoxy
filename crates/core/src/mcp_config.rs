@@ -20,13 +20,29 @@ pub enum Host {
     Cursor,
     /// `claude_desktop_config.json`, which Settings > Developer > Edit Config opens.
     ClaudeDesktop,
+    /// Hermes Agent's `config.yaml`, under `mcp_servers` (YAML, not JSON: ADR 0062).
+    Hermes,
 }
+
+/// The variables Hermes passes on to a server's process, by name: it starts a stdio server with
+/// `PATH`, `HOME` and a few more only (measured with Hermes 1.0.3, ADR 0062), so what ssoxy reads
+/// from its environment is forwarded from Hermes' own, as `${NAME}`. Hermes leaves out a variable
+/// that is not set, and ssoxy then runs as if it had never been mentioned.
+const HERMES_ENV: [&str; 6] = [
+    "SSOXY_HOME",
+    "SSOXY_CONFIG",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
 
 impl Host {
     /// The key of the file's object that holds the servers.
     fn key(self) -> &'static str {
         match self {
             Self::Vscode => "servers",
+            Self::Hermes => "mcp_servers",
             _ => "mcpServers",
         }
     }
@@ -46,6 +62,10 @@ impl Host {
             Self::Cursor => ".cursor/mcp.json in your project, or ~/.cursor/mcp.json",
             Self::ClaudeDesktop => {
                 "claude_desktop_config.json (Settings > Developer > Edit Config)"
+            }
+            Self::Hermes => {
+                "config.yaml of Hermes (~/.hermes/config.yaml, %LOCALAPPDATA%\\hermes\\config.yaml on Windows), \
+                 merged into its `mcp_servers:` (`hermes mcp add` writes an entry without the `env:` block)"
             }
         }
     }
@@ -75,7 +95,8 @@ pub struct ConfigArgs {
 #[derive(Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Printed {
-    /// The JSON the host's file takes the entry in, as printed: merge its server into the file's.
+    /// The entry as JSON, in the key the host's file keeps its servers under: merge its server into
+    /// the file's. For Hermes, whose file is YAML, it is the same entry as data; stdout has the YAML.
     pub config: serde_json::Value,
     /// Where it goes and what else to do, as a person reads it on stderr.
     pub note: String,
@@ -98,9 +119,19 @@ enum Entry {
     },
 }
 
-/// The entry for `args.site`, as the JSON object the host's file holds it in, and the line saying
+/// What `entry` makes: the text to print, the same entry as data (what `--json` carries), and where it goes.
+#[derive(Debug)]
+pub struct Rendered {
+    /// The file's own text: JSON, or YAML for Hermes.
+    pub text: String,
+    /// The same, as JSON.
+    pub config: serde_json::Value,
+    pub note: String,
+}
+
+/// The entry for `args.site`, as the object the host's file holds it in, and the line saying
 /// where it goes. `exe` is what the host runs.
-pub fn entry(args: &ConfigArgs, config: &Config, exe: &str) -> Result<(String, String)> {
+pub fn entry(args: &ConfigArgs, config: &Config, exe: &str) -> Result<Rendered> {
     let (name, run) = resolve(&args.site, config)?;
     let name = args.name.clone().unwrap_or(name);
     let host = args.host;
@@ -111,9 +142,9 @@ pub fn entry(args: &ConfigArgs, config: &Config, exe: &str) -> Result<(String, S
                  reach: Claude Desktop takes servers it starts (a remote one goes in as a custom \
                  connector). Remove \"port\" from the site to have Claude Desktop start it"
             ),
-            // Cursor's remote entry has no type.
+            // Cursor's remote entry has no type, and neither has Hermes' (it reads the `url`).
             _ => Entry::Http {
-                kind: (host != Host::Cursor).then_some("http"),
+                kind: (!matches!(host, Host::Cursor | Host::Hermes)).then_some("http"),
                 url: format!("http://127.0.0.1:{port}/mcp"),
             },
         },
@@ -123,17 +154,65 @@ pub fn entry(args: &ConfigArgs, config: &Config, exe: &str) -> Result<(String, S
             args,
         },
     };
-    let body = serde_json::to_string_pretty(&entry)?.replace('\n', "\n    ");
-    let json = format!(
-        "{{\n  {}: {{\n    {}: {body}\n  }}\n}}",
-        serde_json::to_string(host.key())?,
-        serde_json::to_string(&name)?,
-    );
     let note = match run_note(&entry, &args.site) {
         Some(n) => format!("Add this to {}. {n}", host.file()),
         None => format!("Add this to {}.", host.file()),
     };
-    Ok((json, note))
+    if host == Host::Hermes {
+        return Ok(hermes(&name, &entry, note));
+    }
+    let body = serde_json::to_string_pretty(&entry)?.replace('\n', "\n    ");
+    let text = format!(
+        "{{\n  {}: {{\n    {}: {body}\n  }}\n}}",
+        serde_json::to_string(host.key())?,
+        serde_json::to_string(&name)?,
+    );
+    let config = serde_json::from_str(&text)?;
+    Ok(Rendered { text, config, note })
+}
+
+/// Hermes' entry: YAML for `config.yaml`, written with JSON's scalars (a double-quoted string is
+/// YAML too, so nothing needs escaping by hand) and no YAML library. A server Hermes starts gets
+/// the `env` block of [`HERMES_ENV`]. No `timeout`: what these entries start answers at once (the
+/// `mcp` bridge waits 15 s for a sign-in at most), unlike `ssoxy web mcp`, which waits for the user
+/// (ADR 0062).
+fn hermes(name: &str, entry: &Entry, note: String) -> Rendered {
+    let q = |s: &str| serde_json::to_string(s).expect("a string is JSON");
+    let mut body = Vec::new();
+    let mut data = serde_json::Map::new();
+    match entry {
+        Entry::Stdio { command, args, .. } => {
+            body.push(format!("command: {}", q(command)));
+            body.push(format!(
+                "args: [{}]",
+                args.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+            ));
+            data.insert("command".into(), command.clone().into());
+            data.insert("args".into(), args.clone().into());
+        }
+        Entry::Http { url, .. } => {
+            body.push(format!("url: {}", q(url)));
+            data.insert("url".into(), url.clone().into());
+        }
+    }
+    if matches!(entry, Entry::Stdio { .. }) {
+        body.push("env:".into());
+        for var in HERMES_ENV {
+            body.push(format!("  {}: {}", q(var), q(&format!("${{{var}}}"))));
+        }
+        let env = HERMES_ENV.map(|v| (v.to_owned(), format!("${{{v}}}").into()));
+        data.insert("env".into(), serde_json::Map::from_iter(env).into());
+    }
+    let text = format!(
+        "mcp_servers:\n  {}:\n{}",
+        q(name),
+        body.iter()
+            .map(|l| format!("    {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let config = serde_json::json!({ "mcp_servers": { name: data } });
+    Rendered { text, config, note }
 }
 
 /// What a site comes down to.
@@ -227,10 +306,10 @@ mod tests {
     #[test]
     fn the_json_of_mcp_config_is_the_contract() {
         let c = config(SITES);
-        let (text, note) = entry(&args("daemon", Host::ClaudeCode), &c, "ssoxy").unwrap();
+        let r = entry(&args("daemon", Host::ClaudeCode), &c, "ssoxy").unwrap();
         let printed = Printed {
-            config: serde_json::from_str(&text).unwrap(),
-            note,
+            config: r.config,
+            note: r.note,
         };
         let json = crate::output::Json { json: true };
         let data = serde_json::to_value(&printed).unwrap();
@@ -241,7 +320,7 @@ mod tests {
     #[test]
     fn a_stdio_server_is_started_through_run_with_each_hosts_shape() {
         let c = config(SITES);
-        let json = |host| entry(&args("grafana", host), &c, "ssoxy").unwrap().0;
+        let json = |host| entry(&args("grafana", host), &c, "ssoxy").unwrap().text;
         let code: serde_json::Value = serde_json::from_str(&json(Host::ClaudeCode)).unwrap();
         assert_eq!(
             code,
@@ -261,7 +340,9 @@ mod tests {
     #[test]
     fn it_prints_the_entry_ready_to_paste() {
         let c = config(SITES);
-        let (json, note) = entry(&args("grafana", Host::Vscode), &c, "ssoxy").unwrap();
+        let Rendered {
+            text: json, note, ..
+        } = entry(&args("grafana", Host::Vscode), &c, "ssoxy").unwrap();
         assert_eq!(
             json,
             "{\n  \"servers\": {\n    \"grafana\": {\n      \"type\": \"stdio\",\n      \"command\": \"ssoxy\",\n      \"args\": [\n        \"run\",\n        \"grafana\"\n      ]\n    }\n  }\n}"
@@ -272,7 +353,7 @@ mod tests {
     #[test]
     fn a_remote_server_goes_through_mcp_by_name_or_url_and_a_port_means_http() {
         let c = config(SITES);
-        let remote = |site: &str, host| entry(&args(site, host), &c, "/opt/ssoxy").unwrap().0;
+        let remote = |site: &str, host| entry(&args(site, host), &c, "/opt/ssoxy").unwrap().text;
         let v: serde_json::Value =
             serde_json::from_str(&remote("atlassian", Host::ClaudeCode)).unwrap();
         assert_eq!(
@@ -329,8 +410,132 @@ mod tests {
         let c = config(SITES);
         let mut a = args("atlassian", Host::ClaudeCode);
         a.name = Some("jira \"prod\"".into());
-        let json = entry(&a, &c, "ssoxy").unwrap().0;
+        let json = entry(&a, &c, "ssoxy").unwrap().text;
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(v["mcpServers"]["jira \"prod\""].is_object(), "{json}");
+    }
+
+    /// The text of an entry in the subset of YAML `mcp config --host hermes` writes, as the data it
+    /// says: keys and scalars in JSON's syntax, one level of `env:`.
+    fn read_yaml(text: &str) -> serde_json::Value {
+        let mut servers = serde_json::Map::new();
+        let (mut server, mut env) = (String::new(), false);
+        let mut entry = serde_json::Map::new();
+        let mut flush = |name: &str, entry: &mut serde_json::Map<String, serde_json::Value>| {
+            if !name.is_empty() {
+                servers.insert(name.to_owned(), std::mem::take(entry).into());
+            }
+        };
+        for line in text.lines().skip(1) {
+            let indent = line.len() - line.trim_start().len();
+            let line = line.trim();
+            let (key, value) = match line.starts_with('"') {
+                // A quoted key may hold a colon: read the JSON string, and what follows it.
+                true => {
+                    let mut keys = serde_json::Deserializer::from_str(line).into_iter::<String>();
+                    let key = keys.next().unwrap().unwrap();
+                    (key, line[keys.byte_offset()..].strip_prefix(':').unwrap())
+                }
+                false => {
+                    let (key, value) = line.split_once(':').unwrap();
+                    (key.to_owned(), value)
+                }
+            };
+            match (indent, value.trim()) {
+                (2, "") => {
+                    flush(&server, &mut entry);
+                    (server, env) = (key, false);
+                }
+                (4, "") => {
+                    assert_eq!(key, "env");
+                    env = true;
+                    entry.insert(key, serde_json::Map::new().into());
+                }
+                (4, v) => {
+                    entry.insert(key, serde_json::from_str(v).unwrap());
+                }
+                (6, v) => {
+                    assert!(env);
+                    let vars = entry["env"].as_object_mut().unwrap();
+                    vars.insert(key, serde_json::from_str(v).unwrap());
+                }
+                _ => panic!("{line}"),
+            }
+        }
+        flush(&server, &mut entry);
+        serde_json::json!({ "mcp_servers": servers })
+    }
+
+    /// The YAML Hermes reads, with the `env` it needs; and `--json`'s data is the same entry.
+    #[test]
+    fn hermes_gets_yaml_with_the_environment_it_filters() {
+        let c = config(SITES);
+        let r = entry(&args("grafana", Host::Hermes), &c, "ssoxy").unwrap();
+        assert_eq!(
+            r.text,
+            r#"mcp_servers:
+  "grafana":
+    command: "ssoxy"
+    args: ["run", "grafana"]
+    env:
+      "SSOXY_HOME": "${SSOXY_HOME}"
+      "SSOXY_CONFIG": "${SSOXY_CONFIG}"
+      "DISPLAY": "${DISPLAY}"
+      "WAYLAND_DISPLAY": "${WAYLAND_DISPLAY}"
+      "XAUTHORITY": "${XAUTHORITY}"
+      "DBUS_SESSION_BUS_ADDRESS": "${DBUS_SESSION_BUS_ADDRESS}""#
+        );
+        // No timeout: `ssoxy run` and `ssoxy mcp` answer at once; `ssoxy web mcp` is not printed here.
+        assert!(!r.text.contains("timeout") && r.config.to_string().find("timeout").is_none());
+        assert!(
+            r.note.contains("config.yaml") && r.note.contains("mcp_servers"),
+            "{}",
+            r.note
+        );
+        // The text and the data say the same, for every site shape.
+        for (site, name) in [
+            ("grafana", None),
+            ("atlassian", None),
+            ("daemon", None),
+            ("atlassian", Some("a \"b\": c")),
+        ] {
+            let mut a = args(site, Host::Hermes);
+            a.name = name.map(Into::into);
+            let r = entry(&a, &c, r"C:\Program Files\ssoxy.exe").unwrap();
+            assert_eq!(read_yaml(&r.text), r.config, "{}", r.text);
+        }
+    }
+
+    #[test]
+    fn a_hermes_entry_with_a_port_is_a_url_and_one_through_a_full_path_keeps_it() {
+        let c = config(SITES);
+        let r = entry(&args("daemon", Host::Hermes), &c, "ssoxy").unwrap();
+        assert_eq!(
+            r.text,
+            "mcp_servers:\n  \"daemon\":\n    url: \"http://127.0.0.1:8123/mcp\""
+        );
+        // A path with a backslash and a quote is a YAML double-quoted string, as it is a JSON one.
+        let r = entry(
+            &args("atlassian", Host::Hermes),
+            &c,
+            r"C:\Program Files\ssoxy.exe",
+        )
+        .unwrap();
+        assert!(
+            r.text
+                .contains(r#"command: "C:\\Program Files\\ssoxy.exe""#),
+            "{}",
+            r.text
+        );
+        // A name that needs quoting is quoted.
+        let mut a = args("atlassian", Host::Hermes);
+        a.name = Some("jira: \"prod\"".into());
+        let r = entry(&a, &c, "ssoxy").unwrap();
+        assert!(
+            r.text
+                .starts_with("mcp_servers:\n  \"jira: \\\"prod\\\"\":\n"),
+            "{}",
+            r.text
+        );
     }
 }

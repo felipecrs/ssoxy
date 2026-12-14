@@ -158,7 +158,7 @@ extension that doesn't know an op answers `unsupported`.
 | Extension | What it gets with this ssoxy |
 |---|---|
 | 0.4.0 | Refused as before (`protocol_mismatch`, ADR 0036): nothing here changes it. |
-| 0.5.0 to 0.10.0 | Refused too, except behind a native host that started before ssoxy was updated (the TODO of #217 in `said()`). That is protocol 1, and `said()` maps its "not allowed" text to `site_not_allowed`, so the ask through the host and `run --mcp` starting while the site isn't allowed work with it. A lost connection is `no_answer` whatever the extension. What it lacks is the rest of #139: it has no `run`, so a lost `open` can't be closed and ends at the idle timeout, and no `hold`, so a run that needs the user stops at `needs_user`. |
+| 0.5.0 to 0.10.0 | Refused too (`protocol_mismatch`). Behind a native host that started before ssoxy was updated it may still answer for a while, as protocol 1, but `said()` no longer reads its "not allowed" text (#217): that refusal is a plain `failed`, so the ask through the host and `run --mcp` starting while the site isn't allowed don't work with it. A lost connection is `no_answer` whatever the extension. It has no `run`, so a lost `open` can't be closed and ends at the idle timeout, and no `hold`, so a run that needs the user stops at `needs_user`. |
 | A protocol-2 build from before this ADR (never in a store) | Everything works as before. `open` ignores `run`, names the run itself, and ssoxy follows the run it names. A lost `open` answer ends at the idle timeout, as before. `hold` answers `unsupported`: the item stops at `needs_user`. |
 | The extension in the 0.11.0 release | The whole of this ADR, if it was tagged after this change merged. |
 
@@ -186,7 +186,9 @@ waits for review; nothing here changes what 0.4.0 gets.
   not widen it by clicking a dialog it opened). `ssoxy allow add` stays the way.
 - **`ssoxy request` and the extension**: it stops with `site_not_allowed` and the click in the
   error. A wait would sleep inside the blocking read of `run_with_cookie_source`, with no
-  clock a test can move, for a command a person or a script just typed. Not built.
+  clock a test can move, for a command a person or a script just typed. Not built then; built on
+  2026-12-14 (#293), with the sleep in an async wrapper of the read that paused time can move:
+  [ADR 0049](0049-wait-for-the-allow.md), "Amendment".
 - **Actions not allowed in the extension**: an action that lists items reads its page first (the
   plan), through the same wait as `fetch`, so the site is allowed by the time it acts. One with no
   list goes straight to `goto`, which fails the item with the extension's `site_not_allowed`. A

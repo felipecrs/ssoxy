@@ -44,7 +44,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |
 | `unfinished` | The page didn't finish loading what ssoxy waits for, or a chain of redirects through other sites ran for five minutes. | Try again in a moment. |
 | `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
-| `site_not_allowed` | The user hasn't allowed the site: in the ssoxy extension, so the browser won't let ssoxy read it (`message` names the host, and `user` the click), or in `allow` in ssoxy's config file, which `run`, `mcp`, `request` and `cookies` check for every method (`message` says which, `host` the host, and `user` the command to fix it). A command exits `1` for it, as for `needs_user`: it is the user's to fix. `ssoxy web` waits for the extension's permission when somebody can be told (see below), so there this is what is left when they said no, or didn't allow it within five minutes; `run` and `request` don't wait: they ask the extension to open its popup and stop at once. | Ask the user to click the extension's icon on that site and "Allow", or to run `ssoxy allow add <host>`, then call again. |
+| `site_not_allowed` | The user hasn't allowed the site: in the ssoxy extension, so the browser won't let ssoxy read it (`message` names the host, and `user` the click), or in `allow` in ssoxy's config file, which `run`, `mcp`, `request` and `cookies` check for every method (`message` says which, `host` the host, and `user` the command to fix it). A command exits `1` for it, as for `needs_user`: it is the user's to fix. `ssoxy web` waits for the extension's permission when somebody can be told (see below), so there this is what is left when they said no, or didn't allow it within five minutes; `run` and `request` wait the same way, and stop at once only when nobody can be told. | Ask the user to click the extension's icon on that site and "Allow", or to run `ssoxy allow add <host>`, then call again. |
 | `extension_not_connected` | ssoxy can't reach the extension in the user's browser, or an action's step got no answer from it (then `message` says so). `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
 | `extension_required` | The site loads only in the user's own browser, or the command (`web probe`) reads only there, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`). | Use another source, or ask the user to switch `web.method` (or `method`) to `extension`, or to pass `--method extension`. |
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
@@ -177,10 +177,15 @@ is nothing for ssoxy to name or for you to allow from the popup. The failure has
 see where it ends, allow that site, and ask again. If you said you had allowed it and the extension still
 refuses, the call says so.
 
-A server started by `ssoxy run --mcp`, or `ssoxy mcp`, doesn't exit for it: your host sees it
-running, and each request answers with the extension's words (the click to make) until you have
-made it. The next request then works. A plain `ssoxy run` or `ssoxy request` in a terminal stops
-with `site_not_allowed` and exit code 1.
+`ssoxy run` and `ssoxy request` wait the same way, for the same five minutes, when somebody can be
+told (a terminal, a card or a dialog, and no `--ask never`): they say so once on stderr, look again
+every two seconds, and go on with the same command the moment you have allowed the site. Without
+somebody to tell, or after five minutes, they stop with `site_not_allowed` and exit code 1. Pass
+`--ask never` to a command that nobody watches (an agent through pipes) so that it stops at once.
+
+A server started by `ssoxy run --mcp`, or `ssoxy mcp`, doesn't exit for it and doesn't wait: your
+host sees it running, and each request answers with the extension's words (the click to make)
+until you have made it. The next request then works.
 
 It doesn't exit for `extension_not_connected` either, whatever the reason: the browser isn't running
 yet, ssoxy isn't set up in it, two browsers are connected and none is chosen, a policy stops the

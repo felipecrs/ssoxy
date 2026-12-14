@@ -190,6 +190,13 @@ pub trait CookieSource: Send + Sync + 'static {
     fn reads_silently(&self) -> bool {
         false
     }
+
+    /// Whether `e`, a failed [`load`](CookieSource::load), is the browser refusing the site until
+    /// the user allows it there: a command that somebody can be asked then waits for the click
+    /// and reads again, as `ssoxy web` does (ADR 0049, [`crate::allow::load_waiting`]).
+    fn refused_until_allowed(&self, _e: &anyhow::Error) -> bool {
+        false
+    }
 }
 
 /// The least time between two session reads for a source that asks for no more: enough for a

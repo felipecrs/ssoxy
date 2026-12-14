@@ -315,3 +315,77 @@ fn a_copilot_plugin_keeps_its_state_in_its_own_data_folder() {
     assert!(data.join("hook-denied.json").exists());
     assert_eq!(home.state(), "");
 }
+
+/// What Hermes Agent 1.0.3 wrote on stdin for `web_extract` with two pages (captured from its
+/// shell-hook runner, docs/adr/0062-hermes-agent.md).
+const HERMES_TWO: &str = r#"{"hook_event_name": "pre_tool_call", "tool_name": "web_extract", "tool_input": {"urls": ["https://elsewhere.example/a", "https://a.docs.test-site.example/b"]}, "session_id": "S1", "cwd": "D:\\Repos\\ssoxy", "profile": "default", "extra": {"task_id": "T1", "tool_call_id": "C1", "turn_id": "", "api_request_id": "", "middleware_trace": [], "conversation_id": "", "telemetry_schema_version": "hermes.observer.v1", "kanban_task_id": ""}}"#;
+
+#[test]
+fn hermes_gets_its_own_block_for_a_call_with_several_pages_and_the_second_try_passes() {
+    let home = Home::new(ALLOWED);
+    let out = home.hook("pre-tool-use", "hermes", HERMES_TWO);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    // Hermes' dialect, and nothing of Claude's: that one blocks nothing there.
+    assert_eq!(v["action"], "block", "{out}");
+    assert!(v.get("hookSpecificOutput").is_none() && v.get("permissionDecision").is_none());
+    let message = v["message"].as_str().unwrap();
+    assert!(
+        message.contains("ssoxy web fetch 'https://a.docs.test-site.example/b'"),
+        "{message}"
+    );
+    assert!(!message.contains("elsewhere"), "{message}");
+    // The retry the message recommends goes through, with the known page alone and with the same
+    // pages again; the page that is not ssoxy's, alone, was never stopped.
+    let known = r#"{"session_id":"S1","tool_name":"web_extract","tool_input":{"urls":["https://a.docs.test-site.example/b"]}}"#;
+    assert_eq!(home.hook("pre-tool-use", "hermes", known), "");
+    assert_eq!(home.hook("pre-tool-use", "hermes", HERMES_TWO), "");
+    let rest = HERMES_TWO.replace(
+        r#""https://a.docs.test-site.example/b""#,
+        r#""https://x.example/""#,
+    );
+    assert_eq!(home.hook("pre-tool-use", "hermes", &rest), "");
+    // Another host's one-page rule is as it was: two pages, not the hook's.
+    let home = Home::new(ALLOWED);
+    assert_eq!(home.hook("pre-tool-use", "vscode", HERMES_TWO), "");
+}
+
+#[test]
+fn hermes_search_is_the_users_to_turn_on_and_its_session_start_is_silent() {
+    let search =
+        r#"{"session_id":"S","tool_name":"web_search","tool_input":{"query":"rust","limit":5}}"#;
+    assert_eq!(
+        Home::new(ALLOWED).hook("pre-tool-use", "hermes", search),
+        ""
+    );
+    let on = Home::new(r#"{ "method": "cookies", "hook": { "search": true } }"#);
+    let v: serde_json::Value =
+        serde_json::from_str(&on.hook("pre-tool-use", "hermes", search)).unwrap();
+    assert_eq!(v["action"], "block");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("ssoxy web search 'rust'")
+    );
+    assert_eq!(
+        on.hook("session-start", "hermes", "{}"),
+        "",
+        "a Hermes hook is a line of config.yaml"
+    );
+}
+
+#[test]
+fn the_reason_names_the_browsers_without_debug_text() {
+    let home = Home::new(r#"{ "allow": ["a.docs.test-site.example"] }"#);
+    let mut hosts = [home.extension("chrome"), home.extension("brave")];
+    let out = home.hook(
+        "pre-tool-use",
+        "claude-code",
+        &fetch("s", "https://a.docs.test-site.example/"),
+    );
+    assert!(out.contains("one of chrome, brave with"), "{out}");
+    assert!(!out.to_lowercase().contains("some("), "{out}");
+    for h in &mut hosts {
+        let _ = h.kill();
+    }
+}

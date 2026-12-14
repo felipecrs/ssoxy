@@ -1,6 +1,6 @@
 ---
 title: Add a site to an MCP host
-description: ssoxy mcp config prints the entry that adds a site to Claude Code, VS Code, Cursor or Claude Desktop, ready to paste.
+description: ssoxy mcp config prints the entry that adds a site to Claude Code, VS Code, Cursor, Claude Desktop or Hermes Agent, ready to paste.
 sidebar:
   order: 3.5
 ---
@@ -59,9 +59,36 @@ to its site if its command is a stdio MCP server.
 | `vscode` | `.vscode/mcp.json` in your workspace, or `MCP: Open User Configuration` | `servers`, with `"type": "stdio"` |
 | `cursor` | `.cursor/mcp.json` in your project, or `~/.cursor/mcp.json` | `mcpServers`, with `"type": "stdio"` |
 | `claude-desktop` | `claude_desktop_config.json` (Settings, Developer, Edit Config) | `mcpServers` |
+| `hermes` | `config.yaml` of [Hermes Agent](/guides/hermes/) (`~/.hermes/config.yaml`, `%LOCALAPPDATA%\hermes\config.yaml` on Windows) | `mcp_servers`, in YAML |
 
 Claude Desktop starts programs and doesn't connect to a URL from this file, so a site that serves
 over HTTP has no entry there: a remote server goes in as a custom connector instead.
+
+Hermes' file is YAML, so `--host hermes` prints YAML: merge the entry into the `mcp_servers:` your
+`config.yaml` already has, or let `hermes mcp add` write one (it writes the same keys, without the
+`env` block below). With `--json` the entry is data, as for every host.
+
+```yaml
+mcp_servers:
+  "app":
+    command: "ssoxy"
+    args: ["mcp", "app"]
+    env:
+      "SSOXY_HOME": "${SSOXY_HOME}"
+      "SSOXY_CONFIG": "${SSOXY_CONFIG}"
+      "DISPLAY": "${DISPLAY}"
+      "WAYLAND_DISPLAY": "${WAYLAND_DISPLAY}"
+      "XAUTHORITY": "${XAUTHORITY}"
+      "DBUS_SESSION_BUS_ADDRESS": "${DBUS_SESSION_BUS_ADDRESS}"
+```
+
+The `env` block is Hermes' alone. Hermes starts a server with `PATH`, `HOME` and a few more
+variables, nothing else, so the block hands ssoxy what it reads from the environment: its folder and
+config file, and the display variables that let it open a login page on Linux. Hermes fills `${NAME}`
+from its own environment and leaves out a variable that isn't set. There is no `timeout`: the
+servers this command prints answer at once. The one that waits for you, `ssoxy web mcp`, has its
+entry, with a `timeout`, in [Use ssoxy with Hermes Agent](/guides/hermes/), which also says what to
+do when `ssoxy` is a shim (`--absolute`).
 
 VS Code's docs now call `.vscode/mcp.json` the file of its older "Local harness", to be removed in
 February 2027, and ask for the `.mcp.json` of the Copilot harness in new configurations. That file
@@ -73,7 +100,7 @@ editor opens today (`MCP: Open User Configuration`).
 - `--name NAME` is the entry's name in the host. The default is the site's name, or the server's
   host name for a URL.
 - `--absolute` writes this ssoxy's full path instead of `ssoxy`, for a host that starts programs
-  without your `PATH`, such as a desktop app on macOS. See
+  without your `PATH`, such as a desktop app on macOS, or Hermes behind a shim. See
   [Install tools](/guides/install-tools/#make-the-host-find-it).
 
 Your config file's syntax doesn't change for this: the entry goes the other way, from ssoxy's config

@@ -43,6 +43,17 @@ ssoxy request -X PUT https://app.example.org/api/items/7 --data @item.json -H 'I
 ssoxy request -i https://app.example.org/api/v1/me
 ```
 
+## The extension asks you to allow the site
+
+With the default method, the browser's extension has its own permission for each site, which only
+you can give. When it hasn't, and you can be told (you are at a terminal, or ssoxy may show a card
+or a dialog, and you haven't passed `--ask never`), `request` doesn't stop: it says which site on
+stderr (and in a notification), the extension's popup opens when the browser is the window you
+are using, and it goes on with the same call the moment you click Allow, for up to five minutes.
+After that, or when nobody can be told, it exits `1` with `site_not_allowed`. A script or an
+agent that nobody watches passes `--ask never` to stop at once. [How it
+works](/web/errors/#a-site-the-extension-isnt-allowed-on).
+
 ## Your session stays with ssoxy
 
 It is a `run` underneath, with the same rules:
@@ -63,7 +74,7 @@ It is a `run` underneath, with the same rules:
 | Code | Meaning |
 |------|---------|
 | `0` | The site answered with a status below 400. |
-| `1` | You have to act: the session expired, so sign in and run it again, or the site isn't in your [`allow` list](/reference/configuration/#allowed-sites) (`site_not_allowed`), or in the extension, so allow it. The site said nothing. |
+| `1` | You have to act: the session expired, so sign in and run it again, or the site isn't in your [`allow` list](/reference/configuration/#allowed-sites) (`site_not_allowed`), or in the extension, so allow it (it waits up to five minutes for that, [see below](#the-extension-asks-you-to-allow-the-site)). The site said nothing. |
 | `22` | The site answered with 400 or more (curl's `--fail` code). The body is printed first. |
 | `70` | ssoxy failed: a flag it refuses, no connection, no session to read. Details on stderr. |
 | `2` | The arguments are wrong. |

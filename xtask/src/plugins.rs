@@ -83,6 +83,11 @@ pub fn build(out: &Path, version: &str, root: &Path) -> io::Result<Vec<PathBuf>>
         .as_object_mut()
         .unwrap()
         .extend(about.as_object().unwrap().clone());
+    // Hermes' deadline for a call to the plugin's server. `ssoxy web mcp` can wait five minutes
+    // for the user's Allow (ADR 0049), and Hermes' default is 300 s: see ADR 0062.
+    agent["extensions"] = json!({
+        "com.nousresearch.hermes": { "servers": { "ssoxy": { "timeout": 900 } } },
+    });
     let json = |path: &str, value: Value| {
         let text = serde_json::to_string_pretty(&value).expect("JSON") + "\n";
         write(plugin.join(path), text)
