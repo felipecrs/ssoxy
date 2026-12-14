@@ -2,4 +2,4 @@
 # repository's own mise.toml.
 [tools]
 node = "26.15.0"
-pnpm = "12.27.0"
+pnpm = "12.29.0"

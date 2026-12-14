@@ -28,7 +28,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 tokio-util = "0.7.20"
 url = { version = "2.5.9", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.156"
+serde_json = "1.0.157"
 futures-util = { version = "0.3.34", default-features = false }
 # The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
 rmcp = { version = "3.13.0", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
@@ -52,9 +52,9 @@ regex = "1.13.2"
 serde_ignored = "0.1.14"
 # Actions (ADR 0019): store dates (Epic's promotion ends) and the audit log's timestamps, and a
 # stay's dates. No time zone database: a date is read as UTC's, a day early (`earliest_today`).
-jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 # Plan ids the user's confirmation is bound to.
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 # `matches`, built with bounds the regex crate doesn't offer: the features regex itself uses.
 regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa-backtrack", "hybrid"] }
 # The Public Suffix List, compiled in: `session` never names one (`*.com.br`).
@@ -94,7 +94,7 @@ tokio = { version = "1.54.1", features = ["test-util", "io-util"] }
 # What the quiet tier sends is measured against a local TLS server that records the bytes (ADR 0058):
 # a certificate and a TLS server (the versions core serves its proxy's pages with), the HTTP/2
 # header block's decoder, and the hashes of JA3 and JA4.
-rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 fluke-hpack = "0.3.1"
