@@ -66,7 +66,7 @@ enum Command {
     /// under it. See `shim add --help`.
     #[command(subcommand)]
     Shim(ssoxy_core::shim::Cmd),
-    /// What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode
+    /// What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code, opencode and Hermes Agent
     /// (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit
     /// codes, not `--json`'s: it exits 0 whatever happens, even for arguments it can't read, and fails
     /// open.
@@ -530,13 +530,11 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
     } else {
         "ssoxy".to_owned()
     };
-    let (text, note) = ssoxy_core::mcp_config::entry(args, &config, &exe)?;
+    let ssoxy_core::mcp_config::Rendered { text, config, note } =
+        ssoxy_core::mcp_config::entry(args, &config, &exe)?;
     // The note is for a person, on stderr with `--json` too; `data` holds it as well.
     eprintln!("{note}");
-    let printed = ssoxy_core::mcp_config::Printed {
-        config: serde_json::from_str(&text)?,
-        note,
-    };
+    let printed = ssoxy_core::mcp_config::Printed { config, note };
     output::emit(
         args.json,
         true,
