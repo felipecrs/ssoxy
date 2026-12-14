@@ -37,11 +37,6 @@ const HERMES_ENV: [&str; 6] = [
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
-/// Hermes' limit for one tool call, in seconds, which `ssoxy web` can outlast: it waits for the
-/// user up to five minutes for a site to allow, and again for a check in a page (ADR 0043, 0049),
-/// and Hermes cuts a call at 300 s unless the entry says more (ADR 0062).
-const HERMES_TIMEOUT: u64 = 900;
-
 impl Host {
     /// The key of the file's object that holds the servers.
     fn key(self) -> &'static str {
@@ -70,7 +65,7 @@ impl Host {
             }
             Self::Hermes => {
                 "config.yaml of Hermes (~/.hermes/config.yaml, %LOCALAPPDATA%\\hermes\\config.yaml on Windows), \
-                 merged into its `mcp_servers:`; `hermes mcp add` writes the same"
+                 merged into its `mcp_servers:` (`hermes mcp add` writes an entry without the `env:` block)"
             }
         }
     }
@@ -178,7 +173,9 @@ pub fn entry(args: &ConfigArgs, config: &Config, exe: &str) -> Result<Rendered> 
 
 /// Hermes' entry: YAML for `config.yaml`, written with JSON's scalars (a double-quoted string is
 /// YAML too, so nothing needs escaping by hand) and no YAML library. A server Hermes starts gets
-/// the `env` block of [`HERMES_ENV`], and every entry the `timeout` of [`HERMES_TIMEOUT`].
+/// the `env` block of [`HERMES_ENV`]. No `timeout`: what these entries start answers at once (the
+/// `mcp` bridge waits 15 s for a sign-in at most), unlike `ssoxy web mcp`, which waits for the user
+/// (ADR 0062).
 fn hermes(name: &str, entry: &Entry, note: String) -> Rendered {
     let q = |s: &str| serde_json::to_string(s).expect("a string is JSON");
     let mut body = Vec::new();
@@ -198,8 +195,6 @@ fn hermes(name: &str, entry: &Entry, note: String) -> Rendered {
             data.insert("url".into(), url.clone().into());
         }
     }
-    body.push(format!("timeout: {HERMES_TIMEOUT}"));
-    data.insert("timeout".into(), HERMES_TIMEOUT.into());
     if matches!(entry, Entry::Stdio { .. }) {
         body.push("env:".into());
         for var in HERMES_ENV {
@@ -420,9 +415,60 @@ mod tests {
         assert!(v["mcpServers"]["jira \"prod\""].is_object(), "{json}");
     }
 
-    /// The YAML Hermes' own `mcp add` would write, plus the `env` it needs and the `timeout`.
+    /// The text of an entry in the subset of YAML `mcp config --host hermes` writes, as the data it
+    /// says: keys and scalars in JSON's syntax, one level of `env:`.
+    fn read_yaml(text: &str) -> serde_json::Value {
+        let mut servers = serde_json::Map::new();
+        let (mut server, mut env) = (String::new(), false);
+        let mut entry = serde_json::Map::new();
+        let mut flush = |name: &str, entry: &mut serde_json::Map<String, serde_json::Value>| {
+            if !name.is_empty() {
+                servers.insert(name.to_owned(), std::mem::take(entry).into());
+            }
+        };
+        for line in text.lines().skip(1) {
+            let indent = line.len() - line.trim_start().len();
+            let line = line.trim();
+            let (key, value) = match line.starts_with('"') {
+                // A quoted key may hold a colon: read the JSON string, and what follows it.
+                true => {
+                    let mut keys = serde_json::Deserializer::from_str(line).into_iter::<String>();
+                    let key = keys.next().unwrap().unwrap();
+                    (key, line[keys.byte_offset()..].strip_prefix(':').unwrap())
+                }
+                false => {
+                    let (key, value) = line.split_once(':').unwrap();
+                    (key.to_owned(), value)
+                }
+            };
+            match (indent, value.trim()) {
+                (2, "") => {
+                    flush(&server, &mut entry);
+                    (server, env) = (key, false);
+                }
+                (4, "") => {
+                    assert_eq!(key, "env");
+                    env = true;
+                    entry.insert(key, serde_json::Map::new().into());
+                }
+                (4, v) => {
+                    entry.insert(key, serde_json::from_str(v).unwrap());
+                }
+                (6, v) => {
+                    assert!(env);
+                    let vars = entry["env"].as_object_mut().unwrap();
+                    vars.insert(key, serde_json::from_str(v).unwrap());
+                }
+                _ => panic!("{line}"),
+            }
+        }
+        flush(&server, &mut entry);
+        serde_json::json!({ "mcp_servers": servers })
+    }
+
+    /// The YAML Hermes reads, with the `env` it needs; and `--json`'s data is the same entry.
     #[test]
-    fn hermes_gets_yaml_with_the_environment_it_filters_and_a_longer_timeout() {
+    fn hermes_gets_yaml_with_the_environment_it_filters() {
         let c = config(SITES);
         let r = entry(&args("grafana", Host::Hermes), &c, "ssoxy").unwrap();
         assert_eq!(
@@ -431,7 +477,6 @@ mod tests {
   "grafana":
     command: "ssoxy"
     args: ["run", "grafana"]
-    timeout: 900
     env:
       "SSOXY_HOME": "${SSOXY_HOME}"
       "SSOXY_CONFIG": "${SSOXY_CONFIG}"
@@ -440,21 +485,25 @@ mod tests {
       "XAUTHORITY": "${XAUTHORITY}"
       "DBUS_SESSION_BUS_ADDRESS": "${DBUS_SESSION_BUS_ADDRESS}""#
         );
-        // `--json` carries the same entry as data, under Hermes' own key.
-        assert_eq!(
-            r.config["mcp_servers"]["grafana"]["args"],
-            serde_json::json!(["run", "grafana"])
-        );
-        assert_eq!(
-            r.config["mcp_servers"]["grafana"]["env"]["DISPLAY"],
-            "${DISPLAY}"
-        );
-        assert_eq!(r.config["mcp_servers"]["grafana"]["timeout"], 900);
+        // No timeout: `ssoxy run` and `ssoxy mcp` answer at once; `ssoxy web mcp` is not printed here.
+        assert!(!r.text.contains("timeout") && r.config.to_string().find("timeout").is_none());
         assert!(
             r.note.contains("config.yaml") && r.note.contains("mcp_servers"),
             "{}",
             r.note
         );
+        // The text and the data say the same, for every site shape.
+        for (site, name) in [
+            ("grafana", None),
+            ("atlassian", None),
+            ("daemon", None),
+            ("atlassian", Some("a \"b\": c")),
+        ] {
+            let mut a = args(site, Host::Hermes);
+            a.name = name.map(Into::into);
+            let r = entry(&a, &c, r"C:\Program Files\ssoxy.exe").unwrap();
+            assert_eq!(read_yaml(&r.text), r.config, "{}", r.text);
+        }
     }
 
     #[test]
@@ -463,7 +512,7 @@ mod tests {
         let r = entry(&args("daemon", Host::Hermes), &c, "ssoxy").unwrap();
         assert_eq!(
             r.text,
-            "mcp_servers:\n  \"daemon\":\n    url: \"http://127.0.0.1:8123/mcp\"\n    timeout: 900"
+            "mcp_servers:\n  \"daemon\":\n    url: \"http://127.0.0.1:8123/mcp\""
         );
         // A path with a backslash and a quote is a YAML double-quoted string, as it is a JSON one.
         let r = entry(

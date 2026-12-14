@@ -66,7 +66,7 @@ enum Command {
     /// under it. See `shim add --help`.
     #[command(subcommand)]
     Shim(ssoxy_core::shim::Cmd),
-    /// What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code and opencode
+    /// What the agent plugin's hooks run, for Claude Code, GitHub Copilot, VS Code, opencode and Hermes Agent
     /// (see /guides/agent-plugin/ on the docs site). A hook speaks its host's own JSON and exit
     /// codes, not `--json`'s: it exits 0 whatever happens, even for arguments it can't read, and fails
     /// open.

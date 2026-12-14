@@ -151,7 +151,6 @@ fn hermes_gets_yaml_for_config_yaml_with_the_environment_it_filters() {
   "tc":
     command: "ssoxy"
     args: ["run", "tc"]
-    timeout: 900
     env:
       "SSOXY_HOME": "${SSOXY_HOME}"
       "SSOXY_CONFIG": "${SSOXY_CONFIG}"
@@ -166,7 +165,7 @@ fn hermes_gets_yaml_for_config_yaml_with_the_environment_it_filters() {
     // A site with a port is a URL, and no process of Hermes' to give an environment to.
     assert_eq!(
         text(&config(&["--host", "hermes", "served"])),
-        "mcp_servers:\n  \"served\":\n    url: \"http://127.0.0.1:8931/mcp\"\n    timeout: 900\n"
+        "mcp_servers:\n  \"served\":\n    url: \"http://127.0.0.1:8931/mcp\"\n"
     );
     // `--json` holds the entry as data, under Hermes' key.
     let out = config(&["--host", "hermes", "tc", "--json"]);

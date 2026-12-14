@@ -93,7 +93,7 @@ fn read_stdin() -> String {
 }
 
 /// The most pages of one call that the hook reads: the rest are left to the host.
-const MANY: usize = 20;
+const MAX_PAGES: usize = 20;
 
 /// The tools a hook may stop.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -146,12 +146,20 @@ impl Call {
             .unwrap_or_default();
         // `urls` is VS Code's and Hermes'. Several pages are Hermes' to ask for: for the others one
         // page is the hook's, several are not.
-        let urls: Vec<&str> = match (args.get("url"), args.get("urls")) {
-            (Some(Value::String(u)), _) => vec![u.as_str()],
-            (_, Some(Value::Array(urls))) if host == Host::Hermes || urls.len() == 1 => {
-                urls.iter().filter_map(Value::as_str).take(MANY).collect()
+        // A call that has both (not one Hermes makes) is read by Hermes as both, and by the others
+        // as `url`, as before.
+        let one = args.get("url").and_then(Value::as_str);
+        let list = match args.get("urls") {
+            Some(Value::Array(urls))
+                if host == Host::Hermes || (one.is_none() && urls.len() == 1) =>
+            {
+                urls.iter().filter_map(Value::as_str).collect()
             }
             _ => Vec::new(),
+        };
+        let urls: Vec<&str> = match host {
+            Host::Hermes => one.into_iter().chain(list).take(MAX_PAGES).collect(),
+            _ => one.map(|u| vec![u]).unwrap_or(list),
         };
         let urls: Vec<Url> = urls
             .into_iter()
@@ -170,11 +178,11 @@ impl Call {
         })
     }
 
-    /// What the guard remembers the call by: not the URL itself, which may carry a token.
-    fn key(&self) -> String {
-        // The whole set, in no order: the second try of the same call passes, one with other pages
-        // is a new call.
-        let mut urls: Vec<&str> = self.urls.iter().map(Url::as_str).collect();
+    /// What the guard remembers the call by: not the URL itself, which may carry a token. For a
+    /// fetch, the pages `known` that the reason names, in no order, and not the others: the
+    /// retry the reason recommends, with the page alone or with the same pages, goes through.
+    fn key(&self, known: &[&Url]) -> String {
+        let mut urls: Vec<&str> = known.iter().map(|u| u.as_str()).collect();
         urls.sort_unstable();
         urls.dedup();
         let mut h = DefaultHasher::new();
@@ -226,6 +234,15 @@ impl Env {
         self.allow.names(host) || catalog()
     }
 
+    /// The pages of a fetch that ssoxy would read better: those on a host it knows, when the fetch
+    /// side is on.
+    fn known<'a>(&self, call: &'a Call) -> Vec<&'a Url> {
+        match (call.kind, self.fetch) {
+            (Kind::Fetch, true) => call.urls.iter().filter(|u| self.knows(u)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The reason to give the agent, when the call is one the hook stops. `ready` says whether
     /// ssoxy can load pages now, and in which browsers when it has to be told: asked only once
     /// everything else has agreed.
@@ -236,25 +253,40 @@ impl Env {
     ) -> Option<String> {
         let reason = match call.kind {
             Kind::Fetch => {
-                // One page ssoxy would read better is enough: the others go through the host's tool.
-                let url = call.urls.iter().find(|u| self.fetch && self.knows(u))?;
-                let host = url.host_str().unwrap_or_default();
-                let others = match call.urls.len() {
-                    1 => String::new(),
+                // One page ssoxy would read better is enough, and the others go through the host's
+                // tool: the reason names every page that is ssoxy's, and only those.
+                let known = self.known(call);
+                if known.is_empty() {
+                    return None;
+                }
+                let mut hosts: Vec<&str> = known.iter().filter_map(|u| u.host_str()).collect();
+                hosts.dedup();
+                let runs: Vec<String> =
+                    known.iter().map(|u| command("fetch", u.as_str())).collect();
+                let tool = &call.tool;
+                let retry = match (call.urls.len(), known.len()) {
+                    (1, _) => "the same URL",
+                    (_, 1) => "that URL, or the same URLs",
+                    _ => "the same URLs",
+                };
+                let others = match call.urls.len() - known.len() {
+                    0 => String::new(),
                     _ => format!(
-                        " The call's other pages are not ssoxy's to read: ask {tool} for those alone, \
-                         and for this one only if ssoxy can't read it.",
-                        tool = call.tool
+                        " The call's other pages are not ssoxy's to read: ask {tool} for those alone."
                     ),
                 };
                 format!(
-                    "ssoxy loads {host} in your own browser, with your session, and {tool} can't. \
-                     Run {run}, or call the `fetch` tool of the ssoxy MCP server if this session \
-                     has it. If ssoxy can't read the page, call {tool} again with the same {what}: \
-                     it will go through.{others}",
-                    tool = call.tool,
-                    run = command("fetch", url.as_str()),
-                    what = if call.urls.len() == 1 { "URL" } else { "URLs" },
+                    "ssoxy loads {hosts} in your own browser, with your session, and {tool} can't. \
+                     Run {runs}, or call the `fetch` tool of the ssoxy MCP server if this session \
+                     has it. If ssoxy can't read {what}, call {tool} again with {retry}: it will \
+                     go through.{others}",
+                    hosts = hosts.join(", "),
+                    runs = runs.join(" and "),
+                    what = if known.len() == 1 {
+                        "the page"
+                    } else {
+                        "a page"
+                    },
                 )
             }
             Kind::Search => {
@@ -323,7 +355,7 @@ pub fn pre_tool_use(host: Host, input: &str) -> Option<String> {
     let reason = env.reason(&call, ready)?;
     let state = state_file().ok()?;
     // A call that was stopped lately goes through, so the agent is never sent in a circle.
-    match remember(&state, &call.key(), now()) {
+    match remember(&state, &call.key(&env.known(&call)), now()) {
         Ok(false) => Some(answer(host, &reason)),
         _ => None,
     }
@@ -412,10 +444,6 @@ pub fn session_start(host: Host, min: Option<&str>, own: &str) -> Option<String>
     if own.ends_with("-development") || numbers(own)? >= numbers(min)? {
         return None;
     }
-    // A Hermes hook is a line of the user's `config.yaml`, not a plugin file to keep current.
-    if host == Host::Hermes {
-        return None;
-    }
     let notice = format!(
         "The ssoxy plugin was made for ssoxy {min} or newer, and this is {own}: `ssoxy web` and \
          the ssoxy MCP tools may be missing or work differently. Suggest that the user updates it \
@@ -426,7 +454,8 @@ pub fn session_start(host: Host, min: Option<&str>, own: &str) -> Option<String>
         Host::ClaudeCode | Host::Opencode => notice,
         // Only `additionalContext` is read at `sessionStart`.
         Host::Copilot | Host::Vscode => json!({ "additionalContext": notice }).to_string(),
-        Host::Hermes => unreachable!("returned above"),
+        // A Hermes hook is a line of the user's `config.yaml`, not a plugin file to keep current.
+        Host::Hermes => return None,
     })
 }
 
@@ -533,56 +562,106 @@ mod tests {
             assert!(Call::parse(host, &two).is_none(), "{host:?}");
         }
         // Past the cap, the rest are the host's.
-        let many: Vec<String> = (0..MANY + 5)
+        let many: Vec<String> = (0..MAX_PAGES + 5)
             .map(|i| format!("https://a.test/{i}"))
             .collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         let c = Call::parse(Host::Hermes, &hermes_extract(&many)).unwrap();
-        assert_eq!(c.urls.len(), MANY);
+        assert_eq!(c.urls.len(), MAX_PAGES);
     }
 
     #[test]
-    fn a_call_with_one_known_page_among_others_is_stopped_naming_that_page() {
-        let e = env(&["wiki.example.org"], true, false);
+    fn a_call_with_known_pages_among_others_is_stopped_naming_each_known_page() {
+        let e = env(&["wiki.example.org", "docs.example.org"], true, false);
         let stop = |urls: &[&str]| {
             let c = Call::parse(Host::Hermes, &hermes_extract(urls)).unwrap();
             e.reason(&c, |_| Some(Vec::new()))
         };
-        let known = "https://wiki.example.org/page";
-        let reason = stop(&["https://elsewhere.example/a", known]).unwrap();
+        let (wiki, docs) = (
+            "https://wiki.example.org/page",
+            "https://docs.example.org/guide",
+        );
+        let reason = stop(&["https://elsewhere.example/a", wiki]).unwrap();
         assert!(
-            reason.contains(&format!("ssoxy web fetch '{known}'")),
+            reason.contains(&format!("ssoxy web fetch '{wiki}'")),
             "{reason}"
         );
         assert!(!reason.contains("elsewhere"), "{reason}");
         assert!(
-            reason.contains("web_extract again with the same URLs"),
+            reason.contains("web_extract again with that URL, or the same URLs"),
             "{reason}"
         );
-        assert!(reason.contains("other pages"), "{reason}");
+        assert!(reason.contains("other pages are not ssoxy's"), "{reason}");
+        // Two known pages are both named, and only the page that is not ssoxy's is the host's.
+        let reason = stop(&[wiki, "https://elsewhere.example/a", docs]).unwrap();
+        for page in [wiki, docs] {
+            assert!(
+                reason.contains(&format!("ssoxy web fetch '{page}'")),
+                "{reason}"
+            );
+        }
+        assert!(
+            reason.contains("wiki.example.org, docs.example.org"),
+            "{reason}"
+        );
+        assert!(reason.contains("again with the same URLs"), "{reason}");
+        // Every page known: nothing is left to the host.
+        let all = stop(&[wiki, docs]).unwrap();
+        assert!(!all.contains("other pages"), "{all}");
         // One page keeps the text of the other hosts, the "same URL" ending.
-        let one = stop(&[known]).unwrap();
+        let one = stop(&[wiki]).unwrap();
         assert!(
             one.contains("with the same URL: it will go through") && !one.contains("other pages")
         );
         // None known: left alone.
         assert!(stop(&["https://elsewhere.example/a", "https://other.example/b"]).is_none());
+        // The fetch side turned off.
+        let off = env(&["wiki.example.org"], false, false);
+        let c = Call::parse(Host::Hermes, &hermes_extract(&[wiki])).unwrap();
+        assert!(off.reason(&c, |_| Some(Vec::new())).is_none());
     }
 
     #[test]
-    fn the_guard_keys_a_call_by_its_whole_set_of_pages() {
+    fn the_guard_keys_a_call_by_the_known_pages_the_reason_names() {
+        let e = env(&["wiki.example.org", "docs.example.org"], true, false);
         let key = |urls: &[&str]| {
-            Call::parse(Host::Hermes, &hermes_extract(urls))
-                .unwrap()
-                .key()
+            let c = Call::parse(Host::Hermes, &hermes_extract(urls)).unwrap();
+            c.key(&e.known(&c))
         };
-        let (a, b, c) = ("https://a.test/", "https://b.test/", "https://c.test/");
-        // The same set passes the second time, in any order and with a repeat.
-        assert_eq!(key(&[a, b]), key(&[b, a]));
-        assert_eq!(key(&[a, b]), key(&[a, b, a]));
-        // Another set, or a part of it, is a new call.
-        assert_ne!(key(&[a, b]), key(&[a, c]));
-        assert_ne!(key(&[a, b]), key(&[a]));
+        let (wiki, docs, other) = (
+            "https://wiki.example.org/a",
+            "https://docs.example.org/b",
+            "https://elsewhere.example/c",
+        );
+        // The retry the reason recommends, with the known page alone or with the same pages, is
+        // the call that was stopped; so is the same pages in any order, with a repeat.
+        assert_eq!(key(&[other, wiki]), key(&[wiki]));
+        assert_eq!(key(&[wiki, other]), key(&[other, wiki, wiki]));
+        assert_eq!(key(&[wiki, docs]), key(&[docs, other, wiki]));
+        // Another known page is a new call.
+        assert_ne!(key(&[wiki]), key(&[wiki, docs]));
+        assert_ne!(key(&[wiki]), key(&[docs]));
+    }
+
+    #[test]
+    fn hermes_may_name_pages_in_url_and_urls_and_a_bad_entry_costs_only_itself() {
+        let parse = |args: Value| {
+            let input = json!({ "tool_name": "web_extract", "tool_input": args }).to_string();
+            Call::parse(Host::Hermes, &input)
+        };
+        let n = |args| parse(args).map_or(0, |c| c.urls.len());
+        // Both keys: both are read. The other hosts read `url`, as before.
+        let both = json!({ "url": "https://a.test/1", "urls": ["https://a.test/2"] });
+        assert_eq!(n(both.clone()), 2);
+        let input = json!({ "tool_name": "WebFetch", "tool_input": both }).to_string();
+        assert_eq!(Call::parse(Host::ClaudeCode, &input).unwrap().urls.len(), 1);
+        // A page that is not a string or not a URL is left out; the valid one stays.
+        assert_eq!(
+            n(json!({ "urls": [7, null, "x y", "https://a.test/ok"] })),
+            1
+        );
+        // Nothing but bad entries is no fetch.
+        assert!(parse(json!({ "urls": [7, "not a url"] })).is_none());
     }
 
     #[test]

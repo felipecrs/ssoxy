@@ -334,7 +334,10 @@ fn hermes_gets_its_own_block_for_a_call_with_several_pages_and_the_second_try_pa
         "{message}"
     );
     assert!(!message.contains("elsewhere"), "{message}");
-    // The same call again goes through; the page that is not ssoxy's, alone, was never stopped.
+    // The retry the message recommends goes through, with the known page alone and with the same
+    // pages again; the page that is not ssoxy's, alone, was never stopped.
+    let known = r#"{"session_id":"S1","tool_name":"web_extract","tool_input":{"urls":["https://a.docs.test-site.example/b"]}}"#;
+    assert_eq!(home.hook("pre-tool-use", "hermes", known), "");
     assert_eq!(home.hook("pre-tool-use", "hermes", HERMES_TWO), "");
     let rest = HERMES_TWO.replace(
         r#""https://a.docs.test-site.example/b""#,

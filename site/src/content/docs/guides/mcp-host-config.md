@@ -73,7 +73,6 @@ mcp_servers:
   "app":
     command: "ssoxy"
     args: ["mcp", "app"]
-    timeout: 900
     env:
       "SSOXY_HOME": "${SSOXY_HOME}"
       "SSOXY_CONFIG": "${SSOXY_CONFIG}"
@@ -83,15 +82,13 @@ mcp_servers:
       "DBUS_SESSION_BUS_ADDRESS": "${DBUS_SESSION_BUS_ADDRESS}"
 ```
 
-Two things in it are Hermes' alone. Hermes starts a server with `PATH`, `HOME` and a few more
-variables, nothing else, so the `env` block hands ssoxy what it reads from the environment: its
-folder and config file, and the display variables that let it open a login page on Linux. Hermes
-fills `${NAME}` from its own environment and leaves out a variable that isn't set, so on Windows
-and macOS the block does no harm. And `timeout` is the seconds Hermes lets one tool call run
-(300 unless the entry says more), where `ssoxy web` can wait for you five minutes to click Allow
-in the browser and then again at a check in a page. [Use ssoxy with Hermes Agent](/guides/hermes/)
-has the rest, including `--absolute` for a machine where `ssoxy` is a shim (a mise shim hangs under
-Hermes' filtered environment).
+The `env` block is Hermes' alone. Hermes starts a server with `PATH`, `HOME` and a few more
+variables, nothing else, so the block hands ssoxy what it reads from the environment: its folder and
+config file, and the display variables that let it open a login page on Linux. Hermes fills `${NAME}`
+from its own environment and leaves out a variable that isn't set. There is no `timeout`: the
+servers this command prints answer at once. The one that waits for you, `ssoxy web mcp`, has its
+entry, with a `timeout`, in [Use ssoxy with Hermes Agent](/guides/hermes/), which also says what to
+do when `ssoxy` is a shim (`--absolute`).
 
 VS Code's docs now call `.vscode/mcp.json` the file of its older "Local harness", to be removed in
 February 2027, and ask for the `.mcp.json` of the Copilot harness in new configurations. That file

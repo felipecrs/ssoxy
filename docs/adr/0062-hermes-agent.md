@@ -67,12 +67,17 @@ page, the common case, gets the wiki's login page from Hermes and no redirect), 
 any is. The last wins because the cost of a stop is one more round, the second try goes through, and
 the message tells the model what to do with the other pages: ask `web_extract` for those alone.
 
-- The reason names the first known page (`ssoxy web fetch '<url>'`), and, for several pages, says
-  the others are not ssoxy's to read.
-- The never-loop guard keys a call by its **whole set** of pages (sorted, without repeats), the
-  session, and the kind. The same call again passes, in any order. A call with the other pages only
-  is a new call, and passes by itself, since no page of it is known; a call with another known page
-  is stopped again, naming that page.
+- The reason names **every** known page (`ssoxy web fetch '<url>'` for each) and, when the call has
+  others, says that only those are the host tool's to read. A call with one page keeps the words
+  of the other hosts.
+- The never-loop guard keys a call by the **known pages the reason names** (sorted, without
+  repeats), the session and the kind, not by the whole call. The retry the message recommends passes
+  in any form: `[other, wiki]` is stopped, then `[wiki]` alone, then `[other, wiki]` again go
+  through. A call that adds another known page is a new call and is stopped, naming it. Keying the
+  whole set was the first version, and it stopped `[wiki]` after `[other, wiki]`: the retry the
+  message asked for.
+- For Hermes, `url` and `urls` both count if a call has both (the others read `url`, as before).
+  A page that isn't a string or a URL is left out and costs nothing else.
 - The key hashes the pages, as before: the state file still holds no URL.
 
 ### The browser list
@@ -83,8 +88,9 @@ from `Connected` values.
 
 ### `ssoxy mcp config --host hermes`
 
-It prints YAML for `config.yaml`, with JSON's scalars (`"x"`), which are YAML too, so no YAML library and no escaping of our own: `command`, `args` as a flow list, and the two
-parts that are Hermes' alone.
+It prints YAML for `config.yaml`, with JSON's scalars (`"x"`), which are YAML too, so there is no
+YAML library and no escaping of our own: `command`, `args` as a flow list and, for Hermes alone, an
+`env:` block.
 
 - **`env:`** forwards `SSOXY_HOME`, `SSOXY_CONFIG`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` and
   `DBUS_SESSION_BUS_ADDRESS`, each as `"NAME": "${NAME}"`. These are the variables ssoxy reads that
@@ -92,13 +98,14 @@ parts that are Hermes' alone.
   page on a Linux desktop). An unset one is left out by Hermes, which the lab showed, so the block
   does no harm on Windows and macOS. Not forwarded: `SSOXY_NO_OPEN`, `SSOXY_ASK`, `SSOXY_NOTIFY`
   and the other switches, which a user sets in the entry on purpose.
-- **`timeout: 900`**, for every entry, a URL entry too. ADR 0043 and 0049 make a call wait, and go
-  on: up to five minutes for the user to allow a site in the extension (`ANSWER_WITHIN`, the
-  question included), and again at a check in a page, and then the load. Hermes' 300 s would end
-  the call at the same moment the wait does, with Hermes' own text instead of ssoxy's and the
-  user's click lost; ten minutes of waits and the loads fit in fifteen. A stuck call holds the agent
-  longer, which is the price. This is derived from the code and Hermes' source, not measured in a
-  model session: nobody ran a call that waits.
+- **No `timeout`.** What `mcp config` prints is `ssoxy run <site>`, `ssoxy mcp <site>` and `url:`
+  entries, and these answer at once: the `mcp` bridge waits at most `ACCEPTED_WAIT`, 15 s, for a
+  sign-in (ADR 0043, `bridge/sign_in.rs`). The server that waits for the user is `ssoxy web mcp`,
+  which `mcp config` doesn't print: up to five minutes for Allow in the extension (`ANSWER_WITHIN`,
+  ADR 0049), and again at a check in a page. Hermes cuts a call at 300 s, so for that entry the guide
+  gives `timeout: 900` (both waits and the load), derived from those waits and Hermes' source, not
+  measured in a model session. A first version printed it on every entry, which was the wrong
+  command.
 - A site with a `port` is a `url:` entry with no `env:`, as for the other hosts it names no type.
 - `--json` keeps `data.config` as JSON, `{"mcp_servers": {name: {…}}}`, so ADR 0038's contract
   holds with the text on stdout in YAML. `entry()` now returns the text, the data and the note.
@@ -112,17 +119,16 @@ The entry's text was checked by giving it to Hermes (below), not only by tests.
 ### Plugin or a native entry
 
 Both stay, and the guide says when. The plugin is one command, brings the skill, and works where
-`ssoxy` needs no environment from the user. A native entry (from `ssoxy mcp config --host hermes` or
-`hermes mcp add`) is the way to forward the variables, set a `timeout`, and name any site of the
-config file; it also replaces a plugin entry of the same name, as Hermes defines. The plugin can't
-carry the `env:` block: a portable package's `mcp.json` expands no `${VAR}`. The plugin may set a
-`timeout` through its `extensions` block; it doesn't yet, because the generator writes the
-manifests all hosts read and there is nothing to measure it against.
+`ssoxy` needs no environment from the user. A native entry (from `ssoxy mcp config --host hermes`
+or `hermes mcp add`; the second writes no `env:` and no `timeout`) is the way to forward the
+variables, and the guide's `ssoxy web mcp` entry the way to give a call time to wait for Allow; a
+native entry replaces a plugin entry of the same name, as Hermes defines. The plugin can't carry the
+`env:` block: a portable package's `mcp.json` expands no `${VAR}`. Nor can it set a `timeout`. A user who needs the Allow wait with the plugin adds a
+same-name `mcp_servers.ssoxy` entry, or clicks Allow within five minutes.
 
-Hermes' security scan blocks the install of the published plugin on two lines of the skill's
-reference pages (a `curl` with `$…_TOKEN`, a verdict "dangerous" that `--force` does not override,
-and an `env | grep`, "caution"). Another change owns the text; the guide tells the user what to
-pass until then.
+Hermes' security scan refused the plugin published up to ssoxy 0.12.2, on two lines of the skill's
+reference pages. Plugins built from 0.12.3 pass it, so the guide gives the install command and
+nothing about the scan.
 
 ## Evidence
 
@@ -142,7 +148,7 @@ Table-driven tests keep the captured stdin in `crates/webtools/src/hook.rs` and
 ### Not verified
 
 No model ran: whether a Hermes model reads the message and calls `ssoxy web fetch` or the MCP
-`fetch`, whether `timeout: 900` is what a waiting call needs, how the hook behaves in a gateway
+`fetch`, whether `timeout: 900` is what a call that waits for Allow needs, how the hook behaves in a gateway
 session, and anything on Linux or macOS (the allowlist for them is Hermes' source). Whether Hermes
 passes a hook's block message to the model unchanged was seen through `handle_function_call`'s
 result, not through a chat turn.
@@ -154,5 +160,4 @@ result, not through a chat turn.
 - A host-specific rule (several pages) is in `Call::parse`; if another host's tool takes several
   pages, it joins the same arm.
 - The `Debug`-text bug is gone from the message every host shares.
-- The guide `guides/hermes.md` carries the user steps; when the scan problem is fixed, its one
-  sentence about `--force` and `plugins.scan_on_install` goes.
+- The guide `guides/hermes.md` carries the user steps.
