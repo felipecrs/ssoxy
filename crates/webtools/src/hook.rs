@@ -15,7 +15,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use ssoxy_core::allow::Allow;
 use ssoxy_core::settings::{Config, Method, Paths};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{IsTerminal, Read};
 use std::path::Path;
@@ -161,10 +161,13 @@ impl Call {
             Host::Hermes => one.into_iter().chain(list).take(MAX_PAGES).collect(),
             _ => one.map(|u| vec![u]).unwrap_or(list),
         };
+        // Each page once: a call that repeats one gets one line for it in the reason.
+        let mut seen = HashSet::new();
         let urls: Vec<Url> = urls
             .into_iter()
             .filter(|u| u.len() <= 2048)
             .filter_map(|u| Url::parse(u).ok())
+            .filter(|u| seen.insert(u.as_str().to_owned()))
             .collect();
         if kind == Kind::Fetch && urls.is_empty() {
             return None;
@@ -184,7 +187,6 @@ impl Call {
     fn key(&self, known: &[&Url]) -> String {
         let mut urls: Vec<&str> = known.iter().map(|u| u.as_str()).collect();
         urls.sort_unstable();
-        urls.dedup();
         let mut h = DefaultHasher::new();
         (&self.session, self.kind == Kind::Fetch, &self.query, &urls).hash(&mut h);
         format!("{:016x}", h.finish())
@@ -260,9 +262,13 @@ impl Env {
                     return None;
                 }
                 let mut hosts: Vec<&str> = known.iter().filter_map(|u| u.host_str()).collect();
-                hosts.dedup();
-                let runs: Vec<String> =
+                let mut seen = HashSet::new();
+                hosts.retain(|h| seen.insert(*h));
+                // Pages that can't be quoted all read "with the same text": say it once.
+                let mut seen = HashSet::new();
+                let mut runs: Vec<String> =
                     known.iter().map(|u| command("fetch", u.as_str())).collect();
+                runs.retain(|r| seen.insert(r.clone()));
                 let tool = &call.tool;
                 let retry = match (call.urls.len(), known.len()) {
                     (1, _) => "the same URL",
@@ -619,6 +625,64 @@ mod tests {
         let off = env(&["wiki.example.org"], false, false);
         let c = Call::parse(Host::Hermes, &hermes_extract(&[wiki])).unwrap();
         assert!(off.reason(&c, |_| Some(Vec::new())).is_none());
+    }
+
+    #[test]
+    fn a_page_named_twice_or_on_a_host_met_twice_is_said_once() {
+        let e = env(&["wiki.example.org", "docs.example.org"], true, false);
+        let stop = |urls: &[&str]| {
+            let c = Call::parse(Host::Hermes, &hermes_extract(urls)).unwrap();
+            e.reason(&c, |_| Some(Vec::new())).unwrap()
+        };
+        let (a, b, c) = (
+            "https://wiki.example.org/a",
+            "https://docs.example.org/b",
+            "https://wiki.example.org/c",
+        );
+        // The same page repeated, not next to itself: one line for it, and no other page.
+        let reason = stop(&[a, b, a]);
+        assert_eq!(
+            reason.matches(&format!("fetch '{a}'")).count(),
+            1,
+            "{reason}"
+        );
+        assert!(!reason.contains("other pages"), "{reason}");
+        // A host met twice, with another between: named once, in the order met.
+        let reason = stop(&[a, b, c]);
+        assert!(
+            reason.contains("loads wiki.example.org, docs.example.org in"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn two_pages_that_cannot_be_quoted_are_one_item_with_the_same_text() {
+        let e = env(&["wiki.example.org"], true, false);
+        let (a, b) = (
+            "https://wiki.example.org/it's",
+            "https://wiki.example.org/that's",
+        );
+        let c = Call::parse(Host::Hermes, &hermes_extract(&[a, b])).unwrap();
+        let reason = e.reason(&c, |_| Some(Vec::new())).unwrap();
+        assert_eq!(
+            reason
+                .matches("`ssoxy web fetch` with the same text")
+                .count(),
+            1,
+            "{reason}"
+        );
+        // One that can be quoted keeps its own line beside it.
+        let ok = "https://wiki.example.org/ok";
+        let c = Call::parse(Host::Hermes, &hermes_extract(&[a, ok, b])).unwrap();
+        let reason = e.reason(&c, |_| Some(Vec::new())).unwrap();
+        assert!(reason.contains(&format!("fetch '{ok}'")), "{reason}");
+        assert_eq!(
+            reason
+                .matches("`ssoxy web fetch` with the same text")
+                .count(),
+            1,
+            "{reason}"
+        );
     }
 
     #[test]

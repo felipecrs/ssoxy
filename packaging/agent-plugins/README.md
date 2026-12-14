@@ -14,7 +14,7 @@ It needs [ssoxy](https://ssoxy.felipecrs.com/getting-started/install/) on your `
 | GitHub Copilot CLI | `copilot plugin marketplace add felipecrs/agent-plugins`, then `copilot plugin install ssoxy@agent-plugins` |
 | VS Code (Copilot) | Chat: Install Plugin from Source, with `https://github.com/felipecrs/agent-plugins`; or a Copilot CLI install, which VS Code picks up |
 | opencode 2 | `opencode plugin add 'github:felipecrs/agent-plugins#master::path:plugins/ssoxy/opencode'` |
-| Hermes Agent 1.0 or newer | `hermes plugins install felipecrs/agent-plugins/plugins/ssoxy`, then `hermes plugins enable ssoxy`; the server and the skill only: the hook is a `hooks:` entry of `config.yaml` that runs `ssoxy hook pre-tool-use --host hermes` ([the guide](https://ssoxy.felipecrs.com/guides/hermes/)) |
+| Hermes Agent 1.0 or newer | `hermes plugins install felipecrs/agent-plugins/plugins/ssoxy`, then `hermes plugins enable ssoxy`; the server (with a `timeout` of 900 s, so a call can wait for your Allow) and the skill only: the hook is a `hooks:` entry of `config.yaml` that runs `ssoxy hook pre-tool-use --host hermes` ([the guide](https://ssoxy.felipecrs.com/guides/hermes/)) |
 | opencode 1 | `opencode plugin --global "ssoxy@git+https://github.com/felipecrs/agent-plugins.git"` (not verified: [the guide](https://ssoxy.felipecrs.com/guides/agent-plugin/) says what is known) |
 
 ## The hook

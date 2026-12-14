@@ -103,7 +103,7 @@ YAML library and no escaping of our own: `command`, `args` as a flow list and, f
   sign-in (ADR 0043, `bridge/sign_in.rs`). The server that waits for the user is `ssoxy web mcp`,
   which `mcp config` doesn't print: up to five minutes for Allow in the extension (`ANSWER_WITHIN`,
   ADR 0049), and again at a check in a page. Hermes cuts a call at 300 s, so for that entry the guide
-  gives `timeout: 900` (both waits and the load), derived from those waits and Hermes' source, not
+  and the plugin give `timeout: 900` (both waits and the load), derived from those waits and Hermes' source, not
   measured in a model session. A first version printed it on every entry, which was the wrong
   command.
 - A site with a `port` is a `url:` entry with no `env:`, as for the other hosts it names no type.
@@ -121,10 +121,18 @@ The entry's text was checked by giving it to Hermes (below), not only by tests.
 Both stay, and the guide says when. The plugin is one command, brings the skill, and works where
 `ssoxy` needs no environment from the user. A native entry (from `ssoxy mcp config --host hermes`
 or `hermes mcp add`; the second writes no `env:` and no `timeout`) is the way to forward the
-variables, and the guide's `ssoxy web mcp` entry the way to give a call time to wait for Allow; a
-native entry replaces a plugin entry of the same name, as Hermes defines. The plugin can't carry the
-`env:` block: a portable package's `mcp.json` expands no `${VAR}`. Nor can it set a `timeout`. A user who needs the Allow wait with the plugin adds a
-same-name `mcp_servers.ssoxy` entry, or clicks Allow within five minutes.
+variables; a native entry replaces a plugin entry of the same name, as Hermes defines (checked in the
+lab: nothing of the plugin's server is merged into it). The plugin can't carry the `env:` block: a
+portable package's `mcp.json` expands no `${VAR}`.
+
+It can carry the `timeout`. Hermes reads `extensions."com.nousresearch.hermes".servers.<name>.timeout`
+from `plugin.json` (`agent_plugins._server_timeouts`) and gives that server the deadline. In the lab,
+on 1.0.3, a plugin with `timeout: 900` validated, loaded with `timeout: 900.0` on its server, and
+a negative value was refused by `hermes plugins validate`. The plugin generator writes that
+extension for the `ssoxy` server (`xtask/src/plugins.rs`), so the plugin and the guide's `ssoxy web mcp`
+entry both let a call wait for Allow. The extension is in `plugin.json`, the Agent Plugins manifest
+that Copilot reads too, in a namespace of its own: not seen failing in any other host, and only
+Hermes was tried. An earlier version of this ADR said a plugin can't set a timeout; it could.
 
 Hermes' security scan refused the plugin published up to ssoxy 0.12.2, on two lines of the skill's
 reference pages. Plugins built from 0.12.3 pass it, so the guide gives the install command and
@@ -139,6 +147,8 @@ nothing about the scan.
 | Claude's deny shape | parsed as nothing by `hermes hooks test` |
 | End to end, no model | the built `ssoxy` as a `hooks:` entry (`hooks_auto_accept: true`) of a copy of the lab's `config.yaml`, with `"allow": ["wiki.example.org"]`: with the `extension` method and no extension connected, a two-page call passed; with `"method": "cookies"`, it was blocked with the message naming `https://wiki.example.org/page`, and the same call again passed |
 | `mcp config --host hermes` | the printed YAML (its command swapped for a script that dumps the environment, nothing else touched) was read by `hermes mcp get` and `hermes mcp test`; the server saw `SSOXY_HOME`, `SSOXY_CONFIG`, `DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, and not the unset `XAUTHORITY` |
+| `timeout` of a plugin server | `plugin.json` with `extensions."com.nousresearch.hermes".servers.ssoxy.timeout`: `hermes plugins validate` passes with 900 and fails with -1; `load_agent_plugin` gives the server `timeout: 900.0` |
+| Same-name entry, `hermes mcp list`, `${VAR}` | with the plugin enabled, a `config.yaml` entry of the same name is kept as written; `hermes mcp list` doesn't show the plugin's server; `${VAR}` is expanded in `args` and `url` values |
 | Tools of the plugin | `mcp__ssoxy__fetch`, `list_actions`, `probe`, `run_action`, `search`, `search_cashback`, `search_flights`, `search_products`, `search_promos`, `search_stays`, `search_website`, and Hermes' four utility tools |
 
 Table-driven tests keep the captured stdin in `crates/webtools/src/hook.rs` and
