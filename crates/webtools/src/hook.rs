@@ -1,5 +1,5 @@
 //! `ssoxy hook`: what the agent plugin's hooks run (ADR 0046). A host (Claude Code, GitHub Copilot,
-//! VS Code, opencode) starts `ssoxy hook pre-tool-use --host <host>` before each tool call and
+//! VS Code, opencode, Hermes Agent) starts `ssoxy hook pre-tool-use --host <host>` before each tool call and
 //! writes the call as JSON on stdin; when the call is the host's own page fetch (or, if the user
 //! asked, web search) and ssoxy would do it better, the answer on stdout denies the call and tells
 //! the agent to use ssoxy.
@@ -44,6 +44,9 @@ pub enum Host {
     Vscode,
     /// opencode: the plugin's own script reads the same top-level answer, and throws.
     Opencode,
+    /// Hermes Agent: a shell hook of `config.yaml` answers `{"action": "block", "message": …}`
+    /// (ADR 0067). It has no plugin file, so no session-start notice.
+    Hermes,
 }
 
 #[derive(Args, Debug)]
@@ -89,6 +92,9 @@ fn read_stdin() -> String {
     text
 }
 
+/// The most pages of one call that the hook reads: the rest are left to the host.
+const MANY: usize = 20;
+
 /// The tools a hook may stop.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Kind {
@@ -103,8 +109,9 @@ struct Call {
     tool: String,
     session: String,
     kind: Kind,
-    /// The page to fetch: a call to fetch more than one is none of the hook's.
-    url: Option<Url>,
+    /// The pages to fetch. One for every host but Hermes, whose `web_extract` takes several (ADR
+    /// 0067); a call of another host with several is none of the hook's.
+    urls: Vec<Url>,
     query: String,
 }
 
@@ -116,14 +123,15 @@ impl Call {
     /// hosts' own: `WebFetch` and `WebSearch` (Claude Code), `web_fetch` and `web_search` (Copilot
     /// CLI), `webfetch` and `websearch` (opencode), `fetch_webpage` (VS Code). A tool that has
     /// another name, or no URL, is none of the hook's: VS Code ignores the matcher in a hook file
-    /// (docs/adr/0046), so this is the filter.
-    fn parse(input: &str) -> Option<Call> {
+    /// (docs/adr/0046), so this is the filter. Hermes calls them `web_extract` (`urls`, one or
+    /// more) and `web_search`.
+    fn parse(host: Host, input: &str) -> Option<Call> {
         let v: Value = serde_json::from_str(input).ok()?;
         let tool = ["tool_name", "toolName"]
             .iter()
             .find_map(|k| v.get(k)?.as_str())?;
         let kind = match tool.to_ascii_lowercase().as_str() {
-            "webfetch" | "web_fetch" | "fetch_webpage" => Kind::Fetch,
+            "webfetch" | "web_fetch" | "fetch_webpage" | "web_extract" => Kind::Fetch,
             "websearch" | "web_search" => Kind::Search,
             _ => return None,
         };
@@ -136,35 +144,45 @@ impl Call {
             .iter()
             .find_map(|k| v.get(k)?.as_str())
             .unwrap_or_default();
-        // `urls` is VS Code's: one page is the hook's, several are not.
-        let url = match (args.get("url"), args.get("urls")) {
-            (Some(Value::String(u)), _) => Some(u.as_str()),
-            (_, Some(Value::Array(urls))) if urls.len() == 1 => urls[0].as_str(),
-            _ => None,
+        // `urls` is VS Code's and Hermes'. Several pages are Hermes' to ask for: for the others one
+        // page is the hook's, several are not.
+        let urls: Vec<&str> = match (args.get("url"), args.get("urls")) {
+            (Some(Value::String(u)), _) => vec![u.as_str()],
+            (_, Some(Value::Array(urls))) if host == Host::Hermes || urls.len() == 1 => {
+                urls.iter().filter_map(Value::as_str).take(MANY).collect()
+            }
+            _ => Vec::new(),
         };
-        let url = url
+        let urls: Vec<Url> = urls
+            .into_iter()
             .filter(|u| u.len() <= 2048)
-            .and_then(|u| Url::parse(u).ok());
-        if kind == Kind::Fetch && url.is_none() {
+            .filter_map(|u| Url::parse(u).ok())
+            .collect();
+        if kind == Kind::Fetch && urls.is_empty() {
             return None;
         }
         Some(Call {
             tool: tool.to_owned(),
             session: session.to_owned(),
             kind,
-            url,
+            urls,
             query: args["query"].as_str().unwrap_or_default().to_owned(),
         })
     }
 
     /// What the guard remembers the call by: not the URL itself, which may carry a token.
     fn key(&self) -> String {
+        // The whole set, in no order: the second try of the same call passes, one with other pages
+        // is a new call.
+        let mut urls: Vec<&str> = self.urls.iter().map(Url::as_str).collect();
+        urls.sort_unstable();
+        urls.dedup();
         let mut h = DefaultHasher::new();
         (
             &self.session,
             self.kind == Kind::Fetch,
             &self.query,
-            self.url.as_ref().map(Url::as_str),
+            &urls,
         )
             .hash(&mut h);
         format!("{:016x}", h.finish())
@@ -224,15 +242,28 @@ impl Env {
     ) -> Option<String> {
         let reason = match call.kind {
             Kind::Fetch => {
-                let url = call.url.as_ref().filter(|u| self.fetch && self.knows(u))?;
+                // One page ssoxy would read better is enough: the others go through the host's tool.
+                let url = call
+                    .urls
+                    .iter()
+                    .find(|u| self.fetch && self.knows(u))?;
                 let host = url.host_str().unwrap_or_default();
+                let others = match call.urls.len() {
+                    1 => String::new(),
+                    _ => format!(
+                        " The call's other pages are not ssoxy's to read: ask {tool} for those alone, \
+                         and for this one only if ssoxy can't read it.",
+                        tool = call.tool
+                    ),
+                };
                 format!(
                     "ssoxy loads {host} in your own browser, with your session, and {tool} can't. \
                      Run {run}, or call the `fetch` tool of the ssoxy MCP server if this session \
-                     has it. If ssoxy can't read the page, call {tool} again with the same URL: \
-                     it will go through.",
+                     has it. If ssoxy can't read the page, call {tool} again with the same {what}: \
+                     it will go through.{others}",
                     tool = call.tool,
                     run = command("fetch", url.as_str()),
+                    what = if call.urls.len() == 1 { "URL" } else { "URLs" },
                 )
             }
             Kind::Search => {
@@ -279,19 +310,24 @@ fn ready(env: &Env) -> Option<Vec<String>> {
     ssoxy_extension::use_browser(env.browser);
     match env.browser {
         Some(_) => ssoxy_extension::reachable().ok().map(|_| Vec::new()),
-        None => Some(
-            ssoxy_extension::connected()
-                .iter()
-                .map(|c| format!("{:?}", c.browser).to_lowercase())
-                .collect::<Vec<_>>(),
-        )
-        .filter(|names| !names.is_empty()),
+        None => {
+            let up = ssoxy_extension::connected();
+            (!up.is_empty()).then(|| browser_names(&up))
+        }
     }
+}
+
+/// The names `--browser` takes, for the browsers `up`: one that didn't say which it is has none.
+fn browser_names(up: &[ssoxy_extension::Connected]) -> Vec<String> {
+    up.iter()
+        .filter_map(|c| c.browser?.to_possible_value())
+        .map(|v| v.get_name().to_owned())
+        .collect()
 }
 
 /// The hook's answer for the call in `input`, when it is to stop it.
 pub fn pre_tool_use(host: Host, input: &str) -> Option<String> {
-    let call = Call::parse(input)?;
+    let call = Call::parse(host, input)?;
     let env = Env::load().ok()?;
     let reason = env.reason(&call, ready)?;
     let state = state_file().ok()?;
@@ -363,6 +399,9 @@ fn answer(host: Host, reason: &str) -> String {
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
         }),
+        // Hermes' `pre_tool_call` shell hook (agent/shell_hooks.py `_parse_pre_tool_call`, 1.0.3):
+        // `action: block` with `message`. Claude's shape is read as "nothing" there (measured).
+        Host::Hermes => json!({ "action": "block", "message": reason }),
     };
     out.to_string()
 }
@@ -382,6 +421,10 @@ pub fn session_start(host: Host, min: Option<&str>, own: &str) -> Option<String>
     if own.ends_with("-development") || numbers(own)? >= numbers(min)? {
         return None;
     }
+    // A Hermes hook is a line of the user's `config.yaml`, not a plugin file to keep current.
+    if host == Host::Hermes {
+        return None;
+    }
     let notice = format!(
         "The ssoxy plugin was made for ssoxy {min} or newer, and this is {own}: `ssoxy web` and \
          the ssoxy MCP tools may be missing or work differently. Suggest that the user updates it \
@@ -392,6 +435,7 @@ pub fn session_start(host: Host, min: Option<&str>, own: &str) -> Option<String>
         Host::ClaudeCode | Host::Opencode => notice,
         // Only `additionalContext` is read at `sessionStart`.
         Host::Copilot | Host::Vscode => json!({ "additionalContext": notice }).to_string(),
+        Host::Hermes => unreachable!("returned above"),
     })
 }
 
@@ -413,7 +457,20 @@ mod tests {
     }
 
     fn call(input: Value) -> Option<Call> {
-        Call::parse(&input.to_string())
+        Call::parse(Host::ClaudeCode, &input.to_string())
+    }
+
+    /// What Hermes 1.0.3 wrote on stdin for `web_extract` (captured from its shell-hook runner).
+    fn hermes_extract(urls: &[&str]) -> String {
+        json!({
+            "hook_event_name": "pre_tool_call", "tool_name": "web_extract",
+            "tool_input": { "urls": urls }, "session_id": "S1", "cwd": "D:\\Repos\\ssoxy",
+            "profile": "default",
+            "extra": { "task_id": "T1", "tool_call_id": "C1", "turn_id": "", "api_request_id": "",
+                "middleware_trace": [], "conversation_id": "",
+                "telemetry_schema_version": "hermes.observer.v1", "kanban_task_id": "" },
+        })
+        .to_string()
     }
 
     #[test]
@@ -438,7 +495,7 @@ mod tests {
         ] {
             let c = call(args).unwrap_or_else(|| panic!("{tool}"));
             assert_eq!(
-                (c.kind, c.url.unwrap().as_str()),
+                (c.kind, c.urls[0].as_str()),
                 (Kind::Fetch, "https://a.test/x")
             );
         }
@@ -447,7 +504,73 @@ mod tests {
         let many = json!({ "tool_name": "fetch_webpage", "tool_input": { "urls": ["https://a.test/", "https://b.test/"] } });
         assert!(call(many).is_none());
         assert!(call(json!({ "tool_name": "WebFetch", "tool_input": {} })).is_none());
-        assert!(Call::parse("not json").is_none());
+        assert!(Call::parse(Host::ClaudeCode, "not json").is_none());
+        // Hermes' `web_extract` is a fetch of its `urls`; it is the one host that asks for several.
+        let c = Call::parse(Host::Hermes, &hermes_extract(&["https://a.test/x"])).unwrap();
+        assert_eq!(
+            (c.kind, c.tool.as_str(), c.session.as_str(), c.urls.len()),
+            (Kind::Fetch, "web_extract", "S1", 1)
+        );
+        let search = json!({ "tool_name": "web_search", "tool_input": { "query": "q", "limit": 5 } });
+        let c = Call::parse(Host::Hermes, &search.to_string()).unwrap();
+        assert_eq!((c.kind, c.query.as_str()), (Kind::Search, "q"));
+        // A tool call with no arguments object (Hermes writes `null`), or none of them a URL.
+        for bad in [
+            json!({ "tool_name": "web_extract", "tool_input": null }),
+            json!({ "tool_name": "web_extract", "tool_input": { "urls": [] } }),
+            json!({ "tool_name": "web_extract", "tool_input": { "urls": ["not a url", 3] } }),
+        ] {
+            assert!(Call::parse(Host::Hermes, &bad.to_string()).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_hermes_may_ask_for_several_pages() {
+        let two = hermes_extract(&["https://a.test/", "https://b.test/"]);
+        assert_eq!(Call::parse(Host::Hermes, &two).unwrap().urls.len(), 2);
+        // The same call from any other host is left alone, as ADR 0046 had it.
+        for host in [Host::ClaudeCode, Host::Copilot, Host::Vscode, Host::Opencode] {
+            assert!(Call::parse(host, &two).is_none(), "{host:?}");
+        }
+        // Past the cap, the rest are the host's.
+        let many: Vec<String> = (0..MANY + 5).map(|i| format!("https://a.test/{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let c = Call::parse(Host::Hermes, &hermes_extract(&many)).unwrap();
+        assert_eq!(c.urls.len(), MANY);
+    }
+
+    #[test]
+    fn a_call_with_one_known_page_among_others_is_stopped_naming_that_page() {
+        let e = env(&["wiki.example.org"], true, false);
+        let stop = |urls: &[&str]| {
+            let c = Call::parse(Host::Hermes, &hermes_extract(urls)).unwrap();
+            e.reason(&c, |_| Some(Vec::new()))
+        };
+        let known = "https://wiki.example.org/page";
+        let reason = stop(&["https://elsewhere.example/a", known]).unwrap();
+        assert!(reason.contains(&format!("ssoxy web fetch '{known}'")), "{reason}");
+        assert!(!reason.contains("elsewhere"), "{reason}");
+        assert!(reason.contains("web_extract again with the same URLs"), "{reason}");
+        assert!(reason.contains("other pages"), "{reason}");
+        // One page keeps the text of the other hosts, the "same URL" ending.
+        let one = stop(&[known]).unwrap();
+        assert!(one.contains("with the same URL: it will go through") && !one.contains("other pages"));
+        // None known: left alone.
+        assert!(stop(&["https://elsewhere.example/a", "https://other.example/b"]).is_none());
+    }
+
+    #[test]
+    fn the_guard_keys_a_call_by_its_whole_set_of_pages() {
+        let key = |urls: &[&str]| {
+            Call::parse(Host::Hermes, &hermes_extract(urls)).unwrap().key()
+        };
+        let (a, b, c) = ("https://a.test/", "https://b.test/", "https://c.test/");
+        // The same set passes the second time, in any order and with a repeat.
+        assert_eq!(key(&[a, b]), key(&[b, a]));
+        assert_eq!(key(&[a, b]), key(&[a, b, a]));
+        // Another set, or a part of it, is a new call.
+        assert_ne!(key(&[a, b]), key(&[a, c]));
+        assert_ne!(key(&[a, b]), key(&[a]));
     }
 
     #[test]
@@ -484,6 +607,19 @@ mod tests {
             e.reason(&fetch("https://a.wiki.example.org/"), |_| None)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn browsers_are_listed_by_the_names_browser_takes() {
+        use ssoxy_extension::{Connected, HostBrowser};
+        let up = |browser| Connected { browser, version: None, protocol: None };
+        // Once `Some(Chrome)` printed as "some(chrome)".
+        let names = browser_names(&[
+            up(Some(HostBrowser::Chrome)),
+            up(None),
+            up(Some(HostBrowser::Brave)),
+        ]);
+        assert_eq!(names.join(", "), "chrome, brave");
     }
 
     #[test]
@@ -530,6 +666,9 @@ mod tests {
             assert_eq!(v["permissionDecision"], "deny");
             assert_eq!(v["permissionDecisionReason"], "r");
         }
+        // Hermes: its own dialect, which carries nothing else (Claude's shape blocks nothing there).
+        let v: Value = serde_json::from_str(&answer(Host::Hermes, "r")).unwrap();
+        assert_eq!(v, json!({ "action": "block", "message": "r" }));
     }
 
     #[test]
@@ -569,5 +708,7 @@ mod tests {
         assert!(session_start(Host::ClaudeCode, Some("0.11.0"), "0.0.0-development").is_none());
         assert!(session_start(Host::ClaudeCode, Some("x"), "0.10.0").is_none());
         assert!(session_start(Host::ClaudeCode, None, "0.10.0").is_none());
+        // Hermes has no plugin file to keep current, so it never gets the notice.
+        assert!(session_start(Host::Hermes, Some("0.11.0"), "0.10.0").is_none());
     }
 }
