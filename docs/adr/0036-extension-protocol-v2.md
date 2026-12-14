@@ -135,8 +135,11 @@ For one release (0.11), `said()` in `crates/extension/src/lib.rs` also read an `
 by its text: `site_not_allowed` when it started with the old sentence, `tab_gone` for a kept tab the
 extension no longer had. That served an extension from 0.5 to 0.10 behind a host that started before
 ssoxy was updated, never the store's 0.4.0, which is refused above. It was removed
-([issue 217](https://github.com/felipecrs/ssoxy/issues/217)) once both stores served 0.12.1, so no
-browser runs a host from before 0.11 any more; an error with no `code` is now a plain `failed`.
+([issue 217](https://github.com/felipecrs/ssoxy/issues/217)) once both stores served 0.12.1, so almost
+no browser runs such a host. One started before the update, with an unpacked 0.5 to 0.10 extension
+(which never updates itself), can still do so until the browser restarts or the extension updates.
+The only effect is that an error with no `code` is a plain `failed`: that site gets no wait for the
+Allow.
 
 ## Consequences
 
