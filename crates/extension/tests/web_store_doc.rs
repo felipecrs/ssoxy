@@ -31,3 +31,60 @@ fn every_permission_justification_fits_the_stores_limit() {
         );
     }
 }
+
+/// Edge Add-ons refuses a description with a link that doesn't load, such as a placeholder host in
+/// a command example, and wants at least 250 characters.
+#[test]
+fn the_description_links_only_to_the_repository() {
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/web-store.md"
+    ))
+    .expect("docs/web-store.md");
+    let text = doc
+        .split_once("The description goes in")
+        .and_then(|(_, rest)| rest.split_once("```text\n"))
+        .and_then(|(_, rest)| rest.split_once("```"))
+        .expect("the description block")
+        .0;
+    assert!(text.chars().count() >= 250);
+    let links: Vec<_> = text
+        .split("http")
+        .skip(1)
+        .map(|t| {
+            t.split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['.', ',', ')'])
+        })
+        .collect();
+    assert!(!links.is_empty());
+    for link in links {
+        assert_eq!(
+            link, "s://github.com/felipecrs/ssoxy",
+            "a link Edge may not load"
+        );
+    }
+}
+
+/// The Chrome Web Store's test instructions tab takes 500 characters at most.
+#[test]
+fn the_test_instructions_fit_the_chrome_tab() {
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/web-store.md"
+    ))
+    .expect("docs/web-store.md");
+    let text = doc
+        .split_once("Test instructions, in the Chrome Web Store")
+        .and_then(|(_, rest)| rest.split_once("```text\n"))
+        .and_then(|(_, rest)| rest.split_once("```"))
+        .expect("the test instructions block")
+        .0
+        .trim();
+    assert!(
+        text.chars().count() <= 500,
+        "{} characters",
+        text.chars().count()
+    );
+}

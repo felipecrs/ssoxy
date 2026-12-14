@@ -92,7 +92,9 @@ release of ssoxy, which has to accept the item's ID first:
 | Support | https://github.com/felipecrs/ssoxy/issues |
 
 The description goes in the Chrome Web Store's Store listing tab and in Edge Add-ons' Store
-listings, which wants 250 characters at least:
+listings, which wants 250 characters at least and refuses a link that doesn't load (2026-12-14: it
+rejected the placeholder `https://your-site` in the command example), so the only link in it is the
+repository's, and a test checks that:
 
 ```text
 ssoxy lets a local tool, such as an MCP server for an AI agent or a CLI, use a web service you are already signed in to in this browser. It runs the tool behind a proxy on 127.0.0.1 and attaches the site's cookies to the tool's requests.
@@ -102,7 +104,7 @@ This extension is how ssoxy gets those cookies. It does nothing on its own: it w
 How it works:
 - Open a site, click the ssoxy icon and allow that site. The browser asks you to confirm. The extension has no access to any site until you allow it, and you can remove a site from the same popup, which lists the sites you allowed.
 - With browser sync on, your other browsers offer to allow the same sites again with one click.
-- When you run `ssoxy run https://your-site -- your-tool`, ssoxy asks the extension for that site's cookies through the browser's native messaging. If you allowed the site, the extension answers with its cookies; otherwise it says how to allow it.
+- When you run a tool with `ssoxy run SITE -- TOOL`, ssoxy asks the extension for that site's cookies through the browser's native messaging. If you allowed the site, the extension answers with its cookies; otherwise it says how to allow it.
 - The cookies stay on your computer. They go from the extension to the ssoxy program you started, which keeps them in memory and sends them only to that site.
 
 The extension has no content scripts, makes no network requests, and sends nothing to the developer or anyone else.
@@ -159,13 +161,13 @@ types unticked. Tick all three certifications: the extension doesn't sell or tra
 third parties, use it for anything but its single purpose, or use it for creditworthiness or
 lending.
 
-Test instructions, in the Chrome Web Store's Test instructions tab and in Edge Add-ons' notes for
-certification. Replace `vX.Y.Z` with the release from step 2 above, and `chrome` with `edge` for
-Edge. From the second version on, CI sends them to Edge Add-ons with each version; the Chrome Web
-Store keeps what the tab holds.
+Test instructions, in the Chrome Web Store's Test instructions tab, which takes 500 characters at most
+(2026-12-14). Replace `vX.Y.Z` with the release from step 2 above. Edge Add-ons takes 2,000 characters in
+its notes for certification, so CI sends it a longer text (`.github/workflows/ci.yaml`) with each version
+after the first; the Chrome Web Store keeps what the tab holds.
 
 ```text
-The extension needs the ssoxy program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy setup --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
+Needs ssoxy vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy setup --browser chrome` to register it. Log in at https://en.wikipedia.org (free account), click the ssoxy icon, allow en.wikipedia.org, then run `ssoxy allow add en.wikipedia.org`. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user.
 ```
 
 ## Images
