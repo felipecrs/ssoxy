@@ -83,6 +83,12 @@
       "allowedVersions": "<0.35"
     },
     {
+      "description": "TODO: remove once https://github.com/felipecrs/ssoxy/issues/315 is done: the SSO lab's e2e job stays on ubuntu-24.04, because the binary it builds needs glibc 2.43 and runs in a container with 2.41",
+      "matchFileNames": [".github/workflows/e2e-sso.yml"],
+      "matchDepNames": ["ubuntu"],
+      "enabled": false
+    },
+    {
       "description": "psl is pinned exactly: crates/extension/extension/suffixes.js is the extension's copy of its list, and every change to the list is a store upload. So it updates alone, monthly, never automerged, and not with the weekly lock maintenance. This rule stays last: a later rule wins over the grouping rules above",
       "matchPackageNames": ["psl"],
       "groupName": "psl",
