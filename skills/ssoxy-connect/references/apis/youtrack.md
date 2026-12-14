@@ -38,10 +38,12 @@ YouTrack and Hub keep the session somewhere ssoxy does not read. That is still o
 ## What to use
 
 A permanent token needs no ssoxy. Create one as the docs above say, keep it in an environment
-variable your shell holds, and send it as a bearer token:
+variable your shell holds, and send it as a bearer token. The header goes to curl on its standard
+input (`-H @-`), so the token isn't in curl's arguments, which other users of the machine can read (sh, bash or zsh; PowerShell has no `printf`):
 
 ```sh
-curl -s -H "Authorization: Bearer $YOUTRACK_TOKEN" -H 'Accept: application/json' \
+printf 'Authorization: Bearer %s\n' "$YOUTRACK_TOKEN" |
+  curl -s -H @- -H 'Accept: application/json' \
   'https://youtrack.jetbrains.com/api/users/me?fields=login,guest'
 ```
 
