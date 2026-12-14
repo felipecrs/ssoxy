@@ -118,5 +118,7 @@ test-hooks = []
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# Paused time, for the timing of the wait for an Allow (src/allow.rs).
+tokio = { version = "1.54.1", features = ["test-util"] }
 # The integration tests in tests/ use the testkit too.
 ssoxy-core = { path = ".", features = ["testkit", "schema", "test-hooks"] }

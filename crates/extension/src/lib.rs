@@ -110,6 +110,10 @@ impl CookieSource for ExtensionSource {
     fn reads_silently(&self) -> bool {
         true
     }
+
+    fn refused_until_allowed(&self, e: &anyhow::Error) -> bool {
+        e.is::<NotAllowed>()
+    }
 }
 
 /// Frames `msg` as one native messaging message.

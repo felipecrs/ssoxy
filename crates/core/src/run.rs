@@ -172,11 +172,10 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     let mut startup = None;
     let mut unreachable = None;
     let seed = {
-        let s = source.clone();
-        let t = target.clone();
-        let loaded = tokio::task::spawn_blocking(move || s.load(&t))
-            .await
-            .context("cookie read task panicked")?;
+        // A command waits for the user's Allow in the extension where somebody can be asked, as
+        // `ssoxy web` does; `--ask never` stops it, as scripts and agents say (ADR 0049).
+        let attended = args.ask != ask::Ask::Never && ask::attended();
+        let loaded = crate::allow::load_waiting(&source, &target, attended).await;
         match loaded {
             Ok(found) => {
                 if !seeded && !args.quiet {

@@ -89,6 +89,14 @@ pub fn available() -> bool {
     }
 }
 
+/// Whether somebody can be told what ssoxy says: a terminal's stderr, a dialog, or a desktop
+/// notification (`--ask never`, `--notify never` and `CI` turn the last two off). What a call that
+/// needs the user waits on (a bot check, the Allow of ADR 0049); else it stops at once.
+pub fn attended() -> bool {
+    use std::io::IsTerminal as _;
+    std::io::stderr().is_terminal() || available() || crate::notify::is_on()
+}
+
 /// A question with two answers. `yes` is the button that goes ahead.
 pub struct Question<'a> {
     /// The question or instruction, one short line.

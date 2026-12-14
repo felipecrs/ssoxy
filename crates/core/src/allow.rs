@@ -4,12 +4,15 @@
 //! never on the strength of the command alone. A site that isn't in it fails with
 //! `site_not_allowed`. The extension keeps its own per-site permission, which the browser grants
 //! from a click; the error says which of the two is missing.
+use crate::cookie::{CookieSource, Found};
 use crate::output::{self, Json};
 use crate::settings::{self, Config, Paths};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
 use jsonc_parser::cst::CstInputValue;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 use url::Url;
 
 /// Whether `host` is the host `pattern` names: itself, `*.domain` for the domain and its
@@ -225,6 +228,60 @@ impl std::fmt::Display for NotAllowed {
 }
 
 impl std::error::Error for NotAllowed {}
+
+/// How long a call waits for the user to allow a site in the extension, from when it began.
+/// `ssoxy web`, `request` and `run` all wait this long (ADR 0049).
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+
+/// How often a waiting call asks the extension again. A refusal costs it one message.
+pub const POLL: Duration = Duration::from_secs(2);
+
+/// Reads the session for `target` from `source`. When the extension refuses the site until the
+/// user allows it ([`CookieSource::refused_until_allowed`]) and `attended` (somebody can be asked:
+/// see [`crate::ask::attended`], and not under `--ask never`), the call waits as `ssoxy web` does:
+/// it tells the user once, on stderr, and reads again every [`POLL`], and goes on with the same call
+/// the moment the extension serves the site. After [`ANSWER_WITHIN`] it ends with the refusal,
+/// `site_not_allowed`. Unattended it fails at once, as before. Nothing here clicks Allow: only the
+/// user can.
+pub async fn load_waiting(
+    source: &Arc<dyn CookieSource>,
+    target: &Url,
+    attended: bool,
+) -> Result<Found> {
+    let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
+    let mut told = false;
+    loop {
+        let (s, t) = (source.clone(), target.clone());
+        let read = tokio::task::spawn_blocking(move || s.load(&t))
+            .await
+            .context("cookie read task panicked")?;
+        let Err(e) = read else { return read };
+        if !attended || !source.refused_until_allowed(&e) {
+            return Err(e);
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let minutes = ANSWER_WITHIN.as_secs() / 60;
+        let host = target.host_str().unwrap_or("the site");
+        if left.is_zero() {
+            return Err(e.context(format!(
+                "the user didn't allow {host} in the extension within {minutes} minutes"
+            )));
+        }
+        if !std::mem::replace(&mut told, true) {
+            let how = crate::notify::first_line(&e);
+            crate::notify::tell(
+                "needs you",
+                &format!(
+                    "{host} needs the ssoxy extension to be allowed in your browser, and it isn't. \
+                     To allow it: {}. ssoxy goes on by itself once you have, for up to {minutes} \
+                     minutes. Only you can allow a site: ssoxy never does.",
+                    how.trim_end_matches('.')
+                ),
+            );
+        }
+        tokio::time::sleep(POLL.min(left)).await;
+    }
+}
 
 /// The sites that may use your session: ssoxy never reads a site's cookies, or copies its
 /// session, unless its host is in the list.
@@ -571,6 +628,99 @@ mod tests {
         ] {
             assert_eq!(parent_domain(host).as_deref(), parent, "{host}");
         }
+    }
+
+    /// A source whose extension refuses the site until its `allowed_at`-th look (1-based; `None`
+    /// never), counting the looks.
+    struct Refusing {
+        looks: std::sync::atomic::AtomicUsize,
+        allowed_at: Option<usize>,
+    }
+
+    #[derive(Debug)]
+    struct Refused;
+
+    impl std::fmt::Display for Refused {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("click Allow in the ssoxy extension.")
+        }
+    }
+
+    impl std::error::Error for Refused {}
+
+    impl CookieSource for Refusing {
+        fn load(&self, _: &Url) -> Result<Found> {
+            let look = 1 + self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match self.allowed_at {
+                Some(at) if look >= at => Ok(Found {
+                    profile: "the extension".into(),
+                    cookies: Vec::new(),
+                }),
+                _ => Err(Refused.into()),
+            }
+        }
+
+        fn refused_until_allowed(&self, e: &anyhow::Error) -> bool {
+            e.is::<Refused>()
+        }
+    }
+
+    /// What `load_waiting` did against a source that allows the site at `allowed_at`: its result,
+    /// how many looks it took, and how long, on the paused clock.
+    async fn waited(allowed_at: Option<usize>, attended: bool) -> (Result<Found>, usize, Duration) {
+        let source = Arc::new(Refusing {
+            looks: 0.into(),
+            allowed_at,
+        });
+        let dynamic: Arc<dyn CookieSource> = source.clone();
+        let target = Url::parse("https://a.test/").unwrap();
+        let start = tokio::time::Instant::now();
+        let read = load_waiting(&dynamic, &target, attended).await;
+        let looks = source.looks.load(std::sync::atomic::Ordering::SeqCst);
+        (read, looks, start.elapsed())
+    }
+
+    /// The user allows the site 7 s in: the call looks at 0, 2, 4, 6 and 8 s, and goes on at 8 s.
+    #[tokio::test(start_paused = true)]
+    async fn an_attended_read_goes_on_the_moment_the_user_allows_the_site() {
+        let (read, looks, took) = waited(Some(5), true).await;
+        assert!(read.is_ok());
+        assert_eq!((looks, took), (5, Duration::from_secs(8)));
+    }
+
+    /// Nobody allows it: the same five minutes as `ssoxy web`, the last look at the limit, then the
+    /// refusal, which is still `site_not_allowed`'s cause.
+    #[tokio::test(start_paused = true)]
+    async fn an_attended_read_ends_with_the_refusal_after_five_minutes() {
+        let (read, looks, took) = waited(None, true).await;
+        let e = read.err().expect("it ends refused");
+        assert!(e.is::<Refused>(), "{e:#}");
+        assert!(format!("{e:#}").contains("within 5 minutes"), "{e:#}");
+        assert_eq!((looks, took), (151, ANSWER_WITHIN));
+    }
+
+    /// With nobody to ask (an agent through pipes, `--ask never`, CI) it fails at once, as before.
+    #[tokio::test(start_paused = true)]
+    async fn an_unattended_read_fails_at_once() {
+        let (read, looks, took) = waited(Some(5), false).await;
+        assert!(read.err().is_some_and(|e| e.is::<Refused>()));
+        assert_eq!((looks, took), (1, Duration::ZERO));
+    }
+
+    /// Only a refusal that waits for the user's click is waited for.
+    #[tokio::test(start_paused = true)]
+    async fn another_failure_is_not_waited_for() {
+        struct Broken;
+        impl CookieSource for Broken {
+            fn load(&self, _: &Url) -> Result<Found> {
+                anyhow::bail!("the browser has no cookies")
+            }
+        }
+        let source: Arc<dyn CookieSource> = Arc::new(Broken);
+        let target = Url::parse("https://a.test/").unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(load_waiting(&source, &target, true).await.is_err());
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[test]

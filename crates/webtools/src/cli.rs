@@ -1529,12 +1529,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     // Somebody can answer a page that needs them when what ssoxy says reaches them: a line on a
     // terminal's stderr, a dialog, or a desktop notification (`--ask never`, `--notify never` and
     // `CI` turn those off). Else the call stops with `needs_user` at once, as the ADR says.
-    let attended = {
-        use std::io::IsTerminal as _;
-        std::io::stderr().is_terminal()
-            || ssoxy_core::ask::available()
-            || ssoxy_core::notify::is_on()
-    };
+    let attended = ssoxy_core::ask::attended();
     let config = Config::load(&paths.config)?;
     config.warn();
     crate::browser::check_allow(&config.allow)?;

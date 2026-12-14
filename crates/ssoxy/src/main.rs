@@ -498,8 +498,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
 
 /// An MCP server (`run --mcp`, or `mcp`'s bridge) starts even while the user hasn't allowed the
 /// site in the extension: its host can't restart it after they click, and answers the agent's
-/// calls with what to click until they do (ADR 0043). A plain command stops at once, with the same
-/// words.
+/// calls with what to click until they do (ADR 0043). A plain command waits for the click where
+/// somebody can be told (ADR 0049), and else stops at once, with the same words.
 fn starts_unallowed(run: &RunArgs) {
     if run.mcp || run.bridge {
         ssoxy_extension::start_unallowed();
