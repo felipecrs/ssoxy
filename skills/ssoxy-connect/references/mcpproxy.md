@@ -41,8 +41,8 @@ Tested with mcpproxy 0.76.0.
    ([why](https://ssoxy.felipecrs.com/guides/connect-a-tool/)). Without it the server's start fails with `site_not_allowed`.
 
    On Linux, the `env` block lets ssoxy open the login page on your screen. Keep only the variables
-   that `env | grep -E '^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY)='` prints in your desktop session (see
-   [Environment](#environment)). On macOS and Windows, leave `env` out.
+   that `echo "$DISPLAY" "$WAYLAND_DISPLAY" "$XAUTHORITY"` shows a value for in your desktop
+   session (see [Environment](#environment)). On macOS and Windows, leave `env` out.
 
    ```json
    {
