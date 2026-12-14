@@ -17,7 +17,7 @@ fn every_permission_justification_fits_the_stores_limit() {
         .take_while(|l| l.starts_with('|'))
         .collect();
     assert!(
-        rows.len() >= 8,
+        rows.len() >= 9,
         "the permission table moved: {} rows",
         rows.len()
     );
