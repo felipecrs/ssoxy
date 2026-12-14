@@ -45,7 +45,7 @@ pub enum Host {
     /// opencode: the plugin's own script reads the same top-level answer, and throws.
     Opencode,
     /// Hermes Agent: a shell hook of `config.yaml` answers `{"action": "block", "message": …}`
-    /// (ADR 0067). It has no plugin file, so no session-start notice.
+    /// (ADR 0062). It has no plugin file, so no session-start notice.
     Hermes,
 }
 
@@ -110,7 +110,7 @@ struct Call {
     session: String,
     kind: Kind,
     /// The pages to fetch. One for every host but Hermes, whose `web_extract` takes several (ADR
-    /// 0067); a call of another host with several is none of the hook's.
+    /// 0062); a call of another host with several is none of the hook's.
     urls: Vec<Url>,
     query: String,
 }

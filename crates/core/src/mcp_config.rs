@@ -20,12 +20,12 @@ pub enum Host {
     Cursor,
     /// `claude_desktop_config.json`, which Settings > Developer > Edit Config opens.
     ClaudeDesktop,
-    /// Hermes Agent's `config.yaml`, under `mcp_servers` (YAML, not JSON: ADR 0067).
+    /// Hermes Agent's `config.yaml`, under `mcp_servers` (YAML, not JSON: ADR 0062).
     Hermes,
 }
 
 /// The variables Hermes passes on to a server's process, by name: it starts a stdio server with
-/// `PATH`, `HOME` and a few more only (measured with Hermes 1.0.3, ADR 0067), so what ssoxy reads
+/// `PATH`, `HOME` and a few more only (measured with Hermes 1.0.3, ADR 0062), so what ssoxy reads
 /// from its environment is forwarded from Hermes' own, as `${NAME}`. Hermes leaves out a variable
 /// that is not set, and ssoxy then runs as if it had never been mentioned.
 const HERMES_ENV: [&str; 6] = [
@@ -39,7 +39,7 @@ const HERMES_ENV: [&str; 6] = [
 
 /// Hermes' limit for one tool call, in seconds, which `ssoxy web` can outlast: it waits for the
 /// user up to five minutes for a site to allow, and again for a check in a page (ADR 0043, 0049),
-/// and Hermes cuts a call at 300 s unless the entry says more (ADR 0067).
+/// and Hermes cuts a call at 300 s unless the entry says more (ADR 0062).
 const HERMES_TIMEOUT: u64 = 900;
 
 impl Host {

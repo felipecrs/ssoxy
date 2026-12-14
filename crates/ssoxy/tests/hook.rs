@@ -317,7 +317,7 @@ fn a_copilot_plugin_keeps_its_state_in_its_own_data_folder() {
 }
 
 /// What Hermes Agent 1.0.3 wrote on stdin for `web_extract` with two pages (captured from its
-/// shell-hook runner, docs/adr/0067-hermes-agent.md).
+/// shell-hook runner, docs/adr/0062-hermes-agent.md).
 const HERMES_TWO: &str = r#"{"hook_event_name": "pre_tool_call", "tool_name": "web_extract", "tool_input": {"urls": ["https://elsewhere.example/a", "https://a.docs.test-site.example/b"]}, "session_id": "S1", "cwd": "D:\\Repos\\ssoxy", "profile": "default", "extra": {"task_id": "T1", "tool_call_id": "C1", "turn_id": "", "api_request_id": "", "middleware_trace": [], "conversation_id": "", "telemetry_schema_version": "hermes.observer.v1", "kanban_task_id": ""}}"#;
 
 #[test]

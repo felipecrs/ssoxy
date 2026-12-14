@@ -175,6 +175,7 @@ fn every_ssoxy_command_in_the_tree_parses() {
         "ssoxy hook pre-tool-use --host copilot",
         "ssoxy hook session-start --host copilot --min-version 0.11.0",
         "ssoxy hook pre-tool-use --host opencode",
+        "ssoxy hook pre-tool-use --host hermes",
         "ssoxy web mcp",
         "ssoxy allow add <host>",
         "ssoxy web fetch <url>",

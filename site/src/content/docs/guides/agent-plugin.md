@@ -1,6 +1,6 @@
 ---
 title: Install ssoxy as an agent plugin
-description: A plugin for Claude Code, GitHub Copilot and opencode that adds ssoxy's MCP server and skills, and a hook that sends the host's own page fetch to ssoxy for the sites you allowed.
+description: A plugin for Claude Code, GitHub Copilot, opencode and Hermes Agent that adds ssoxy's MCP server and skills, and a hook that sends the host's own page fetch to ssoxy for the sites you allowed.
 sidebar:
   order: 3.7
 ---
@@ -27,6 +27,7 @@ updates, so a plugin version is the ssoxy version it was made with.
 | GitHub Copilot CLI | `copilot plugin marketplace add felipecrs/agent-plugins`, then `copilot plugin install ssoxy@agent-plugins` |
 | VS Code (Copilot) | Run **Chat: Install Plugin from Source** with `https://github.com/felipecrs/agent-plugins`, or install it with the Copilot CLI, which VS Code picks up |
 | opencode 2 | `opencode plugin add 'github:felipecrs/agent-plugins#master::path:plugins/ssoxy/opencode'` |
+| Hermes Agent 1.0 or newer | `hermes plugins install felipecrs/agent-plugins/plugins/ssoxy`, then `hermes plugins enable ssoxy`: the server and the skill only. The hook is a line of Hermes' own `config.yaml`: see [Use ssoxy with Hermes Agent](/guides/hermes/) |
 | opencode 1 | `opencode plugin --global "ssoxy@git+https://github.com/felipecrs/agent-plugins.git"`, which may not find the plugin in its subfolder: see [What was checked](#what-was-checked) |
 
 opencode updates a plugin that follows a branch when it starts and every 24 hours. For the others,
