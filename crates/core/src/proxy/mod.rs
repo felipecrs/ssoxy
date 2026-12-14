@@ -1000,6 +1000,7 @@ async fn handle<U: Upstream>(
             content_type: get(header::CONTENT_TYPE),
             client_accepts_json: accept == Accept::Json,
             own_authorization,
+            path: request.path_and_query.split('?').next().unwrap_or_default(),
             target: &state.target,
         }) {
             Verdict::Expired
@@ -1929,6 +1930,111 @@ mod tests {
         };
         let body = get("/data").await.unwrap().text().await.unwrap();
         assert!(body.contains("as ssoxy's dialog asks"), "{body}");
+    }
+
+    /// A site whose app session is stale behind a perimeter that still lets requests through: every
+    /// path but its login page redirects to `login`, and the login page is HTML with 200.
+    struct StaleApp {
+        login: &'static str,
+        seen: Arc<Seen>,
+    }
+
+    impl Upstream for StaleApp {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+            self.seen
+                .requests
+                .lock()
+                .unwrap()
+                .push(format!("{} {}", req.method, req.path_and_query));
+            let mut page = Fake::new(200);
+            page.headers = vec![("content-type", "text/html; charset=UTF-8")];
+            page.body = "<html>Sign in</html>";
+            if !req.path_and_query.starts_with("/login") {
+                page = Fake::new(302);
+                page.headers = vec![("location", self.login)];
+            }
+            page.send(req).await
+        }
+
+        async fn refresh(&self, _: Instant) -> Refresh {
+            self.seen.refreshes.fetch_add(1, SeqCst);
+            Refresh::LoggedOut
+        }
+
+        fn open_login(&self, _: &Url) {
+            self.seen.logins.fetch_add(1, SeqCst);
+        }
+    }
+
+    /// `GET /api/x` with `accept` to a [`StaleApp`] redirecting to `login`, with the redirect
+    /// followed or not: the answer's status and body, and what the site saw.
+    async fn get_stale(
+        login: &'static str,
+        accept: &str,
+        follow: bool,
+    ) -> (u16, String, Arc<Seen>) {
+        let seen = Arc::<Seen>::default();
+        let site = StaleApp {
+            login,
+            seen: seen.clone(),
+        };
+        let (proxy, _dir) = serve_with("http://app.test", site, &["--no-open"]).await;
+        let policy = if follow {
+            reqwest::redirect::Policy::default()
+        } else {
+            reqwest::redirect::Policy::none()
+        };
+        let resp = http_client()
+            .redirect(policy)
+            .build()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{}/api/x", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT, accept)
+            .send()
+            .await
+            .unwrap();
+        (resp.status().as_u16(), resp.text().await.unwrap(), seen)
+    }
+
+    #[tokio::test]
+    async fn a_stale_app_session_that_redirects_to_its_login_page_is_an_expired_session() {
+        // A JSON client follows the redirect by itself and takes the login page for the answer, so
+        // the redirect is the answer to refuse.
+        for login in [
+            "/login?redirectTo=%2Fapi%2Fx",
+            "http://app.test/login",
+            "//app.test/login",
+            "/users/sign_in",
+        ] {
+            let (status, body, seen) = get_stale(login, "application/json", false).await;
+            assert_eq!(status, 401, "{login}: {body}");
+            assert!(body.contains("expired"), "{login}: {body}");
+            assert_eq!(
+                seen.refreshes.load(SeqCst),
+                1,
+                "{login}: read the session again"
+            );
+            assert_eq!(
+                seen.requests.lock().unwrap().len(),
+                1,
+                "{login}: not followed"
+            );
+        }
+        // The same answer when the client follows it and the proxy sees the login page too.
+        let (status, body, _) = get_stale("/login", "application/json", true).await;
+        assert_eq!(status, 401, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_a_login_page_passes_to_a_client_that_did_not_ask_for_json() {
+        // A browser's page load or a scraper is sent to the login page by the site itself.
+        for accept in ["text/html", "*/*"] {
+            let (status, _, seen) = get_stale("/login", accept, false).await;
+            assert_eq!(status, 302, "{accept}");
+            assert_eq!(seen.refreshes.load(SeqCst), 0, "{accept}");
+            assert_eq!(seen.logins.load(SeqCst), 0, "{accept}");
+        }
     }
 
     /// A site the user signs in to while ssoxy guides them: 401 until `signed_in`. Its login page
@@ -3307,6 +3413,26 @@ mod tests {
         );
         assert_eq!(seen.sent.load(SeqCst), 1);
         assert_eq!(seen.logins.load(SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_a_tunnel_a_redirect_to_the_site_s_login_page_reaches_the_client() {
+        // The client follows it through the tunnel, where the login page it gets is judged.
+        let mut site = Fake::new(302);
+        site.headers = vec![("location", "/login")];
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = within(
+            tunneled(&proxy)
+                .get("https://app.test/api/x")
+                .header(header::ACCEPT, "application/json")
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 302);
+        assert_eq!(seen.sent.load(SeqCst), 1);
+        assert_eq!(seen.refreshes.load(SeqCst), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]

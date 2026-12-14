@@ -78,7 +78,13 @@ An expired session is one of these:
 
 - a `401`,
 - a redirect to another host,
+- a redirect to the site's own login page (a path with a `login`, `signin`, `sign-in`, `sign_in`,
+  `log-in` or `logon` segment, or ending in `oauth2/start`), for a client that asked for JSON: it would follow the
+  redirect by itself and take the page for the answer,
 - an HTML page served with `2xx` to a client that asked for JSON.
+
+A redirect to the login page passes through for a client that did not ask for JSON, such as a
+browser's page load.
 
 A `403` that is not JSON may be a refused permission or a sign-in page. Jenkins and oauth2-proxy
 answer a logged-out browser with a `403` page. So ssoxy reads the session again and retries once.

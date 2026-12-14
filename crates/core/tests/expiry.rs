@@ -12,6 +12,7 @@ fn verdict(status: u16, location: Option<&str>, content_type: Option<&str>, json
         content_type,
         client_accepts_json: json,
         own_authorization: false,
+        path: "/api/data",
         target: &Url::parse("https://app.example.com/").unwrap(),
     })
 }
@@ -26,6 +27,7 @@ fn a_401_to_the_command_s_own_credentials_is_not_taken_for_an_expired_session() 
             content_type: Some("application/json"),
             client_accepts_json: true,
             own_authorization,
+            path: "/api/data",
             target: &target,
         })
     };
@@ -45,6 +47,14 @@ fn judges_what_a_response_says_about_the_session() {
         (200, None, html, false, Fine),
         (302, Some("https://app.example.com/dashboard"), None, false, Fine),
         (302, Some("/login"), None, false, Fine),
+        (302, Some("/login"), None, true, Expired),
+        (302, Some("https://app.example.com/users/sign_in"), None, true, Expired),
+        (302, Some("/oauth2/start?rd=%2Fapi"), None, true, Expired),
+        (302, Some("/grafana/login/generic_oauth"), None, true, Expired),
+        (302, Some("/Login"), None, true, Expired),
+        (302, Some("/dashboard"), None, true, Fine),
+        (302, Some("/loginfo"), None, true, Fine),
+        (302, Some("/docs?next=/login"), None, true, Fine),
         // An expired session: 401 (IAP and oauth2-proxy answer XHR and JSON clients that way), a
         // bounce to the SSO host, or a login page served as 200 to a JSON client.
         (401, None, None, false, Expired),
@@ -71,6 +81,24 @@ fn judges_what_a_response_says_about_the_session() {
             "{status} {location:?} {content_type:?} json={accepts_json}"
         );
     }
+}
+
+#[test]
+fn a_login_page_sent_on_to_another_is_no_expired_session() {
+    let target = Url::parse("https://app.example.com/").unwrap();
+    let on = |path| {
+        judge(&Observed {
+            status: 301,
+            location: Some("/login/"),
+            content_type: None,
+            client_accepts_json: true,
+            own_authorization: false,
+            path,
+            target: &target,
+        })
+    };
+    assert_eq!(on("/login"), Verdict::Fine);
+    assert_eq!(on("/api/data"), Verdict::Expired);
 }
 
 #[test]
