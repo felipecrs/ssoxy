@@ -66,12 +66,12 @@ it keeps only the executable, the notice is still in the release's zip and in th
 `winget install --manifest` of 0.12.3 (2026-12-14) installed it, and `winget uninstall` removed it again.
 
 winget-pkgs' validation runs `ssoxy.exe` with no argument after the install, and ssoxy prints its usage
-and exits with code 2, so the pipeline labelled the first pull request `Validation-Executable-Error`.
-`InstallationMetadata` in the installer manifest gives it `--version` to run instead (the
+and exits with code 2, so the first pull request got `Validation-Executable-Error`. The
 [validation guide](https://github.com/microsoft/winget-pkgs/blob/master/doc/ValidationFailureGuide.md)
-suggests this, and for example the merged
-[kjanat.actionlint 1.17.0](https://github.com/microsoft/winget-pkgs/pull/450659) does the same). Keep it
-in the manifest.
+says to ask an administrator to add the argument as installation metadata, and the merged
+[kjanat.actionlint 1.17.0](https://github.com/microsoft/winget-pkgs/pull/450659) shows that `InstallationMetadata`
+in the installer manifest does it. Keep the block in the manifest, and when a tool such as `wingetcreate`
+or `komac` sends a version, check that its manifest still has it.
 
 `mise run winget:refresh -- X.Y.Z` (`packaging/refresh-winget.sh`) points the three files at a release,
 with the SHA-256s of its real assets. The files use manifest schema 1.28.0, the newest in
