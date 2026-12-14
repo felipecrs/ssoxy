@@ -24,7 +24,7 @@ ssoxy-endpoint = { path = "../endpoint" }
 # renovate.json groups the two, and the golden images in crates/overlay/tests/golden/ must still match.
 # If it stops being maintained, the fallback is to vendor its rasterizer (MIT, one small crate) or to
 # rasterize egui's meshes another way; ADR 0057 has the measurements that chose this one.
-egui = { version = "=0.34.3", default-features = false }
+egui = { version = "=0.38.0", default-features = false }
 egui_software_backend = { version = "=0.0.3", default-features = false, features = ["std"] }
 
 # The overlay's endpoint is a Unix socket in a private directory, whose peer's user is checked.
