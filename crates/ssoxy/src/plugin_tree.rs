@@ -246,6 +246,12 @@ fn the_manifests_agree() {
         agent_plugin["$schema"],
         "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
     );
+    // Hermes' call deadline for the server (ADR 0062); only the Agent Plugins manifest has it.
+    assert_eq!(
+        agent_plugin["extensions"]["com.nousresearch.hermes"]["servers"]["ssoxy"]["timeout"],
+        900
+    );
+    assert!(claude_plugin.get("extensions").is_none());
     let mcp = json(&out, "plugins/ssoxy/mcp.json");
     assert_eq!(
         mcp["$schema"],

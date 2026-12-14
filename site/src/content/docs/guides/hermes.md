@@ -43,15 +43,16 @@ switched off, and a running gateway needs a restart to see it. The tools are nam
 `references/` files are readable by the agent). `hermes mcp list` doesn't show a plugin's server,
 only the ones in `config.yaml`; `hermes plugins list` does show the plugin.
 
-The plugin's server has no `env:` block and no `timeout` (see below), and a plugin can't forward
-variables from Hermes' environment. The tools work without them; add a server of the same name to
-`config.yaml` when you need one of them. That entry replaces the plugin's entirely, with no merging,
-so it is the entry in the next section.
+The plugin's server has the `timeout: 900` of the entry below, set in the plugin's `plugin.json`
+(plugins published by earlier ssoxy versions don't have it). It has no `env:` block: a plugin can't
+forward variables from Hermes' environment. The tools work without one; add a server of the same
+name to `config.yaml` when you need the variables. That entry replaces the plugin's entirely, with
+no merging, so it is the entry in the next section.
 
 ### An entry in `config.yaml`
 
-This is the entry to use for the web tools when you need the environment or the longer timeout. It
-goes under `mcp_servers:` in `config.yaml` (`~/.hermes/config.yaml`,
+This is the entry to use for the web tools when you need the environment, or the longer timeout
+without the plugin. It goes under `mcp_servers:` in `config.yaml` (`~/.hermes/config.yaml`,
 `%LOCALAPPDATA%\hermes\config.yaml` on Windows):
 
 ```yaml
@@ -82,9 +83,8 @@ Two of its parts are Hermes' alone:
   waits for you: up to five minutes for you to click Allow in the extension, and again at a check in
   a page ([ADR 0049](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0049-wait-for-the-allow.md)).
   900 covers both waits and the page load. This number comes from Hermes' documentation and source
-  and from ssoxy's waits; no model session was run to see a call cut at 300. With the plugin's
-  entry, which has no timeout, a call that waits for Allow is cut at 300 seconds: click Allow quickly,
-  or use this entry.
+  and from ssoxy's waits; no model session was run to see a call cut at 300. The plugin sets the
+  same `timeout`, so with it a call can wait too.
 
 Hermes expands `${VAR}` in **every** string value of `config.yaml`, not only in `env:`, so a literal
 `${` in an argument or a URL is replaced from Hermes' environment.
@@ -104,8 +104,8 @@ If `ssoxy` on your `PATH` is a [mise shim](/guides/install-tools/), it runs `mis
 filtered environment doesn't pass the variables mise needs. On the Windows machine tried, `MISE_DATA_DIR`
 was set in the shell and Hermes dropped it: the shim never answered (`hermes mcp test` ended with
 "timed out after 30s") and answered at once once the entry passed `MISE_DATA_DIR` in its `env:`. Name
-the real program instead of the shim: `ssoxy mcp config --host hermes --absolute <site>` prints a
-full path.
+the real program instead of the shim: the `command` printed by `ssoxy mcp config --host hermes --absolute <any
+site>` is its full path (so are `where ssoxy` and `mise which ssoxy`).
 
 ### A site of your config file
 
@@ -169,10 +169,14 @@ On Windows, with Hermes 1.0.3 and no model:
 | `hermes plugins install` of the plugin, `validate`, `enable` | The server and `ssoxy:ssoxy-connect` load, and the tools register |
 | The tools Hermes registers for `ssoxy web mcp` | `mcp__ssoxy__fetch`, `search`, `probe`, `list_actions`, `run_action`, `search_*`, plus Hermes' own `list_resources` and three more |
 | The YAML of `ssoxy mcp config --host hermes` | Hermes reads it; `SSOXY_HOME` and the other set variables reach the server, an unset one is left out |
+| A `config.yaml` server of the same name as the plugin's | Hermes keeps the config entry as written: nothing of the plugin's is merged into it (read in the source and run with the plugin enabled) |
+| `hermes mcp list` with the plugin enabled | Lists only the servers of `config.yaml`; the plugin's `ssoxy` is not there |
+| `${VAR}` in `config.yaml` | Expanded in `args` and `url` values too, from Hermes' environment; an unset one in those stays as the text `${NAME}` |
+| `timeout` in `plugin.json` (`extensions."com.nousresearch.hermes".servers.ssoxy`) | `hermes plugins validate` passes with 900 and fails with -1; loading the plugin gives its server `timeout: 900.0` |
 | The hook, through Hermes' own hook runner and its tool dispatcher | A call with two pages, one of them allowed, is blocked with the message; the same call again goes through; with no extension connected, nothing is blocked; `web_extract` is registered without any search API key |
 
 Not tried: a real model calling any of this, Linux and macOS, a call that waits for Allow against
-`timeout: 900`, and the plugin's server beyond tool registration.
+`timeout: 900`, and the plugin's server beyond tool registration and its timeout.
 
 For the reasoning behind each choice, see
 [ADR 0062](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0062-hermes-agent.md).
