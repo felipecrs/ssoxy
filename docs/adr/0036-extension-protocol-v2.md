@@ -131,14 +131,12 @@ announced, and when it is not this one says it is too old and may be Chrome's, t
 browsers that both run 0.4.0 can't both serve: the second gets `endpoint_taken`, in its popup.
 Nothing in a silent extension tells them apart, and the update fixes both.
 
-One thing is kept for exactly one release: `said()` in `crates/extension/src/lib.rs` still reads an
-answer with no `type`, and an `error` in it with no `code` as `site_not_allowed` when its text
-starts with the old sentence. That is what an extension and a host older than this ADR say to an
-`ssoxy` that was updated while the browser kept running: an extension from 0.5 to 0.10 behind a
-host that started before the update. It is not for the store's 0.4.0, which is refused above. The
-same shim reads the old text of a kept tab the extension no longer has as `tab_gone`. It is a TODO
-to remove in the release after 0.11, when no browser still runs a host from before the update; the
-number of the issue is on it.
+For one release (0.11), `said()` in `crates/extension/src/lib.rs` also read an `error` with no `code`
+by its text: `site_not_allowed` when it started with the old sentence, `tab_gone` for a kept tab the
+extension no longer had. That served an extension from 0.5 to 0.10 behind a host that started before
+ssoxy was updated, never the store's 0.4.0, which is refused above. It was removed
+([issue 217](https://github.com/felipecrs/ssoxy/issues/217)) once both stores served 0.12.1, so no
+browser runs a host from before 0.11 any more; an error with no `code` is now a plain `failed`.
 
 ## Consequences
 
@@ -152,6 +150,6 @@ number of the issue is on it.
   didn't know, "not a URL: undefined".
 - A host the browser started before ssoxy was updated keeps answering in the old format until the
   browser reconnects it. `ssoxy` says "the ssoxy host ... older" for what it can't read, and works
-  with what it can (the one release above).
+  with what it can.
 - Not measured: the store's 0.4.0 in a real browser. Its code was read at the `v0.4.0` tag and its
   messages were played to the host in `crates/ssoxy/tests/extension.rs`.
