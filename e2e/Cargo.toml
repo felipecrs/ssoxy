@@ -45,4 +45,4 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 # tests/screen/overlay.rs looks for the overlay's window on the X server (XWayland under GNOME and KDE)
 # and clicks it with XTEST.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
+x11rb = { version = "0.14.0", default-features = false, features = ["xtest"] }
