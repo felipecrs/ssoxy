@@ -92,7 +92,9 @@ release of ssoxy, which has to accept the item's ID first:
 | Support | https://github.com/felipecrs/ssoxy/issues |
 
 The description goes in the Chrome Web Store's Store listing tab and in Edge Add-ons' Store
-listings, which wants 250 characters at least:
+listings, which wants 250 characters at least and refuses a link that doesn't load (2026-12-14: it
+rejected the placeholder `https://your-site` in the command example), so the only link in it is the
+repository's, and a test checks that:
 
 ```text
 ssoxy lets a local tool, such as an MCP server for an AI agent or a CLI, use a web service you are already signed in to in this browser. It runs the tool behind a proxy on 127.0.0.1 and attaches the site's cookies to the tool's requests.
@@ -102,7 +104,7 @@ This extension is how ssoxy gets those cookies. It does nothing on its own: it w
 How it works:
 - Open a site, click the ssoxy icon and allow that site. The browser asks you to confirm. The extension has no access to any site until you allow it, and you can remove a site from the same popup, which lists the sites you allowed.
 - With browser sync on, your other browsers offer to allow the same sites again with one click.
-- When you run `ssoxy run https://your-site -- your-tool`, ssoxy asks the extension for that site's cookies through the browser's native messaging. If you allowed the site, the extension answers with its cookies; otherwise it says how to allow it.
+- When you run a tool with `ssoxy run SITE -- TOOL`, ssoxy asks the extension for that site's cookies through the browser's native messaging. If you allowed the site, the extension answers with its cookies; otherwise it says how to allow it.
 - The cookies stay on your computer. They go from the extension to the ssoxy program you started, which keeps them in memory and sends them only to that site.
 
 The extension has no content scripts, makes no network requests, and sends nothing to the developer or anyone else.
@@ -133,10 +135,14 @@ Permission justifications:
 | `activeTab` | Reads the current tab's address when the user clicks the extension's icon, so the popup can offer to allow or remove that site. |
 | `scripting` | Reads a page of a site the user allowed, when the ssoxy program on this computer asks for it: the extension opens it in a background tab, reads its HTML once it has loaded, and closes the tab. When the page is at a captcha or sign-in address, it keeps that tab, brings it to the front for the user to answer, reads it again and then closes it; it closes a kept tab after six minutes in any case. A redirect to another site is blocked before it goes out (see `declarativeNetRequest`), and that tab is closed unread. For an action the user starts in the ssoxy program (such as claiming a free game), it also reads and clicks one element at a time in a tab it opened, after the program has checked what the element is; it never types into a page. Works only on sites granted through the host permission below. |
 | `tabGroups` | Keeps the background tabs it opens for the ssoxy program in one tab group named ssoxy at the end of their window's tab strip, after the user's own tabs and apart from their groups, with a first tab that explains the group. It finds that group by its name, and doesn't read or change the user's other groups. It takes each tab out of the group before closing it. |
-| `declarativeNetRequest` | Keeps each background tab it opens to read a page on the sites the ssoxy program asked for: while the page is read, a session rule on that tab blocks its top-level loads (a redirect, a script, a meta refresh) to any host the program didn't ask for, and the extension closes the tab unread. The rule covers top-level loads only: the page's own images, scripts and frames load as on any visit, and a load to a host the program asked for but the user didn't allow still goes out, after which the extension closes the tab at once. The rule goes with the tab, and a tab kept for the user to answer has none. Keeps an action's tabs on the action's own sites while an action the user started in the ssoxy program runs, so a page can't send the action off to pay or buy elsewhere. A session rule on each tab it opened for the action blocks that tab's top-level loads to other sites. Two rules reach further, only while the action runs: one blocks POST, PUT, PATCH and DELETE requests without a tab (a site's service worker passing a form on) that pages or service workers of the action's sites start towards other sites; during each click (usually a second), one blocks top-level loads that pages on the action's sites start towards other sites, in tabs opened after the click began. Sites match by name and their subdomains, so `api.example.com` is another site for an action on `store.example.com`. So the user's own browsing is affected only on the action's sites: a POST, PUT, PATCH or DELETE that the user's tab sends through such a site's service worker to another site, or that worker sends itself (a background sync), and a new tab the user opens to another site during a click. Every rule goes when the action ends. |
-| `storage` | Remembers the numbers of the tabs it opened to read a page or for an action (cleared when the browser starts) or kept for the user to answer (for the browser session). After its service worker restarts, it closes the leftover tabs it opened; after the extension updates, only those still in the ssoxy group. After the browser restarts, when tab numbers start over, it drops the list and closes nothing. Also keeps, in `storage.session` (in memory, cleared when the browser restarts), the names of the sites the ssoxy program asked for and the extension refused, for a day, so the popup can offer to allow them (host names only, never an address). Also keeps, in `storage.sync`, one entry for each site the user allowed (its pattern, such as `*://example.org/*`), so the user's other browsers can offer to allow the same sites again with one click; the options page lists and removes them, and removing one in the popup or on the options page removes it from every browser that syncs the list (a removal on the browser's own extensions page stays in that browser). Holds site names only. |
+| `declarativeNetRequest` | Keeps each background tab the extension opens, to read a page or to run an action the user started in the ssoxy program, on the sites the program asked for. A session rule on that tab blocks its top-level loads (a redirect, a script, a meta refresh) to any host the program didn't ask for, and the extension closes the tab unread; a load to a host the program asked for but the user didn't allow goes out, and the tab is closed at once. The page's own images, scripts and frames load as on any visit. A tab kept for the user to answer has no rule. While an action runs, two more session rules apply: one blocks POST, PUT, PATCH and DELETE requests without a tab (a site's service worker) that the action's sites start towards other sites; during each click, one blocks top-level loads that pages on the action's sites start towards other sites, in tabs opened after the click began. So the user's own browsing is affected only on the action's sites, and only during an action. |
+| `storage` | Remembers the numbers of the tabs the extension opened to read a page or run an action, or kept for the user to answer a captcha or sign-in, so it can close leftovers after its service worker restarts (cleared when the browser starts). In storage.session (memory, cleared when the browser restarts) it keeps, for a day, the host names of sites the ssoxy program asked for and the extension refused, so the popup can offer to allow them (host names only, never an address). In storage.sync it keeps one entry per site the user allowed (a pattern such as `*://example.org/*`), so the user's other browsers can offer to allow the same sites with one click; the options page lists and removes them. Apart from tab numbers it holds site names only. |
 | `alarms` | Reconnects to the ssoxy program once a minute when it isn't connected, for example after the user installs or restarts it, and closes a tab kept for the user to answer a captcha or sign-in after six minutes. |
 | Host permission `*://*/*` (optional) | Never granted at install. The popup asks for one site at a time (that site or a parent domain, never a public suffix such as `*.com.br`: `suffixes.js` bundles the Public Suffix List for that, no network request) when the user clicks Allow, and the user can remove it again. Cookies can only be read for sites granted this way. |
+
+The Chrome Web Store takes at most 1,000 characters in each justification and refuses a longer one
+(2026-12-14: the owner hit it with the `storage` row). `crates/extension/tests/web_store_doc.rs` keeps
+every row of this table under it, so a row that grows past the limit fails a test, not a store submission.
 
 The Chrome Web Store asks for no justification of the optional host permission: on 2026-12-04 its
 Privacy tab showed no box for `optional_host_permissions`. Keep the last row for a reviewer who
@@ -155,13 +161,13 @@ types unticked. Tick all three certifications: the extension doesn't sell or tra
 third parties, use it for anything but its single purpose, or use it for creditworthiness or
 lending.
 
-Test instructions, in the Chrome Web Store's Test instructions tab and in Edge Add-ons' notes for
-certification. Replace `vX.Y.Z` with the release from step 2 above, and `chrome` with `edge` for
-Edge. From the second version on, CI sends them to Edge Add-ons with each version; the Chrome Web
-Store keeps what the tab holds.
+Test instructions, in the Chrome Web Store's Test instructions tab, which takes 500 characters at most
+(2026-12-14). Replace `vX.Y.Z` with the release from step 2 above. Edge Add-ons takes 2,000 characters in
+its notes for certification, so CI sends it a longer text (`.github/workflows/ci.yaml`) with each version
+after the first; the Chrome Web Store keeps what the tab holds.
 
 ```text
-The extension needs the ssoxy program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy setup --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
+Needs ssoxy vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy setup --browser chrome` to register it. Log in at https://en.wikipedia.org (free account), click the ssoxy icon, allow en.wikipedia.org, then run `ssoxy allow add en.wikipedia.org`. Then run: ssoxy run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user.
 ```
 
 ## Images
