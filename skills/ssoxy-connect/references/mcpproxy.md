@@ -169,8 +169,10 @@ logged in.
   comes up when mcpproxy starts the server in the background, as it does to list the tools of a
   quarantined server. If you leave it open longer than the 30 seconds mcpproxy gives a server to
   start, the start fails; restart the server once you've answered.
-- The extension method opens the login page in your default browser. Log in in the browser that runs
-  the extension; if that isn't your default browser, open the address from the card there.
+- The extension method opens the login page, and the card's **Open browser** button, in the browser
+  that runs the extension: the one `browser` names in the config file, or `--browser`. Without
+  either, it opens your default browser: log in in the one that runs the extension, and if that isn't
+  the default, open the address from the card there.
 - On Windows, mcpproxy ends a server's whole process tree when it stops or restarts the server. A
   browser that ssoxy started for the login page, because it wasn't running yet, closes with it.
   With the extension method the browser is already running, so the page opens as a tab and stays.
