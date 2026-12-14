@@ -336,7 +336,10 @@ fn hermes_gets_its_own_block_for_a_call_with_several_pages_and_the_second_try_pa
     assert!(!message.contains("elsewhere"), "{message}");
     // The same call again goes through; the page that is not ssoxy's, alone, was never stopped.
     assert_eq!(home.hook("pre-tool-use", "hermes", HERMES_TWO), "");
-    let rest = HERMES_TWO.replace(r#""https://a.docs.test-site.example/b""#, r#""https://x.example/""#);
+    let rest = HERMES_TWO.replace(
+        r#""https://a.docs.test-site.example/b""#,
+        r#""https://x.example/""#,
+    );
     assert_eq!(home.hook("pre-tool-use", "hermes", &rest), "");
     // Another host's one-page rule is as it was: two pages, not the hook's.
     let home = Home::new(ALLOWED);
@@ -345,13 +348,22 @@ fn hermes_gets_its_own_block_for_a_call_with_several_pages_and_the_second_try_pa
 
 #[test]
 fn hermes_search_is_the_users_to_turn_on_and_its_session_start_is_silent() {
-    let search = r#"{"session_id":"S","tool_name":"web_search","tool_input":{"query":"rust","limit":5}}"#;
-    assert_eq!(Home::new(ALLOWED).hook("pre-tool-use", "hermes", search), "");
+    let search =
+        r#"{"session_id":"S","tool_name":"web_search","tool_input":{"query":"rust","limit":5}}"#;
+    assert_eq!(
+        Home::new(ALLOWED).hook("pre-tool-use", "hermes", search),
+        ""
+    );
     let on = Home::new(r#"{ "method": "cookies", "hook": { "search": true } }"#);
     let v: serde_json::Value =
         serde_json::from_str(&on.hook("pre-tool-use", "hermes", search)).unwrap();
     assert_eq!(v["action"], "block");
-    assert!(v["message"].as_str().unwrap().contains("ssoxy web search 'rust'"));
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("ssoxy web search 'rust'")
+    );
     assert_eq!(
         on.hook("session-start", "hermes", "{}"),
         "",

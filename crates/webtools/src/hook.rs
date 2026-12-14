@@ -178,13 +178,7 @@ impl Call {
         urls.sort_unstable();
         urls.dedup();
         let mut h = DefaultHasher::new();
-        (
-            &self.session,
-            self.kind == Kind::Fetch,
-            &self.query,
-            &urls,
-        )
-            .hash(&mut h);
+        (&self.session, self.kind == Kind::Fetch, &self.query, &urls).hash(&mut h);
         format!("{:016x}", h.finish())
     }
 }
@@ -243,10 +237,7 @@ impl Env {
         let reason = match call.kind {
             Kind::Fetch => {
                 // One page ssoxy would read better is enough: the others go through the host's tool.
-                let url = call
-                    .urls
-                    .iter()
-                    .find(|u| self.fetch && self.knows(u))?;
+                let url = call.urls.iter().find(|u| self.fetch && self.knows(u))?;
                 let host = url.host_str().unwrap_or_default();
                 let others = match call.urls.len() {
                     1 => String::new(),
@@ -511,7 +502,8 @@ mod tests {
             (c.kind, c.tool.as_str(), c.session.as_str(), c.urls.len()),
             (Kind::Fetch, "web_extract", "S1", 1)
         );
-        let search = json!({ "tool_name": "web_search", "tool_input": { "query": "q", "limit": 5 } });
+        let search =
+            json!({ "tool_name": "web_search", "tool_input": { "query": "q", "limit": 5 } });
         let c = Call::parse(Host::Hermes, &search.to_string()).unwrap();
         assert_eq!((c.kind, c.query.as_str()), (Kind::Search, "q"));
         // A tool call with no arguments object (Hermes writes `null`), or none of them a URL.
@@ -520,7 +512,10 @@ mod tests {
             json!({ "tool_name": "web_extract", "tool_input": { "urls": [] } }),
             json!({ "tool_name": "web_extract", "tool_input": { "urls": ["not a url", 3] } }),
         ] {
-            assert!(Call::parse(Host::Hermes, &bad.to_string()).is_none(), "{bad}");
+            assert!(
+                Call::parse(Host::Hermes, &bad.to_string()).is_none(),
+                "{bad}"
+            );
         }
     }
 
@@ -529,11 +524,18 @@ mod tests {
         let two = hermes_extract(&["https://a.test/", "https://b.test/"]);
         assert_eq!(Call::parse(Host::Hermes, &two).unwrap().urls.len(), 2);
         // The same call from any other host is left alone, as ADR 0046 had it.
-        for host in [Host::ClaudeCode, Host::Copilot, Host::Vscode, Host::Opencode] {
+        for host in [
+            Host::ClaudeCode,
+            Host::Copilot,
+            Host::Vscode,
+            Host::Opencode,
+        ] {
             assert!(Call::parse(host, &two).is_none(), "{host:?}");
         }
         // Past the cap, the rest are the host's.
-        let many: Vec<String> = (0..MANY + 5).map(|i| format!("https://a.test/{i}")).collect();
+        let many: Vec<String> = (0..MANY + 5)
+            .map(|i| format!("https://a.test/{i}"))
+            .collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         let c = Call::parse(Host::Hermes, &hermes_extract(&many)).unwrap();
         assert_eq!(c.urls.len(), MANY);
@@ -548,13 +550,21 @@ mod tests {
         };
         let known = "https://wiki.example.org/page";
         let reason = stop(&["https://elsewhere.example/a", known]).unwrap();
-        assert!(reason.contains(&format!("ssoxy web fetch '{known}'")), "{reason}");
+        assert!(
+            reason.contains(&format!("ssoxy web fetch '{known}'")),
+            "{reason}"
+        );
         assert!(!reason.contains("elsewhere"), "{reason}");
-        assert!(reason.contains("web_extract again with the same URLs"), "{reason}");
+        assert!(
+            reason.contains("web_extract again with the same URLs"),
+            "{reason}"
+        );
         assert!(reason.contains("other pages"), "{reason}");
         // One page keeps the text of the other hosts, the "same URL" ending.
         let one = stop(&[known]).unwrap();
-        assert!(one.contains("with the same URL: it will go through") && !one.contains("other pages"));
+        assert!(
+            one.contains("with the same URL: it will go through") && !one.contains("other pages")
+        );
         // None known: left alone.
         assert!(stop(&["https://elsewhere.example/a", "https://other.example/b"]).is_none());
     }
@@ -562,7 +572,9 @@ mod tests {
     #[test]
     fn the_guard_keys_a_call_by_its_whole_set_of_pages() {
         let key = |urls: &[&str]| {
-            Call::parse(Host::Hermes, &hermes_extract(urls)).unwrap().key()
+            Call::parse(Host::Hermes, &hermes_extract(urls))
+                .unwrap()
+                .key()
         };
         let (a, b, c) = ("https://a.test/", "https://b.test/", "https://c.test/");
         // The same set passes the second time, in any order and with a repeat.
@@ -612,7 +624,11 @@ mod tests {
     #[test]
     fn browsers_are_listed_by_the_names_browser_takes() {
         use ssoxy_extension::{Connected, HostBrowser};
-        let up = |browser| Connected { browser, version: None, protocol: None };
+        let up = |browser| Connected {
+            browser,
+            version: None,
+            protocol: None,
+        };
         // Once `Some(Chrome)` printed as "some(chrome)".
         let names = browser_names(&[
             up(Some(HostBrowser::Chrome)),

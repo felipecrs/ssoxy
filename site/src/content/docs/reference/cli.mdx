@@ -250,6 +250,7 @@ Options:
           - vscode:         `.vscode/mcp.json` in a workspace, or the user profile's `mcp.json`
           - cursor:         `.cursor/mcp.json` in a project, or `~/.cursor/mcp.json`
           - claude-desktop: `claude_desktop_config.json`, which Settings > Developer > Edit Config opens
+          - hermes:         Hermes Agent's `config.yaml`, under `mcp_servers` (YAML, not JSON: ADR 0062)
 
       --name <NAME>
           The entry's name in the host (default: the site's name, or the server's host name)
@@ -1689,6 +1690,7 @@ Options:
           - copilot:     GitHub Copilot CLI: a top-level `permissionDecision`
           - vscode:      VS Code's Copilot: the same as the CLI's
           - opencode:    opencode: the plugin's own script reads the same top-level answer, and throws
+          - hermes:      Hermes Agent: a shell hook of `config.yaml` answers `{"action": "block", "message": …}` (ADR 0062). It has no plugin file, so no session-start notice
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1710,6 +1712,7 @@ Options:
           - copilot:     GitHub Copilot CLI: a top-level `permissionDecision`
           - vscode:      VS Code's Copilot: the same as the CLI's
           - opencode:    opencode: the plugin's own script reads the same top-level answer, and throws
+          - hermes:      Hermes Agent: a shell hook of `config.yaml` answers `{"action": "block", "message": …}` (ADR 0062). It has no plugin file, so no session-start notice
 
       --min-version <VERSION>
           The oldest ssoxy the plugin works with, as `0.11.0`

@@ -171,14 +171,26 @@ fn hermes_gets_yaml_for_config_yaml_with_the_environment_it_filters() {
     // `--json` holds the entry as data, under Hermes' key.
     let out = config(&["--host", "hermes", "tc", "--json"]);
     let v = json(&out);
-    assert_eq!(v["data"]["config"]["mcp_servers"]["tc"]["args"], json!(["run", "tc"]));
-    assert_eq!(v["data"]["config"]["mcp_servers"]["tc"]["env"]["SSOXY_HOME"], "${SSOXY_HOME}");
+    assert_eq!(
+        v["data"]["config"]["mcp_servers"]["tc"]["args"],
+        json!(["run", "tc"])
+    );
+    assert_eq!(
+        v["data"]["config"]["mcp_servers"]["tc"]["env"]["SSOXY_HOME"],
+        "${SSOXY_HOME}"
+    );
 }
 
 #[test]
 fn a_hermes_entry_behind_a_shim_names_this_ssoxy_by_its_path() {
     let out = config(&["--host", "hermes", "tc", "--absolute"]);
     let text = text(&out);
-    let command = text.lines().find(|l| l.trim_start().starts_with("command:")).unwrap();
-    assert!(command.contains("ssoxy") && !command.ends_with("\"ssoxy\""), "{command}");
+    let command = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("command:"))
+        .unwrap();
+    assert!(
+        command.contains("ssoxy") && !command.ends_with("\"ssoxy\""),
+        "{command}"
+    );
 }

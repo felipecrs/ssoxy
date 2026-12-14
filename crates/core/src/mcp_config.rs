@@ -345,8 +345,9 @@ mod tests {
     #[test]
     fn it_prints_the_entry_ready_to_paste() {
         let c = config(SITES);
-        let Rendered { text: json, note, .. } =
-            entry(&args("grafana", Host::Vscode), &c, "ssoxy").unwrap();
+        let Rendered {
+            text: json, note, ..
+        } = entry(&args("grafana", Host::Vscode), &c, "ssoxy").unwrap();
         assert_eq!(
             json,
             "{\n  \"servers\": {\n    \"grafana\": {\n      \"type\": \"stdio\",\n      \"command\": \"ssoxy\",\n      \"args\": [\n        \"run\",\n        \"grafana\"\n      ]\n    }\n  }\n}"
@@ -440,10 +441,20 @@ mod tests {
       "DBUS_SESSION_BUS_ADDRESS": "${DBUS_SESSION_BUS_ADDRESS}""#
         );
         // `--json` carries the same entry as data, under Hermes' own key.
-        assert_eq!(r.config["mcp_servers"]["grafana"]["args"], serde_json::json!(["run", "grafana"]));
-        assert_eq!(r.config["mcp_servers"]["grafana"]["env"]["DISPLAY"], "${DISPLAY}");
+        assert_eq!(
+            r.config["mcp_servers"]["grafana"]["args"],
+            serde_json::json!(["run", "grafana"])
+        );
+        assert_eq!(
+            r.config["mcp_servers"]["grafana"]["env"]["DISPLAY"],
+            "${DISPLAY}"
+        );
         assert_eq!(r.config["mcp_servers"]["grafana"]["timeout"], 900);
-        assert!(r.note.contains("config.yaml") && r.note.contains("mcp_servers"), "{}", r.note);
+        assert!(
+            r.note.contains("config.yaml") && r.note.contains("mcp_servers"),
+            "{}",
+            r.note
+        );
     }
 
     #[test]
@@ -455,12 +466,27 @@ mod tests {
             "mcp_servers:\n  \"daemon\":\n    url: \"http://127.0.0.1:8123/mcp\"\n    timeout: 900"
         );
         // A path with a backslash and a quote is a YAML double-quoted string, as it is a JSON one.
-        let r = entry(&args("atlassian", Host::Hermes), &c, r"C:\Program Files\ssoxy.exe").unwrap();
-        assert!(r.text.contains(r#"command: "C:\\Program Files\\ssoxy.exe""#), "{}", r.text);
+        let r = entry(
+            &args("atlassian", Host::Hermes),
+            &c,
+            r"C:\Program Files\ssoxy.exe",
+        )
+        .unwrap();
+        assert!(
+            r.text
+                .contains(r#"command: "C:\\Program Files\\ssoxy.exe""#),
+            "{}",
+            r.text
+        );
         // A name that needs quoting is quoted.
         let mut a = args("atlassian", Host::Hermes);
         a.name = Some("jira: \"prod\"".into());
         let r = entry(&a, &c, "ssoxy").unwrap();
-        assert!(r.text.starts_with("mcp_servers:\n  \"jira: \\\"prod\\\"\":\n"), "{}", r.text);
+        assert!(
+            r.text
+                .starts_with("mcp_servers:\n  \"jira: \\\"prod\\\"\":\n"),
+            "{}",
+            r.text
+        );
     }
 }
