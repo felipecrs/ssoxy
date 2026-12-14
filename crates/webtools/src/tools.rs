@@ -1630,20 +1630,16 @@ impl<B: Browse> Web<B> {
                  allow it: {how} ssoxy goes on by itself once you have, for up to {minutes} \
                  minutes. Only you can allow a site: ssoxy never does."
             );
-            let browser = (self.cookies.as_ref().map(|c| c.sign_in().browser))
-                .filter(|b| !b.is_empty())
-                .unwrap_or_else(|| "your browser".into());
+            // Only the extension refuses a host until it is allowed, so the browser is the one it
+            // runs in: the card names it and its button opens it, else the system's default.
+            let source = ssoxy_extension::ExtensionSource;
+            let browser = source.sign_in().browser;
             // A card that stays while ssoxy waits, and the line on stderr; without an overlay, the
             // notice as before.
             // The card's button brings their browser up with the page that waits: the card only says
             // it was clicked, and this opens it.
-            let (cookies, page) = (self.cookies.clone(), url.clone());
-            let open: Arc<dyn Fn() + Send + Sync> = Arc::new(move || match &cookies {
-                Some(c) => c.open_login(&page),
-                None => {
-                    let _ = ssoxy_core::browser::open_default(&page);
-                }
-            });
+            let page = url.clone();
+            let open: Arc<dyn Fn() + Send + Sync> = Arc::new(move || source.open_login(&page));
             card = AllowCard::show(host, &browser, open);
             if card.is_some() {
                 eprintln!("ssoxy: {text}");
