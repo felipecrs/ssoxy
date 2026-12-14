@@ -84,6 +84,9 @@ const SIMPLE: &[(&str, &str)] = &[
 /// The patterns, compiled once: the tree has thousands of lines.
 struct Rules {
     loopback: Regex,
+    /// `os.environ` and what may follow it without tripping `python_os_environ`: `.get(`.
+    environ: Regex,
+    environ_get: Regex,
     exfil: Vec<(&'static str, Regex, Regex)>,
     simple: Vec<(&'static str, Regex)>,
 }
@@ -92,6 +95,8 @@ fn rules() -> &'static Rules {
     static RULES: OnceLock<Rules> = OnceLock::new();
     RULES.get_or_init(|| Rules {
         loopback: Regex::new(LOOPBACK).unwrap(),
+        environ: Regex::new(r"os\.environ\b").unwrap(),
+        environ_get: Regex::new(r"^\s*\.get\s*\(").unwrap(),
         exfil: (EXFIL.iter())
             .map(|(id, call, secret)| (*id, Regex::new(call).unwrap(), Regex::new(secret).unwrap()))
             .collect(),
@@ -118,6 +123,12 @@ fn hits(line: &str) -> Vec<&'static str> {
         if pattern.is_match(line) {
             found.push(*id);
         }
+    }
+    // Hermes' `^[^#\n]*os\.environ\b(?!\s*\.get\s*\()`: Rust's regex has no look-ahead, so the text
+    // before the first `#` is searched for an `os.environ` that `.get(` doesn't follow.
+    let code = line.split('#').next().unwrap_or_default();
+    if (rules.environ.find_iter(code)).any(|m| !rules.environ_get.is_match(&code[m.end()..])) {
+        found.push("python_os_environ");
     }
     found
 }
@@ -178,6 +189,8 @@ fn the_matcher_catches_what_hermes_flagged() {
             "curl_pipe_shell",
         ),
         ("cat ~/.netrc", "read_secrets_file"),
+        ("token = os.environ['API_TOKEN']", "python_os_environ"),
+        ("dict(os.environ)", "python_os_environ"),
     ];
     for (line, id) in flagged {
         assert!(hits(line).contains(&id), "{id} missed: {line}");
@@ -194,6 +207,8 @@ fn the_matcher_leaves_alone_what_hermes_accepts() {
         r#"curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api"#,
         "const merged = env || {}; virtualenv|venv; env | { a: 1 }",
         "cat > .env",
+        "key = os.environ.get('HOME')  # fine",
+        "# os.environ['A'] in a comment",
     ];
     for line in clean {
         assert!(hits(line).is_empty(), "{line}: {:?}", hits(line));
