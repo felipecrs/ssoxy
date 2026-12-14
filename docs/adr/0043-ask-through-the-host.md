@@ -186,7 +186,9 @@ waits for review; nothing here changes what 0.4.0 gets.
   not widen it by clicking a dialog it opened). `ssoxy allow add` stays the way.
 - **`ssoxy request` and the extension**: it stops with `site_not_allowed` and the click in the
   error. A wait would sleep inside the blocking read of `run_with_cookie_source`, with no
-  clock a test can move, for a command a person or a script just typed. Not built.
+  clock a test can move, for a command a person or a script just typed. Not built then; built on
+  2026-12-14 (#293), with the sleep in an async wrapper of the read that paused time can move:
+  [ADR 0049](0049-wait-for-the-allow.md), "Amendment".
 - **Actions not allowed in the extension**: an action that lists items reads its page first (the
   plan), through the same wait as `fetch`, so the site is allowed by the time it acts. One with no
   list goes straight to `goto`, which fails the item with the extension's `site_not_allowed`. A

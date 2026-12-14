@@ -240,9 +240,214 @@ fn run_stops_when_the_extension_may_not_read_the_site() {
     ext.disconnect();
 }
 
-/// The request of a run that the extension refuses, with dialogs on (`SSOXY_ASK=always`) and ssoxy
-/// kept from opening anything by `flags` and the `SSOXY_NO_OPEN` variable (`None` removes it). A
-/// refusal ends the run without a dialog or a page: only a missing login does either.
+/// What the extension really says for a site the user hasn't allowed (`background.js`).
+const REAL_REFUSAL: &str = "the ssoxy extension is not allowed to read cookies for 127.0.0.1. \
+    Click the ssoxy extension icon and click \"Allow 127.0.0.1\" under \"Requested by ssoxy\".";
+
+/// The longest a waiting command may go without looking again (it looks every 2 s): a regression
+/// that stops the wait fails the test within it, instead of hanging it.
+const NEXT_LOOK: Duration = Duration::from_secs(15);
+
+/// A fake extension and the command it serves, which both end with the test, passing or not.
+struct Session {
+    command: Option<Child>,
+    host: Child,
+    to_host: ChildStdin,
+    looks: std::sync::mpsc::Receiver<Value>,
+}
+
+impl Session {
+    fn start(ext: FakeExtension, command: Child) -> Self {
+        let FakeExtension {
+            host,
+            to_host,
+            mut from_host,
+        } = ext;
+        let (tx, looks) = std::sync::mpsc::channel();
+        // Ends when the host's stdout closes, which dropping the session makes it do.
+        std::thread::spawn(move || {
+            while let Ok(Some(body)) = read_frame(&mut from_host) {
+                if tx.send(serde_json::from_slice(&body).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            command: Some(command),
+            host,
+            to_host,
+            looks,
+        }
+    }
+
+    /// The command's next request to the extension, or a failure when it ended or kept quiet.
+    fn look(&mut self) -> Value {
+        let until = Instant::now() + NEXT_LOOK;
+        while Instant::now() < until {
+            if let Ok(req) = self.looks.recv_timeout(Duration::from_millis(100)) {
+                return req;
+            }
+            let ended = self.command.as_mut().unwrap().try_wait().unwrap();
+            assert!(
+                ended.is_none(),
+                "the command ended ({ended:?}) instead of waiting"
+            );
+        }
+        panic!("the command made no request within {NEXT_LOOK:?}: it is not waiting");
+    }
+
+    fn answer(&mut self, req: &Value, mut reply: Value) {
+        reply["id"] = req["id"].clone();
+        self.to_host
+            .write_all(&encode(reply.to_string().as_bytes()))
+            .unwrap();
+        self.to_host.flush().unwrap();
+    }
+
+    fn refuse(&mut self, req: &Value, error: &str) {
+        self.answer(
+            req,
+            json!({ "type": "error", "code": "site_not_allowed", "error": error }),
+        );
+    }
+
+    /// What the command did once it was answered, within a bound.
+    fn finish(&mut self) -> Output {
+        let mut command = self.command.take().unwrap();
+        let until = Instant::now() + NEXT_LOOK;
+        while command.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "the command did not end");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        command.wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(mut command) = self.command.take() {
+            let _ = command.kill();
+            let _ = command.wait();
+        }
+        let _ = self.host.kill();
+        let _ = self.host.wait();
+    }
+}
+
+/// A `run` that somebody can be told about (`--notify always`, with `--no-open` and `SSOXY_NO_OPEN`
+/// keeping the card and every window off the desktop), and its fake extension. `ask` is `SSOXY_ASK`.
+fn attended_run(up: &common::FakeUpstream, dir: &tempfile::TempDir, ask: &str) -> Session {
+    let ep = endpoint(dir);
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    ext.recv(); // ready
+    let vars = [("SSOXY_ASK", Some(ask)), ("SSOXY_NO_OPEN", Some("1"))];
+    let flags = ["--no-open", "--notify", "always"];
+    Session::start(
+        ext,
+        spawn_run_as(&up.origin(), &ep, dir, &flags, &vars, &[]),
+    )
+}
+
+/// Where somebody can be told, `run` waits for the Allow instead of stopping, looks every two
+/// seconds, and goes on with the same call the moment the extension serves the site. With the
+/// timing: refused at 0 s and at 2 s, served at 4 s.
+#[test]
+fn run_waits_for_the_allow_and_goes_on_with_the_same_call() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = attended_run(&up, &dir, "always");
+    let started = Instant::now();
+    for _ in 0..2 {
+        let req = session.look();
+        session.refuse(&req, REAL_REFUSAL);
+    }
+    let req = session.look();
+    session.answer(
+        &req,
+        json!({ "type": "cookies", "cookies": [chrome_cookie("session", "/", None)] }),
+    );
+    let out = session.finish();
+    let took = started.elapsed();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    // Two polls of 2 s; a loaded machine only makes it longer.
+    assert!(took >= Duration::from_secs(4), "{took:?}");
+    eprintln!("run waited {took:?} for the Allow, over 3 looks");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let body = stdout.split_once("\n\n").expect("probe output").1;
+    let echo: Value = serde_json::from_str(body.trim()).unwrap();
+    assert_eq!(echo["cookie"], "session=session-value");
+    // Said once, on stderr, in the extension's own words; never a value.
+    let said = stderr(&out);
+    assert_eq!(said.matches("ssoxy goes on by itself").count(), 1, "{said}");
+    assert!(
+        said.contains(&format!("ssoxy: {REAL_REFUSAL} ssoxy goes on")),
+        "{said}"
+    );
+    assert!(!said.contains("session-value"), "{said}");
+}
+
+/// `ssoxy request` is the same read, so it waits too: refused at 0 s and 2 s, served at 4 s, and
+/// its answer is the site's, on stdout.
+#[test]
+fn request_waits_for_the_allow_and_prints_the_sites_answer() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("edge"));
+    ext.recv(); // ready
+    let request = Command::new(BIN)
+        .args(["request", &format!("{}/echo", up.origin())])
+        .args(["--method", "extension", "--no-open", "--notify", "always"])
+        .env("SSOXY_ASK", "always")
+        .env("SSOXY_NO_OPEN", "1")
+        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_HOME", dir.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(dir.path(), &["127.0.0.1"]),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut session = Session::start(ext, request);
+    let started = Instant::now();
+    for _ in 0..2 {
+        let req = session.look();
+        session.refuse(&req, REAL_REFUSAL);
+    }
+    let req = session.look();
+    session.answer(
+        &req,
+        json!({ "type": "cookies", "cookies": [chrome_cookie("session", "/", None)] }),
+    );
+    let out = session.finish();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(started.elapsed() >= Duration::from_secs(4));
+    let echoed: Value = serde_json::from_slice(&out.stdout).expect("the site's answer");
+    assert_eq!(echoed["cookie"], "session=session-value");
+}
+
+/// `--ask never` wins over everything that could tell the user: one look, and it stops.
+#[test]
+fn run_with_ask_never_does_not_wait_for_the_allow() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = attended_run(&up, &dir, "never");
+    let req = session.look();
+    session.refuse(&req, REAL_REFUSAL);
+    let out = session.finish();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(out.stdout.is_empty(), "the command must not start");
+    // Nothing else was asked of the extension: it did not wait.
+    assert!(session.looks.try_recv().is_err(), "it looked again");
+}
+
+/// The first request of a run that the extension refuses, with dialogs on (`SSOXY_ASK=always`) and
+/// ssoxy kept from opening anything by `flags` and the `SSOXY_NO_OPEN` variable (`None` removes it).
+/// A refusal shows no dialog or page: only a missing login does either. Where a dialog could show
+/// the run waits for the Allow (ADR 0049), so the run is stopped once it has made its request.
 fn refused_run_request(flags: &[&str], no_open: Option<&str>) -> Value {
     let up = common::start();
     let dir = tempfile::tempdir().unwrap();
@@ -250,7 +455,7 @@ fn refused_run_request(flags: &[&str], no_open: Option<&str>) -> Value {
     let mut ext = FakeExtension::connect(&ep, Some("edge"));
     ext.recv(); // ready
     let vars = [("SSOXY_ASK", Some("always")), ("SSOXY_NO_OPEN", no_open)];
-    let run = spawn_run_as(&up.origin(), &ep, &dir, flags, &vars, &[]);
+    let mut run = spawn_run_as(&up.origin(), &ep, &dir, flags, &vars, &[]);
     let req = ext.recv();
     ext.send(json!({
         "type": "error",
@@ -258,8 +463,8 @@ fn refused_run_request(flags: &[&str], no_open: Option<&str>) -> Value {
         "code": "site_not_allowed",
         "error": "allow 127.0.0.1 in the ssoxy extension, then try again",
     }));
-    let out = run.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    run.kill().unwrap();
+    run.wait().unwrap();
     ext.disconnect();
     req
 }

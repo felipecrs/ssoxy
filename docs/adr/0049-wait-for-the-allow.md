@@ -1,7 +1,8 @@
 # ADR 0049: Wait for the user to allow a site in the extension, and list what ssoxy asked for
 
 Status: accepted (2026-12-10). The popup it left out opens by itself since
-[ADR 0061](0061-open-the-popup-for-the-allow.md). Comes from [#248](https://github.com/felipecrs/ssoxy/issues/248)
+[ADR 0061](0061-open-the-popup-for-the-allow.md). `request` and `run` wait too since 2026-12-14
+(see "Amendment: `request` and `run` wait"). Comes from [#248](https://github.com/felipecrs/ssoxy/issues/248)
 and item 2 of [#247](https://github.com/felipecrs/ssoxy/issues/247). Builds on
 [ADR 0043](0043-ask-through-the-host.md) (ask, wait, go on), [ADR 0040](0040-one-allow-list.md)
 ("Accepted": under the extension its per-site permission is the only gate) and
@@ -150,3 +151,47 @@ All of it headless: no browser, MCP host or desktop was used.
   cap, the host length, and what an allowed pattern clears.
 - `crates/extension/tests/popup.rs` (a real browser, CI only, not run here): the list's order,
   counts and ages, the parent domain's note, and Allow.
+
+## Amendment: `request` and `run` wait (2026-12-14, [#293](https://github.com/felipecrs/ssoxy/issues/293))
+
+Only `ssoxy web` waited. `request` and `run` stopped at once with `site_not_allowed`, even with the
+popup open (ADR 0061), so the user clicked Allow and then ran the command again: a round trip per
+host (a real test on 2026-12-12 cost one for each of three hosts). The reasons given above for
+the wait apply to them as much, so they now wait the same way, with the same constants.
+
+- **When.** The extension refuses the site (`NotAllowed`), the command is not an MCP server
+  (`run --mcp`, `mcp`, which start anyway and answer with the click, ADR 0043: their refusal is
+  `NotReady`, not waited for), and somebody can be told: `--ask never` was not given, and there is a
+  terminal on stderr, or a dialog can show, or notifications are on (`ssoxy_core::ask::attended`,
+  the rule of `Web::attended`, now shared). `--ask never` wins over a terminal, as it does for
+  `web`. Otherwise the command fails at once, as before: an agent through pipes, `--ask never`,
+  and CI are unchanged.
+- **How.** `ssoxy_core::allow::load_waiting` wraps the read at the start of `run_with_cookie_source`
+  (which `request` also calls). It tells the user once, on stderr and as a notification unless
+  `--notify never`, in the extension's own words (they name the site and the click) followed by
+  that ssoxy goes on by itself; reads again every
+  `POLL` (2 s); goes on with the same call the moment the extension serves the host; and after
+  `ANSWER_WITHIN` (5 minutes) ends with the refusal, `site_not_allowed` and exit 1, its message
+  starting with that the user didn't allow the host within 5 minutes. Each look carries `prompt`
+  as before, so the popup opens as ADR 0061 says. Nothing is added to the protocol or the
+  extension. `POLL` and `ANSWER_WITHIN` moved to `ssoxy_core::allow` and `web` takes them from
+  there, so the two cannot differ.
+- **What it doesn't do.** A later re-read of the session in a running command (after a 401) does
+  not wait: the command is up, and a site allowed at start that the user then revokes is not worth
+  holding a request for five minutes. A shim (`read_on_request`) reads at its first request, which
+  has no start to wait at, so it doesn't wait either. Neither opens the question of the MCP host
+  that `web` has: a `run` has no host to ask, only the person at the terminal or the desktop.
+- **Cost.** A command that can tell the user and is run by a program with no one watching (an
+  agent through pipes on a desktop that shows notifications) now holds up to five minutes
+  instead of failing at once, as `web` does. They say `--ask never` (the docs for agents say so).
+
+Evidence: `allow.rs` tests with paused time and a source that refuses until its n-th look: the
+user allows the site 7 s in and the call goes on at 8 s (looks at 0, 2, 4, 6 and 8 s); never
+allowed, it ends after exactly 5 minutes with 151 looks and the refusal; unattended, it fails at
+once with one look; a failure that isn't the refusal is not waited for. `crates/ssoxy/tests/extension.rs`
+runs the binary against the fake extension (the host and the fake upstream of the other tests,
+no browser, no window): `run` and `request` refused twice and served on the third look go on
+after 4.06 s and 4.10 s (looks at 0, 2 and 4 s), and send the cookies, and with `--ask never` (even
+with `--notify always`) `run` still exits 1 after one look. The real browser's popup and click
+were not exercised.
+

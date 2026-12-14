@@ -120,12 +120,12 @@ const CACHE: Duration = Duration::from_secs(600);
 /// Pages kept in the cache at most.
 const CACHED: usize = 16;
 /// How long ssoxy waits for the user to answer a page in their browser.
-pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+pub(crate) const ANSWER_WITHIN: Duration = ssoxy_core::allow::ANSWER_WITHIN;
 /// How long a bot check gets to pass by itself, in the tab, before the user is bothered with it:
 /// a script that sets a cookie and reloads takes a few seconds. ssoxy only looks at the tab.
 const PASS_BY_ITSELF: Duration = Duration::from_secs(8);
 /// How often it looks at that page meanwhile.
-const POLL: Duration = Duration::from_secs(2);
+const POLL: Duration = ssoxy_core::allow::POLL;
 
 /// How many other sites a page may send the user's browser through, each loading as a page of its
 /// own: a link shortener, a tracker, then the page.

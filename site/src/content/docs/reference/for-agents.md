@@ -63,7 +63,10 @@ A site that shows a captcha, a sign-in, a consent or a subscription page is the 
 (your MCP host asks them in a form, and the same call goes on once they answer), and otherwise stops,
 naming the site. The same holds for a site the person hasn't allowed in the extension: the host asks,
 and the call goes on after their yes; without a host that can ask, `site_not_allowed` comes at once,
-with the click in `user`. It never looks for another way around a check by itself, and
+with the click in `user`. `ssoxy request` and `ssoxy run` wait for it too, up to five minutes, when
+somebody can be told (a terminal, a notification or a dialog): an agent that runs them through pipes
+passes `--ask never` (and `--notify never` as well if it wants no card either) and gets
+`site_not_allowed` at once. It never looks for another way around a check by itself, and
 neither should the agent before the person has answered: ask them, name the site, then call
 again.
 
