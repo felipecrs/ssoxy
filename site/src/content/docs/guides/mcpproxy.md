@@ -149,6 +149,12 @@ the cookies method and headless Chromium.
 Where ssoxy can show a dialog, it asks you to sign in there, and Continue reads your session at
 once.
 
+An app can lose its own session while the single sign-on in front of it still lets requests
+through. The app then answers a call with a redirect to its login page, and the server would take
+the page for the answer and fail on the HTML. ssoxy counts that redirect as an expired session when
+the server asks for JSON, so the call answers as above (see
+[what counts as an expired session](/concepts/how-it-works/#what-counts-as-an-expired-session)).
+
 With the cookies method, Chrome writes a new cookie to disk about 30 seconds after you log in, and
 ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds (see
 [the Grafana recipe](/recipes/mcp-servers/grafana/#the-first-30-seconds-after-you-log-in)).

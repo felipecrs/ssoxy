@@ -12,6 +12,8 @@ pub struct Observed<'a> {
     /// Did the command's own `Authorization` go to the site, beside ssoxy's token in
     /// `Proxy-Authorization`?
     pub own_authorization: bool,
+    /// The request's path, without its query.
+    pub path: &'a str,
     /// The target, to resolve `location` against and spot cross-host SSO redirects.
     pub target: &'a Url,
 }
@@ -37,6 +39,12 @@ pub enum Verdict {
 ///   to XHR, oauth2-proxy sends it to clients that accept `application/json` (and on its API
 ///   routes), others redirect to their login host, and an app that redirects to its own `/login`
 ///   serves that page as 200.
+/// - A redirect to the site's own login page ([`is_login_path`]) is one too, for a client that asked
+///   for JSON: an app with a stale session behind a gateway that still lets requests through
+///   answers an API call that way, and the client follows it by itself to a `200` page it cannot
+///   read. A request to a login page that is sent on to another (`/login` to `/login/`) is not,
+///   and neither is a page load of a client that did not ask for JSON: that is the site's own
+///   business, and passes through.
 /// - A 401 to a request with the command's own `Authorization` is [`Verdict::Suspect`]: the site
 ///   may be refusing those credentials, not the session.
 /// - A 403 that is not JSON is [`Verdict::Suspect`]. A 403 with a JSON body is the API's own
@@ -55,12 +63,32 @@ pub fn judge(o: &Observed) -> Verdict {
         // scheme-relative one (`//sso.example.com/login`) is not. Unparsable = same host.
         300..=399 => match o.location.and_then(|l| o.target.join(l).ok()) {
             Some(to) if to.has_host() && host_of(&to) != host_of(o.target) => Verdict::Expired,
+            // The client would follow it by itself and take the login page for the answer.
+            Some(to)
+                if o.client_accepts_json && is_login_path(to.path()) && !is_login_path(o.path) =>
+            {
+                Verdict::Expired
+            }
             _ => Verdict::Fine,
         },
         403 if !json => Verdict::Suspect,
         200..=299 if o.client_accepts_json && html => Verdict::Expired,
         _ => Verdict::Fine,
     }
+}
+
+/// Whether `path` is a login page's: one of its segments is `login`, `signin`, `sign-in`,
+/// `sign_in`, `log-in`, `logon`, or it ends in `oauth2/start`, which is how an app, or the gateway
+/// in front of it, sends a visitor without a session to sign in.
+fn is_login_path(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.ends_with("/oauth2/start")
+        || path.split('/').any(|segment| {
+            matches!(
+                segment,
+                "login" | "signin" | "sign-in" | "sign_in" | "log-in" | "logon"
+            )
+        })
 }
 
 /// Whether a 401's body, as sent with `content_encoding`, is Grafana's `session.token.rotate`: the
