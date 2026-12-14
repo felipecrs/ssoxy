@@ -61,8 +61,10 @@ in the browser.
 
 ## Consequences
 
-- The quiet fetch and the rest of ssoxy trust the same roots, and
-  [company machines](../../site/src/content/docs/guides/company-machines.md) says one thing.
+- A root installed system-wide now works for the quiet client and for the proxy's client alike. The
+  quiet client trusts the bundled roots plus the system's store, the proxy's client the system's
+  store only. [Company machines](../../site/src/content/docs/guides/company-machines.md) says
+  where to install a root.
 - A root the user has installed system-wide is trusted by the quiet client, as it is by every
   other program on the machine. A machine with a rogue root in its store had that exposure already.
 - A root only in Chrome's own store (a browser policy) still fails, with the TLS hint.

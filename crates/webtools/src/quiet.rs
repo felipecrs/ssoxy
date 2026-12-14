@@ -141,6 +141,11 @@ impl Quiet {
     /// asks for. It takes the proof that the browser is ssoxy's own: nothing else makes one
     /// ([`OwnBrowser`]), so no code of the extension's path can make this client.
     pub(crate) fn new(_own: OwnBrowser, kind: BrowserKind, lang: Option<&str>) -> Result<Quiet> {
+        Quiet::on_platform_roots(kind, lang)
+    }
+
+    /// The client of a run: trusts the bundled roots and the system's.
+    fn on_platform_roots(kind: BrowserKind, lang: Option<&str>) -> Result<Quiet> {
         Quiet::build(kind, lang, platform_roots())
     }
 
@@ -516,6 +521,8 @@ fn failed(url: &Url, e: &wreq::Error) -> anyhow::Error {
     while let Some(next) = cause.source() {
         cause = next;
     }
+    // The TLS test reads the Debug text of BoringSSL's `ErrorStack`; `a_root_the_machine_trusts_...`
+    // (quiet/fingerprint.rs) fails if a wreq or btls upgrade changes it, so the hint can't revert unseen.
     let (kind, hint) = match () {
         _ if e.is_dns() => ("could not find the host", HINT_DNS),
         // wreq files a refused certificate under `Connect`, with BoringSSL's error stack as the
