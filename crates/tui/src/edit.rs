@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn every_combination_the_commands_refuse_is_refused_here_too() {
         use serde_json::json;
-        let cases: [(&str, Scope, &str, Value, &str); 6] = [
+        let cases: [(&str, Scope, &str, Value, &str); 7] = [
             // The extension runs in neither Vivaldi nor Firefox, whether the site or the top says it.
             (
                 r#"{"sites":{"a":{"url":"https://a.test"}}}"#,
@@ -428,6 +428,14 @@ mod tests {
                 "web.method",
                 json!("capture"),
                 "capture",
+            ),
+            // The extension's own browser loads the pages: `render` has none to name.
+            (
+                r#"{"web":{"method":"extension"}}"#,
+                Scope::Global,
+                "web.render",
+                json!("brave"),
+                "web.render",
             ),
         ];
         for (config, scope, key, value, says) in cases {

@@ -77,8 +77,11 @@ browser through the ssoxy extension, so set that up once with `ssoxy setup --bro
 in [Set up the extension](/getting-started/extension/). `--browser` picks one browser when the
 extension runs in several. With `"method": "cookies"` or `"capture"` (`--method`, or `method` in
 the `web` object or at the top of [ssoxy's config file](/reference/configuration/)), ssoxy starts its
-own browser instead: the config's `web.browser` or `browser` when that is Chromium-based, else the first of Chrome, Edge, Brave, Chromium and
-Vivaldi that is installed. Add `"--browser", "edge"` to pick one.
+own browser instead, with your session copied in: `--render` or the config's `web.render` names
+it, else the config's `web.browser` or `browser` when that is Chromium-based, else the first of
+Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add `"--render", "brave"` to pick one;
+`--browser` says where the session is, as in `"--browser", "chrome"`
+([Which browser loads the pages](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)).
 
 The server tells the host which tool to use when in its `instructions`, and again in each tool's
 description, for hosts and proxies that don't pass the instructions on (mcpproxy's

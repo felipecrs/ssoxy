@@ -251,6 +251,12 @@ and stops with the policy's name:
 
 The capture method needs DevTools too, so `DeveloperToolsAvailability` = `2` stops it as well.
 
+A policy applies to the browser it is set for. Where IT manages Chrome and not Brave, keep the
+session where it is and let Brave load the pages: `--render brave`, or `"web": {"render": "brave"}`
+in the config file, with `cookies` reading Chrome (on Windows only a browser it can read, not
+Chrome or Edge 127 and later). The check above then runs on Brave. See
+[Which browser loads the pages](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another).
+
 A policy from a cloud-managed Chrome (Chrome Browser Cloud Management) can reach a new profile
 seconds after the browser started, past that check. ssoxy then ends its own browser as soon as it
 prints "remote debugging is disallowed by the system admin", and every call after that fails with

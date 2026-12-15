@@ -1,12 +1,26 @@
 ---
 title: Which browser loads the pages
-description: Your running browser through the extension, or ssoxy's own headless browser, and which hosts get your session.
+description: Your running browser through the extension, or ssoxy's own headless browser (and which one), and which hosts get your session.
 sidebar:
   order: 2
 ---
 
-The `method` in [ssoxy's config file](/reference/configuration/) picks one of two, and ssoxy never
-switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
+Two settings decide it, and they are about different things:
+
+- **Where your session is.** `method` and `browser` in
+  [ssoxy's config file](/reference/configuration/) (`--method` and `--browser`). `extension` asks the
+  ssoxy extension in your running browser, `cookies` reads a browser's cookie store and `capture`
+  copies the session from a browser's DevTools ([the methods](/concepts/methods/)).
+- **Which browser loads the pages.** One of two, and ssoxy never switches to the other
+  ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
+  your running browser, which `extension` picks, or ssoxy's own, which `cookies` and `capture` pick,
+  and `render` names ([below](#read-the-session-in-one-browser-and-load-the-pages-in-another)).
+
+| `method` | The session is in | The pages load in |
+|---|---|---|
+| `extension` (the default) | The browser that runs the extension: `browser` picks it when it runs in several | The same browser, in background tabs |
+| `cookies` | The cookie store of `browser` | ssoxy's own browser: `render`, else `browser`, else the first installed |
+| `capture` | `browser`, copied from its DevTools | The same |
 
 - `extension` (the default): **your running browser**, through the
   [ssoxy browser extension](/getting-started/extension/), in background tabs that close once read. Sites work
@@ -24,7 +38,8 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   The one other plain request is an action's list that is a public JSON endpoint (ADR 0019): data, not
   a page.
 - `cookies` or `capture`: **ssoxy's own browser**, behind [a quiet fetch](#the-quiet-fetch),
-  started without a window on the first request that needs it, on a new temporary profile that ssoxy deletes
+  with your session copied in for the sites you allowed, started without a window on the first
+  request that needs it, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
   and closed after five idle minutes. Nothing shows on screen. Pages, their frames, the windows they open and their
   dedicated workers see no `navigator.webdriver`, no `HeadlessChrome` in its user agent, and a
@@ -40,10 +55,46 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   `skipped`, and an agent that names one gets a `extension_required` error that says how to
   switch to `extension`.
 
-`ssoxy web` takes its own method and browser: `web.method` and `web.browser` in the config file, else
-the top-level `method` and `browser`, with `--method` and `--browser` over both. That keeps `ssoxy run`
-and `ssoxy mcp` on another method and browser without a line on each site, as in
+`ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`
+in the config file, else the top-level `method` and `browser`, with `--method`, `--browser` and
+`--render` over both. That keeps `ssoxy run` and `ssoxy mcp` on another method and browser without
+a line on each site, as in
 `{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`.
+
+## Read the session in one browser and load the pages in another
+
+`render` is for a machine where the browser your session is in can't be the one ssoxy starts. Say
+your organization sets `RemoteDebuggingAllowed` to `false` in Chrome and doesn't manage Brave:
+read the cookies from Chrome, and let Brave load the pages.
+
+```jsonc
+{
+  "web": {
+    "method": "cookies",
+    "browser": "chrome", // where the session is
+    "render": "brave"    // which browser loads the pages
+  }
+}
+```
+
+The same as `ssoxy web mcp --method cookies --browser chrome --render brave`.
+[The policy check](/guides/company-machines/#devtools) runs on the browser that loads the pages, so
+Chrome's policy no longer stops the call, and the answer's `via.browser` says `brave`.
+
+- `render` takes the Chromium-based names `--browser` takes: `chrome`, `edge`, `brave`,
+  `chromium` and `vivaldi`. Not set, it is `browser` when that is Chromium-based, else the first of
+  them that is installed.
+- The `extension` method refuses it: your own browser loads the pages there, with the session it
+  holds, so there is nothing to choose. Remove it, or pass `--method cookies`.
+- ssoxy copies your session into the browser that loads the pages, only for the hosts in `allow`,
+  as it does when that browser is also the one you read it from.
+- `capture` still drives `browser`'s DevTools to copy the session, so a policy that stops DevTools
+  there stops it. On Windows, `cookies` can't read Chrome or Edge 127 and later
+  ([why](/reference/browsers/)), so there the session has to be in a browser it can read.
+- A catalog entry's `"render": true` is another thing: it says a site's pages need their scripts
+  run ([the catalog format](/web/sites/)).
+
+([ADR 0068](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0068-the-browser-that-loads-the-pages-is-not-the-one-the-session-is-in.md).)
 
 ## The quiet fetch
 

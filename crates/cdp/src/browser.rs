@@ -91,7 +91,9 @@ fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
 fn policy_message(browser: BrowserKind, policy: &str) -> String {
     format!(
         "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot load pages \
-         in its own browser, and does not work around it. See {}://policy.",
+         in its own browser, and does not work around it. See {}://policy. A Chromium-based browser \
+         your organization doesn't manage can load the pages instead, with your session copied in: \
+         pass --render, or set `web.render` in ssoxy's config.",
         if policy == DEVTOOLS {
             "DevTools"
         } else {
