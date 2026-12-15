@@ -257,8 +257,10 @@ Each requirement above, as it turned out:
   runtime and a channel in front; it starts with the first load, so a run that never draws a page
   has no thread and no V8. Loads go through it one at a time, each in a `catch_unwind` (the
   engine's ops catch their own panics; this catches the rest), and the caller has 30 s (25 s of
-  load and 5 s of grace). A caller that gave up while its load waited in the queue is not drawn
-  for. A page's time is shared out: 20 s for the engine to load it and run its scripts, `settle`
+  load and 5 s of grace). Loads take turns behind a lock, so a load's 30 s are its own and the
+  queue's wait is not counted (it was, and a thread busy behind a few slow pages was taken for a
+  stuck one). A caller that goes away (the host cancelled the call) is taken for a stuck thread
+  too, and a new one starts for the next load. A page's time is shared out: 20 s for the engine to load it and run its scripts, `settle`
   waiting until 3 s before the 25 s are up and the last 3 s to read what is there. The engine is used through `obscura-browser` and `obscura-net`, not the
   `obscura` crate, a thin wrapper that can't do three things the renderer needs: bound a look at
   the page (its `evaluate` has no limit, so a page that replaces `document.body` or `outerHTML`
@@ -280,7 +282,11 @@ Each requirement above, as it turned out:
   Windows). So a caller that hears nothing in 30 s takes the thread for stuck, starts a new one for
   the next loads and leaves the old to end when it gets out of that, or with the process; a hostile
   page can still burn one core for as long as its document takes, for up to four threads at
-  once, after which loads go to the stuck one and wait 30 s for the click. That, a fatal V8 failure (which
+  once, after which loads fail at once ("held up by earlier pages") and the page waits for the
+  click, until one of the four gets out. The roots the engine is to trust are read once, when the
+  renderer is made, and each thread writes them to a file of its own when its first load asks (a
+  thread that takes another's place does not read the system's store through the file of one that has
+  gone). That, a fatal V8 failure (which
   ends the process) and a page's memory (1.5 GB at the heap's limit) are what a child process
   would contain, and the argument for one if they matter.
 - **The guard covers a page's own requests.** Read in obscura's source at the commit pinned:
@@ -408,20 +414,24 @@ but it is the same row: what a process that survives a panic leaves behind is a 
 at, at 140 sites.
 
 **The fix is one hook, and the audit stops there.** `ssoxy_core::panic::abort_on_panic` is the first
-statement of `main` (a source test reads it): a panic on any thread but the renderer's runs the hooks
-installed before it (the default, which prints the message, as `abort` did), and then the hooks that
-wrap it (the clipboard, the terminal, the dashboard, which all call the one before them), and then
-aborts, before anything unwinds. So nothing in that table changes: no thread survives, no lock is
+statement of `main` (a source test reads it). The hooks that wrap it (the clipboard, the terminal and
+the dashboard) do their own work first and call it; a panic on any thread but the renderer's then
+runs the default hook, which prints the message as `abort` did, and aborts, before anything
+unwinds. So nothing in that table changes: no thread survives, no lock is
 poisoned, no `Drop` runs, no `JoinError` carries a message, and a cookie value in a panic message
 goes where it went before and nowhere new. On the renderer's thread (and the threads its runtime
-starts, which carry its name) the panic unwinds into the `catch_unwind` of the load, which says only
-where it happened, never the message, because a page's text may be in it, and the load's error
-scrubs its addresses. Tested: a child process of the test binary installs the hook and panics, and
+starts, which carry its name) the panic unwinds, and the hook says nothing, because it is the
+engine's own (35 op-level panics are caught on purpose in obscura's source) and its message may be a
+page's text. One that reaches the `catch_unwind` of the load becomes the load's error, with its
+message scrubbed of addresses and cut to 200 characters, which only the trace line shows, and the
+page waits for the click. Tested: a child process of the test binary installs the hook and panics, and
 is aborted (neither an exit nor a 101, nothing after the panic runs, the default hook's message is
 on stderr); on a thread named for the exception it catches the panic, exits normally and prints no
 message. What the hook does not do: it cannot stop a crate that replaces the hook without calling
-the one before it (the three that do wrap it call it), and a library that catches panics on its own
-threads (obscura's V8 ops are on the renderer's) would abort where it meant to recover.
+the one before it (the three that wrap it, ratatui's, obscura's, deno_core's and tokio's all call it),
+and a library that catches panics on its own threads would abort where it meant to recover:
+obscura's own threads (its watchdog, its V8 keep-alive, the macOS idle deadline) end the process
+on a panic, as every thread of ssoxy did under `abort`.
 
 This is the conservative choice, and a reversible one: a part of ssoxy that should survive a
 panic is named for the hook (or runs on the renderer's thread), after its own audit of the rows

@@ -743,7 +743,7 @@ is read. The engine refuses a private, loopback or link-local address in a page'
 redirect, in what a script fetches and in what a name resolves to as it connects, and any scheme
 but `http` and `https`, `file:` included, in what a script fetches (a variable of its own,
 `OBSCURA_ALLOW_PRIVATE_NETWORK`, lifts every one of those checks, so ssoxy does not start the engine
-while it is set). It holds nothing of the user's. A panic inside it, a page that runs a script
+while it is set). It holds nothing of the user's. A panic on its thread, a page that runs a script
 forever, hooks what ssoxy reads of it with one, or fills V8's heap, ends that load, not the process
 (tested; a panic anywhere else ends the process, as before: `ssoxy_core::panic`); a failure V8
 itself treats as fatal still ends the process, and a document nested tens

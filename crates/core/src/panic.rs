@@ -7,24 +7,21 @@
 //! thread of the proxy or of the extension's host would die alone with its work half done, a std
 //! lock it held would stay poisoned for every request after it, and `Drop` would run on the way
 //! out. None of that was ever reachable under `abort`, and none of it was looked at. So the hook
-//! below puts it back: any panic, anywhere, prints what the default hook prints (and what the hooks
-//! that wrap it do, such as the ones that put the terminal and the clipboard back) and aborts, before
-//! anything unwinds. The renderer's thread is the exception, and what unwinds there is the
+//! below puts it back: any panic, anywhere, prints what the default hook prints (after what the
+//! hooks that wrap it do first, such as the ones that put the terminal and the clipboard back) and
+//! aborts, before anything unwinds. The renderer's thread is the exception, and what unwinds there is the
 //! renderer's own: one page's load.
 
 /// Installs the hook: a panic on a thread that is not named `unwinds` aborts the process once the
 /// hooks installed before this one (the default, which prints the message) have run. Call it first
-/// thing in `main`, before a thread exists and before another hook is installed on top of it. On the
-/// thread named `unwinds`, a page's text may be in the message, so only where it happened is said.
+/// thing in `main`, before a thread exists and before another hook is installed on top of it (the
+/// ones that are call this one, after they have done their own work). On the thread named
+/// `unwinds` it says nothing: a panic there is the engine's own, often one it recovers from on
+/// purpose, and what it says may be a page's text.
 pub fn abort_on_panic(unwinds: &'static str) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().name() == Some(unwinds) {
-            let at = info
-                .location()
-                .map_or(String::new(), |l| format!(" at {l}"));
-            crate::eprintln!("ssoxy: a thread of {unwinds} panicked{at}; its load ends");
-        } else {
+        if std::thread::current().name() != Some(unwinds) {
             previous(info);
             std::process::abort();
         }
@@ -50,6 +47,15 @@ mod tests {
     /// What the child does: installs the hook for a thread named `survivor`, and panics on a
     /// thread named by the child's argument, catching it where the engine would.
     fn run_child(what: &str) {
+        // No dialog of Windows' error reporting on the desktop of whoever runs the tests.
+        #[cfg(windows)]
+        {
+            unsafe extern "system" {
+                fn SetErrorMode(mode: u32) -> u32;
+            }
+            // SAFETY: a call of the system's, with the flags that fail without a box.
+            unsafe { SetErrorMode(0x0001 | 0x0002) };
+        }
         abort_on_panic("survivor");
         let named = std::thread::Builder::new().name(what.to_owned()).spawn(|| {
             let caught = std::panic::catch_unwind(|| panic!("a secret of the page"));
@@ -83,12 +89,12 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_on_the_renderers_thread_unwinds_and_says_only_where() {
+    fn a_panic_on_the_renderers_thread_unwinds_and_says_nothing() {
         if let Ok(what) = std::env::var(CHILD) {
             return run_child(&what);
         }
         let out = child(
-            "panic::tests::a_panic_on_the_renderers_thread_unwinds_and_says_only_where",
+            "panic::tests::a_panic_on_the_renderers_thread_unwinds_and_says_nothing",
             "survivor",
         );
         let said = String::from_utf8_lossy(&out.stdout);
@@ -104,6 +110,5 @@ mod tests {
         // What a page may have put in the message is not said.
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!err.contains("a secret of the page"), "{err}");
-        assert!(err.contains("a thread of survivor panicked at"), "{err}");
     }
 }
