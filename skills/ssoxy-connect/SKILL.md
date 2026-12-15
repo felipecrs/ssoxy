@@ -19,8 +19,8 @@ ssoxy setup --json
 ```
 
 `ok: false` says in `data.missing` what to do (register a browser, install the extension, allow a
-site). Do what it says, or ask the user to, before going on. Changing a browser (`--browser`) is
-the user's call: ask first.
+site). Do what it says, or ask the user to, before going on. Changing a browser (`--browser`, `--render`)
+is the user's call: ask first.
 
 ## 2. Pick the form
 

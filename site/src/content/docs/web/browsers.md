@@ -103,7 +103,8 @@ Chrome's policy no longer stops the call, and the answer's `via.browser` says `b
 - `capture` still drives `browser`'s DevTools to copy the session, so a policy that stops DevTools
   there stops it.
 - `SSOXY_BROWSER_PATH`, when it is set, is the executable of the browser ssoxy starts, whichever
-  one `render` or `browser` names.
+  one `render` or `browser` names, and the one that opens a sign-in page for the browser the session
+  is read from.
 - A catalog entry's `"render": true` is another thing: it says a site's pages need their scripts
   run ([the catalog format](/web/sites/)).
 

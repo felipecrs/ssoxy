@@ -257,7 +257,7 @@ in turn.
 │web.browser          not set                default               ││entry's `session` hosts never give it   │
 │web.method           extension              top-level `method`    ││your session. A host that isn't allowed │
 │web.quiet            true                   default               ││fails with `site_not_allowed`, except in│
-│                                                                  ││`ssoxy web`, where its page loads in a  │
+│web.render           not set                default               ││`ssoxy web`, where its page loads in a  │
 │                                                                  ││private browser context with no cookies,│
 │                                                                  ││or, with the `extension` method, in your│
 │                                                                  ││running browser if you allowed its site │
