@@ -477,12 +477,21 @@ pub fn chosen() -> Option<HostBrowser> {
 /// state, linked}`. Only for a site the user allowed in the extension. Blocking; call from
 /// `spawn_blocking`.
 pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::Value> {
-    let request = serde_json::json!({ "type": "read", "url": target.as_str(), "read": read });
-    let mut reply = ask_extension(&request, "read the page")?;
+    let mut reply = ask_extension(&read_request(target, read), "read the page")?;
     match reply.get_mut("page").map(serde_json::Value::take) {
         Some(page) if page.is_object() => Ok(page),
         _ => bail!("the ssoxy browser extension sent no page"),
     }
+}
+
+/// The request for [`read_page`]. A `prompt` in `read` is the request's own: the caller says
+/// whether a refusal may open the popup (ADR 0066), which the extension reads at the top.
+fn read_request(target: &Url, read: &serde_json::Value) -> serde_json::Value {
+    let mut request = serde_json::json!({ "type": "read", "url": target.as_str(), "read": read });
+    if let Some(prompt) = read.get("prompt") {
+        request["prompt"] = prompt.clone();
+    }
+    request
 }
 
 /// Runs one step of an action in the user's browser through the extension: `op` is
@@ -520,11 +529,20 @@ fn prompting(request: &serde_json::Value, prompt: bool) -> serde_json::Value {
     request
 }
 
+/// [`prompting`], unless the caller already said whether to: the first look at a site tries it with
+/// no session before anyone waits (ADR 0066), and the popup is for the call that waits.
+fn with_prompt(request: &serde_json::Value, may: bool) -> serde_json::Value {
+    match request.get("prompt") {
+        Some(_) => request.clone(),
+        None => prompting(request, may),
+    }
+}
+
 /// Sends `request` to the host of the extension and gives what it answered, and the browser it
 /// answered in.
 fn exchange(request: &serde_json::Value) -> Result<(Said, Option<HostBrowser>)> {
     let (mut conn, browser) = open()?;
-    let request = prompting(request, may_prompt());
+    let request = with_prompt(request, may_prompt());
     conn.write_all(&encode(request.to_string().as_bytes()))
         .map_err(|e| {
             Unavailable::hard(
@@ -1400,6 +1418,26 @@ mod tests {
         assert!(!prompts(false, true));
         // Dialogs start off in a process that never called `ask::init`, as these tests are.
         assert!(!may_prompt());
+    }
+
+    /// ADR 0066: the first look at a site, which may load with no session, never opens the popup;
+    /// a request that doesn't say asks as before.
+    #[test]
+    fn a_request_that_says_no_popup_keeps_it() {
+        let read = serde_json::json!({ "type": "read", "prompt": false });
+        for may in [true, false] {
+            assert_eq!(with_prompt(&read, may)["prompt"], false);
+        }
+        let plain = serde_json::json!({ "type": "read" });
+        assert_eq!(with_prompt(&plain, true)["prompt"], true);
+        assert_eq!(with_prompt(&plain, false), plain);
+        // A read carries it to the top of the request, where the extension looks.
+        let url = Url::parse("https://a.example/").unwrap();
+        let said = read_request(&url, &serde_json::json!({ "keep": false, "prompt": false }));
+        assert_eq!(said["prompt"], false);
+        assert_eq!(said["type"], "read");
+        let silent = read_request(&url, &serde_json::json!({ "keep": false }));
+        assert!(silent.get("prompt").is_none());
     }
 
     #[test]
