@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: FelipeSantos.Ssoxy
-PackageVersion: 0.12.4
+PackageVersion: 0.12.5
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -15,10 +15,10 @@ InstallationMetadata:
       DisplayName: ssoxy
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/felipecrs/ssoxy/releases/download/v0.12.4/ssoxy-x86_64-pc-windows-msvc.zip
-    InstallerSha256: 72F6F54AD30BFDCE80A3EF4091B36EE944354830026B4F657A009B8DBDFF0C9E
+    InstallerUrl: https://github.com/felipecrs/ssoxy/releases/download/v0.12.5/ssoxy-x86_64-pc-windows-msvc.zip
+    InstallerSha256: D36F5CC7BD4859134F3A43F2D3C1391382F96F819A6DE1888ABE5AA50AB9FBFD
   - Architecture: arm64
-    InstallerUrl: https://github.com/felipecrs/ssoxy/releases/download/v0.12.4/ssoxy-aarch64-pc-windows-msvc.zip
-    InstallerSha256: 8AF1D0A571BB7CE4C7478D47D5B658A66383DDBE8A8F8008A71159CDA657879A
+    InstallerUrl: https://github.com/felipecrs/ssoxy/releases/download/v0.12.5/ssoxy-aarch64-pc-windows-msvc.zip
+    InstallerSha256: 3D5A201D88596BE223EE156F327EF4873D1EE21E23AF050A23DCCDA969D8E9DD
 ManifestType: installer
 ManifestVersion: 1.28.0
