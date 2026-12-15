@@ -245,9 +245,20 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
     let text = fs::read_to_string(crates().join("webtools/src/browser.rs")).unwrap();
     let file = parse(&text.replace("\r\n", "\n"));
     let browser = shipped(&text);
-    // The client is made in one place, and read through one accessor.
+    // The client is made in one place, and read in three: the own browser's accessor, which is none
+    // under the extension; the extension's, which is none otherwise and hands out only the wrapper
+    // that loads with no session; and the version it sends.
     assert_eq!(browser.matches("Quiet::new(").count(), 1);
-    assert_eq!(browser.matches("self.quiet.get()").count(), 1);
+    assert_eq!(browser.matches("self.quiet.get()").count(), 3);
+    for quiet in functions(&file, "quiet") {
+        assert!(quiet.contains("self.via==Via::Own"), "{quiet}");
+    }
+    let wrapper = &functions(&file, "anonymous_quiet")[0];
+    assert!(
+        wrapper.contains("self.via==Via::User") && wrapper.contains("Quiet::anonymous"),
+        "{wrapper}"
+    );
+    assert!(functions(&file, "quiet_version")[0].contains("Quiet::major"));
     // The extension's arm of `open_once` doesn't name it: it asks `anonymous` after the extension's
     // refusal, and only then.
     let open = &functions(&file, "open_once")[0];
@@ -262,11 +273,11 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
     // never through the one that has it.
     let anonymous = &functions(&file, "anonymous")[0];
     assert!(
-        anonymous.contains("load.anonymous") && anonymous.contains(".fetch_anonymous("),
+        anonymous.contains("load.anonymous") && anonymous.contains("self.anonymous_quiet()"),
         "{anonymous}"
     );
-    assert!(!anonymous.contains(".fetch("), "{anonymous}");
-    assert_eq!(browser.matches(".fetch_anonymous(").count(), 1);
+    assert!(!anonymous.contains("self.quiet()"), "{anonymous}");
+    assert_eq!(browser.matches("self.anonymous_quiet()").count(), 1);
     // The session's method is for ssoxy's own browser: its one use is in that arm.
     assert!(own_arm.contains("quiet.fetch("), "{own_arm}");
     assert_eq!(browser.matches("quiet.fetch(").count(), 1);
@@ -284,6 +295,7 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
             "Quiet::new(",
             ".quiet.get(",
             "quiet::Quiet",
+            "quiet::Anonymous",
             "fetch_anonymous",
         ] {
             assert!(

@@ -428,14 +428,21 @@ impl Browser {
         Ok(())
     }
 
-    /// The quiet tier, when it is on.
+    /// The quiet tier, when it is on: only for ssoxy's own browser, with its session.
     fn quiet(&self) -> Option<&crate::quiet::Quiet> {
-        self.quiet.get()
+        self.quiet.get().filter(|_| self.via == Via::Own)
+    }
+
+    /// The quiet tier as the extension's path may use it, when it is on: it loads a page with no
+    /// session and nothing else ([`crate::quiet::Anonymous`], ADR 0066).
+    fn anonymous_quiet(&self) -> Option<crate::quiet::Anonymous<'_>> {
+        let quiet = self.quiet.get().filter(|_| self.via == Via::User);
+        quiet.map(crate::quiet::Quiet::anonymous)
     }
 
     /// The Chrome major version the quiet tier sends, when it is on.
     pub fn quiet_version(&self) -> Option<u32> {
-        self.quiet().map(crate::quiet::Quiet::major)
+        self.quiet.get().map(crate::quiet::Quiet::major)
     }
 
     /// Ends the run: the tabs held for the user close, ssoxy's own browser quits, and its
@@ -752,17 +759,23 @@ impl Browser {
     /// sign-in, an error status, a blank page, a connection that failed, or an address on this
     /// machine or its network.
     async fn anonymous(&self, url: &Url, load: &Load) -> Option<Page> {
-        let quiet = self
-            .quiet()
+        let client = self
+            .anonymous_quiet()
             .filter(|_| load.anonymous && quiet_fits(load))?;
-        let page = quiet.fetch_anonymous(url, load, &self.paced).await.ok()?;
+        let page = client.fetch(url, load, &self.paced).await.ok()?;
         answers(&page, &load.marks).then_some(page)
     }
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
     /// it keeps only for a page at one of the marks' stop paths.
     async fn through_extension(&self, url: &Url, load: &Load) -> Result<Page> {
-        let v = extension(url, read_args(load, json!({ "keep": load.hold }))).await?;
+        let mut extra = json!({ "keep": load.hold });
+        if load.anonymous {
+            // A page that may load with no session is tried first, and nobody waits for the
+            // click on it: the popup opens when the call has to wait (ADR 0066).
+            extra["prompt"] = json!(false);
+        }
+        let v = extension(url, read_args(load, extra)).await?;
         let mut page = page_from(&v, url);
         let kept = v["tab"].as_i64().map(|tab| Held {
             tab,
@@ -2013,30 +2026,69 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// A plain HTTP server on the loopback that answers each request with `status` and the HTML
+    /// `body`, and counts them.
+    async fn serve_html(status: u16, body: String) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::Relaxed);
+                let _ = tcp.read(&mut [0u8; 4096]).await;
+                let out = format!(
+                    "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Type: text/html\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tcp.write_all(out.as_bytes()).await;
+            }
+        });
+        (port, hits)
+    }
+
     #[tokio::test]
-    async fn under_the_extension_ssoxys_own_browser_never_starts_and_the_quiet_client_needs_the_load_to_say_so()
-     {
+    async fn under_the_extension_the_quiet_client_loads_a_page_only_when_the_load_says_so() {
+        let text = "<main>".to_owned() + &"words of the page ".repeat(20) + "</main>";
+        let (port, hits) = serve_html(200, text.clone()).await;
+        let (gone, _) = serve_html(404, text).await;
         let b = Browser::new(BrowserKind::Chrome, None, Via::User);
-        // ssoxy's own browser doesn't start, whatever asks.
+        // ssoxy's own browser doesn't start, whatever asks, and the session client is out of reach.
         assert!(b.own().await.is_err());
         assert!(b.profile_dir().is_none());
-        // The quiet client is there (ADR 0066), and loads a page only when the load says it may:
-        // a load that doesn't, or needs scripts, never reaches it. The address is the loopback's,
-        // which it refuses before sending anything, so no test here touches the network.
         b.enable_quiet().unwrap();
         assert!(b.quiet_version().is_some());
-        let url = Url::parse("http://127.0.0.1:9/").unwrap();
-        let may = |f: fn(&mut Load)| {
-            let mut l = Load {
-                anonymous: true,
-                ..Load::default()
-            };
-            f(&mut l);
-            l
+        assert!(b.quiet().is_none());
+        // The client of the extension's path reaches the test's server on the loopback.
+        let quiet = crate::quiet::Quiet::with_reachable(BrowserKind::Chrome, &["127.0.0.1"]);
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        b.quiet.set(quiet.unwrap()).ok();
+        let at = |port: u16| Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let may = Load {
+            anonymous: true,
+            ..Load::default()
         };
-        assert!(b.anonymous(&url, &Load::default()).await.is_none());
-        assert!(b.anonymous(&url, &may(|l| l.render = true)).await.is_none());
-        assert!(b.anonymous(&url, &may(|_| {})).await.is_none());
+        let page = b.anonymous(&at(port), &may).await.unwrap();
+        assert_eq!(page.tier, Tier::Quiet);
+        assert!(page.html.contains("words of the page"));
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        // A load that doesn't say it may, or that needs scripts, never sends a request.
+        let render = Load {
+            render: true,
+            ..may.clone()
+        };
+        let scroll = Load {
+            scroll: 3,
+            ..may.clone()
+        };
+        for load in [&Load::default(), &render, &scroll] {
+            assert!(b.anonymous(&at(port), load).await.is_none());
+        }
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        // What came back is not an answer: the site said 404 to nobody.
+        assert!(b.anonymous(&at(gone), &may).await.is_none());
     }
 
     #[test]

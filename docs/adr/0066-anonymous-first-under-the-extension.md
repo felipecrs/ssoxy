@@ -54,14 +54,22 @@ the call asks the user to allow the site, as before.**
   all go to the click. A site's `render`, `scroll` or `probe` is not loaded this way either.
 - **The answer says so, and isn't kept.** An answer carries a warning: it loaded without the
   user's session, and if the page should show what they see signed in, the agent asks them to
-  allow it in the extension and calls again. The page is not kept in the ten-minute cache, so that
-  call shows the user's own load. Under the extension the extension still records the refusal, so
-  the popup lists each site read this way under "Requested by ssoxy" until the user allows it or a
-  day passes (ADR 0049).
+  allow it in the extension and calls again. The page is not kept in the ten-minute cache (the
+  load says so, not its host, so a catalog redirect or a load alongside another cannot slip one
+  in), so that call shows the user's own load. A call that joins another's load of the same page
+  gets the page and not the warning, as it gets none of the loader's notes; the counts `search_site`
+  keeps of a site's results pages are not cleared of such a page either.
 - **Which loads try it** (`Load::anonymous`, set in `visit_as`): under the extension, for a page
   with no business with the session (`isolated`: not one the site's entry reads with it), not an
   action's, and not a site that turns automated clients away (`"browser": "user"`).
 - **Once.** The first refusal tries it; the polls of the wait for the click don't.
+- **The first look doesn't open the popup.** ADR 0061 opens the extension's popup, at most once in
+  five minutes, whenever it refuses a site and ssoxy says it may. That is for a call that waits for
+  a click; a page that then loads with no session needs none. So the first request of a load that
+  may go without a session carries `"prompt": false`, and the polls of the wait carry what they
+  carried. The extension still records the refusal: the badge and the popup's "Requested by ssoxy"
+  list count each site read this way until the user allows it or a day passes (ADR 0049). Not
+  recording it needs an extension change (a store review), which is left for a change of its own.
 - **How it says so.** `via.tiers` is `["quiet"]` with `method: "extension"`, which can mean nothing
   but this under the extension; no field is added to the contract.
 - **`web.quiet: false`** turns it off, as it turns the first try off under the other methods. With

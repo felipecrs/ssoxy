@@ -447,6 +447,9 @@ tokio::task_local! {
     static NOTICES: std::cell::RefCell<Vec<String>>;
     /// What loaded the pages of the running tool call, for its answer's `via`.
     static TIERS: std::cell::RefCell<std::collections::BTreeSet<Tier>>;
+    /// Whether a page of the running load of [`Web::page`] loaded with no session, under the
+    /// extension (ADR 0066): such a page is not kept.
+    static ANONYMOUS: std::cell::Cell<bool>;
 }
 
 /// Whether a refused page was a sign-in wall (or a 401 or 403) in ssoxy's browser at a host
@@ -566,10 +569,6 @@ pub struct Web<B> {
     told: Mutex<HashSet<String>>,
     /// Pages read lately.
     pages: Mutex<Kept<Arc<Rendered>>>,
-    /// The hosts whose last load under the extension was with no session (ADR 0066): a page of
-    /// one is not kept in `pages`, so that the user's own load of it shows once they allow the
-    /// site, not what the quiet client saw before.
-    anonymous: Mutex<HashSet<String>>,
     /// The pages being loaded, each with what its load will end in, for calls that need it too.
     loading: Mutex<HashMap<PageKey, Sharing>>,
     /// What each site results page read lately held, keyed as `pages`, so `search_site` can number
@@ -591,8 +590,9 @@ pub struct Web<B> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Loaded {
     /// What loaded the pages of this call, as they were loaded: `quiet` for an HTTP request with
-    /// Chrome's fingerprint that held the content (`cookies` and `capture` only, `web.quiet`
-    /// turns it off), `browser` for a browser that rendered the page. Both when a page came back
+    /// Chrome's fingerprint that held the content (under `extension`, a page of a site the user
+    /// hasn't allowed there, loaded with no session; `web.quiet` turns it off), `browser` for a
+    /// browser that rendered the page. Both when a page came back
     /// from the quiet tier without its content and a browser loaded it again. Nothing when every
     /// page came from the cache of an earlier call.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -868,7 +868,6 @@ impl<B: Browse> Web<B> {
             // A page past its ten minutes loads again, even one read a moment ago: it may
             // have changed. Counts of the pages before the asked one keep its numbers steady.
             pages: Mutex::new(Kept::new(CACHED, false)),
-            anonymous: Mutex::default(),
             loading: Mutex::default(),
             counted: Mutex::new(Kept::new(COUNTED, true)),
             searches: Mutex::default(),
@@ -1483,23 +1482,17 @@ impl<B: Browse> Web<B> {
             let e = match verdict {
                 Ok(()) => {
                     trace_loaded(host, by);
-                    if via == Via::User {
+                    if via == Via::User && page.tier == Tier::Quiet {
                         // Under the extension, the quiet tier means no session (ADR 0066): the
-                        // agent is told, with the way to the user's version of the page.
-                        match page.tier {
-                            Tier::Quiet => {
-                                lock(&self.anonymous).insert(host.to_owned());
-                                note(format!(
-                                    "{host} loaded without the user's session, as it isn't allowed in \
-                                     the ssoxy extension. If it should show what the user sees signed \
-                                     in, ask them to allow it there (the extension's icon, \"Allow\"), \
-                                     then call again."
-                                ));
-                            }
-                            Tier::Browser => {
-                                lock(&self.anonymous).remove(host);
-                            }
-                        }
+                        // load is not kept, and the agent is told, with the way to the user's
+                        // version of the page.
+                        let _ = ANONYMOUS.try_with(|a| a.set(true));
+                        note(format!(
+                            "{host} loaded without the user's session, as it isn't allowed in \
+                             the ssoxy extension. If it should show what the user sees signed \
+                             in, ask them to allow it there (the extension's icon, \"Allow\"), \
+                             then call again."
+                        ));
                     }
                     return Ok((got, page));
                 }
@@ -2196,15 +2189,23 @@ impl<B: Browse> Web<B> {
             if let Some(r) = lock(&self.pages).get(&key) {
                 return Ok(r);
             }
-            let got = match load.await {
+            // The load says if a page of it came with no session (ADR 0066).
+            let (loaded, anonymous) = ANONYMOUS
+                .scope(std::cell::Cell::new(false), async {
+                    let loaded = load.await;
+                    (loaded, ANONYMOUS.with(std::cell::Cell::get))
+                })
+                .await;
+            let got = match loaded {
                 Ok(r) => Ok(Arc::new(r)),
                 Err(e) => Err(self.loaded_failure(Failure::of(&e)).await),
             };
             // Not a blank page: it fails as `empty_page`, which says to look again soon. Nor one
-            // of a site that loaded with no session: the user may allow it next.
+            // that loaded with no session: the user may allow its site next, and their own load
+            // of it shows then.
             if let Ok(r) = &got
                 && !r.is_blank()
-                && !self.loaded_anonymously(&key.0)
+                && !anonymous
             {
                 lock(&self.pages).put(key.clone(), r.clone());
             }
@@ -2217,14 +2218,6 @@ impl<B: Browse> Web<B> {
         let loader = || loads.load(std::sync::atomic::Ordering::Relaxed);
         let got = reporting_unless(&what, TICK, loader, got).await;
         got.clone().map_err(anyhow::Error::from)
-    }
-
-    /// Whether the host of `url` last loaded with no session, under the extension (ADR 0066).
-    fn loaded_anonymously(&self, url: &str) -> bool {
-        let host = Url::parse(url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned));
-        host.is_some_and(|h| lock(&self.anonymous).contains(&h))
     }
 
     async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
@@ -2939,7 +2932,6 @@ fn trace_loaded(host: &str, by: &str) {
     trace_line(host, by, "loaded");
 }
 
-/// How a page loads in `via`, as [`trace`] says it: `isolated`, without the user's session.
 /// Whether a page the extension refuses may load with no session in the quiet client (ADR 0066):
 /// under the extension, for a page that has no business with the user's session (`isolated`: not
 /// one the site's entry reads with it), that no action reads (`acting`), and whose site doesn't
@@ -2948,6 +2940,7 @@ fn may_load_without_session(via: Via, isolated: bool, acting: bool, backend: Bac
     via == Via::User && isolated && !acting && backend != Backend::User
 }
 
+/// How a page loads in `via`, as [`trace`] says it: `isolated`, without the user's session.
 fn by(via: Via, isolated: bool) -> &'static str {
     match (via, isolated) {
         (Via::Own, false) => "ssoxy's own browser",

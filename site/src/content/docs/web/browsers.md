@@ -66,7 +66,9 @@ its pages: `quiet`, `browser`, or both.
 - It goes at the pace of the browser (one page load per host every 1.5 seconds, four at a time),
   sends the cookies your session holds for the hosts that may see it (and none elsewhere), reads
   at most 8 MiB of a page (as it unpacks), and uses no proxy. When a proxy is set on your machine,
-  the quiet fetch doesn't start, a line says so, and your browser loads the pages.
+  the quiet fetch doesn't start: under `cookies` and `capture` a line says so and ssoxy's own
+  browser loads the pages, and under `extension` nothing is said and every site you haven't allowed
+  waits for your click.
 - Under `extension` it is for sites you haven't allowed there, below. When the extension can't be
   reached the call fails, as above, instead of loading the page another way.
 - It trusts the certificates your system trusts, besides the Mozilla roots it carries, so a network

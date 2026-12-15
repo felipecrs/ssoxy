@@ -4,7 +4,7 @@
 //! Under the methods `cookies` and `capture` it is the first try for a page whose content is in the
 //! response ([`Quiet::fetch`]). Under `extension` the user's browser loads every page it may, and
 //! this client loads one only after the extension refused the site, with no session at all
-//! ([`Quiet::fetch_anonymous`], ADR 0066): [`crate::browser::Browser`] is the only caller, and the
+//! ([`Anonymous`], ADR 0066): [`crate::browser::Browser`] is the only caller, and the
 //! source test `tests/no_fallback.rs` keeps it so. It never answers a captcha, a bot check, a
 //! sign-in or a consent page: it returns the page as it came, and the tools judge it as they judge
 //! a browser's, so those stay `needs_user`. When a response says in its markup that it needs its
@@ -136,9 +136,9 @@ pub(crate) struct Quiet {
     /// Without any cookie, and unable to reach this machine or its network: for the pages the
     /// user's browser refused (ADR 0066).
     anonymous: wreq::Client,
-    /// Whether the anonymous client may reach private addresses: only a test's, whose server is on
-    /// the loopback.
-    private_ok: bool,
+    /// The hosts the anonymous client may reach whatever their address: only a test's, whose server
+    /// is on the loopback.
+    reachable: Vec<String>,
     jar: Arc<Jar>,
     /// `Accept-Language` for the browser's `--lang`, when the config sets one.
     language: Option<HeaderValue>,
@@ -169,24 +169,23 @@ impl Quiet {
         Quiet::build(kind, lang, roots)
     }
 
-    /// [`Quiet::with`] whose anonymous client may reach private addresses: a test's server on the
-    /// loopback.
+    /// [`Quiet::with`] whose anonymous client may reach the hosts `reachable` names (such as
+    /// `127.0.0.1`) whatever their address: a test's servers on the loopback.
     #[cfg(test)]
-    fn with_private(kind: BrowserKind) -> Result<Quiet> {
-        Quiet::build_with(kind, None, None, true)
+    pub(crate) fn with_reachable(kind: BrowserKind, reachable: &[&str]) -> Result<Quiet> {
+        let reachable = reachable.iter().map(|h| (*h).to_owned()).collect();
+        Quiet::build_with(kind, None, None, reachable)
     }
 
     fn build(kind: BrowserKind, lang: Option<&str>, roots: Option<CertStore>) -> Result<Quiet> {
-        Quiet::build_with(kind, lang, roots, false)
+        Quiet::build_with(kind, lang, roots, Vec::new())
     }
 
-    /// `private_ok` lets the anonymous client reach private addresses: only for tests, whose
-    /// servers are on the loopback.
     fn build_with(
         kind: BrowserKind,
         lang: Option<&str>,
         roots: Option<CertStore>,
-        private_ok: bool,
+        reachable: Vec<String>,
     ) -> Result<Quiet> {
         let (major, profile) = choose(installed(kind));
         let platform = match () {
@@ -225,8 +224,8 @@ impl Quiet {
         Ok(Quiet {
             session: build(Some(&jar), None)?,
             bare: build(None, None)?,
-            anonymous: build(None, Some(PublicOnly(private_ok)))?,
-            private_ok,
+            anonymous: build(None, Some(PublicOnly(reachable.clone())))?,
+            reachable,
             jar,
             // The config's `--lang`, else the machine's own, as the browser's default is.
             language: lang
@@ -300,11 +299,17 @@ impl Quiet {
         self.fetch_within(url, load, paced, TOTAL, false).await
     }
 
+    /// The client as the extension's path may hold it: it loads a page with no session and does
+    /// nothing else ([`Anonymous`]).
+    pub(crate) fn anonymous(&self) -> Anonymous<'_> {
+        Anonymous(self)
+    }
+
     /// [`Quiet::fetch`] with no session at all, for a site the user's browser refused (ADR 0066):
-    /// the client has no jar, whatever `load` says, and it can reach neither this machine nor its
-    /// network, as the extension's gate used to keep it from a page of them. A name that resolves
-    /// only to such addresses, or a redirect there, fails the load.
-    pub(crate) async fn fetch_anonymous(
+    /// the client has no jar, whatever `load` says, and it refuses the ranges reserved for this
+    /// machine and its network, as the extension's gate used to keep it from a page of them. A name
+    /// that resolves only to such addresses, or a redirect there, fails the load.
+    async fn fetch_anonymous(
         &self,
         url: &Url,
         load: &Load,
@@ -354,7 +359,7 @@ impl Quiet {
             }
             let client = match (anonymous, bare) {
                 (true, _) => {
-                    reach(&at, self.private_ok)?;
+                    reach(&at, &self.reachable)?;
                     &self.anonymous
                 }
                 (false, true) => &self.bare,
@@ -381,6 +386,23 @@ impl Quiet {
             "{} redirected the quiet client more than {HOPS} times",
             short(url)
         )
+    }
+}
+
+/// The quiet client as the user's-browser path may hold it (ADR 0066): its one method loads a page
+/// with no cookie, and the client's session, its jar and its seeding are out of its reach. The
+/// compiler keeps that path to the one load.
+pub(crate) struct Anonymous<'a>(&'a Quiet);
+
+impl Anonymous<'_> {
+    /// [`Quiet::fetch_anonymous`].
+    pub(crate) async fn fetch(
+        &self,
+        url: &Url,
+        load: &Load,
+        paced: &Mutex<HashMap<String, Instant>>,
+    ) -> Result<Page> {
+        self.0.fetch_anonymous(url, load, paced).await
     }
 }
 
@@ -426,22 +448,25 @@ fn public(ip: IpAddr) -> bool {
                 || s[0] & 0xfe00 == 0xfc00
                 || s[0] & 0xffc0 == 0xfe80
                 || s[0] & 0xffc0 == 0xfec0
-                // 2001:db8::/32 (documentation)
-                || (s[0] == 0x2001 && s[1] == 0x0db8))
+                // 2001:db8::/32 (documentation), 64:ff9b:1::/48 (local-use NAT64)
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1))
         }
     }
 }
 
-/// Fails when `url` names an address that is not the public internet's. A name is not looked at
-/// here: [`PublicOnly`] filters what it resolves to, as the client connects.
-fn reach(url: &Url, private_ok: bool) -> Result<()> {
+/// Fails when `url` names an address that is not the public internet's, unless its host is one of
+/// `reachable` (a test's). A name is not looked at here: [`PublicOnly`] filters what it resolves
+/// to, as the client connects.
+fn reach(url: &Url, reachable: &[String]) -> Result<()> {
     let ip = match url.host() {
         Some(Host::Ipv4(a)) => Some(IpAddr::V4(a)),
         Some(Host::Ipv6(a)) => Some(IpAddr::V6(a)),
         _ => None,
     };
+    let named = |host: &str| reachable.iter().any(|r| r == host);
     match ip {
-        Some(ip) if !private_ok && !public(ip) => bail!(
+        Some(ip) if !named(url.host_str().unwrap_or_default()) && !public(ip) => bail!(
             "{} is an address on this machine or its network, which ssoxy's quiet client does not \
              load for a site the user hasn't allowed",
             short(url)
@@ -450,17 +475,27 @@ fn reach(url: &Url, private_ok: bool) -> Result<()> {
     }
 }
 
+/// What a name resolved to, less every address that is not the public internet's, unless the name
+/// is one of `reachable` (a test's).
+fn only_public(found: Vec<SocketAddr>, name: &str, reachable: &[String]) -> Vec<SocketAddr> {
+    let named = reachable.iter().any(|r| r == name);
+    found
+        .into_iter()
+        .filter(|a| named || public(a.ip()))
+        .collect()
+}
+
 /// The anonymous client's resolver: the system's, minus every address that is not the public
 /// internet's. What the client connects to is what this returned, so a name that resolves to a
 /// private address, and a name that resolves to one only on the second look, never reach it.
-struct PublicOnly(bool);
+struct PublicOnly(Vec<String>);
 
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
-        let private_ok = self.0;
+        let reachable = self.0.clone();
         Box::pin(async move {
             let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public: Vec<SocketAddr> = found.filter(|a| private_ok || public(a.ip())).collect();
+            let public = only_public(found.collect(), name.as_str(), &reachable);
             if public.is_empty() {
                 return Err(std::io::Error::other(format!(
                     "{name} resolves only to addresses on this machine or its network"
@@ -1185,6 +1220,7 @@ mod tests {
             "fec0::1",
             "ff02::1",
             "2001:db8::1",
+            "64:ff9b:1::1",
             // An IPv4 address inside an IPv6 one is the IPv4 address.
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.1",
@@ -1197,7 +1233,7 @@ mod tests {
 
     #[test]
     fn an_address_in_the_url_is_refused_however_it_is_written() {
-        let refused = |url: &str| reach(&Url::parse(url).unwrap(), false).is_err();
+        let refused = |url: &str| reach(&Url::parse(url).unwrap(), &[]).is_err();
         // The url crate reads these as the loopback and the private addresses they are.
         for url in [
             "http://127.0.0.1/",
@@ -1223,8 +1259,68 @@ mod tests {
         ] {
             assert!(!refused(url), "{url}");
         }
-        // Unless a test says so.
-        assert!(reach(&Url::parse("http://127.0.0.1/").unwrap(), true).is_ok());
+        // Unless a test names the host.
+        let named = ["127.0.0.1".to_owned()];
+        assert!(reach(&Url::parse("http://127.0.0.1/").unwrap(), &named).is_ok());
+        assert!(reach(&Url::parse("http://10.0.0.1/").unwrap(), &named).is_err());
+    }
+
+    #[test]
+    fn a_name_that_resolves_to_both_keeps_only_the_public_address() {
+        let addr = |s: &str| SocketAddr::new(s.parse().unwrap(), 443);
+        let found = vec![addr("10.0.0.7"), addr("93.184.216.34"), addr("::1")];
+        let kept = only_public(found.clone(), "rebinding.example", &[]);
+        assert_eq!(kept, vec![addr("93.184.216.34")]);
+        // Only private ones: nothing is left to connect to.
+        let none = only_public(vec![addr("127.0.0.1"), addr("fd00::1")], "x.example", &[]);
+        assert!(none.is_empty());
+        // A name a test lists keeps what it resolved to.
+        assert_eq!(
+            only_public(found.clone(), "x.test", &["x.test".into()]),
+            found
+        );
+    }
+
+    /// A redirect is checked at each hop, not only at the first address: the first host is
+    /// reachable, the one it sends the client to is not.
+    #[tokio::test]
+    async fn a_redirect_to_a_private_address_is_refused_at_its_hop() {
+        let (inside, hits) = serve(|_, _, _| html("<main>inside</main>")).await;
+        let (port, _) = serve(move |path, _, _| match path {
+            "/metadata" => (
+                302,
+                vec![(
+                    "Location".into(),
+                    format!("http://169.254.169.254:{inside}/latest"),
+                )],
+                String::new(),
+            ),
+            "/name" => (
+                302,
+                vec![("Location".into(), format!("http://localhost:{inside}/"))],
+                String::new(),
+            ),
+            _ => html("<main>start</main>"),
+        })
+        .await;
+        let q = Quiet::with_reachable(BrowserKind::Chrome, &["127.0.0.1"]).unwrap();
+        // The first host loads, as a test's server is named.
+        let url = |path: &str| Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+        let fetch = |path: &'static str| {
+            let q = &q;
+            let at = url(path);
+            async move {
+                q.fetch_anonymous(&at, &Load::default(), &Mutex::default())
+                    .await
+            }
+        };
+        assert!(fetch("/").await.unwrap().html.contains("start"));
+        for path in ["/metadata", "/name"] {
+            let e = fetch(path).await.map(drop).unwrap_err();
+            let said = format!("{e:#}");
+            assert!(said.contains(" machine or its network"), "{path}: {said}");
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -1262,7 +1358,7 @@ mod tests {
     async fn an_anonymous_load_sends_no_session_to_any_host() {
         let (port, _) =
             serve(|_, cookie, _| html(&format!("<main>cookie: [{cookie}]</main>"))).await;
-        let q = Quiet::with_private(BrowserKind::Chrome).unwrap();
+        let q = Quiet::with_reachable(BrowserKind::Chrome, &["127.0.0.1"]).unwrap();
         q.seed("127.0.0.1", &[cookie("sid", "127.0.0.1", false, None)]);
         // The load is of a host in the session's scope and not isolated: the session client would
         // send the cookie.
