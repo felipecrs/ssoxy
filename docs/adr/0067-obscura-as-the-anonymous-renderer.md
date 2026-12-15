@@ -401,9 +401,11 @@ commit before and after:
 |---|---|---|---|
 | `panic = "abort"`, no obscura (shipped) | 23,053,312 B | 10,399,420 B | 17.5, 17.6, 17.8 ms |
 | `panic = "unwind"`, no obscura | 30,715,904 B (+7.66 MB) | not measured | 17.8, 18.0, 17.8 ms |
-| `panic = "unwind"`, obscura embedded | **83,260,928 B** (+52.5 MB more, +60.2 MB in all) | **32,745,188 B** (+22.3 MB) | 18.1, 18.1, 20.8 ms |
+| `panic = "unwind"`, obscura embedded | **83,266,560 B** (+52.5 MB more, +60.2 MB in all) | **32,750,416 B** (+22.4 MB) | 18.1, 18.1, 20.8 ms; again after the last change: 22.2, 17.9, 18.0 ms |
 
-Three rounds each, interleaved. A run that never draws a page starts no thread and no V8, so
+Three rounds each, interleaved. The first build of the last row had the engine through its
+`obscura` wrapper crate (83,260,928 B); the table is the build of the head, through its two engine
+crates, a few kilobytes more. A run that never draws a page starts no thread and no V8, so
 start-up is the same within noise, as the spike found. The release build took about 12 minutes
 here with another build running, which is not a measurement of build time. Not measured: the
 memory and the time of a load on a real site. A load of the test web's script-built page took
