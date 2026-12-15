@@ -13,12 +13,13 @@ Two settings decide it, and they are about different things:
   copies the session from a browser's DevTools ([the methods](/concepts/methods/)).
 - **Which browser loads the pages.** One of two, and ssoxy never switches to the other
   ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
-  your running browser, which `extension` picks, or ssoxy's own, which `cookies` and `capture` pick,
-  and `render` names ([below](#read-the-session-in-one-browser-and-load-the-pages-in-another)).
+  your running browser, which `extension` picks, or ssoxy's own, which `cookies` and `capture` pick
+  and `extension` picks when `render` is set. `render` names it
+  ([below](#read-the-session-in-one-browser-and-load-the-pages-in-another)).
 
 | `method` | The session is in | The pages load in |
 |---|---|---|
-| `extension` (the default) | The browser that runs the extension: `browser` picks it when it runs in several | The same browser, in background tabs |
+| `extension` (the default) | The browser that runs the extension: `browser` picks it when it runs in several | The same browser, in background tabs; with `render`, ssoxy's own browser, which the extension's session is copied into |
 | `cookies` | The cookie store of `browser` | ssoxy's own browser: `render`, else `browser`, else the first installed |
 | `capture` | `browser`, copied from its DevTools | The same |
 
@@ -83,16 +84,22 @@ The same as `ssoxy web mcp --method cookies --browser chrome --render brave`.
 Chrome's policy no longer stops the call, and the answer's `via.browser` says `brave`.
 
 - That example is for macOS and Linux. On Windows, `cookies` can't read Chrome or Edge 127 and later
-  ([why](/reference/browsers/)): read a browser it can, such as Firefox (`"browser": "firefox"`), or
-  use `extension`, which needs no DevTools and so no `render` where a policy blocks them.
+  ([why](/reference/browsers/)): read the session through the extension instead,
+  `{"web": {"method": "extension", "browser": "chrome", "render": "brave"}}`, or from a browser
+  `cookies` can read, such as Firefox (`"browser": "firefox"`).
 - `render` takes the Chromium-based names `--browser` takes: `chrome`, `edge`, `brave`,
   `chromium` and `vivaldi`. Not set, it is the browser the session is in when that is
   Chromium-based, else the first of them that is installed. `browser` not set is the first
   installed too, whatever `render` says.
-- The `extension` method refuses it: your own browser loads the pages there, with the session it
-  holds, so there is nothing to choose. Remove it, or pass `--method cookies`.
+- Under `extension`, `render` makes ssoxy start a browser of its own instead of your browser
+  loading the pages, and read the session through the extension, which hands over the cookies of a
+  site you allowed in its popup. The pages load in that browser, and a site you haven't allowed
+  there loads with no session: if it shows a sign-in page, the answer tells you to allow it. Sites
+  marked `"browser": "user"` still load only in your own browser, so with `render` they fail with
+  `extension_required`, as they do under `cookies`.
 - ssoxy copies your session into the browser that loads the pages, only for the hosts in `allow`,
-  as it does when that browser is also the one you read it from.
+  as it does when that browser is also the one you read it from. Under `extension` the site must
+  be allowed in the extension too.
 - `capture` still drives `browser`'s DevTools to copy the session, so a policy that stops DevTools
   there stops it.
 - `SSOXY_BROWSER_PATH`, when it is set, is the executable of the browser ssoxy starts, whichever
@@ -219,7 +226,8 @@ one with `ssoxy allow add intranet.example.org`:
 
 `"*"` lets every host load with your session: any page an agent opens could then read what you
 see signed in. An agent can't change the list. Here the list is for ssoxy's own browser; under
-`extension` your permission in the extension decides, and `allow` is not read. An agent with a shell can
+`extension` your permission in the extension decides, and `allow` is not read, unless `render` is set:
+then both must allow a host. An agent with a shell can
 run `ssoxy allow add`, as it can edit any of your files; the MCP tools can't. When a host outside it sends ssoxy's own browser to a
 sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy

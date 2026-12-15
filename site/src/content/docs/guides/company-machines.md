@@ -253,8 +253,9 @@ The capture method needs DevTools too, so `DeveloperToolsAvailability` = `2` sto
 
 A policy applies to the browser it is set for. Where IT manages Chrome and not Brave, keep the
 session where it is and let Brave load the pages: `--render brave`, or `"web": {"render": "brave"}`
-in the config file, with `cookies` reading Chrome (on Windows only a browser it can read, not
-Chrome or Edge 127 and later). The check above then runs on Brave. See
+in the config file. The session is read from Chrome by `cookies` (on Windows only from a browser it
+can read, not Chrome or Edge 127 and later) or through the extension, which reads Chrome's on any
+OS. The check above then runs on Brave. See
 [Which browser loads the pages](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another).
 
 A policy from a cloud-managed Chrome (Chrome Browser Cloud Management) can reach a new profile

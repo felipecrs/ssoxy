@@ -289,7 +289,7 @@
           ]
         },
         "render": {
-          "description": "The browser ssoxy starts, without a window, to load the pages of `ssoxy web` under the `cookies` and `capture` methods, with your session copied in: `{\"method\": \"cookies\", \"browser\": \"chrome\", \"render\": \"brave\"}` reads Chrome's cookie store and loads the pages in Brave. Not set, it is the `browser` when that is Chromium-based, and else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Set it where a policy of your organization stops ssoxy from starting the browser your session is in (`chrome://policy`). The `extension` method refuses it: your own browser loads the pages there, with the session it holds.",
+          "description": "The browser ssoxy starts, without a window, to load the pages of `ssoxy web`, with your session copied in: `{\"method\": \"cookies\", \"browser\": \"chrome\", \"render\": \"brave\"}` reads Chrome's cookie store and loads the pages in Brave. Under `cookies` and `capture`, not set, it is the `browser` when that is Chromium-based, and else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Under `extension`, not set, your own browser loads the pages and keeps the session; set, ssoxy asks the extension for the session of each site you allowed there and loads the pages in this browser. Set it where a policy of your organization stops ssoxy from starting the browser your session is in (`chrome://policy`).",
           "enum": [
             "chrome",
             "edge",
@@ -382,7 +382,7 @@
       "description": "What ssoxy keeps in its local log, `log.jsonl` in its data folder (ADR 0042, ADR 0044)."
     },
     "method": {
-      "description": "Where ssoxy gets your session from, for the sites without a `method` of their own and for `ssoxy web` unless `web` names another: `extension` when not set. In `ssoxy web`, `extension` also loads the pages in your own browser, which keeps the session; `cookies` and `capture` copy the session into a browser of ssoxy's own, which `web.render` names.",
+      "description": "Where ssoxy gets your session from, for the sites without a `method` of their own and for `ssoxy web` unless `web` names another: `extension` when not set. In `ssoxy web`, `extension` also loads the pages in your own browser, which keeps the session, unless `web.render` names a browser for ssoxy to start; `cookies` and `capture` always copy the session into a browser of ssoxy's own, which `web.render` can name.",
       "enum": [
         "cookies",
         "extension",

@@ -411,7 +411,7 @@ Usage: ssoxy web mcp [OPTIONS]
 
 Options:
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -424,7 +424,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -475,7 +475,7 @@ Options:
           [default: 1]
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -488,7 +488,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -550,7 +550,7 @@ Options:
           [default: 5000]
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -563,7 +563,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -615,7 +615,7 @@ Options:
           A URL path, such as `/api/v4/search`: the shape of what the page's own request to a path ending with it answers, as JSON, never a value. ssoxy calls that request again in the page, once, with your session, as a `page_request` of a catalog entry does: a `GET`, which a page that changes something on a `GET` would do again
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -628,7 +628,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -703,7 +703,7 @@ Options:
           Price each result after the best cashback or points program pays back at its store, from the cashback site: one more page load per seller, at most 6. `--sort price` then sorts by that price
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -716,7 +716,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -796,7 +796,7 @@ Options:
           Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read, from the cashback site: one more page load per seller, at most 6. The places keep their order
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -809,7 +809,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -887,7 +887,7 @@ Options:
           Price each result after the best cashback or points program pays back at who sells it (the airline when the site names no one else), from the cashback site: one more page load per seller, at most 6. `--sort price` then sorts by that price
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -900,7 +900,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -949,7 +949,7 @@ Options:
           A promotions page to read, by its id in the catalog. Repeatable. Without it, the default ones
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -962,7 +962,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1008,7 +1008,7 @@ Arguments:
 
 Options:
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -1021,7 +1021,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1075,7 +1075,7 @@ Options:
           [default: 1]
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -1088,7 +1088,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1202,7 +1202,7 @@ Options:
           Run each case against the page `web catalog new` saved for the entry, in the `fixtures` folder of your catalog, with no browser and no network. Without entries, every one of yours that has a saved page
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -1215,7 +1215,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1273,7 +1273,7 @@ Options:
           Save it without asking. It still refuses to replace a file: remove it first
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -1286,7 +1286,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1356,7 +1356,7 @@ Options:
           A value for one of the action's params, as NAME=VALUE. Repeatable
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -1369,7 +1369,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1411,7 +1411,7 @@ Usage: ssoxy web actions notify [OPTIONS]
 
 Options:
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -1424,7 +1424,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
@@ -1479,7 +1479,7 @@ Options:
           The id of an item to act on, from `actions list`. Repeatable. Without it, every item that is open now
 
       --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own (see `--render`). Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
@@ -1492,7 +1492,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi]
 
       --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Refused under `extension`. Default: `web.render` in the ssoxy config file, else the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
           [possible values: chrome, edge, brave, chromium, vivaldi]
 

@@ -1352,7 +1352,7 @@ impl<B: Browse> Web<B> {
                 ),
                 format!(
                     "to let ssoxy load {host}, install the ssoxy extension (`ssoxy setup`) \
-                     and pass `--method extension`, or set `web.method` (or `method`) to `extension` in ssoxy's config file."
+                     and pass `--method extension` and no `--render`, or set `web.method` (or `method`) to `extension` in ssoxy's config file, with no `web.render`."
                 ),
             );
         }

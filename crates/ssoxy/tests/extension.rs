@@ -1443,3 +1443,101 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
         "only what install wrote goes"
     );
 }
+
+/// A web server that sends its sign-in page with a 401 to anyone who isn't sending the cookie
+/// `session=session-value`, and a page of its own to anyone who is. Returns its port.
+fn walled_server() -> u16 {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_lowercase();
+            let (status, body) = match request.contains("session=session-value") {
+                true => (
+                    "200 OK",
+                    "<!doctype html><title>Your page</title><main><h1>Your orders</h1><p>Two orders \
+                     are waiting for you, and this text is only for a signed-in visitor.</p></main>",
+                ),
+                false => (
+                    "401 Unauthorized",
+                    "<!doctype html><title>Sign in</title><main><h1>Sign in</h1><form><input \
+                     type=password name=p></form><p>Sign in to see your orders.</p></main>",
+                ),
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    port
+}
+
+/// `--render` under the extension (ADR 0068): ssoxy's own browser loads the page, and the session
+/// is the one the extension answers with, for the site it was asked about. The extension here is
+/// the test process; the quiet fetch carries the page, so no browser has to be installed.
+#[test]
+fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
+    let port = walled_server();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("chrome"));
+    assert_eq!(ext.recv(), ready(json!("chrome")));
+
+    let url = format!("http://127.0.0.1:{port}/orders");
+    let web = Command::new(BIN)
+        .args([
+            "web",
+            "fetch",
+            &url,
+            "--method",
+            "extension",
+            "--render",
+            "brave",
+            "--json",
+        ])
+        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_HOME", dir.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(dir.path(), &["127.0.0.1"]),
+        )
+        .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
+        .env("SSOXY_NO_OPEN", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ssoxy web");
+    // The page said sign in, and the session is what the extension says it is for this site.
+    let req = ext.recv();
+    assert_eq!(req["type"], "cookies", "request: {req}");
+    assert_eq!(req["url"], format!("{url}"), "request: {req}");
+    ext.send(json!({
+        "type": "cookies",
+        "id": req["id"],
+        "cookies": [chrome_cookie("session", "/", None)],
+    }));
+
+    let out = web.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let content = got["data"]["content"].as_str().unwrap_or_default();
+    assert!(content.contains("Two orders are waiting"), "{got}");
+    // The extension is the session's, and the browser that was named is the one that loads.
+    assert_eq!(got["data"]["via"]["method"], "extension", "{got}");
+    assert_eq!(got["data"]["via"]["browser"], "brave", "{got}");
+}
