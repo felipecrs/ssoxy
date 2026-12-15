@@ -63,9 +63,10 @@ a line on each site, as in
 
 ## Read the session in one browser and load the pages in another
 
-`render` is for a machine where the browser your session is in can't be the one ssoxy starts. Say
-your organization sets `RemoteDebuggingAllowed` to `false` in Chrome and doesn't manage Brave:
-read the cookies from Chrome, and let Brave load the pages.
+`render` is for a machine where the browser your session is in can't be the one ssoxy starts: one
+ssoxy can't drive (Firefox), or one your organization's policy stops. Say Chrome has
+`RemoteDebuggingAllowed` set to `false` and Brave isn't managed: read the cookies from Chrome, and
+let Brave load the pages.
 
 ```jsonc
 {
@@ -81,16 +82,21 @@ The same as `ssoxy web mcp --method cookies --browser chrome --render brave`.
 [The policy check](/guides/company-machines/#devtools) runs on the browser that loads the pages, so
 Chrome's policy no longer stops the call, and the answer's `via.browser` says `brave`.
 
+- That example is for macOS and Linux. On Windows, `cookies` can't read Chrome or Edge 127 and later
+  ([why](/reference/browsers/)): read a browser it can, such as Firefox (`"browser": "firefox"`), or
+  use `extension`, which needs no DevTools and so no `render` where a policy blocks them.
 - `render` takes the Chromium-based names `--browser` takes: `chrome`, `edge`, `brave`,
-  `chromium` and `vivaldi`. Not set, it is `browser` when that is Chromium-based, else the first of
-  them that is installed.
+  `chromium` and `vivaldi`. Not set, it is the browser the session is in when that is
+  Chromium-based, else the first of them that is installed. `browser` not set is the first
+  installed too, whatever `render` says.
 - The `extension` method refuses it: your own browser loads the pages there, with the session it
   holds, so there is nothing to choose. Remove it, or pass `--method cookies`.
 - ssoxy copies your session into the browser that loads the pages, only for the hosts in `allow`,
   as it does when that browser is also the one you read it from.
 - `capture` still drives `browser`'s DevTools to copy the session, so a policy that stops DevTools
-  there stops it. On Windows, `cookies` can't read Chrome or Edge 127 and later
-  ([why](/reference/browsers/)), so there the session has to be in a browser it can read.
+  there stops it.
+- `SSOXY_BROWSER_PATH`, when it is set, is the executable of the browser ssoxy starts, whichever
+  one `render` or `browser` names.
 - A catalog entry's `"render": true` is another thing: it says a site's pages need their scripts
   run ([the catalog format](/web/sites/)).
 

@@ -117,4 +117,20 @@ mod tests {
             assert!(attach_allowed(Err(stop.into())).is_err());
         }
     }
+
+    /// The error of a blocked browser names the policy, and what can be done: load the pages in
+    /// another browser (ADR 0068).
+    #[test]
+    fn the_policy_error_names_the_browser_the_policy_and_the_flag_that_loads_pages_elsewhere() {
+        let said = format!("{:#}", policy_blocked(BrowserKind::Chrome));
+        assert!(
+            said.starts_with("your organization disallows remote debugging in Chrome"),
+            "{said}"
+        );
+        assert!(said.contains("chrome://policy"), "{said}");
+        assert!(
+            said.contains("--render") && said.contains("web.render"),
+            "{said}"
+        );
+    }
 }

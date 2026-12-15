@@ -825,8 +825,9 @@ impl Config {
         found.map(|(n, s)| (n.as_str(), s))
     }
 
-    /// The method `ssoxy web` loads pages with: `web`'s `method`, else the top-level one, else the
-    /// default. A `--method` flag overrides it.
+    /// The method `ssoxy web` gets your session with, which also says who loads the pages
+    /// (`extension`: your own browser): `web`'s `method`, else the top-level one, else the default.
+    /// A `--method` flag overrides it.
     pub fn web_method(&self) -> Method {
         self.web_method_from().0
     }

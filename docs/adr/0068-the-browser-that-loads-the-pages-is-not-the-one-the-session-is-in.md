@@ -38,7 +38,8 @@ browser ssoxy starts to load the pages.**
   browser itself, over a pipe, as it always has ([ADR 0003](0003-devtools-cookie-sources.md)).
   Not set, the browser is what it was before: `browser` when it is Chromium-based, else the first
   of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. A file or a command without the
-  key behaves as before.
+  key behaves as before. `render` alone, with no `browser` named, reads the session from the first
+  installed browser, as `browser` unset always did, and loads the pages in `render`.
 - The policy check and the browser's start use `render`; the cookie reader and the capture use
   `browser`. `via.browser` in an answer says the browser that loaded the pages, as it did.
 - **`extension` refuses `render`**, with a usage error, in `ssoxy web` and in the dashboard's
@@ -52,7 +53,9 @@ browser ssoxy starts to load the pages.**
 
 The key is called `render` because the owner called it that. A catalog entry also has a `render`
 key (`"render": true`: load this site's pages with their scripts running). They are in different
-files and mean different things; the docs of each say so.
+files and mean different things; the docs of each say so. The embedded engine of
+[ADR 0067](0067-obscura-as-the-anonymous-renderer.md), if it ships, is a third thing people call a
+renderer: it isn't a browser, so it would be another value of this key, not another key.
 
 ## Alternatives
 
@@ -73,11 +76,14 @@ files and mean different things; the docs of each say so.
 ## Consequences
 
 - The case above works with `{"method": "cookies", "browser": "chrome", "web": {"render":
-  "brave"}}`, or `--method cookies --browser chrome --render brave`.
+  "brave"}}`, or `--method cookies --browser chrome --render brave`, on macOS and Linux.
 - On Windows the `cookies` method can't read Chrome or Edge 127 and later (App-Bound Encryption),
-  so that file is for macOS and Linux, and for Windows when the session is in Brave, Vivaldi or
-  another browser it can read. There the pair `cookies` with `browser: brave` loads pages in Brave
-  as before, and `render` is for a second browser.
+  so a session there is read from a browser it can (Firefox, or a closed Brave or Vivaldi), or
+  through the extension. A Chrome that a policy blocks is the extension's case on Windows, which
+  loads the pages in Chrome with no DevTools, so `render` has little to add there until it works
+  under `extension` too.
+- `SSOXY_BROWSER_PATH` names the executable whichever browser `render` or `browser` says, as it did
+  for `browser`; the policy error and `via.browser` still say the name.
 - `capture` drives `browser`'s DevTools to copy the session, so a policy that blocks DevTools in
   that browser still stops it; `render` only moves the browser that loads the pages.
 - Nothing is migrated: the key is new, and no old key changes.
