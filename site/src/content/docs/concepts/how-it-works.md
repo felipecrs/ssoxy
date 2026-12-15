@@ -105,8 +105,9 @@ login page and shows a [dialog](/reference/dialogs-and-notifications/#dialogs) (
 several ssoxy processes hit the same site.
 
 The `cookies` and `capture` methods open the page in the browser they read, since logging in to
-another one would not help. The `extension` method opens it in your default browser, so sign in in
-the browser that runs the extension.
+another one would not help. The `extension` method opens it in the browser that runs the extension
+(the one `browser` names in the config file, or `--browser`), and in your default browser when
+neither says which.
 
 Then ssoxy answers `401` and keeps running. A call works again once ssoxy sees your new login, with
 no restart.
