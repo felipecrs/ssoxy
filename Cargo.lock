@@ -5025,6 +5025,7 @@ dependencies = [
  "regex-automata",
  "rmcp",
  "rustls",
+ "rustls-native-certs",
  "schemars",
  "serde",
  "serde_ignored",
@@ -5043,6 +5044,7 @@ dependencies = [
  "tokio-util",
  "unicode-normalization",
  "url",
+ "webpki-root-certs",
  "wreq",
  "wreq-util",
 ]

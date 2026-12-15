@@ -66,9 +66,13 @@ its pages: `quiet`, `browser`, or both.
   the quiet fetch doesn't start, a line says so, and your browser loads the pages.
 - Under `extension` there is no quiet fetch: your browser loads every page, and when the extension
   can't be reached the call fails, as above, instead of loading the page another way.
+- It trusts the certificates your system trusts, besides the Mozilla roots it carries, so a network
+  that inspects TLS works when the company's root is installed where the system keeps them
+  ([company machines](/guides/company-machines/#proxies-and-tls-inspection)); `SSL_CERT_FILE` and
+  `SSL_CERT_DIR` replace the system's store. It never skips the check.
 - `"web": {"quiet": false}` in the config file turns it off. Do that where only a browser gets
-  through to a site: a network that inspects TLS, or a firewall that lets only the browser out,
-  makes the quiet fetch fail with a message that says so.
+  through to a site: a firewall that lets only the browser out, or a TLS inspection whose root
+  isn't in the system's store, makes the quiet fetch fail with a message that says so.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and

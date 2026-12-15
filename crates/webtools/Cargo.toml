@@ -74,6 +74,11 @@ tempfile = "3.27.0"
 # exists upstream (https://github.com/0x676e67/wreq/issues/1254 is the version numbering reset that
 # made it so). Move to a wreq whose `wreq-rt` is stable, once there is one.
 wreq = { version = "0.16.5", features = ["cookies", "cookies-psl", "gzip", "brotli", "deflate", "zstd", "stream"] }
+# The roots the quiet client trusts (ADR 0064): wreq's own bundled Mozilla roots, which it offers no
+# way to add to, and the machine's store, read as the proxy's client reads it. Both are already in
+# the tree, through wreq and reqwest.
+webpki-root-certs = "1.0.12"
+rustls-native-certs = "0.8.5"
 # The Chrome profiles (cipher suites, extensions, HTTP/2 settings and header order, per version).
 wreq-util = { version = "0.2.1", features = ["emulation-compression"] }
 # A quiet page's bytes as text, as a browser reads them (byte order mark, header, `<meta charset>`,

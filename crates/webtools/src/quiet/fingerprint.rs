@@ -408,6 +408,81 @@ async fn the_quiet_client_opens_a_connection_as_chrome_does() {
     assert!(h2.accept_encoding.contains("br"), "{h2:?}");
 }
 
+/// A server whose certificate no bundled root vouches for fails the handshake, with a hint that
+/// names where to install the root; once its root is in what the client trusts (the platform's
+/// store, in a run), the same server answers. The bundled roots stay in either case (ADR 0064).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_the_machine_trusts_is_trusted_and_the_check_is_never_off() {
+    let lab = lab().await;
+    let url = Url::parse(&format!("https://localhost:{}/", lab.port)).unwrap();
+    let fetch = |extra: Option<&[u8]>| {
+        let roots = roots_with(extra.into_iter()).unwrap();
+        let quiet = Quiet::build(BrowserKind::Chrome, None, Some(roots)).unwrap();
+        let url = url.clone();
+        async move { quiet.fetch(&url, &Load::default(), &Mutex::default()).await }
+    };
+    let err = fetch(None).await.unwrap_err().to_string();
+    assert!(err.contains("failed the TLS handshake"), "{err}");
+    assert!(
+        err.contains("SSL_CERT_FILE") && err.contains("web.quiet"),
+        "{err}"
+    );
+    let page = fetch(Some(&lab.cert)).await.unwrap();
+    assert_eq!((page.status, page.html.as_str()), (200, "ok"));
+}
+
+/// Serializes the tests that set `SSL_CERT_FILE`: the process's environment is shared. No other
+/// test of this crate reads it.
+static ENV: Mutex<()> = Mutex::new(());
+
+/// The path a client is made through in a run (`platform_roots`), with `SSL_CERT_FILE` naming a PEM
+/// file that holds the lab's certificate: the root a security tool would have installed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_roots_a_run_trusts_come_from_the_systems_store() {
+    use base64::Engine as _;
+    let lab = lab().await;
+    let url = Url::parse(&format!("https://localhost:{}/", lab.port)).unwrap();
+    let pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        (base64::engine::general_purpose::STANDARD.encode(&lab.cert))
+            .as_bytes()
+            .chunks(64)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("root.pem");
+    std::fs::write(&file, pem).unwrap();
+    // Built with the variable set and then used: the store is read when the client is made.
+    let make = |path: &std::path::Path| {
+        let _env = lock(&ENV);
+        let before = std::env::var_os("SSL_CERT_FILE");
+        // SAFETY: every test that touches the variable holds `ENV`.
+        unsafe { std::env::set_var("SSL_CERT_FILE", path) };
+        let quiet = Quiet::on_platform_roots(BrowserKind::Chrome, None).unwrap();
+        match before {
+            Some(v) => unsafe { std::env::set_var("SSL_CERT_FILE", v) },
+            None => unsafe { std::env::remove_var("SSL_CERT_FILE") },
+        }
+        quiet
+    };
+    // An empty file: the system's store is replaced by nothing, and the lab is nobody's root.
+    let empty = dir.path().join("empty.pem");
+    std::fs::write(&empty, "").unwrap();
+    let err = (make(&empty)
+        .fetch(&url, &Load::default(), &Mutex::default())
+        .await)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("failed the TLS handshake"), "{err}");
+    let page = (make(&file)
+        .fetch(&url, &Load::default(), &Mutex::default())
+        .await)
+        .unwrap();
+    assert_eq!((page.status, page.html.as_str()), (200, "ok"));
+}
+
 /// A language the config sets changes the value of `Accept-Language` and nothing of how the
 /// request is sent: the same headers in the same order, as Chrome with `--lang` sends them.
 #[tokio::test(flavor = "multi_thread")]
