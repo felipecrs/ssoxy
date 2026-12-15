@@ -20,4 +20,7 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# Unwinding, not abort (ADR 0067): obscura, the renderer, catches the panics of its V8 ops so that
+# one does not unwind into V8's frames and abort the process, and `panic` is a setting of the
+# workspace as a whole, not of one crate.
+panic = "unwind"

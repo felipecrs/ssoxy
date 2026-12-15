@@ -10,9 +10,10 @@ const ARTICLE: usize = 200;
 /// reCAPTCHA element, about 27,000.
 const PAGE: usize = 2_000;
 
-/// What loaded a page. Under `extension`, the user's browser (ADR 0030), or the quiet tier with no
-/// session for a site the user hasn't allowed there (ADR 0066); under the methods that use ssoxy's
-/// own browser, the quiet tier first (ADR 0058).
+/// What loaded a page. Under `extension`, the user's browser (ADR 0030), or, with no session, for a
+/// site the user hasn't allowed there, the quiet tier (ADR 0066) and the renderer that draws what
+/// the quiet tier's page needs its scripts for (ADR 0067); under the methods that use ssoxy's own
+/// browser, the quiet tier first (ADR 0058).
 #[derive(
     Clone,
     Copy,
@@ -30,6 +31,9 @@ pub enum Tier {
     /// An HTTP request with Chrome's TLS and HTTP/2 fingerprint, for a page whose content is in
     /// the response: no page was rendered.
     Quiet,
+    /// ssoxy's embedded engine, which draws a page that needs its scripts, with no session of the
+    /// user's: under `extension`, for a site the user hasn't allowed there.
+    Renderer,
     /// A browser: the user's through the extension, or ssoxy's own, which renders the page.
     #[default]
     Browser,
@@ -600,11 +604,21 @@ pub fn asks_for_password(page: &Page) -> bool {
         && scripted(&page.html).select("input[type=password]").exists()
 }
 
-/// Whether a response of the quiet tier is an HTML page that shows no text of its own.
+/// Whether a response of the quiet tier, or a page the renderer drew, is an HTML page that shows no
+/// text of its own.
 pub fn shows_nothing(page: &Page) -> bool {
-    page.tier == Tier::Quiet
+    matches!(page.tier, Tier::Quiet | Tier::Renderer)
         && page.content_type.contains("html")
         && own_characters(&scripted(&page.html)) == 0
+}
+
+/// Whether a page the renderer drew still shows the signs of one its scripts have yet to fill in
+/// ([`needs_scripts`]'s): a script that failed, or one that needs more of a browser than the
+/// renderer is. It is no answer.
+pub fn still_a_shell(page: &Page) -> bool {
+    page.tier == Tier::Renderer
+        && page.content_type.contains("html")
+        && asks_for_scripts(&page.html)
 }
 
 /// Whether `html` shows the signs of a page its scripts fill in, and next to no text without them.

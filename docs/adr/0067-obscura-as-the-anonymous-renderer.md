@@ -1,7 +1,8 @@
 # ADR 0067: obscura is the anonymous renderer, not ssoxy's own browser
 
-Status: the direction is accepted (2026-12-14, the owner's decision); nothing of it is built. The
-owner asked on 2026-12-14 to integrate [obscura](https://github.com/h4ckf0r0day/obscura) and
+Status: accepted (2026-12-14, the owner's decision) and built (2026-12-15): `crates/webtools/src/render.rs`,
+reached only from `Browser::anonymous`; what each requirement turned out to be is in [What was
+built](#what-was-built-2026-12-15). The owner asked on 2026-12-14 to integrate [obscura](https://github.com/h4ckf0r0day/obscura) and
 replace what ssoxy has for loading pages with it, in the hope that it gets Google through the
 `cookies` method and lets code go. This ADR is the investigation, and what it led to: obscura does
 not replace ssoxy's own browser, and it is the planned renderer for the session-less load of
@@ -192,7 +193,8 @@ browser never starts.
 **Embedded, in every binary.** The owner accepts the size (+51.5 MB on disk, +19.9 MB zipped, no
 startup cost when unused, measured above), over a separate executable ssoxy would start as a child.
 The child process would make `panic = "unwind"` and the thread moot, at the price of a second
-download. Before it lands, each of these must be answered with a measurement, not assumed:
+download. Each of these had to be answered with a measurement, not assumed; the answers are in
+[What was built](#what-was-built-2026-12-15):
 
 - **`panic = "unwind"`** is a workspace-wide profile: what it does to the size and the behaviour of
   every ssoxy binary, which the spike (a crate that was not ssoxy) did not measure. If it is too
@@ -216,11 +218,171 @@ download. Before it lands, each of these must be answered with a measurement, no
 - **Marks and pace** are ssoxy's, as for any page: the same judgment of what comes back, the same
   1.5 s per host. `via.tiers` needs a word for it, and the docs say it.
 
+## What was built (2026-12-15)
+
+`Browser::anonymous` (ADR 0066) still fetches the page with the quiet client first, and a page that
+is an answer is returned as it was. A page that is not, but is a 2xx HTML page that no mark
+questions and either says that its scripts draw it (`needs_scripts`) or belongs to a site whose
+`render` says so, is drawn by the renderer, and what it drew is judged as the quiet page was
+(`answers`), with one more refusal: a drawn page that still shows a `<noscript>` that asks for
+JavaScript, or an empty app root, and next to no text (`still_a_shell`), is no answer, because a
+script of it failed or needed more of a browser than this is. Everything else is the click, as
+before. The renderer is reached from nowhere else (`tests/no_fallback.rs` reads the source for it),
+only when the quiet client is on (`web.quiet: false` and a proxy on the machine turn it off), and
+`via.tiers` says `renderer`. A load that scrolls, reads a file its scripts fetch or probes is not
+drawn: the renderer has no scroll, and the one page measured with scrolling came back with 12 of
+its 42 cards (above). It waits for a site's `ready`, or for the page's text to
+stand still for half a second (three seconds when `ready` never matches), at most 25 s as the
+quiet client does, and is paced as a second load of the host (1.5 s).
+
+Each requirement above, as it turned out:
+
+- **`panic = "unwind"`.** `ssoxy` is the one binary that ships (`e2e` and `xtask` are not default
+  members). Built twice from the same commit with the same flags (Windows x64, Rust 1.100.1,
+  `crt-static`, the release profile), without obscura: **23,053,312 bytes with `abort`,
+  30,715,904 with `unwind`: +7.66 MB, +33%**. The start-up is the same: `ssoxy --version`, median
+  of 30 runs, three rounds, 18.4, 17.8 and 18.0 ms with `abort` and 17.8, 18.0 and 17.8 ms with
+  `unwind`. Cargo takes `panic` from the workspace profile only, so there is no way to unwind
+  in obscura's crates and abort in the others, and every crate unwinds. What changes besides the
+  bytes: a panic in a thread or a task no longer takes the process down (a task's is a `JoinError`;
+  the main thread exits with 101 instead of a fast fail), and `Drop` runs while a panic unwinds. Two
+  comments took `panic = "abort"` for granted, on the panic hooks that put the clipboard (`capture`)
+  and the terminal (the relay) back: the hooks still run first, at the moment of the panic, and what
+  they do is idempotent, so `Drop` running after them is harmless; the comments say so now. `cargo
+  test` has always built tests with unwinding, so every test ran that way already. The sum is
+  smaller than a child process would be: the executable stays 23 MB and obscura's own is 79 MB in
+  the release archive, with a second copy of wreq and BoringSSL, where embedding adds 52.5 MB and
+  shares them.
+- **`Page` is not `Send`.** One thread, `ssoxy-renderer`, owns the engine, with a current-thread
+  runtime and a channel in front; it starts with the first load, so a run that never draws a page
+  has no thread and no V8. Loads go through it one at a time, each in a `catch_unwind` (the
+  engine's ops catch their own panics; this catches the rest), and the caller has 30 s (25 s of
+  load and 5 s of grace). The engine is used through `obscura-browser` and `obscura-net`, not the
+  `obscura` crate, a thin wrapper that can't do three things the renderer needs: bound a look at
+  the page (its `evaluate` has no limit, so a page that replaces `document.body` or `outerHTML`
+  with a loop would hold the thread; `evaluate_with_timeout` has one), cap the navigation
+  (`set_navigation_timeout`, which also caps the script phase), and say for a context that this
+  machine's network is off limits (`allow_private_network: false`). A script that never returns is
+  cut by obscura's watchdog a second after the navigation's limit (20 s), and a heap limit guard is
+  obscura's too. Tested with the limit at 4 s: `while (true) {}` ends the load in 5.9 s, a page
+  that hooks `outerHTML` or `readyState` with a loop ends it within the load's time, and the next
+  page reads as it should each time. A first version on the wrapper did not: `while (true) {}`
+  held the thread for 30 s, the engine's default. A script that fills the heap (`#[ignore]`, by
+  name) ends the load in 2.5 s, with 1,465 MB at its peak (debug build, Windows, whole test
+  process), against 44 MB for a load of an ordinary script-built page. Not tested: a failure V8
+  itself treats as fatal, which still ends the process, and the memory of a real page.
+- **The guard covers a page's own requests.** Read in obscura's source at the commit pinned:
+  every request of the page, the document's and its scripts', styles', frames' and the rest's, goes
+  through `validate_url`, which refuses a private, loopback or link-local address (the whole range
+  list of `obscura-ssrf`, which is wider than ADR 0066's: 6to4, Teredo, `192.88.99.0/24`) and the
+  names `localhost` and `*.localhost`; every redirect hop is checked again before it is followed
+  (`validate_url(&next_url)`, and `validate_fetch_url` for a script's `fetch` and XHR, hop by hop);
+  and the DNS resolver of the engine's HTTP client, stealth and not, is `SsrfGuardResolver`, which
+  fails a name that resolves to any such address at the moment of connecting, so a name that
+  answers differently on a second look reaches nothing. Only `http` and `https` pass for a script's
+  fetch. One thing lifts all of it at once: the environment variable
+  `OBSCURA_ALLOW_PRIVATE_NETWORK`, which `Renderer::start` refuses to start with (any value but a
+  no). ssoxy adds two checks of its own: a URL that is not `http` or `https` is refused before the
+  engine sees it (its own URL check admits `file:`, which its loader then reads only when
+  `allow_file_access` is set, and it is not), and the address the page ended at goes through
+  `quiet::reach`, as the quiet client's first one does. Tested against a web of the test's
+  own (an HTTP proxy that answers each request itself, since the engine refuses the loopback where a
+  test's server is, and a request for an address of this machine would show up there): a page that
+  asks for nine spellings of this machine's addresses (`127.0.0.1`, `localhost`, `[::1]`, the
+  metadata address, a private `10.` and `192.168.` address, `0x7f.1`, a decimal form and a mapped
+  IPv6 one) by `fetch`, XHR, `sendBeacon`, `WebSocket`, `Worker`, `EventSource`, `<script>`, `<img>`,
+  `<iframe>`, `<link>` and markup, a redirect and a navigation by script and by `<meta>`, reaches
+  nothing; a page whose own address is one of them, or redirects to one, fails; a `file:` URL as the
+  page and as everything a script can name (`fetch`, XHR, `<iframe>`, `<script>`, `<img>`) reads
+  nothing of a file next to it. What the tests can't show: a name that resolves to a private
+  address (the test web is a proxy, which resolves for the engine); that is obscura's own tests.
+- **No state between loads.** Each load builds a browser of its own (`obscura::Browser`) and drops
+  it with the page: no cookie jar, storage, IndexedDB or cache is shared, and none is read from
+  disk (no `storage_dir`). Tested: a page that sets a cookie with `Set-Cookie` and with
+  `document.cookie`, `localStorage` and `sessionStorage` is followed by a page on the same host
+  that reads `[]`, `null` and `null`, and whose request carried no `Cookie` header.
+- **A company's TLS inspection.** The engine reads `SSL_CERT_FILE` (and `SSL_CERT_DIR`) and never the
+  system's store, and a file there replaces its bundled roots. On its thread, before the first
+  load, the renderer writes Mozilla's roots and the system's (read as the quiet client reads
+  them, so `SSL_CERT_FILE` and `SSL_CERT_DIR` of the user replace the system's) into one PEM file in
+  the temporary folder, and sets `SSL_CERT_FILE` to it for the rest of the run. The file goes with
+  the renderer (`Browser::shutdown`, or the thread ending). Testing it found three things. On
+  Windows `std::env::set_var` sets the process's environment block, and the engine's C library
+  (BoringSSL) reads `SSL_CERT_FILE` with `getenv`, from the C runtime's own copy of it, which
+  `set_var` does not touch: the engine then trusted no root at all, Mozilla's included, and failed
+  every HTTPS page with `CERTIFICATE_VERIFY_FAILED`, with a bundle on disk that held the right
+  certificates. So the renderer also sets it there with `_wputenv_s` (a path the C runtime's code
+  page can't hold would fail the same way, and those pages go to the click). Second, the file has to
+  be closed: a `tempfile::NamedTempFile` holds it open for deletion on Windows, which refuses every
+  other opener. And third, it is set for the whole process, so a program ssoxy starts inherits it,
+  and a thread of ours reading the environment at that moment is a race `std::env::set_var` warns
+  of; that is why the call is `unsafe` and why this is a TODO: obscura has no setting for it
+  ([obscura#1939](https://github.com/h4ckf0r0day/obscura/issues/1939), which also asks for a
+  private-network setting that wins over the variable). A test starts a renderer with `SSL_CERT_FILE` naming a PEM file that holds a
+  throwaway certificate (what a company's root in the system's store would be), loads
+  `https://lab.test/` through a proxy that tunnels it to a local TLS server, and gets the page. It
+  failed with `CERTIFICATE_VERIFY_FAILED` until the three fixes above were in.
+- **The user agent and the identity.** The user agent is set at start, on the builder, as the
+  stealth build ignores a change after it: the engine's own for this machine's system with the
+  Chrome version of the quiet client (`Chrome/{major}.0.0.0`), so the two loads of a page say one
+  browser. That is not a Chrome 149 user agent on a Chrome 145 handshake that a site could tell
+  apart: wreq-util, which both use, builds the profiles of Chrome 126 to 149 with the same function
+  for TLS and HTTP/2 (`v132::build_emulation`) and the same header initializer, so they differ in
+  the version and the GREASE brand of `sec-ch-ua` and nothing the handshake shows. Measured
+  against a local TLS server that records the hello and the HTTP/2 opening
+  (`quiet/fingerprint.rs`), the renderer and the quiet client at Chrome 149 send the same JA4 (`t13d1516h2_8daaf6152771_d8a2da3f94cd`) and the same JA3 with its extensions
+  sorted, the same HTTP/2 SETTINGS (`1: 65536, 2: 0, 4: 6291456, 6: 262144`), the same connection
+  WINDOW_UPDATE (15,663,105), the same pseudo-header order, the same user agent and the same
+  `sec-ch-ua`. One difference shows: the order of the other request headers is the engine's own
+  (`user-agent` right after `sec-ch-ua-platform`, `upgrade-insecure-requests` and `sec-fetch-user`
+  last), where the quiet client sends Chrome's, which ADR 0058 measured against a real Chrome. A
+  site that fingerprints the order of headers can tell them apart.
+  `Accept-Language` stays `en-US,en;q=0.9`: the engine has no setting for it, so a page that
+  localizes by it is drawn in English where the quiet client asked for the user's language.
+- **Windows ARM64 and the others.** The V8 build the engine links is `v8` 150.4.0, whose release has
+  a prebuilt static library for each of the six targets ssoxy ships (`x86_64` and `aarch64` for
+  Linux gnu, macOS and Windows msvc; checked on the release's asset list), so no target compiles
+  V8 from source. The CI's `build` job runs on this change's pull request (it builds each of the six
+  natively, and the Linux ones against glibc 2.28): not yet known when this was written (see the pull request).
+- **Marks, pace and the word.** A drawn page goes through the same `answers` and marks as any other,
+  the same 1.5 s per host, and `via.tiers` says `renderer` (`Tier::Renderer`; a new value, so the
+  contract's `CONTRACT` stays). The tools tell the agent, as for a quiet page, that it loaded without
+  the user's session. `web.quiet: false` turns the renderer off with the quiet client.
+
+### Size and speed of the build
+
+Windows x64, release profile (`opt-level = "z"`, fat LTO, `crt-static`), Rust 1.100.1, the same
+commit before and after:
+
+| Build | `ssoxy.exe` | Zipped | `--version`, median of 30 |
+|---|---|---|---|
+| `panic = "abort"`, no obscura (shipped) | 23,053,312 B | 10,399,420 B | 17.5, 17.6, 17.8 ms |
+| `panic = "unwind"`, no obscura | 30,715,904 B (+7.66 MB) | not measured | 17.8, 18.0, 17.8 ms |
+| `panic = "unwind"`, obscura embedded | **83,260,928 B** (+52.5 MB more, +60.2 MB in all) | **32,745,188 B** (+22.3 MB) | 18.1, 18.1, 20.8 ms |
+
+Three rounds each, interleaved. A run that never draws a page starts no thread and no V8, so
+start-up is the same within noise, as the spike found. The release build took about 12 minutes
+here with another build running, which is not a measurement of build time. Not measured: the
+memory and the time of a load on a real site. A load of the test web's script-built page took
+0.85 s for the whole test (a debug build), and the 1.5 s pace of the host comes on top of it.
+
+### Where it reads and where it does not
+
+Measured above on one load each: it matched Chrome on five of nine catalog entries, and on three
+that fail the same way in both (a sign-in). It read 12 of the 42 cards of one store's scrolled
+list. Google answers it with a captcha where Chrome got results, so a page of a site that
+bot-checks an engine it doesn't know goes to the click, which is where the user's own browser can
+pass it. What this change adds to that is tested with a web of its own and is not a claim about any
+real site: **no real site was loaded** (AGENTS.md has no `ssoxy web` against one), and nothing ran
+in the user's browser or through the extension.
+
 ## What would reopen the question of replacing the own browser
 
 - A run by the owner where obscura, seeded with the Google cookies of a real session, gets
   results. Then Google through `cookies` is worth a design.
-- A user agent and `Accept-Language` that follow the installed Chrome, with a TLS profile to match.
+- A renderer whose `Accept-Language` follows the user's and whose headers go in Chrome's order. Its
+  user agent already follows the quiet client's Chrome, and its handshake and HTTP/2 opening
+  already match (above); those two differences are what is left to tell it from a browser.
 
 ## Alternatives
 
@@ -228,5 +390,8 @@ download. Before it lands, each of these must be answered with a measurement, no
 - **Replace the quiet fetch with `obscura fetch --dump original`.** The same transport, a sidecar
   to ship and a fixed Chrome 145. Rejected.
 - **Obscura as a child process** (the release's `obscura.exe`, started like Chrome): avoids
-  `panic = "unwind"` and the thread and keeps binaries at 19 MB, at the price of a second
-  download. The fallback if the measurements above go badly; the owner prefers embedded.
+  `panic = "unwind"` and the thread and keeps `ssoxy` at 23 MB, at the price of a second download
+  of 79 MB (and a second copy of BoringSSL and wreq). It was the fallback if `unwind` cost too
+  much: it cost +7.66 MB, and the embedded build is 83.3 MB in all against about 102 MB for the two
+  executables, so the owner's choice (embedded) stands. A child would also survive a fatal V8
+  failure, which the embedded engine does not.

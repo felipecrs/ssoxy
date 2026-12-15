@@ -1,0 +1,952 @@
+//! The renderer: a page loaded with no session whose content its own scripts draw (ADR 0067).
+//!
+//! [obscura](https://github.com/h4ckf0r0day/obscura), a headless browser engine (V8 and its own
+//! DOM), runs in this process. Its `Page` is not `Send`, so one thread owns it and the tools talk to
+//! that thread through a channel ([`Renderer`]). It is no stand-in for a browser with the user's
+//! session: [`crate::browser::Browser`] reaches it only for a page the user's browser refused, after
+//! the quiet client fetched that page and its markup says it needs its scripts ([`crate::quiet`]).
+//!
+//! What a load keeps from the user, and from every other load: nothing. Each one is a browser of
+//! its own, with no cookie, storage or cache, dropped when the page is read. What it may reach: only
+//! the public internet. obscura refuses a private, loopback or link-local address in a page's URL,
+//! in every redirect, in what a script fetches and in what a name resolves to, and
+//! [`Renderer::start`] refuses to start when the variable that lifts that is set.
+use crate::page::{Page, Tier};
+use anyhow::{Context, Result, anyhow, bail};
+use obscura_browser::{BrowserContext, Page as Engine, WaitUntil};
+use obscura_net::{ResourceType, StealthPlatform};
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+use url::Url;
+
+/// How long the engine has to load a page and run its scripts, which it cuts off at the end (it
+/// stops running them a second after).
+const NAVIGATION: Duration = Duration::from_secs(20);
+/// How long the page then has to fill in and be read.
+const FILL: Duration = Duration::from_secs(5);
+/// How long a page has to load and fill in, as the quiet client's and the browser's own.
+const TOTAL: Duration = NAVIGATION.saturating_add(FILL);
+/// How often a page's text is looked at while it fills in.
+const POLL: Duration = Duration::from_millis(250);
+/// How long a look at the page's own state may take. The page's scripts can replace what a look
+/// reads (`document.body`, `outerHTML`) with code that never returns.
+const LOOK: Duration = Duration::from_secs(2);
+/// The most of a rendered page's HTML that is read, as the quiet client's cap on a response.
+const MAX_HTML: usize = 8 << 20;
+
+/// What the thread is asked.
+enum Msg {
+    Load {
+        url: Url,
+        ready: Option<String>,
+        reply: oneshot::Sender<Result<Page>>,
+    },
+    /// Ends the thread, which deletes the file of roots it made.
+    Stop(oneshot::Sender<()>),
+}
+
+/// The engine, on its own thread. It starts with the first load; a run that never needs a page
+/// drawn pays nothing for it.
+pub(crate) struct Renderer {
+    jobs: mpsc::UnboundedSender<Msg>,
+    /// Counts the loads, for tests.
+    #[cfg(test)]
+    pub(crate) loads: std::sync::atomic::AtomicUsize,
+}
+
+/// What a renderer is made with.
+struct Settings {
+    /// The Chrome major version the quiet client sends: the renderer says the same.
+    major: u32,
+    /// How long the engine has to load a page and run its scripts ([`NAVIGATION`]).
+    navigation: Duration,
+    /// A test's own web, which a page's requests go through: the engine refuses the loopback, where
+    /// a test's server is, so a test serves its pages as hosts of its own.
+    #[cfg(test)]
+    proxy: Option<String>,
+}
+
+impl Settings {
+    /// How long a load has in all.
+    fn total(&self) -> Duration {
+        self.navigation.saturating_add(FILL)
+    }
+}
+
+impl Renderer {
+    /// A renderer whose pages say they are Chrome `major`, as the quiet client does. Fails when the
+    /// guard against this machine's network is off.
+    pub(crate) fn start(major: u32) -> Result<Renderer> {
+        Renderer::spawn(Settings {
+            major,
+            navigation: NAVIGATION,
+            #[cfg(test)]
+            proxy: None,
+        })
+    }
+
+    /// [`Renderer::start`] with a page's requests going through the proxy at `proxy`.
+    #[cfg(test)]
+    pub(crate) fn through(proxy: &str) -> Result<Renderer> {
+        Renderer::through_as(149, proxy)
+    }
+
+    /// [`Renderer::through`] saying Chrome `major`.
+    #[cfg(test)]
+    pub(crate) fn through_as(major: u32, proxy: &str) -> Result<Renderer> {
+        Renderer::spawn(Settings {
+            major,
+            // Short, for the tests of a page whose scripts never return.
+            navigation: Duration::from_secs(4),
+            proxy: Some(proxy.to_owned()),
+        })
+    }
+
+    fn spawn(settings: Settings) -> Result<Renderer> {
+        if std::env::var_os(LIFT).is_some_and(|v| lifts_the_guard(&v)) {
+            bail!(
+                "{LIFT} is set, which lets the renderer's pages reach this machine and its network, \
+                 so ssoxy does not render pages. Unset it"
+            );
+        }
+        let (jobs, rx) = mpsc::unbounded_channel();
+        let renderer = Renderer {
+            jobs,
+            #[cfg(test)]
+            loads: Default::default(),
+        };
+        std::thread::Builder::new()
+            .name("ssoxy-renderer".into())
+            .spawn(move || run(rx, settings))
+            .context("starting the renderer's thread")?;
+        Ok(renderer)
+    }
+
+    /// The page at `url` as the engine draws it, with no session: waits for `ready` to match, or
+    /// for the page's text to stop changing. The page comes back as it was served, whatever its
+    /// status; judging it is the tools' job. An error is a load that failed or was cut off.
+    pub(crate) async fn load(&self, url: &Url, ready: Option<&str>) -> Result<Page> {
+        #[cfg(test)]
+        self.loads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (reply, answer) = oneshot::channel();
+        let msg = Msg::Load {
+            url: url.clone(),
+            ready: ready.map(str::to_owned),
+            reply,
+        };
+        self.jobs
+            .send(msg)
+            .map_err(|_| anyhow!("the renderer is not running"))?;
+        // The thread bounds a load itself; this is for a thread that never answers.
+        match tokio::time::timeout(TOTAL + Duration::from_secs(5), answer).await {
+            Ok(Ok(page)) => page,
+            Ok(Err(_)) => bail!("the renderer stopped while it drew the page"),
+            Err(_) => bail!("the renderer did not answer in time"),
+        }
+    }
+
+    /// Ends the thread and what it left in the temporary folder, once the load it is on is done.
+    pub(crate) async fn stop(&self) {
+        let (done, stopped) = oneshot::channel();
+        if self.jobs.send(Msg::Stop(done)).is_ok() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), stopped).await;
+        }
+    }
+}
+
+/// The variable that lets obscura's pages reach private addresses: it lifts every check of its guard
+/// at once.
+const LIFT: &str = "OBSCURA_ALLOW_PRIVATE_NETWORK";
+
+/// Whether [`LIFT`] set to `value` lifts the guard: anything but a no does.
+fn lifts_the_guard(value: &std::ffi::OsStr) -> bool {
+    let value = value.to_string_lossy().trim().to_ascii_lowercase();
+    !matches!(value.as_str(), "" | "0" | "false" | "no" | "off")
+}
+
+/// The thread: one load at a time, each in a browser of its own. It makes the file of roots the
+/// engine reads, before its first load, and the file goes with the thread.
+fn run(mut jobs: mpsc::UnboundedReceiver<Msg>, settings: Settings) {
+    let mut roots = trust_roots(crate::quiet::roots_pem().as_bytes());
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    while let Some(msg) = jobs.blocking_recv() {
+        match msg {
+            Msg::Load { url, ready, reply } => {
+                // A panic in the engine's own code ends that load, not the thread or the process:
+                // the engine's ops catch theirs, and this catches the rest (`panic = "unwind"`).
+                let drawn = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    rt.block_on(draw(&url, ready.as_deref(), &settings))
+                }));
+                let drawn = drawn.unwrap_or_else(|panic| {
+                    let said = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_default();
+                    Err(anyhow!("the renderer failed on the page: {said}"))
+                });
+                let _ = reply.send(drawn);
+            }
+            Msg::Stop(done) => {
+                // The file is gone before the caller is told, which may be about to exit.
+                drop(roots.take());
+                let _ = done.send(());
+                break;
+            }
+        }
+    }
+}
+
+/// Makes the engine trust what the quiet client trusts (ADR 0064): Mozilla's roots and the
+/// system's, `pem` as [`crate::quiet::roots_pem`] writes them. The engine reads `SSL_CERT_FILE` and
+/// never the system's store, and a file there replaces its own roots, so this writes both into one
+/// file, and points the variable at it for the rest of the run. The file is deleted when the
+/// returned handle drops. When it can't be made, the engine keeps its own roots. Runs on the
+/// renderer's thread, before the first page: reading the system's store is not for a task of the
+/// runtime.
+// TODO: remove once obscura takes the roots as a setting of its builder, not from the environment:
+// https://github.com/h4ckf0r0day/obscura/issues/1939 (the same issue asks for a setting that wins
+// over `OBSCURA_ALLOW_PRIVATE_NETWORK`, which `Renderer::spawn` refuses to run with).
+fn trust_roots(pem: &[u8]) -> Option<tempfile::TempPath> {
+    use std::io::Write as _;
+    // Closed once written, with no handle open: the engine's C library opens the file by path, and
+    // on Windows a file held open for deletion on close refuses every other opener.
+    let file = tempfile::Builder::new()
+        .prefix("ssoxy-roots-")
+        .suffix(".pem")
+        .tempfile()
+        .and_then(|mut f| {
+            f.write_all(pem)?;
+            f.flush()?;
+            Ok(f.into_temp_path())
+        });
+    let file = match file {
+        Ok(f) => f,
+        Err(e) => {
+            ssoxy_core::eprintln!(
+                "ssoxy web: the renderer uses its bundled certificates, not the system's: {e}"
+            );
+            return None;
+        }
+    };
+    // SAFETY: the engine reads this variable only on this thread, after this line. Other threads of
+    // this process read it through `rustls-native-certs`, whose answer from now on is the bundle's
+    // own certificates, and std's environment lock covers every other reader in Rust; no C code in
+    // this process is known to read the environment while this writes it (a resolver's own
+    // variables are not this one).
+    unsafe { std::env::set_var("SSL_CERT_FILE", &file) };
+    #[cfg(windows)]
+    c_runtime_setenv("SSL_CERT_FILE", file.as_os_str());
+    Some(file)
+}
+
+/// `name=value` in the C runtime's own copy of the environment. On Windows `std::env::set_var` sets
+/// the process's environment block and not that copy, which the engine's C library (BoringSSL)
+/// reads with `getenv`: left out, it finds no `SSL_CERT_FILE`, trusts no root, and fails every
+/// HTTPS page. The value goes through the runtime's code page, so a path of characters it can't
+/// hold is one the engine can't read either: its pages fail, and are the user's to allow.
+#[cfg(windows)]
+fn c_runtime_setenv(name: &str, value: &std::ffi::OsStr) {
+    use std::os::windows::ffi::OsStrExt as _;
+    unsafe extern "C" {
+        fn _wputenv_s(name: *const u16, value: *const u16) -> i32;
+    }
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    // SAFETY: both strings end in a NUL and live through the call, which copies them.
+    unsafe {
+        _wputenv_s(
+            wide(std::ffi::OsStr::new(name)).as_ptr(),
+            wide(value).as_ptr(),
+        )
+    };
+}
+
+/// What the engine said of the page's own response.
+struct Main {
+    status: u16,
+    content_type: String,
+    headers: String,
+}
+
+/// One load: a browser with nothing in it, the page, and the browser dropped with the page.
+async fn draw(url: &Url, ready: Option<&str>, settings: &Settings) -> Result<Page> {
+    let total = settings.total();
+    tokio::time::timeout(total, drawn(url, ready, settings))
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "{} did not finish drawing in {total:?}",
+                crate::page::short(url.as_str())
+            )
+        })?
+}
+
+async fn drawn(url: &Url, ready: Option<&str>, settings: &Settings) -> Result<Page> {
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("the renderer draws only http and https pages");
+    }
+    let failed = |what: &str, e: &dyn std::fmt::Display| {
+        let said = e.to_string().replace(url.as_str(), "");
+        anyhow!(
+            "{} {what} for the renderer ({})",
+            crate::page::short(url.as_str()),
+            crate::page::cut(&said, 200)
+        )
+    };
+    #[cfg(test)]
+    let proxy = settings.proxy.clone();
+    #[cfg(not(test))]
+    let proxy = None;
+    // A context of its own, with no storage folder: no cookie, storage or cache but this page's.
+    // `false` is this machine's network off limits to the page, which `OBSCURA_ALLOW_PRIVATE_NETWORK`
+    // would still lift (`Renderer::spawn` refuses to run with it set).
+    let mut context = BrowserContext::with_storage_and_network(
+        "ssoxy".into(),
+        proxy,
+        true,
+        Some(user_agent(settings.major)),
+        None,
+        false,
+    );
+    context.stealth_platform = StealthPlatform::host();
+    let mut page = Engine::new("ssoxy".into(), Arc::new(context));
+    page.set_navigation_timeout(settings.navigation);
+    let main: Arc<Mutex<Option<Main>>> = Default::default();
+    let seen = main.clone();
+    page.on_response(Arc::new(move |request, response| {
+        let mut main = seen.lock().unwrap_or_else(|p| p.into_inner());
+        if request.resource_type == ResourceType::Document && main.is_none() {
+            *main = Some(Main {
+                status: response.status,
+                content_type: (response.content_type())
+                    .unwrap_or("text/html")
+                    .to_ascii_lowercase(),
+                headers: crate::quiet::lines(
+                    response
+                        .headers
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str())),
+                ),
+            });
+        }
+    }));
+    let until = Instant::now() + settings.total();
+    page.navigate_with_wait(url.as_str(), WaitUntil::Load)
+        .await
+        .map_err(|e| failed("did not load", &e))?;
+    settle(&mut page, ready, until).await;
+    let main = (main.lock().unwrap_or_else(|p| p.into_inner()))
+        .take()
+        .context("the page's own response never came")?;
+    if !main.content_type.contains("html") {
+        bail!(
+            "{} is no web page ({}), which the renderer does not draw",
+            crate::page::short(url.as_str()),
+            crate::page::cut(&main.content_type, 60)
+        );
+    }
+    let html = (page.evaluate_with_timeout("document.documentElement.outerHTML", LOOK))
+        .as_str()
+        .map(str::to_owned)
+        .context("the page would not say what it holds")?;
+    if html.len() > MAX_HTML {
+        bail!(
+            "{} is larger than the renderer reads",
+            crate::page::short(url.as_str())
+        );
+    }
+    // Where the page ended up. The engine refuses a private address on every request it makes, and
+    // this checks the last one again, as the quiet client does the first.
+    let at = Url::parse(&page.url_string()).context("the page ended at no address")?;
+    if !matches!(at.scheme(), "http" | "https") {
+        bail!(
+            "{} is no http or https page",
+            crate::page::short(at.as_str())
+        );
+    }
+    crate::quiet::reach(&at, &[])?;
+    Ok(Page {
+        title: crate::quiet::title(&html),
+        url: at,
+        status: main.status,
+        content_type: main.content_type,
+        html,
+        linked: None,
+        request: None,
+        probe: None,
+        held: None,
+        state: String::new(),
+        tier: Tier::Renderer,
+        headers: main.headers,
+    })
+}
+
+/// The user agent of Chrome `major`, on this machine's system: the engine's own, with the version
+/// of the quiet client's. Chrome 126 to 149 share one TLS and HTTP/2 fingerprint in the profiles
+/// ssoxy's quiet client sends (wreq-util builds them all with `v132::build_emulation`), so the
+/// engine's Chrome 145 handshake is also theirs. The engine ignores an override set after it
+/// starts (stealth mode), so this is set at the start.
+fn user_agent(major: u32) -> String {
+    StealthPlatform::host()
+        .user_agent()
+        .replace("Chrome/145.0.0.0", &format!("Chrome/{major}.0.0.0"))
+}
+
+/// Waits until the page has its content, as the browser's tab does: `ready` matches once the page
+/// is loaded, or, without one, its text stops changing for a moment. A page whose `ready` never
+/// matches is read after three seconds of still text: what it waits for is not coming. Gives up at
+/// `until` and reads what is there; the tools then say what is missing.
+async fn settle(page: &mut Engine, ready: Option<&str>, until: Instant) {
+    let found = ready.map_or("false".to_owned(), |s| {
+        format!("!!document.querySelector({s:?})")
+    });
+    let probe = format!(
+        "[document.readyState, document.body ? document.body.textContent.length : 0, {found}]"
+    );
+    let needed = if ready.is_some() { 12 } else { 2 };
+    let (mut last, mut still) = (None, 0);
+    while Instant::now() < until {
+        let began = Instant::now();
+        page.settle(POLL.as_millis() as u64).await;
+        // Time passes between looks even when the engine has nothing to run.
+        if let Some(rest) = POLL.checked_sub(began.elapsed()) {
+            tokio::time::sleep(rest).await;
+        }
+        let v = page.evaluate_with_timeout(&probe, LOOK);
+        let loaded = v[0].as_str().is_some_and(|s| s != "loading");
+        if loaded && v[2] == true {
+            return;
+        }
+        let len = v[1].as_f64().map(|n| n as u64).filter(|&n| n > 0);
+        still = if loaded && len.is_some() && len == last {
+            still + 1
+        } else {
+            0
+        };
+        if still >= needed {
+            return;
+        }
+        last = len;
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// What a test's web was asked.
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct Asked {
+        pub(crate) host: String,
+        pub(crate) path: String,
+        pub(crate) cookie: String,
+        pub(crate) agent: String,
+    }
+
+    /// What a test's web answers.
+    pub(crate) struct Reply {
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+        body: String,
+    }
+
+    impl Reply {
+        pub(crate) fn page(body: &str) -> Reply {
+            Reply::of(200, "text/html", body)
+        }
+        pub(crate) fn of(status: u16, content_type: &'static str, body: &str) -> Reply {
+            Reply {
+                status,
+                headers: vec![("content-type", content_type.into())],
+                body: body.into(),
+            }
+        }
+        pub(crate) fn script(body: &str) -> Reply {
+            Reply::of(200, "text/javascript", body)
+        }
+        pub(crate) fn redirect(to: &str) -> Reply {
+            Reply {
+                status: 302,
+                headers: vec![("location", to.into())],
+                body: String::new(),
+            }
+        }
+        pub(crate) fn with(mut self, name: &'static str, value: &str) -> Reply {
+            self.headers.push((name, value.into()));
+            self
+        }
+    }
+
+    /// A test's own web: an HTTP proxy on the loopback that answers each request itself, by the
+    /// host and path it names, and keeps what it was asked. The engine refuses the loopback, so a
+    /// test's pages are served as `spa.test` and the like, and a request for an address of this
+    /// machine, which the engine must never make, would show up here.
+    pub(crate) struct Web {
+        pub(crate) proxy: String,
+        pub(crate) asked: Arc<Mutex<Vec<Asked>>>,
+    }
+
+    impl Web {
+        pub(crate) async fn new(site: impl Fn(&Asked) -> Reply + Send + Sync + 'static) -> Web {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+            let (site, asked) = (Arc::new(site), Arc::new(Mutex::new(Vec::new())));
+            let kept = asked.clone();
+            tokio::spawn(async move {
+                while let Ok((mut tcp, _)) = listener.accept().await {
+                    let (site, kept) = (site.clone(), kept.clone());
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 64 * 1024];
+                        let mut n = 0;
+                        while !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                            match tcp.read(&mut buf[n..]).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(m) => n += m,
+                            }
+                        }
+                        let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        let mut lines = head.lines();
+                        let target = lines
+                            .next()
+                            .and_then(|l| l.split(' ').nth(1))
+                            .unwrap_or_default()
+                            .to_owned();
+                        let header = |name: &str| {
+                            (head.lines())
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+                                })
+                                .unwrap_or_default()
+                        };
+                        let url = Url::parse(&target).ok();
+                        let asked = Asked {
+                            host: url
+                                .as_ref()
+                                .and_then(|u| u.host_str().map(str::to_owned))
+                                .unwrap_or(target.clone()),
+                            path: url
+                                .as_ref()
+                                .map(|u| u[url::Position::BeforePath..].to_owned())
+                                .unwrap_or_default(),
+                            cookie: header("cookie"),
+                            agent: header("user-agent"),
+                        };
+                        let reply = site(&asked);
+                        kept.lock().unwrap().push(asked);
+                        let mut out = format!(
+                            "HTTP/1.1 {} X\r\nConnection: close\r\nContent-Length: {}\r\n",
+                            reply.status,
+                            reply.body.len()
+                        );
+                        for (k, v) in &reply.headers {
+                            out.push_str(&format!("{k}: {v}\r\n"));
+                        }
+                        out.push_str("\r\n");
+                        out.push_str(&reply.body);
+                        let _ = tcp.write_all(out.as_bytes()).await;
+                    });
+                }
+            });
+            Web { proxy, asked }
+        }
+
+        /// The renderer whose pages are this web's.
+        pub(crate) fn renderer(&self) -> Renderer {
+            Renderer::through(&self.proxy).unwrap()
+        }
+
+        /// Every host this web was asked for, in order.
+        pub(crate) fn hosts(&self) -> Vec<String> {
+            (self.asked.lock().unwrap().iter())
+                .map(|a| a.host.clone())
+                .collect()
+        }
+    }
+
+    fn at(url: &str) -> Url {
+        Url::parse(url).unwrap()
+    }
+
+    /// A shell that its scripts fill from the site's own API, as a single-page app does.
+    pub(crate) const SHELL: &str = "<!doctype html><html><head><title>Shop</title>\
+        <noscript>Please enable JavaScript to run this app.</noscript></head>\
+        <body><div id=\"root\"></div><script src=\"/app.js\"></script></body></html>";
+    const APP: &str = "const root = document.getElementById('root');\
+        const h = document.createElement('h1'); h.textContent = 'Drawn by scripts'; root.appendChild(h);\
+        fetch('/api/items').then(r => r.json()).then(items => { for (const i of items) {\
+          const p = document.createElement('p'); p.textContent = i; root.appendChild(p); } });";
+
+    /// What the app's API answers: enough text for a page to be its own content.
+    const ITEMS: &str = r#"[
+        "first item: a long description of the first thing on the page, with all it has to say",
+        "second item: a long description of the second thing on the page, with all it has to say",
+        "third item: a long description of the third thing on the page, with all it has to say"]"#;
+
+    pub(crate) fn spa(asked: &Asked) -> Reply {
+        match asked.path.as_str() {
+            "/app.js" => Reply::script(APP),
+            "/api/items" => {
+                Reply::of(200, "application/json", ITEMS).with("set-cookie", "visit=1; Path=/")
+            }
+            _ => Reply::page(SHELL).with("server", "Test-Web"),
+        }
+    }
+
+    /// One renderer test at a time: a renderer points the process's `SSL_CERT_FILE` at its own file
+    /// of roots, and the tests that start one would overwrite each other's.
+    pub(crate) async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
+        static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        LOCK.lock().await
+    }
+
+    #[tokio::test]
+    async fn a_page_its_scripts_draw_is_read_as_drawn() {
+        let _one = one_at_a_time().await;
+        let web = Web::new(spa).await;
+        let page = web
+            .renderer()
+            .load(&at("http://spa.test/"), None)
+            .await
+            .unwrap();
+        assert_eq!(page.tier, Tier::Renderer);
+        assert_eq!(page.status, 200);
+        assert_eq!(page.title, "Shop");
+        assert_eq!(page.url.as_str(), "http://spa.test/");
+        assert!(page.content_type.contains("html"));
+        for text in ["Drawn by scripts", "first item", "second item"] {
+            assert!(page.html.contains(text), "{text} in {}", page.html);
+        }
+        // What the marks read: the site's own response headers, and the names of its cookies.
+        assert!(
+            page.headers.contains("server: test-web"),
+            "{}",
+            page.headers
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_says_what_the_quiet_client_says() {
+        let _one = one_at_a_time().await;
+        let web = Web::new(spa).await;
+        web.renderer()
+            .load(&at("http://spa.test/"), None)
+            .await
+            .unwrap();
+        let asked = web.asked.lock().unwrap();
+        // Chrome 149, as the renderer was told, on this machine's system, for the page and for what
+        // its scripts fetched.
+        assert!(asked.len() >= 3, "{asked:?}");
+        for a in asked.iter() {
+            assert!(a.agent.contains("Chrome/149.0.0.0"), "{a:?}");
+            assert!(!a.agent.contains("Headless"), "{a:?}");
+        }
+        let system = match () {
+            _ if cfg!(windows) => "Windows NT 10.0",
+            _ if cfg!(target_os = "macos") => "Macintosh",
+            _ => "X11; Linux",
+        };
+        assert!(asked[0].agent.contains(system), "{:?}", asked[0]);
+    }
+
+    #[tokio::test]
+    async fn a_load_has_nothing_from_any_other() {
+        let _one = one_at_a_time().await;
+        let web = Web::new(|a| match a.path.as_str() {
+            // The first page leaves everything a page can leave.
+            "/set" => Reply::page(
+                "<title>set</title><p>set</p><script>document.cookie = 'js=1; path=/';\
+                 localStorage.setItem('k', 'stored'); sessionStorage.setItem('s', 'stored');\
+                 fetch('/ping');</script>",
+            )
+            .with("set-cookie", "server=1; Path=/"),
+            // The second says what it finds.
+            _ => Reply::page(
+                "<title>get</title><p id=out></p><script>\
+                 out.textContent = 'cookie=[' + document.cookie + '] local=[' + localStorage.getItem('k') + \
+                 '] session=[' + sessionStorage.getItem('s') + ']';</script>",
+            ),
+        })
+        .await;
+        let renderer = web.renderer();
+        renderer
+            .load(&at("http://shop.test/set"), None)
+            .await
+            .unwrap();
+        let page = renderer
+            .load(&at("http://shop.test/get"), None)
+            .await
+            .unwrap();
+        assert!(
+            page.html.contains("cookie=[] local=[null] session=[null]"),
+            "{}",
+            page.html
+        );
+        // And what the first page's own request sent on, the second never did.
+        let asked = web.asked.lock().unwrap();
+        let get = asked.iter().find(|a| a.path == "/get").unwrap();
+        assert_eq!(get.cookie, "");
+    }
+
+    /// Hosts that name this machine or its network, in the forms a page can write them.
+    const PRIVATE: [&str; 9] = [
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+        "169.254.169.254",
+        "10.1.2.3",
+        "192.168.1.1",
+        "0x7f.1",
+        "2130706433",
+        "[::ffff:127.0.0.1]",
+    ];
+
+    #[tokio::test]
+    async fn a_page_reaches_nothing_on_this_machine_or_its_network() {
+        let _one = one_at_a_time().await;
+        // A script that tries every way a page can ask for an address, for each of them.
+        let tries: String = PRIVATE
+            .iter()
+            .map(|h| {
+                format!(
+                    "try {{ fetch('http://{h}/fetch'); }} catch (e) {{}}\
+                     try {{ var x = new XMLHttpRequest(); x.open('GET', 'http://{h}/xhr'); x.send(); }} catch (e) {{}}\
+                     try {{ navigator.sendBeacon('http://{h}/beacon', 'x'); }} catch (e) {{}}\
+                     try {{ new WebSocket('ws://{h}/socket'); }} catch (e) {{}}\
+                     try {{ new Worker('http://{h}/worker.js'); }} catch (e) {{}}\
+                     try {{ new EventSource('http://{h}/events'); }} catch (e) {{}}\
+                     for (const [tag, attr] of [['script', 'src'], ['img', 'src'], ['iframe', 'src'], ['link', 'href'], ['link', 'href']]) {{\
+                       const e = document.createElement(tag); if (tag === 'link') e.rel = 'stylesheet'; e[attr] = 'http://{h}/' + tag; document.body.appendChild(e); }}"
+                )
+            })
+            .collect();
+        let tags: String = PRIVATE
+            .iter()
+            .map(|h| {
+                format!(
+                    "<script src=\"http://{h}/s.js\"></script><img src=\"http://{h}/i.png\">\
+                     <link rel=\"stylesheet\" href=\"http://{h}/c.css\"><iframe src=\"http://{h}/f\"></iframe>"
+                )
+            })
+            .collect();
+        // A mark at the end, so that the test knows the script ran to it.
+        let page = format!(
+            "<title>p</title><p>a page</p>{tags}<script>{tries} document.body.setAttribute('data-ran', 'yes');</script>"
+        );
+        let web = Web::new(move |a| match a.path.as_str() {
+            "/jump" => Reply::redirect("http://127.0.0.1:9/redirected"),
+            "/jump-name" => Reply::redirect("http://localhost:9/redirected"),
+            // A page that sends itself there, by a script and by a `<meta>`.
+            "/script-nav" => Reply::page(
+                "<p>moving on</p><script>setTimeout(() => { location.href = 'http://127.0.0.1:9/nav'; }, 0);</script>",
+            ),
+            "/meta-nav" => Reply::page(
+                "<p>moving on</p><meta http-equiv=\"refresh\" content=\"0;url=http://127.0.0.1:9/nav\">",
+            ),
+            _ => Reply::page(&page),
+        })
+        .await;
+        let renderer = web.renderer();
+        // The page itself loads, and after it has run every one of those, nothing of this machine's
+        // was asked for: all that reached the web is its own host.
+        let loaded = renderer.load(&at("http://spy.test/"), None).await;
+        assert!(
+            loaded
+                .as_ref()
+                .is_ok_and(|p| p.html.contains("data-ran=\"yes\"")),
+            "{loaded:?}"
+        );
+        let hosts = web.hosts();
+        assert!(hosts.iter().all(|h| h == "spy.test"), "{hosts:?}");
+        // Neither as the page's own address nor through a redirect.
+        for url in [
+            "http://127.0.0.1:9/",
+            "http://localhost:9/",
+            "http://[::1]:9/",
+            "http://169.254.169.254/",
+            "http://spy.test/jump",
+            "http://spy.test/jump-name",
+        ] {
+            let loaded = renderer.load(&at(url), None).await;
+            assert!(loaded.is_err(), "{url}: {loaded:?}");
+        }
+        let hosts = web.hosts();
+        assert!(hosts.iter().all(|h| h == "spy.test"), "{hosts:?}");
+        // A page that moves itself there stays where it was, or fails: it never gets there.
+        for path in ["/script-nav", "/meta-nav"] {
+            if let Ok(page) = renderer
+                .load(&at(&format!("http://spy.test{path}")), None)
+                .await
+            {
+                assert_eq!(page.url.host_str(), Some("spy.test"), "{path}");
+            }
+        }
+        let hosts = web.hosts();
+        assert!(hosts.iter().all(|h| h == "spy.test"), "{hosts:?}");
+    }
+
+    #[tokio::test]
+    async fn a_page_reads_no_file_of_this_machine() {
+        let _one = one_at_a_time().await;
+        // A plain file that anything can open (a temporary file held open for deletion refuses
+        // other openers on Windows, and then nothing would prove the page couldn't read it).
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, "the secret of the machine").unwrap();
+        let file = Url::from_file_path(&secret).unwrap();
+        let page = format!(
+            "<title>f</title><p id=out>none</p><iframe src=\"{file}\"></iframe>\
+             <script src=\"{file}\"></script><img src=\"{file}\">\
+             <script>(async () => {{ let seen = ''; try {{ seen += await (await fetch('{file}')).text(); }} catch (e) {{}}\
+             try {{ const x = new XMLHttpRequest(); x.open('GET', '{file}', false); x.send(); seen += x.responseText; }} catch (e) {{}}\
+             try {{ seen += document.querySelector('iframe').contentDocument.body.textContent; }} catch (e) {{}}\
+             out.textContent = 'seen=[' + seen + ']'; }})();</script>"
+        );
+        let web = Web::new(move |_| Reply::page(&page)).await;
+        let renderer = web.renderer();
+        let drawn = renderer.load(&at("http://spy.test/"), None).await.unwrap();
+        assert!(!drawn.html.contains("the secret"), "{}", drawn.html);
+        assert!(drawn.html.contains("seen=[]"), "{}", drawn.html);
+        // Nor as the address of the page, which is not one the renderer draws.
+        let loaded = renderer.load(&file, None).await;
+        assert!(loaded.is_err(), "{loaded:?}");
+    }
+
+    #[tokio::test]
+    async fn the_status_of_the_page_and_what_it_is_come_back() {
+        let _one = one_at_a_time().await;
+        let web = Web::new(|a| match a.path.as_str() {
+            "/gone" => Reply::of(404, "text/html", "<title>gone</title><p>not here</p>"),
+            "/data" => Reply::of(200, "application/json", "{}"),
+            _ => Reply::page("<p>hi</p>"),
+        })
+        .await;
+        let renderer = web.renderer();
+        let page = renderer
+            .load(&at("http://gone.test/gone"), None)
+            .await
+            .unwrap();
+        assert_eq!(page.status, 404);
+        let loaded = renderer.load(&at("http://gone.test/data"), None).await;
+        assert!(format!("{loaded:?}").contains("no web page"), "{loaded:?}");
+    }
+
+    #[tokio::test]
+    async fn a_page_that_never_has_what_it_waits_for_is_read_when_its_text_stops() {
+        let _one = one_at_a_time().await;
+        let web = Web::new(spa).await;
+        let began = Instant::now();
+        let page = (web.renderer())
+            .load(&at("http://spa.test/"), Some("#never-there"))
+            .await
+            .unwrap();
+        assert!(page.html.contains("first item"));
+        // Three seconds of still text, not the whole of the load's time.
+        assert!(
+            began.elapsed() < Duration::from_secs(15),
+            "{:?}",
+            began.elapsed()
+        );
+        // And one whose `ready` matches is read as soon as it does.
+        let began = Instant::now();
+        let page = (web.renderer())
+            .load(&at("http://spa.test/"), Some("p"))
+            .await
+            .unwrap();
+        assert!(page.html.contains("first item"));
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    /// A page whose script `body` runs forever, then one that is fine, through one renderer: the
+    /// first load ends, within the few seconds the tests give the engine, and the second reads as
+    /// it should.
+    async fn runaway_script_ends_that_load_only(body: &str) -> Duration {
+        let page = format!("<p>running away</p><script>{body}</script>");
+        let web = Web::new(move |a| match a.path.as_str() {
+            "/away" => Reply::page(&page),
+            _ => Reply::page("<p>all is well</p>"),
+        })
+        .await;
+        let renderer = web.renderer();
+        let began = Instant::now();
+        let _ = renderer.load(&at("http://away.test/away"), None).await;
+        let took = began.elapsed();
+        let page = renderer
+            .load(&at("http://away.test/fine"), None)
+            .await
+            .unwrap();
+        assert!(page.html.contains("all is well"), "{}", page.html);
+        took
+    }
+
+    #[tokio::test]
+    async fn a_script_that_never_returns_ends_that_load_and_not_the_renderer() {
+        let _one = one_at_a_time().await;
+        let took = runaway_script_ends_that_load_only("while (true) {}").await;
+        assert!(took < Duration::from_secs(15), "{took:?}");
+    }
+
+    /// The page can also hook what the renderer reads of it, and a look that never returns would
+    /// hold the thread for good.
+    #[tokio::test]
+    async fn a_page_that_hangs_a_look_at_it_ends_that_load_and_not_the_renderer() {
+        let _one = one_at_a_time().await;
+        for hooked in ["outerHTML", "readyState"] {
+            let took = runaway_script_ends_that_load_only(&format!(
+                "Object.defineProperty(document.documentElement, '{hooked}', {{ get() {{ while (true) {{}} }} }});\
+                 Object.defineProperty(document, '{hooked}', {{ get() {{ while (true) {{}} }} }});"
+            ))
+            .await;
+            assert!(took < Duration::from_secs(30), "{hooked}: {took:?}");
+        }
+    }
+
+    /// Fills V8's heap to its limit, which is gigabytes: run it by name.
+    #[tokio::test]
+    #[ignore = "fills V8's heap to its limit, which is gigabytes"]
+    async fn a_script_that_fills_the_heap_ends_that_load_and_not_the_renderer() {
+        let _one = one_at_a_time().await;
+        let took = runaway_script_ends_that_load_only(
+            "const a = []; while (true) a.push(new Array(1e6).fill(1));",
+        )
+        .await;
+        assert!(took < Duration::from_secs(30), "{took:?}");
+    }
+
+    #[test]
+    fn the_guard_against_this_machines_network_is_never_lifted() {
+        // The variable lifts every check of obscura's guard at once, so a renderer won't start with
+        // it set to anything but a no.
+        let lifts = |v: &str| lifts_the_guard(std::ffi::OsStr::new(v));
+        for on in ["1", "true", "yes", "on", " TRUE ", "anything"] {
+            assert!(lifts(on), "{on}");
+        }
+        for off in ["", "0", "false", "no", "off"] {
+            assert!(!lifts(off), "{off}");
+        }
+    }
+
+    #[test]
+    fn the_roots_the_renderer_trusts_are_the_quiet_clients() {
+        let pem = crate::quiet::roots_pem();
+        let blocks = pem.matches("-----BEGIN CERTIFICATE-----").count();
+        assert_eq!(blocks, pem.matches("-----END CERTIFICATE-----").count());
+        // At least Mozilla's, and every one of them a certificate the client takes.
+        assert!(blocks >= webpki_root_certs::TLS_SERVER_ROOT_CERTS.len());
+        assert!(wreq::tls::trust::CertStore::from_pem_stack(pem.as_bytes()).is_ok());
+    }
+}

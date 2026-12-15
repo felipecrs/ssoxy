@@ -98,7 +98,7 @@ One scheme, in every answer:
 | `<list>_first` | The 1-based position of the first item shown, in the source's own order. |
 | `more` | The source has more than it showed. |
 | `warnings` | Something to know about this answer, said once. |
-| `via` | How the pages were loaded: `{"method", "browser", "tiers"}`, the browser by its id (`chrome`). `tiers` is what loaded them: `quiet` for an HTTP request that held the content, `browser` for a browser (both when a page came back short of its content and a browser loaded it again), and absent when every page came from the cache. Under `extension` it is `browser`, or `quiet` for a page of a site the user hasn't allowed in the extension, which ssoxy fetched itself with no session at all. |
+| `via` | How the pages were loaded: `{"method", "browser", "tiers"}`, the browser by its id (`chrome`). `tiers` is what loaded them: `quiet` for an HTTP request that held the content, `renderer` for ssoxy's own engine, which drew a page that needed its scripts, `browser` for a browser (both when a page came back short of its content and a browser loaded it again), and absent when every page came from the cache. Under `extension` it is `browser`, or, for a page of a site the user hasn't allowed in the extension, which ssoxy loaded itself with no session at all, `quiet` (an HTTP request) or `renderer` (its engine, which drew a page the `quiet` request showed needs its scripts). |
 | `host` | The host an error is about. |
 
 ## Versioning

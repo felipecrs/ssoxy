@@ -922,7 +922,7 @@ impl<B: Acts + 'static> Server<B> {
         .into_iter()
         .flatten()
         .filter_map(|t| t.as_str())
-        .filter(|t| matches!(*t, "quiet" | "browser"))
+        .filter(|t| matches!(*t, "quiet" | "renderer" | "browser"))
         .map(str::to_owned)
         .collect();
         let line = ssoxy_core::log::Tool {

@@ -735,6 +735,19 @@ under `cookies` and `capture`. Pages of a site the user's own browser would have
 (`"browser": "user"`), an action's pages and a page a site's entry reads with the session never
 load this way. `web.quiet: false` turns it off.
 
+A page of such a site whose markup says that its scripts draw it is drawn, with no session either,
+by an engine built into ssoxy (obscura, V8 and its own DOM, ADR 0067), after the quiet client's
+request. This is code of a third party that runs a site's scripts in ssoxy's process, on a thread of
+its own. Each load is a browser of its own with no cookie, storage or cache, dropped when the page
+is read. The engine refuses a private, loopback or link-local address in a page's URL, in each
+redirect, in what a script fetches and in what a name resolves to as it connects, and any scheme
+but `http` and `https`, `file:` included, in what a script fetches (a variable of its own,
+`OBSCURA_ALLOW_PRIVATE_NETWORK`, lifts every one of those checks, so ssoxy does not start the engine
+while it is set). It holds nothing of the user's. A panic inside it, a page that runs a script
+forever, hooks what ssoxy reads of it with one, or fills V8's heap, ends that load, not the process
+(tested); a failure V8 itself treats as fatal still ends the process.
+`web.quiet: false` turns it off too.
+
 ## The allow list
 
 `allow` in the config file is the one answer to "may this site use my session" for `run`, `mcp`,

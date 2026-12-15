@@ -101,6 +101,19 @@ fn installed(kind: BrowserKind) -> Option<u32> {
 /// replace it). Never fewer than the bundled roots: when the store can't be read, a line says so
 /// and the client keeps what it had. Verification is never off.
 fn platform_roots() -> Option<CertStore> {
+    let system = system_roots();
+    match roots_with(system.iter().map(Vec::as_slice)) {
+        Ok(store) => Some(store),
+        Err(e) => {
+            ssoxy_core::eprintln!("ssoxy web: the quiet fetch uses its bundled certificates: {e}");
+            None
+        }
+    }
+}
+
+/// Every root the machine trusts, as DER, read as the proxy's client reads them. A line says when
+/// some could not be read.
+fn system_roots() -> Vec<Vec<u8>> {
     let native = rustls_native_certs::load_native_certs();
     if let Some(first) = native.errors.first() {
         ssoxy_core::eprintln!(
@@ -109,13 +122,28 @@ fn platform_roots() -> Option<CertStore> {
             native.errors.len()
         );
     }
-    match roots_with(native.certs.iter().map(|c| &**c)) {
-        Ok(store) => Some(store),
-        Err(e) => {
-            ssoxy_core::eprintln!("ssoxy web: the quiet fetch uses its bundled certificates: {e}");
-            None
+    native.certs.iter().map(|c| c.to_vec()).collect()
+}
+
+/// What [`platform_roots`] trusts, as one PEM file, for the renderer (ADR 0067), which reads its
+/// roots from a file and not from the system.
+pub(crate) fn roots_pem() -> String {
+    use base64::Engine as _;
+    let system = system_roots();
+    let bundled = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(|c| &**c);
+    let mut pem = String::new();
+    for der in bundled.chain(system.iter().map(Vec::as_slice)) {
+        pem.push_str("-----BEGIN CERTIFICATE-----\n");
+        let text = base64::engine::general_purpose::STANDARD.encode(der);
+        for line in text.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+            pem.push('\n');
         }
+        pem.push_str("-----END CERTIFICATE-----\n");
     }
+    pem
 }
 
 /// The bundled roots and `extra`, one store.
@@ -125,6 +153,16 @@ fn roots_with<'a>(extra: impl Iterator<Item = &'a [u8]>) -> wreq::Result<CertSto
             .map(|c| &**c)
             .chain(extra),
     )
+}
+
+/// What a test sets of the quiet client's reach.
+#[derive(Default)]
+struct Hosts {
+    /// The hosts the anonymous client may reach whatever their address.
+    reachable: Vec<String>,
+    /// A proxy every request goes through.
+    #[cfg(test)]
+    proxy: Option<String>,
 }
 
 /// The HTTP client of the quiet tier, and the session cookies it sends.
@@ -174,19 +212,39 @@ impl Quiet {
     #[cfg(test)]
     pub(crate) fn with_reachable(kind: BrowserKind, reachable: &[&str]) -> Result<Quiet> {
         let reachable = reachable.iter().map(|h| (*h).to_owned()).collect();
-        Quiet::build_with(kind, None, None, reachable)
+        Quiet::build_with(
+            kind,
+            None,
+            None,
+            Hosts {
+                reachable,
+                proxy: None,
+            },
+        )
+    }
+
+    /// A client whose requests all go through the proxy at `proxy`: a test's own web
+    /// ([`crate::render::tests::Web`]), whose hosts are no address of this machine.
+    #[cfg(test)]
+    pub(crate) fn through(kind: BrowserKind, proxy: &str) -> Result<Quiet> {
+        let hosts = Hosts {
+            reachable: Vec::new(),
+            proxy: Some(proxy.to_owned()),
+        };
+        Quiet::build_with(kind, None, None, hosts)
     }
 
     fn build(kind: BrowserKind, lang: Option<&str>, roots: Option<CertStore>) -> Result<Quiet> {
-        Quiet::build_with(kind, lang, roots, Vec::new())
+        Quiet::build_with(kind, lang, roots, Hosts::default())
     }
 
     fn build_with(
         kind: BrowserKind,
         lang: Option<&str>,
         roots: Option<CertStore>,
-        reachable: Vec<String>,
+        hosts: Hosts,
     ) -> Result<Quiet> {
+        let reachable = hosts.reachable;
         let (major, profile) = choose(installed(kind));
         let platform = match () {
             _ if cfg!(windows) => Platform::Windows,
@@ -213,6 +271,10 @@ impl Quiet {
             }
             if let Some(resolver) = resolver {
                 client = client.dns_resolver(resolver);
+            }
+            #[cfg(test)]
+            if let Some(proxy) = &hosts.proxy {
+                client = client.proxy(wreq::Proxy::all(proxy.as_str()).context("a test's proxy")?);
             }
             match cookies {
                 Some(jar) => client.cookie_provider(jar.clone()),
@@ -458,7 +520,7 @@ fn public(ip: IpAddr) -> bool {
 /// Fails when `url` names an address that is not the public internet's, unless its host is one of
 /// `reachable` (a test's). A name is not looked at here: [`PublicOnly`] filters what it resolves
 /// to, as the client connects.
-fn reach(url: &Url, reachable: &[String]) -> Result<()> {
+pub(crate) fn reach(url: &Url, reachable: &[String]) -> Result<()> {
     let ip = match url.host() {
         Some(Host::Ipv4(a)) => Some(IpAddr::V4(a)),
         Some(Host::Ipv6(a)) => Some(IpAddr::V6(a)),
@@ -568,18 +630,26 @@ async fn body(response: wreq::Response, url: &Url) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-/// What a response says of itself for [`Mark::headers`](crate::page::Mark): each header as a
-/// lowercase `name: value` line, and each cookie it sets as `cookie <name>`, never its value.
+/// What a response says of itself for [`Mark::headers`](crate::page::Mark): see [`lines`].
 fn signals(headers: &wreq::header::HeaderMap) -> String {
+    lines(
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.to_str().unwrap_or_default())),
+    )
+}
+
+/// `headers` as [`Mark::headers`](crate::page::Mark) reads them: each as a lowercase `name: value`
+/// line, and each cookie a response sets as `cookie <name>`, never its value.
+pub(crate) fn lines<'a>(headers: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     let mut lines = Vec::new();
     for (name, value) in headers {
-        let value = value.to_str().unwrap_or_default();
-        if name == wreq::header::SET_COOKIE {
+        if name.eq_ignore_ascii_case("set-cookie") {
             let cookie = value.split('=').next().unwrap_or_default().trim();
             lines.push(format!("cookie {}", cookie.to_ascii_lowercase()));
         } else {
             let value = crate::page::cut(&value.to_ascii_lowercase(), 200);
-            lines.push(format!("{}: {value}", name.as_str().to_ascii_lowercase()));
+            lines.push(format!("{}: {value}", name.to_ascii_lowercase()));
         }
     }
     lines.join("\n")
@@ -629,7 +699,7 @@ fn charset(text: &str) -> Option<&'static Encoding> {
 }
 
 /// The text of the document's `<title>`, as `document.title` has it.
-fn title(html: &str) -> String {
+pub(crate) fn title(html: &str) -> String {
     // Its head only: not a page of megabytes parsed for a line.
     let end = (0..=html.len().min(TITLE_WITHIN))
         .rev()

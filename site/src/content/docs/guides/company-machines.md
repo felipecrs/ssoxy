@@ -598,7 +598,9 @@ certificates:
 | The certificate store, such as `certutil -addstore Root ca.pem` | The System keychain, as a trusted root | The CA bundle: `update-ca-certificates` after copying the CA to `/usr/local/share/ca-certificates` (Debian, Ubuntu) or `/etc/pki/trust/anchors` (openSUSE), `update-ca-trust` after copying it to `/etc/pki/ca-trust/source/anchors` (Fedora, RHEL). `SSL_CERT_FILE` and `SSL_CERT_DIR` point ssoxy elsewhere ([rustls-native-certs](https://docs.rs/rustls-native-certs/0.8.5/rustls_native_certs/fn.load_native_certs.html)) |
 
 The quiet fetch of `ssoxy web` ([The quiet fetch](/web/browsers/#the-quiet-fetch)) reads the same
-store, with the Mozilla roots it carries as well, so it needs nothing more. If it can't read the
+store, with the Mozilla roots it carries as well, so it needs nothing more. So does the renderer
+that draws a page of a site you haven't allowed in the extension when it needs its scripts: it
+gets the same roots, written to a temporary file that ssoxy points `SSL_CERT_FILE` at for the run. If it can't read the
 store, a line says so and it keeps the Mozilla roots. A CA that is only in the browser's own store
 makes it fail with a TLS message: install the CA in the system's store, or set `"web": {"quiet":
 false}`.

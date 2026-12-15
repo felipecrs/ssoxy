@@ -28,10 +28,9 @@ mod clipboard {
     static ARMED: AtomicBool = AtomicBool::new(false);
 
     /// The clipboard for one capture, cleared however the capture ends: by `Drop` on return or
-    /// unwind, and by a panic hook on a panic in a release build, which aborts without unwinding
-    /// (`panic = "abort"` in the workspace's release profile), so `Drop` would not run. On Windows
-    /// `Drop` also deletes what it read from clipboard history; the panic hook only clears, since
-    /// a panicking process is no place to wait on WinRT.
+    /// unwind, and by a panic hook at the moment of a panic, which clears before anything unwinds.
+    /// On Windows `Drop` also deletes what it read from clipboard history; the panic hook only
+    /// clears, since a panicking process is no place to wait on WinRT.
     pub(crate) struct ClipboardGuard {
         pub(crate) clipboard: Clipboard,
         /// The commands read off the clipboard, which hold the session cookies.

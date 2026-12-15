@@ -204,7 +204,8 @@ struct Lab {
 
 async fn lab() -> Lab {
     let key = rcgen::KeyPair::generate().unwrap();
-    let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
+    // `lab.test` for the renderer, whose pages are served as hosts of a test's own web.
+    let cert = rcgen::CertificateParams::new(vec!["localhost".into(), "lab.test".into()])
         .unwrap()
         .self_signed(&key)
         .unwrap();
@@ -439,18 +440,11 @@ static ENV: Mutex<()> = Mutex::new(());
 /// file that holds the lab's certificate: the root a security tool would have installed.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_roots_a_run_trusts_come_from_the_systems_store() {
-    use base64::Engine as _;
+    // A renderer under test points the variable at its own file: not while this one reads it.
+    let _one = crate::render::tests::one_at_a_time().await;
     let lab = lab().await;
     let url = Url::parse(&format!("https://localhost:{}/", lab.port)).unwrap();
-    let pem = format!(
-        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-        (base64::engine::general_purpose::STANDARD.encode(&lab.cert))
-            .as_bytes()
-            .chunks(64)
-            .map(|c| std::str::from_utf8(c).unwrap())
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
+    let pem = pem_of(&lab.cert);
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("root.pem");
     std::fs::write(&file, pem).unwrap();
@@ -496,6 +490,131 @@ async fn a_language_set_changes_the_value_and_not_the_order_of_the_headers() {
     assert_eq!(with.h2.accept_language, "pt-BR,pt;q=0.9");
     assert_ne!(without.h2.accept_language, with.h2.accept_language);
     assert_eq!(with.hello.ja4, without.hello.ja4);
+}
+
+/// `der` as a PEM file's text.
+fn pem_of(der: &[u8]) -> String {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(der);
+    let lines: Vec<&str> = (text.as_bytes().chunks(64))
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    )
+}
+
+/// An HTTP proxy that tunnels each `CONNECT` to the lab, whatever host it names, as a company's TLS
+/// inspection or a proxy does: the lab's certificate is the one the client then sees.
+async fn tunnel(to: u16) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut head = vec![0u8; 4096];
+                let mut n = 0;
+                while !head[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                    match tcp.read(&mut head[n..]).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(m) => n += m,
+                    }
+                }
+                let Ok(mut lab) = TcpStream::connect(("127.0.0.1", to)).await else {
+                    return;
+                };
+                if !head.starts_with(b"CONNECT ")
+                    || tcp
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
+                let _ = tokio::io::copy_bidirectional(&mut tcp, &mut lab).await;
+            });
+        }
+    });
+    proxy
+}
+
+/// ADR 0067: the renderer trusts a root the machine trusts (here `SSL_CERT_FILE`, as the system's
+/// store is read in a run: ADR 0064), and opens its connection as the quiet client does, so that
+/// the two are one browser to a site that looks: the same TLS ClientHello and HTTP/2 opening, and
+/// the user agent of the Chrome the quiet client says.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_renderer_trusts_the_roots_and_opens_a_connection_as_the_quiet_client_does() {
+    let _one = crate::render::tests::one_at_a_time().await;
+    let lab = lab().await;
+    let proxy = tunnel(lab.port).await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root.pem");
+    std::fs::write(&root, pem_of(&lab.cert)).unwrap();
+    let before = std::env::var_os("SSL_CERT_FILE");
+    // The Chrome the quiet client says on this machine, which the renderer says too.
+    let major = client(&lab).major();
+    // SAFETY: every test that touches the variable holds `one_at_a_time`.
+    unsafe { std::env::set_var("SSL_CERT_FILE", &root) };
+    let renderer = crate::render::Renderer::through_as(major, &proxy).unwrap();
+    // Spawned, so the variable now names the renderer's own file of roots, which holds the lab's
+    // certificate and Mozilla's: the same as the quiet client's.
+    let drawn = renderer
+        .load(&Url::parse("https://lab.test/").unwrap(), None)
+        .await;
+    drop(renderer);
+    match before {
+        // SAFETY: as above.
+        Some(v) => unsafe { std::env::set_var("SSL_CERT_FILE", v) },
+        None => unsafe { std::env::remove_var("SSL_CERT_FILE") },
+    }
+    let drawn = drawn.unwrap();
+    assert_eq!(
+        (drawn.status, drawn.html.contains("ok")),
+        (200, true),
+        "{drawn:?}"
+    );
+    let engine = first(&lab).await;
+    let quiet = quiet_sends(&lab, &client(&lab)).await;
+    // What a site that looks reads of the connection, side by side.
+    if let Ok(path) = std::env::var("SSOXY_WRITE_FINGERPRINT") {
+        let both = json!({ "renderer": engine, "quiet": quiet });
+        std::fs::write(
+            format!("{path}.renderer"),
+            serde_json::to_string_pretty(&both).unwrap(),
+        )
+        .unwrap();
+    }
+    assert_eq!(engine.alpn, quiet.alpn);
+    assert_eq!(engine.hello.alpn, quiet.hello.alpn);
+    assert_eq!(
+        engine.hello.ja4, quiet.hello.ja4,
+        "{:?} {:?}",
+        engine.hello, quiet.hello
+    );
+    assert_eq!(engine.hello.ja3_sorted_md5, quiet.hello.ja3_sorted_md5);
+    assert_eq!(engine.h2.settings, quiet.h2.settings);
+    assert_eq!(engine.h2.window_update, quiet.h2.window_update);
+    assert_eq!(engine.h2.headers[..4], quiet.h2.headers[..4]);
+    // The quiet client's Chrome, on this machine's system, in the user agent and the hints.
+    assert!(
+        engine
+            .h2
+            .user_agent
+            .contains(&format!("Chrome/{major}.0.0.0")),
+        "{:?}",
+        engine.h2
+    );
+    assert_eq!(engine.h2.user_agent, quiet.h2.user_agent);
+    assert!(
+        engine.h2.sec_ch_ua.contains(&format!("v=\"{major}\"")),
+        "{:?}",
+        engine.h2
+    );
+    // Not the same (ADR 0067): its language, which the engine can't set, and the order of its
+    // other headers, which is the engine's own and not Chrome's (`SSOXY_WRITE_FINGERPRINT` writes
+    // both lists).
+    assert_eq!(engine.h2.accept_language, "en-US,en;q=0.9");
 }
 
 /// The same page from the headless Chrome that ssoxy's own browser starts, on a throwaway profile

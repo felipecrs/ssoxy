@@ -1,6 +1,7 @@
 //! Under the method `extension`, the user's own browser loads every page it may, and nothing else
 //! does but one thing: a page the extension refused (the user hasn't allowed its site) may load in
-//! the quiet client with no session at all (ADR 0066, which narrows ADR 0030 and ADR 0058). Never
+//! the quiet client with no session at all (ADR 0066, which narrows ADR 0030 and ADR 0058), or, when
+//! what it got needs its scripts, be drawn by the renderer with no session either (ADR 0067). Never
 //! ssoxy's own browser, never a plain request, never the quiet client with a session. Two runtime
 //! tests (`browser::tests::under_the_extension_ssoxys_own_browser_never_starts_and_the_quiet_client_needs_the_load_to_say_so`
 //! and the quiet module's) show it for a call; this reads the source, so that a new path to an
@@ -245,11 +246,11 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
     let text = fs::read_to_string(crates().join("webtools/src/browser.rs")).unwrap();
     let file = parse(&text.replace("\r\n", "\n"));
     let browser = shipped(&text);
-    // The client is made in one place, and read in three: the own browser's accessor, which is none
+    // The client is made in one place, and read in four: the own browser's accessor, which is none
     // under the extension; the extension's, which is none otherwise and hands out only the wrapper
-    // that loads with no session; and the version it sends.
+    // that loads with no session; the version it sends; and the renderer's, for that version only.
     assert_eq!(browser.matches("Quiet::new(").count(), 1);
-    assert_eq!(browser.matches("self.quiet.get()").count(), 3);
+    assert_eq!(browser.matches("self.quiet.get()").count(), 4);
     for quiet in functions(&file, "quiet") {
         assert!(quiet.contains("self.via==Via::Own"), "{quiet}");
     }
@@ -302,6 +303,59 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
                 !text.contains(call),
                 "{file} reaches the quiet tier: {call}"
             );
+        }
+    }
+}
+
+/// The renderer (ADR 0067) is no second way to load a page: it draws only what `Browser::anonymous`
+/// asks, after the quiet client fetched that page with no session, and it takes no session.
+#[test]
+fn under_the_extension_the_renderer_draws_only_a_refused_page_with_no_session() {
+    let text = fs::read_to_string(crates().join("webtools/src/browser.rs")).unwrap();
+    let file = parse(&text.replace("\r\n", "\n"));
+    let browser = shipped(&text);
+    // Made in one place, which exists only under the extension and only with the quiet tier on
+    // (`web.quiet: false` and a proxy on the machine turn it off), and read from `anonymous` alone.
+    assert_eq!(browser.matches("Renderer::start(").count(), 1);
+    let renderer = &functions(&file, "renderer")[0];
+    assert!(
+        renderer.contains("self.via==Via::User") && renderer.contains("self.quiet.get()"),
+        "{renderer}"
+    );
+    assert_eq!(browser.matches("self.renderer()").count(), 2);
+    let anonymous = &functions(&file, "anonymous")[0];
+    assert_eq!(
+        anonymous.matches("self.renderer()").count(),
+        2,
+        "{anonymous}"
+    );
+    assert!(
+        anonymous.contains("client.fetch(") && anonymous.contains("renderer.load("),
+        "{anonymous}"
+    );
+    // The quiet client fetched the page first, judged it, and judges what was drawn the same way.
+    assert!(
+        anonymous.contains("draws_itself(&page,load)") && anonymous.contains("answers(&drawn"),
+        "{anonymous}"
+    );
+    // What it takes is a URL and a selector: no cookie, no jar, no load.
+    let engine = fs::read_to_string(crates().join("webtools/src/render.rs")).unwrap();
+    let engine = functions(&parse(&engine.replace("\r\n", "\n")), "load");
+    assert!(
+        engine
+            .iter()
+            .all(|f| f.contains("url:&Url,ready:Option<&str>")),
+        "{engine:?}"
+    );
+    // No other file starts it or draws a page, but the quiet module's tests, a file of tests only.
+    for (file, text) in sources() {
+        let own = ["browser.rs", "render.rs", "quiet/fingerprint.rs"];
+        if own.iter().any(|f| file == format!("webtools/src/{f}")) {
+            continue;
+        }
+        let text = shipped(&text);
+        for call in ["render::Renderer", "Renderer::start(", "obscura_"] {
+            assert!(!text.contains(call), "{file} reaches the renderer: {call}");
         }
     }
 }

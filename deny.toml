@@ -34,8 +34,12 @@ allow = [
 ]
 # Licences allowed for one crate only, so a new crate under them still needs a look.
 exceptions = [
-  # Mozilla's root certificates, as data (rustls-platform-verifier).
+  # Mozilla's root certificates, as data (rustls-platform-verifier; and, for the renderer's engine,
+  # obscura's reqwest through hyper-rustls).
   { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+  { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+  # File-level copyleft on an unmodified crate, which deno_core (obscura's JavaScript runtime) uses.
+  { crate = "cooked-waker", allow = ["MPL-2.0"] },
   # File-level copyleft on an unmodified crate (dirs).
   { crate = "option-ext", allow = ["MPL-2.0"] },
   # rookie-cookies on Windows, which links them statically into ssoxy.exe.
@@ -59,6 +63,9 @@ expression = "MIT"
 license-files = [{ path = "LICENSE.md", hash = 0x18b0fee6 }]
 
 [sources]
-# crates.io only. No git dependencies today; one would need adding to `allow-git`.
+# crates.io only, but for the renderer's engine (ADR 0067), which is not on crates.io: obscura, pinned
+# in crates/webtools/Cargo.toml to the commit of a release tag. Any other git dependency would need
+# adding to `allow-git`.
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = ["https://github.com/h4ckf0r0day/obscura"]

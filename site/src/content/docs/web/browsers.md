@@ -13,9 +13,10 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   here as they do for you. Every page of a site you allowed in the extension loads there, with
   your session, the sites outside the catalog too
   ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)).
-  A site you **haven't** allowed loads in [the quiet fetch](#sites-you-havent-allowed-in-the-extension),
+  A site you **haven't** allowed loads in [the quiet fetch, or drawn by ssoxy's own renderer](#sites-you-havent-allowed-in-the-extension),
   with no session at all, when the page needs none and nothing about the answer is in doubt
-  ([ADR 0066](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0066-anonymous-first-under-the-extension.md)).
+  ([ADR 0066](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0066-anonymous-first-under-the-extension.md),
+  [ADR 0067](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0067-obscura-as-the-anonymous-renderer.md)).
   Anything else about such a site fails with `site_not_allowed`, which names the host and the
   click ("Allow"), and when the extension doesn't answer the error is
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
@@ -75,10 +76,10 @@ its pages: `quiet`, `browser`, or both.
   that inspects TLS works when the company's root is installed where the system keeps them
   ([company machines](/guides/company-machines/#proxies-and-tls-inspection)); `SSL_CERT_FILE` and
   `SSL_CERT_DIR` replace the system's store. It never skips the check.
-- `"web": {"quiet": false}` in the config file turns it off. Do that where only a browser gets
-  through to a site: a firewall that lets only the browser out, or a TLS inspection whose root
-  isn't in the system's store, makes the quiet fetch fail with a message that says so. Under
-  `extension` it then waits for your click on every site you haven't allowed.
+- `"web": {"quiet": false}` in the config file turns it off, and the renderer below with it. Do
+  that where only a browser gets through to a site: a firewall that lets only the browser out, or a
+  TLS inspection whose root isn't in the system's store, makes the quiet fetch fail with a message
+  that says so. Under `extension` it then waits for your click on every site you haven't allowed.
 
 ### Sites you haven't allowed in the extension
 
@@ -99,12 +100,25 @@ nothing to protect, so ssoxy sends one first, for a page of a site you haven't a
   session, with that way to your version, and ssoxy doesn't keep the page for ten minutes as it
   does others, so the next call after you allow the site shows your own load.
 - A page that needs its scripts (a `<noscript>` that asks for JavaScript, an empty app root, a
-  site whose file says `"render": true`, `scroll` or `probe`) and a response that isn't a web page
-  (JSON, plain text, a PDF) isn't loaded this way: the extension loads it once you allow the site.
+  site whose file says `"render": true`) is **drawn** by the renderer, with no session either: an
+  engine built into ssoxy ([obscura](https://github.com/h4ckf0r0day/obscura), V8 and its own DOM,
+  which has no window and no scroll). It loads the page again after the quiet fetch, in a browser of
+  its own that holds no cookie, storage or cache, and that is dropped when the page is read. It
+  reaches the public internet only: its pages, their redirects, the files their scripts fetch
+  and what a name resolves to are refused when they name this machine or a private network (and
+  `file:` and every scheme but `http` and `https`), and it won't start if
+  `OBSCURA_ALLOW_PRIVATE_NETWORK` is set. It trusts the same certificates as the quiet fetch, and it
+  says the same Chrome version and system. A page it draws is judged as any other, and is the
+  answer only if it then shows text of its own, so a page that needs a person, more of a browser
+  than it is (a page that loads more as you scroll, such as AliExpress's lists, comes back short),
+  or a check it can't pass, still waits for your click.
+- A response that isn't a web page (JSON, plain text, a PDF), and a load that needs `scroll`, a
+  linked file or `probe`, isn't loaded this way: the extension loads it once you allow the site.
 - Sites that turn automated clients away (`"browser": "user"`), an action's pages and the pages a
   site's entry reads with your session never load this way.
 - `via` says `"tiers": ["quiet"]` with `"method": "extension"`: under `extension` that means ssoxy
-  fetched the page itself, with no session.
+  fetched the page itself, with no session. `"tiers": ["renderer"]` says its engine drew the page
+  (after a `quiet` request that showed the page needs its scripts).
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and
