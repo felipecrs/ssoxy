@@ -10,8 +10,9 @@ const ARTICLE: usize = 200;
 /// reCAPTCHA element, about 27,000.
 const PAGE: usize = 2_000;
 
-/// What loaded a page. Under `extension`, always the user's browser (ADR 0030): the quiet tier
-/// exists only under the methods that use ssoxy's own browser (ADR 0058).
+/// What loaded a page. Under `extension`, the user's browser (ADR 0030), or the quiet tier with no
+/// session for a site the user hasn't allowed there (ADR 0066); under the methods that use ssoxy's
+/// own browser, the quiet tier first (ADR 0058).
 #[derive(
     Clone,
     Copy,
@@ -591,6 +592,12 @@ pub fn needs_scripts(
         return true;
     }
     found != &Ok(true) && asks_for_scripts(&page.html)
+}
+
+/// Whether `page` holds a password field: a sign-in form no mark may name. Of any tier.
+pub fn asks_for_password(page: &Page) -> bool {
+    page.content_type.contains("html")
+        && scripted(&page.html).select("input[type=password]").exists()
 }
 
 /// Whether a response of the quiet tier is an HTML page that shows no text of its own.

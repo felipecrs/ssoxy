@@ -37,16 +37,27 @@ the call asks the user to allow the site, as before.**
   says, and every redirect hop is anonymous too.
 - **No private network.** The extension's gate also kept an agent from pointing ssoxy at the
   user's machine or LAN (`http://127.0.0.1:…`, a router, a cloud metadata address). That client
-  therefore fails a load whose URL, redirect or resolved name is not an address of the public
-  internet: the loopback, private, link-local, carrier-grade NAT, multicast, reserved and
-  documentation ranges, IPv4-mapped and NAT64 forms included. The name check is a resolver the client
+  therefore fails a load whose URL, redirect or resolved name is in a range reserved for them:
+  the loopback, private, link-local, carrier-grade NAT, multicast, reserved and documentation
+  ranges, `::/96`, IPv4-mapped and NAT64 forms included. The name check is a resolver the client
   connects through (`PublicOnly`), so a name that answers differently on a second look reaches
-  nothing. Pages there are the user's to allow, because the user's browser may reach them.
-- **An answer is a 2xx page that shows text of its own and that no mark questions**
+  nothing. Pages there are the user's to allow, because the user's browser may reach them. The
+  guard is by range: it does not know the machine's own global IPv6 addresses, those of devices
+  on a LAN with IPv6, or a hairpin through the router to the public IPv4, and it has no
+  restricted-ports list as a browser has.
+- **An answer is an HTML 2xx page that shows text of its own and that no mark questions**
   (`browser::answers`): no captcha, bot-management header or cookie, sign-in, consent, subscription
-  or block. An error status is what the site said to nobody; a blank page may be a check no mark
-  names; the same page may differ with the user's session. These go to the click. A page that needs
-  its scripts (`needs_scripts`, a site's `render`, `scroll`, `probe`) is not loaded this way either.
+  or block, no password field (a login form no mark names), no sign that its scripts draw it
+  (`needs_scripts`). An error status is what the site said to nobody; a blank page may be a check
+  no mark names; the same page may differ with the user's session. A response that is no web page
+  (JSON, plain text, a PDF) is not read by the quiet client, so it goes to the click too. These
+  all go to the click. A site's `render`, `scroll` or `probe` is not loaded this way either.
+- **The answer says so, and isn't kept.** An answer carries a warning: it loaded without the
+  user's session, and if the page should show what they see signed in, the agent asks them to
+  allow it in the extension and calls again. The page is not kept in the ten-minute cache, so that
+  call shows the user's own load. Under the extension the extension still records the refusal, so
+  the popup lists each site read this way under "Requested by ssoxy" until the user allows it or a
+  day passes (ADR 0049).
 - **Which loads try it** (`Load::anonymous`, set in `visit_as`): under the extension, for a page
   with no business with the session (`isolated`: not one the site's entry reads with it), not an
   action's, and not a site that turns automated clients away (`"browser": "user"`).
@@ -63,16 +74,21 @@ the call asks the user to allow the site, as before.**
 ## Evidence
 
 All with fakes and servers on this machine: AGENTS.md has no `ssoxy web` run against a real site,
-and none was made.
+and none was made. A reviewer in a fresh context found no way around the no-cookie guarantee or
+the address guard; what it found was fixed (the cache, the non-HTML and password cases, the
+warning, the `::/96` range, the proxy line) or written down above.
 
-- `quiet::tests`: the address table (`public`), every form of a private address refused with no
-  connection made (an IPv4 and an IPv6 literal, `localhost`, the metadata address); the anonymous
-  load sends no cookie where the session client does, for the same URL and scope.
+- `quiet::tests`: the address table (`public`), every written form of a private address in a URL
+  refused (`0x7f.1`, a decimal address, mapped IPv6, the metadata address), a name that resolves
+  there refused with no connection made; the anonymous load sends no cookie where the session
+  client does, for the same URL and scope.
 - `tools::tests`: an unallowed site that answers with text loads with nobody asked and one extension
-  call, as `quiet` under `extension`; when it doesn't, the user is asked as before, and the
-  anonymous try is made on the first look only.
+  call, as `quiet` under `extension`, and the agent is told; when it doesn't, the user is asked as
+  before, and the anonymous try is made on the first look only; what it saw isn't kept once the
+  user allows the site; the truth table of which loads may go without a session.
 - `browser::tests`: the extension's browser never starts ssoxy's own, the quiet client needs
-  `load.anonymous` and a load that fits, and a page counts as an answer only on the conditions above.
+  `load.anonymous` and a load that fits, only the extension's refusal reaches it, and a page counts
+  as an answer only on the conditions above.
 - The cost of the try is ADR 0058's (b): the quiet client took 15 to 34 ms for a page the lab
   server rendered, where ssoxy's own browser took 2.8 s.
 
@@ -91,9 +107,13 @@ and none was made.
 - **The own browser's loads without a session (`cookies`, `capture`) have no private-address
   guard.** That is older than this ADR and outside it; the guard is in the client and could take
   them too. TLS from 6to4 and Teredo addresses is not looked inside.
-- **A company TLS inspection fails the quiet client** (Mozilla roots, ADR 0058): the try fails
-  and the click is asked, as before. [#312](https://github.com/felipecrs/ssoxy/pull/312) makes the
-  client trust the system's roots.
+- **A failed try is silent.** A TLS inspection the roots don't cover, a firewall, a name that
+  doesn't resolve, or a slow host (up to 25 s, 10 s to connect) all end as the click, with no
+  trace of why. ADR 0064 makes the client trust the system's roots, which is most of the
+  inspections.
+- **A site sees any public host it wants of the user's IP.** The click was also the user's only
+  say in which hosts an agent contacts from their machine, with any path and query. That is
+  already true under `cookies` and `capture`, and it is what a session-less GET is.
 
 ## Alternatives
 

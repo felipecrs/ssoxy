@@ -719,16 +719,21 @@ answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes
 
 Under the extension, a page on a site the user hasn't allowed in it first loads in ssoxy's quiet
 client with no session at all (ADR 0066), so that an agent can read the public web without a click
-per site. That client sends no cookie to any host, and reaches neither this machine nor its network:
-an address of the loopback, a private range, link-local (where cloud metadata services listen) or
-carrier-grade NAT fails the load, whether it is in the URL, in a redirect, or what a name resolves
-to as the client connects (a name that resolves there only on a second look gets no connection). The
-page is the answer only when the site served it (2xx), it shows text, and no mark takes it for a
-check, a sign-in or a block; anything else waits for the user's click, as before. What an agent can
-read this way is what any visitor reads from the internet: none of the user's session and none of
-their network. The click stays the gate for both. Pages of a site the user's own browser would
-have to open (`"browser": "user"`), an action's pages and a page a site's entry reads with the
-session never load this way. `web.quiet: false` turns it off.
+per site. That client sends no cookie to any host, and refuses the ranges reserved for this machine
+and private networks: an address of the loopback, a private range, link-local (where cloud metadata
+services listen) or carrier-grade NAT fails the load, whether it is in the URL, in a redirect, or
+what a name resolves to as the client connects (a name that resolves there only on a second look
+gets no connection). The guard is by range: it does not know the machine's own global IPv6
+addresses, a LAN device's, or a hairpin through the router to the public IPv4 address, and a
+service that listens there is reachable. The page is the answer only when the site served it
+(2xx), it is a web page that shows text and asks for no password, and no mark takes it for a check,
+a sign-in or a block; anything else waits for the user's click, as before. What an agent can read
+this way is what any visitor reads from the internet: none of the user's session. The click stays
+the gate for the session. It was also the user's say in which hosts an agent contacts from their
+machine; a session-less request to any public host, with any path and query, needs none now, as
+under `cookies` and `capture`. Pages of a site the user's own browser would have to open
+(`"browser": "user"`), an action's pages and a page a site's entry reads with the session never
+load this way. `web.quiet: false` turns it off.
 
 ## The allow list
 

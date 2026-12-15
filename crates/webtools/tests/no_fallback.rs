@@ -182,7 +182,7 @@ fn only_the_quiet_module_uses_the_quiet_http_client() {
         assert!(
             !text.contains("wreq"),
             "{file} names the quiet tier's HTTP client: it belongs in webtools/src/quiet.rs, which \
-             only `Browser` in its own-browser state reaches (ADR 0058)"
+             only `Browser` reaches (ADR 0058, ADR 0066)"
         );
     }
 }

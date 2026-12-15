@@ -69,10 +69,14 @@ its pages: `quiet`, `browser`, or both.
   the quiet fetch doesn't start, a line says so, and your browser loads the pages.
 - Under `extension` it is for sites you haven't allowed there, below. When the extension can't be
   reached the call fails, as above, instead of loading the page another way.
+- It trusts the certificates your system trusts, besides the Mozilla roots it carries, so a network
+  that inspects TLS works when the company's root is installed where the system keeps them
+  ([company machines](/guides/company-machines/#proxies-and-tls-inspection)); `SSL_CERT_FILE` and
+  `SSL_CERT_DIR` replace the system's store. It never skips the check.
 - `"web": {"quiet": false}` in the config file turns it off. Do that where only a browser gets
-  through to a site: a network that inspects TLS, or a firewall that lets only the browser out,
-  makes the quiet fetch fail with a message that says so. Under `extension` it then waits for your
-  click on every site you haven't allowed.
+  through to a site: a firewall that lets only the browser out, or a TLS inspection whose root
+  isn't in the system's store, makes the quiet fetch fail with a message that says so. Under
+  `extension` it then waits for your click on every site you haven't allowed.
 
 ### Sites you haven't allowed in the extension
 
@@ -80,17 +84,21 @@ Your extension's per-site permission exists because a tab in your browser carrie
 page an agent picked could otherwise read what you see signed in. A request with **no session** has
 nothing to protect, so ssoxy sends one first, for a page of a site you haven't allowed:
 
-- It sends no cookie, to any host, and can't reach this machine or your network: an address of the
-  loopback, a private range, link-local (where cloud metadata services listen) or carrier-grade NAT,
-  a name that resolves only to those, and a redirect to one all fail the load. The click-to-allow
-  covers those, since your browser may reach them.
-- It is the answer only when the site served it (a 2xx status), it shows text of its own, and no
-  mark takes it for a captcha, a bot check, a sign-in, a consent page or a block. The same page may
-  look different with your session, or be a check no mark names, so anything else is yours to decide:
-  the call asks you to allow the site in the extension, as before, and your browser loads it.
+- It sends no cookie, to any host, and refuses the ranges reserved for this machine and private
+  networks: an address of the loopback, a private range, link-local (where cloud metadata services
+  listen) or carrier-grade NAT, a name that resolves only to those, and a redirect to one all fail
+  the load. The click-to-allow covers those, since your browser may reach them. The guard is by
+  range, so a service on this machine's own global IPv6 address is not covered.
+- It is the answer only when the site served it (a 2xx status), it is a web page that shows text of
+  its own and asks for no password, and no mark takes it for a captcha, a bot check, a sign-in, a
+  consent page or a block. The same page may look different with your session, or be a check no mark
+  names, so anything else is yours to decide: the call asks you to allow the site in the extension,
+  as before, and your browser loads it. The answer carries a warning that it loaded without your
+  session, with that way to your version, and ssoxy doesn't keep the page for ten minutes as it
+  does others, so the next call after you allow the site shows your own load.
 - A page that needs its scripts (a `<noscript>` that asks for JavaScript, an empty app root, a
-  site whose file says `"render": true`, `scroll` or `probe`) isn't loaded this way: the extension
-  loads it once you allow the site.
+  site whose file says `"render": true`, `scroll` or `probe`) and a response that isn't a web page
+  (JSON, plain text, a PDF) isn't loaded this way: the extension loads it once you allow the site.
 - Sites that turn automated clients away (`"browser": "user"`), an action's pages and the pages a
   site's entry reads with your session never load this way.
 - `via` says `"tiers": ["quiet"]` with `"method": "extension"`: under `extension` that means ssoxy

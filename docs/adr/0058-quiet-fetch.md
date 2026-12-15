@@ -1,6 +1,6 @@
 # ADR 0058: A quiet fetch before ssoxy's own browser
 
-Status: accepted (2026-12-11), with the size of the binary (section 3) accepted by the owner. Section 1 ("under `extension` nothing else loads a page") is narrowed by [ADR 0066](0066-anonymous-first-under-the-extension.md) (2026-12-14): the quiet client loads, with no session, a page of a site the extension refuses. Builds on [ADR 0026](0026-own-browser-looks-regular.md) (the
+Status: accepted (2026-12-11; the roots it trusts changed in [ADR 0064](0064-quiet-client-trusts-the-system-roots.md)), with the size of the binary (section 3) accepted by the owner. Section 1 ("under `extension` nothing else loads a page") is narrowed by [ADR 0066](0066-anonymous-first-under-the-extension.md) (2026-12-14): the quiet client loads, with no session, a page of a site the extension refuses. Builds on [ADR 0026](0026-own-browser-looks-regular.md) (the
 disguise of ssoxy's own browser), [ADR 0030](0030-extension-loads-every-page.md) (under
 `extension`, every page loads in the user's browser) and [ADR 0048](0048-replay-the-pages-own-request.md).
 The owner's decision on [#191](https://github.com/felipecrs/ssoxy/issues/191): keep the stealth
@@ -282,7 +282,7 @@ with cargo-zigbuild at glibc 2.28 without a change.
 - **A custom TLS config on rustls** (the client ssoxy already has). rustls can't send Chrome's
   extension set, its GREASE or its permutation, and the point is to send them.
 - **Escalate to the browser on any failure of the quiet client.** It would also be the way around a
-  connection a site reset on purpose. A person behind a TLS inspection sets `web.quiet: false` once.
+  connection a site reset on purpose. A person behind a TLS inspection sets `web.quiet: false` once. (Changed 2026-12-14, ADR 0064: a root in the system's store is now trusted, and `web.quiet: false` stays for a root only the browser has.)
 - **Solve or wait out a check in the quiet tier, or rotate identities.** Out of bounds since
   ADR 0017 and not changed by ADR 0026.
 - **curl-impersonate through a child process.** A binary to ship per target and to keep current,
@@ -296,6 +296,7 @@ with cargo-zigbuild at glibc 2.28 without a change.
   owner asked for, and the pin is in the manifest with a TODO.
 - It uses the Mozilla roots that wreq bundles, not the operating system's store. A network that
   re-signs TLS with a company root fails the quiet tier with a message that names the switch.
+  (Changed 2026-12-14, ADR 0064: it now trusts the bundled roots and the system's store.)
 - Chrome changes its fingerprint now and then. The comparison test
   (`chrome_and_the_quiet_client_send_the_same_connection`) starts the installed Chrome headless on
   a throwaway profile and compares it with the quiet client; it runs wherever

@@ -2,9 +2,11 @@
 //! one browser its config's `method` picks, and never tries the other (ADR 0025):
 //!
 //! - [`Via::User`] (`extension`): the user's running browser, through the ssoxy extension, in a
-//!   background tab that closes once read. Every page loads there, and nothing else loads one: no
-//!   plain request, no other browser (ADR 0030). A site the user hasn't allowed in the extension
-//!   fails with `site_not_allowed`. A tab whose page needs the user (a captcha, a sign-in) can
+//!   background tab that closes once read. Every page of a site the user allowed loads there
+//!   (ADR 0030). A site they haven't allowed loads first in the quiet client with no session at
+//!   all ([`Browser::anonymous`], ADR 0066), and when that gives no answer it fails with
+//!   `site_not_allowed`. Nothing else loads a page: no other browser. A tab whose page needs the
+//!   user (a captcha, a sign-in) can
 //!   stay open for them: see [`Load::hold`]. A page whose host isn't one of [`Load::scope`]'s
 //!   ([`Load::isolated`]) loads in a tab that may roam only its own site.
 //! - [`Via::Own`] (`cookies` or `capture`): ssoxy's own browser, headless, over the DevTools
@@ -17,8 +19,8 @@
 //!
 //! Under `cookies` and `capture`, ssoxy's own browser has a quiet tier in front of it: a page whose
 //! content is in the response is fetched over HTTP with Chrome's fingerprint ([`crate::quiet`],
-//! ADR 0058). It exists in the own-browser state of [`Browser`] only, so nothing under `extension`
-//! can reach it.
+//! ADR 0058). Under `extension` the same client is reached only through [`Browser::anonymous`],
+//! with no session (ADR 0066).
 //!
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
 use crate::failure::{Code, Failure};
@@ -125,7 +127,8 @@ pub struct Load {
     pub linked: Option<String>,
     /// Load the page in a browser, not in the quiet tier: the page needs its scripts to run, as the
     /// site's `render` says, or the quiet tier's answer lacked the content ([`crate::page::needs_scripts`]).
-    /// Only ssoxy's own browser has a quiet tier.
+    /// Only ssoxy's own browser starts here: under the extension, the quiet client loads a page
+    /// that needs no scripts, and one that does waits for the user's click ([`Browser::anonymous`]).
     pub render: bool,
     /// A URL path: once the page has loaded, the extension calls again, in the page, the latest
     /// request the page made to a path ending with it, on the page's own origin, and the body is
@@ -409,14 +412,15 @@ impl Browser {
         // A proxy is the browser's to use: the quiet client has none, and a site only the proxy
         // reaches would fail it. One line, once; the browser loads the pages.
         if ssoxy_core::proxy_in_use() {
-            let then = match self.via {
-                Via::Own => "pages load in ssoxy's own browser",
-                Via::User => "a site the extension refuses waits for the user to allow it",
-            };
-            ssoxy_core::eprintln!(
-                "ssoxy web: a proxy is set on this machine, which ssoxy's quiet fetch doesn't use, \
-                 so {then}. Set `web.quiet` to false in the config to stop this line"
-            );
+            // Under the extension the click is the way, and a line on every start of a machine
+            // that has a proxy would only be noise.
+            if self.via == Via::Own {
+                ssoxy_core::eprintln!(
+                    "ssoxy web: a proxy is set on this machine, which ssoxy's quiet fetch doesn't use, \
+                     so pages load in ssoxy's own browser. Set `web.quiet` to false in the config to \
+                     stop this line"
+                );
+            }
             return Ok(());
         }
         let quiet = crate::quiet::Quiet::new(self.kind, self.lang.as_deref())?;
@@ -807,12 +811,16 @@ fn refusal(e: &anyhow::Error) -> Option<&ssoxy_extension::NotAllowed> {
 }
 
 /// Whether the page the quiet client fetched with no session is an answer: the site served it
-/// (2xx), it shows text of its own, and no mark takes it for a check, a sign-in, a consent page or
-/// a block. Anything else could differ with the user's session, or be a check no mark names, and
-/// is the user's to allow in the extension (ADR 0066).
+/// (2xx), it is an HTML page that shows text of its own and needs no scripts, no mark takes it for
+/// a check, a sign-in, a consent page or a block, and it asks for no password. Anything else could
+/// differ with the user's session, or be a check or a sign-in no mark names, and is the user's to
+/// allow in the extension (ADR 0066). A response that isn't a web page (JSON, plain text, a PDF) is
+/// left to the user's browser too: the quiet client doesn't read it.
 fn answers(page: &Page, marks: &Marks) -> bool {
     (200..300).contains(&page.status)
+        && !crate::page::needs_scripts(page, &Ok(false), &Ok(()))
         && !crate::page::shows_nothing(page)
+        && !crate::page::asks_for_password(page)
         && marks.check(page, false).is_ok()
 }
 
@@ -2032,6 +2040,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_the_extensions_refusal_sends_a_load_to_the_quiet_client() {
+        let refused = anyhow::Error::new(ssoxy_extension::NotAllowed("click".into()))
+            .context("loading the page");
+        assert!(refusal(&refused).is_some());
+        assert!(refusal(&anyhow!("the user's browser crashed")).is_none());
+    }
+
+    #[test]
     fn a_page_the_quiet_client_got_with_no_session_is_an_answer_only_when_nothing_questions_it() {
         let page = |status: u16, html: &str| Page {
             status,
@@ -2047,6 +2063,18 @@ pub(crate) mod tests {
         }
         // A blank page may be a check no mark names.
         assert!(!answers(&page(200, "<html><body></body></html>"), &marks));
+        // A sign-in form no mark names, and a page its scripts draw, are the user's browser's.
+        let login = format!("{text}<form><input type=\"password\" name=\"p\"></form>");
+        assert!(!answers(&page(200, &login), &marks));
+        let shell = "<noscript>Please enable JavaScript</noscript><div id=root></div>\
+                     <script src=app.js></script>";
+        assert!(!answers(&page(200, shell), &marks));
+        // And a response that is no web page, which the quiet client doesn't read.
+        let json = Page {
+            content_type: "application/json".into(),
+            ..page(200, "{\"a\": 1}")
+        };
+        assert!(!answers(&json, &marks));
         // A mark that names a sign-in or a check.
         let marks = Marks {
             sign_in: crate::page::Mark {

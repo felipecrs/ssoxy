@@ -282,7 +282,7 @@
           ]
         },
         "quiet": {
-          "description": "Whether a page whose content is in the first response is fetched with a plain HTTP request that has Chrome's TLS and HTTP/2 fingerprint. Default: `true`. Under the `cookies` and `capture` methods it comes before ssoxy's own browser is started, which still loads a page that came back without its content because it needs its scripts, and a page the request couldn't reach (a proxy or a TLS inspection that only the browser gets through: turn it off there). Under `extension` it loads, with no session, a page of a site you haven't allowed in the extension; a page that needs your session or its scripts waits for you to allow the site. A captcha, a sign-in or a consent page is never loaded again another way.",
+          "description": "Whether a page whose content is in the first response is fetched with a plain HTTP request that has Chrome's TLS and HTTP/2 fingerprint. Default: `true`. Under the `cookies` and `capture` methods it comes before ssoxy's own browser is started, which still loads a page that came back without its content because it needs its scripts, and a page the request couldn't reach (a proxy that only the browser gets through, or a TLS inspection whose root is only in the browser: turn it off there; a root in the system's certificate store is trusted). Under `extension` it loads, with no session, a page of a site you haven't allowed in the extension; a page that needs your session or its scripts waits for you to allow the site. A captcha, a sign-in or a consent page is never loaded again another way.",
           "type": [
             "boolean",
             "null"

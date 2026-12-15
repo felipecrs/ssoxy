@@ -52,7 +52,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `not_found` | There is nothing at that address, or the site lists nothing for it. | Check the address or the name. |
 | `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, a redirect through more than five other sites, or redirects in a loop. It can't run an action in your own browser through the extension yet either, and the extension in your browser may be too old for a step (`web probe`): `user` says to update it. | Use another source. |
 | `declined` | You said no to a confirmation, or nothing could ask you, so nothing was done. | Don't call again unasked: ask the user first. |
-| `other` | Any other failure; `message` has its text. The quiet fetch (`cookies` and `capture`) is one: when it can't reach a site (a timeout, a TLS inspection or a proxy that only a browser gets through), `message` says why and names `"web": {"quiet": false}`. ssoxy doesn't start its own browser instead, since a connection the site reset on purpose looks the same. | Read `message`. |
+| `other` | Any other failure; `message` has its text. The quiet fetch (`cookies` and `capture`) is one: when it can't reach a site (a timeout, a TLS inspection whose root the system doesn't trust or a proxy that only a browser gets through), `message` says why and names `"web": {"quiet": false}`. ssoxy doesn't start its own browser instead, since a connection the site reset on purpose looks the same. | Read `message`. |
 
 ## What `needs_user` needs
 
@@ -71,8 +71,9 @@ Every answer has a `via` field, so an agent can say which browser read the pages
 "via": { "method": "extension", "browser": "chrome" }
 ```
 
-`method` is the config's `method`. `extension` loads every page in your running browser, through the
-ssoxy extension, and nothing else loads one: no plain request, no other browser. `cookies` and
+`method` is the config's `method`. `extension` loads every page of a site you allowed in your running
+browser, through the ssoxy extension, and a page of one you haven't with no session in ssoxy's quiet
+fetch (`tiers` says `quiet`); no other browser loads one. `cookies` and
 `capture` load in ssoxy's own browser, started without a window. `browser` is the browser's id, as
 `--browser` takes it (`chrome`, `edge`, `brave`), when ssoxy knows it.
 

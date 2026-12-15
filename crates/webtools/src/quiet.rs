@@ -22,13 +22,13 @@ use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::{Host, Url};
 use wreq::cookie::Jar;
 use wreq::dns::{Addrs, Name, Resolve, Resolving};
 use wreq::header::{ACCEPT_LANGUAGE, HeaderValue, LOCATION};
+use wreq::tls::trust::CertStore;
 use wreq_util::{Emulation, Platform, Profile};
 
 /// How many redirects one load follows.
@@ -95,6 +95,38 @@ fn installed(kind: BrowserKind) -> Option<u32> {
     text.trim().split('.').next()?.parse().ok()
 }
 
+/// What the quiet client trusts: the Mozilla roots wreq bundles, and every root the machine
+/// trusts (ADR 0064), so a company's TLS inspection that the browser accepts is accepted here.
+/// The machine's store is read as the proxy's client reads it (`SSL_CERT_FILE` and `SSL_CERT_DIR`
+/// replace it). Never fewer than the bundled roots: when the store can't be read, a line says so
+/// and the client keeps what it had. Verification is never off.
+fn platform_roots() -> Option<CertStore> {
+    let native = rustls_native_certs::load_native_certs();
+    if let Some(first) = native.errors.first() {
+        ssoxy_core::eprintln!(
+            "ssoxy web: the system's trusted certificates were not all read ({} problems, the first: \
+             {first}), so the quiet fetch may not trust a network that inspects TLS",
+            native.errors.len()
+        );
+    }
+    match roots_with(native.certs.iter().map(|c| &**c)) {
+        Ok(store) => Some(store),
+        Err(e) => {
+            ssoxy_core::eprintln!("ssoxy web: the quiet fetch uses its bundled certificates: {e}");
+            None
+        }
+    }
+}
+
+/// The bundled roots and `extra`, one store.
+fn roots_with<'a>(extra: impl Iterator<Item = &'a [u8]>) -> wreq::Result<CertStore> {
+    CertStore::from_der_certs(
+        (webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter())
+            .map(|c| &**c)
+            .chain(extra),
+    )
+}
+
 /// The HTTP client of the quiet tier, and the session cookies it sends.
 pub(crate) struct Quiet {
     /// With the jar: for the pages of the hosts that may see the user's session.
@@ -104,8 +136,9 @@ pub(crate) struct Quiet {
     /// Without any cookie, and unable to reach this machine or its network: for the pages the
     /// user's browser refused (ADR 0066).
     anonymous: wreq::Client,
-    /// Lets the anonymous client reach private addresses: a test's server on the loopback.
-    private_ok: Arc<AtomicBool>,
+    /// Whether the anonymous client may reach private addresses: only a test's, whose server is on
+    /// the loopback.
+    private_ok: bool,
     jar: Arc<Jar>,
     /// `Accept-Language` for the browser's `--lang`, when the config sets one.
     language: Option<HeaderValue>,
@@ -117,23 +150,51 @@ impl Quiet {
     /// A client that sends the Chrome nearest to `kind` as installed, in the language the config
     /// asks for.
     pub(crate) fn new(kind: BrowserKind, lang: Option<&str>) -> Result<Quiet> {
-        Quiet::with(kind, lang, None)
+        Quiet::on_platform_roots(kind, lang)
     }
 
-    /// [`Quiet::new`] that trusts only the DER certificate `root`, when given: a test's server.
+    /// The client of a run: trusts the bundled roots and the system's.
+    fn on_platform_roots(kind: BrowserKind, lang: Option<&str>) -> Result<Quiet> {
+        Quiet::build(kind, lang, platform_roots())
+    }
+
+    /// A client that uses wreq's bundled roots, or trusts only the DER certificate `root` when
+    /// given: a test's server.
+    #[cfg(test)]
     fn with(kind: BrowserKind, lang: Option<&str>, root: Option<&[u8]>) -> Result<Quiet> {
-        let (major, profile) = choose(installed(kind));
         let roots = match root {
             Some(der) => Some(wreq::tls::trust::CertStore::from_der_certs([der])?),
             None => None,
         };
+        Quiet::build(kind, lang, roots)
+    }
+
+    /// [`Quiet::with`] whose anonymous client may reach private addresses: a test's server on the
+    /// loopback.
+    #[cfg(test)]
+    fn with_private(kind: BrowserKind) -> Result<Quiet> {
+        Quiet::build_with(kind, None, None, true)
+    }
+
+    fn build(kind: BrowserKind, lang: Option<&str>, roots: Option<CertStore>) -> Result<Quiet> {
+        Quiet::build_with(kind, lang, roots, false)
+    }
+
+    /// `private_ok` lets the anonymous client reach private addresses: only for tests, whose
+    /// servers are on the loopback.
+    fn build_with(
+        kind: BrowserKind,
+        lang: Option<&str>,
+        roots: Option<CertStore>,
+        private_ok: bool,
+    ) -> Result<Quiet> {
+        let (major, profile) = choose(installed(kind));
         let platform = match () {
             _ if cfg!(windows) => Platform::Windows,
             _ if cfg!(target_os = "macos") => Platform::MacOS,
             _ => Platform::Linux,
         };
         let jar = Arc::new(Jar::default());
-        let private_ok = Arc::new(AtomicBool::new(false));
         let build = |cookies: Option<&Arc<Jar>>, resolver: Option<PublicOnly>| {
             let emulation = Emulation::builder()
                 .profile(profile)
@@ -164,7 +225,7 @@ impl Quiet {
         Ok(Quiet {
             session: build(Some(&jar), None)?,
             bare: build(None, None)?,
-            anonymous: build(None, Some(PublicOnly(private_ok.clone())))?,
+            anonymous: build(None, Some(PublicOnly(private_ok)))?,
             private_ok,
             jar,
             // The config's `--lang`, else the machine's own, as the browser's default is.
@@ -224,12 +285,6 @@ impl Quiet {
     #[cfg(test)]
     pub(crate) fn cookies(&self) -> usize {
         self.jar.get_all().count()
-    }
-
-    /// Lets the anonymous client reach the loopback, where a test's server is.
-    #[cfg(test)]
-    fn allow_private(&self) {
-        self.private_ok.store(true, Ordering::Relaxed);
     }
 
     /// Loads `url` as `load` says, pacing each host it reaches as the browser does. The page comes
@@ -299,7 +354,7 @@ impl Quiet {
             }
             let client = match (anonymous, bare) {
                 (true, _) => {
-                    reach(&at, self.private_ok.load(Ordering::Relaxed))?;
+                    reach(&at, self.private_ok)?;
                     &self.anonymous
                 }
                 (false, true) => &self.bare,
@@ -329,9 +384,11 @@ impl Quiet {
     }
 }
 
-/// Whether `ip` is an address of the public internet: not this machine, not a private network, not
-/// link-local (where cloud metadata services listen), not carrier-grade NAT or any other range
-/// that is never a site's. An IPv4 address inside an IPv6 one counts as the IPv4 address.
+/// Whether `ip` is outside every range reserved for this machine or a private network: not the
+/// loopback, a private range, link-local (where cloud metadata services listen), carrier-grade NAT
+/// or any other range that is never a site's. An IPv4 address inside an IPv6 one counts as the
+/// IPv4 address. It does not know the machine's own global addresses, or those of its LAN with
+/// IPv6, which are public ranges.
 fn public(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(a) => {
@@ -363,6 +420,8 @@ fn public(ip: IpAddr) -> bool {
             !(a.is_unspecified()
                 || a.is_loopback()
                 || a.is_multicast()
+                // ::/96 (the deprecated IPv4-compatible form, `::127.0.0.1`, and `::` and `::1`)
+                || s[..6] == [0; 6]
                 // fc00::/7 (unique local), fe80::/10 (link-local), fec0::/10 (site-local)
                 || s[0] & 0xfe00 == 0xfc00
                 || s[0] & 0xffc0 == 0xfe80
@@ -394,16 +453,14 @@ fn reach(url: &Url, private_ok: bool) -> Result<()> {
 /// The anonymous client's resolver: the system's, minus every address that is not the public
 /// internet's. What the client connects to is what this returned, so a name that resolves to a
 /// private address, and a name that resolves to one only on the second look, never reach it.
-struct PublicOnly(Arc<AtomicBool>);
+struct PublicOnly(bool);
 
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
-        let private_ok = self.0.clone();
+        let private_ok = self.0;
         Box::pin(async move {
             let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public: Vec<SocketAddr> = found
-                .filter(|a| private_ok.load(Ordering::Relaxed) || public(a.ip()))
-                .collect();
+            let public: Vec<SocketAddr> = found.filter(|a| private_ok || public(a.ip())).collect();
             if public.is_empty() {
                 return Err(std::io::Error::other(format!(
                     "{name} resolves only to addresses on this machine or its network"
@@ -589,11 +646,12 @@ fn accept_language(lang: &str) -> Option<HeaderValue> {
 /// What to try when the site did not answer the quiet client in time or at all.
 const HINT_REACH: &str = "If the browser reaches the site where the quiet client can't, because a \
     firewall or a proxy lets only the browser through, set `web.quiet: false` in ssoxy's config";
-/// What to try when a connection's TLS fails: a network that re-signs certificates with its own
-/// root, which the browser trusts and the quiet client doesn't. ssoxy never skips the check.
-const HINT_TLS: &str = "A network that inspects TLS and re-signs certificates with its own root \
-    needs `web.quiet: false` in ssoxy's config, so that the browser loads pages; ssoxy never \
-    skips the certificate check";
+/// What to try when a connection's TLS fails: a network that re-signs certificates with a root the
+/// browser trusts and the system's store doesn't have. ssoxy never skips the check.
+const HINT_TLS: &str = "The quiet client trusts the roots of the system's certificate store \
+    (`SSL_CERT_FILE` or `SSL_CERT_DIR` replace it): install the root of a network that inspects \
+    TLS there, or set `web.quiet: false` in ssoxy's config so that the browser loads pages; ssoxy \
+    never skips the certificate check";
 /// What to try when a name does not resolve.
 const HINT_DNS: &str = "Check the address and the network";
 
@@ -605,9 +663,15 @@ fn failed(url: &Url, e: &wreq::Error) -> anyhow::Error {
     while let Some(next) = cause.source() {
         cause = next;
     }
+    // The TLS test reads the Debug text of BoringSSL's `ErrorStack`; `a_root_the_machine_trusts_...`
+    // (quiet/fingerprint.rs) fails if a wreq or btls upgrade changes it, so the hint can't revert unseen.
     let (kind, hint) = match () {
         _ if e.is_dns() => ("could not find the host", HINT_DNS),
-        _ if e.is_tls() => ("failed the TLS handshake", HINT_TLS),
+        // wreq files a refused certificate under `Connect`, with BoringSSL's error stack as the
+        // cause; only a handshake it ran itself is `Tls`.
+        _ if e.is_tls() || format!("{cause:?}").starts_with("ErrorStack(") => {
+            ("failed the TLS handshake", HINT_TLS)
+        }
         _ if e.is_timeout() => ("timed out", HINT_REACH),
         _ if e.is_connect() => ("could not connect", HINT_REACH),
         _ if e.is_redirect() => ("redirected too often", HINT_REACH),
@@ -1112,6 +1176,9 @@ mod tests {
             "192.0.0.1",
             "::1",
             "::",
+            // The deprecated IPv4-compatible form.
+            "::127.0.0.1",
+            "::10.0.0.1",
             "fe80::1",
             "fc00::1",
             "fd12:3456::1",
@@ -1126,6 +1193,38 @@ mod tests {
         ] {
             assert!(!public(ip(s)), "{s}");
         }
+    }
+
+    #[test]
+    fn an_address_in_the_url_is_refused_however_it_is_written() {
+        let refused = |url: &str| reach(&Url::parse(url).unwrap(), false).is_err();
+        // The url crate reads these as the loopback and the private addresses they are.
+        for url in [
+            "http://127.0.0.1/",
+            "http://127.1/",
+            "http://0x7f.1/",
+            "http://2130706433/",
+            "http://0177.0.0.1/",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:7f00:1]/",
+            "http://10.0.0.1:8080/",
+            "http://192.168.0.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00::1]/",
+        ] {
+            assert!(refused(url), "{url}");
+        }
+        // A name is the resolver's to judge, an address on the public internet is no business of it.
+        for url in [
+            "http://example.com/",
+            "http://8.8.8.8/",
+            "http://[2606:4700::1]/",
+        ] {
+            assert!(!refused(url), "{url}");
+        }
+        // Unless a test says so.
+        assert!(reach(&Url::parse("http://127.0.0.1/").unwrap(), true).is_ok());
     }
 
     #[tokio::test]
@@ -1163,8 +1262,7 @@ mod tests {
     async fn an_anonymous_load_sends_no_session_to_any_host() {
         let (port, _) =
             serve(|_, cookie, _| html(&format!("<main>cookie: [{cookie}]</main>"))).await;
-        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
-        q.allow_private();
+        let q = Quiet::with_private(BrowserKind::Chrome).unwrap();
         q.seed("127.0.0.1", &[cookie("sid", "127.0.0.1", false, None)]);
         // The load is of a host in the session's scope and not isolated: the session client would
         // send the cookie.

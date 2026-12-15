@@ -204,8 +204,8 @@ download. Before it lands, each of these must be answered with a measurement, no
   second DNS answer, or ssoxy's own resolver has to be handed to its transport.
 - **No state between loads:** a fresh browser, no cookie, no storage, for each page.
 - **A company's TLS inspection:** it reads `SSL_CERT_FILE`, not the system's roots; ssoxy hands it a
-  bundle of Mozilla's roots and the system's, as [#312](https://github.com/felipecrs/ssoxy/pull/312)
-  does for the quiet client.
+  bundle of Mozilla's roots and the system's, as
+  [ADR 0064](0064-quiet-client-trusts-the-system-roots.md) does for the quiet client.
 - **Windows on ARM64:** obscura's releases have no `aarch64-pc-windows-msvc` build and ssoxy ships
   one. Whether the V8 crate has a prebuilt library for it is not checked; the renderer may be off
   on that target.
