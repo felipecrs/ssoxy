@@ -106,8 +106,8 @@ pub struct Config {
     /// hosts never give it your session. A host that isn't allowed fails with `site_not_allowed`,
     /// except in `ssoxy web`, where its page loads in a private browser context with no cookies,
     /// or, with the `extension` method, in your running browser if you allowed its site in the
-    /// extension, and else, when it needs no session, in ssoxy's quiet fetch with none. Read when a
-    /// command starts.
+    /// extension, and else, when it needs no session, in ssoxy's quiet fetch or embedded renderer
+    /// with none. Read when a command starts.
     /// A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or
     /// `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals,
     /// `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or
@@ -188,9 +188,10 @@ pub struct Web {
     /// couldn't reach (a proxy that only the browser gets through, or a TLS inspection whose root
     /// is only in the browser: turn it off there; a root in the system's certificate store is
     /// trusted). Under `extension` with no `render` it loads, with no session, a page of a site
-    /// you haven't allowed in the extension; a page that needs your session or its scripts waits
-    /// for you to allow the site. A captcha, a sign-in or a consent page is never loaded again
-    /// another way.
+    /// you haven't allowed in the extension, and ssoxy's embedded engine draws such a page when it
+    /// needs its scripts; a page that needs your session, or that neither can read, waits for you
+    /// to allow the site. Turning this off turns the engine off too. A captcha, a sign-in or a
+    /// consent page is never loaded again another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
 }
@@ -846,7 +847,8 @@ impl Config {
 
     /// Whether `ssoxy web` fetches a page whose content is in the response with a quiet HTTP
     /// request: `web.quiet`, default `true`. Before ssoxy's own browser starts, or, under the
-    /// extension, for a site the user hasn't allowed there (ADR 0066).
+    /// extension, for a site the user hasn't allowed there (ADR 0066), where the renderer also
+    /// draws such a page when it needs its scripts (ADR 0067) and so is off with it.
     pub fn web_quiet(&self) -> bool {
         self.web.as_ref().and_then(|w| w.quiet).unwrap_or(true)
     }

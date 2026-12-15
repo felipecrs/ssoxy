@@ -556,7 +556,7 @@ pub struct Tool<'a> {
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<&'a str>,
-    /// What loaded the call's pages (`quiet`, `browser`), as the answer's `via.tiers` says: a
+    /// What loaded the call's pages (`quiet`, `renderer`, `browser`), as the answer's `via.tiers` says: a
     /// word of ssoxy's own, never a page or a query.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tiers: Vec<String>,

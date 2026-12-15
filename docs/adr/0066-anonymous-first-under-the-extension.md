@@ -103,7 +103,8 @@ warning, the `::/96` range, the proxy line) or written down above.
 ## What is left, said plainly
 
 - **Not measured: how many of an agent's fetches this answers.** It reads what a server renders; a
-  page its scripts draw, or one behind a bot check, still waits for the click, which is the cost of
+  page its scripts draw is drawn by the renderer of [ADR 0067](0067-obscura-as-the-anonymous-renderer.md)
+  (built after this), and one behind a bot check still waits for the click, which is the cost of
   not weakening ADR 0058's rule that the quiet client never routes around a refusal.
 - **Not run against a real browser or site.** The extension's refusal answers before it opens a
   tab (ADR 0049), so the try costs one native message per call on an unallowed site.

@@ -303,6 +303,9 @@ struct UninstallCmd {
 }
 
 fn main() -> std::process::ExitCode {
+    // A panic ends the process, as it did before the release profile unwound for the renderer's
+    // engine, except on the renderer's own thread (ADR 0067). First, before a thread exists.
+    ssoxy_core::panic::abort_on_panic(ssoxy_webtools::RENDERER_THREAD);
     // The browser starts a native messaging host as `<path> chrome-extension://<id>/ [...]`.
     if std::env::args()
         .nth(1)

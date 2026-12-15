@@ -130,8 +130,9 @@ pub struct Load {
     pub linked: Option<String>,
     /// Load the page in a browser, not in the quiet tier: the page needs its scripts to run, as the
     /// site's `render` says, or the quiet tier's answer lacked the content ([`crate::page::needs_scripts`]).
-    /// Only ssoxy's own browser starts here: under the extension, the quiet client loads a page
-    /// that needs no scripts, and one that does waits for the user's click ([`Browser::anonymous`]).
+    /// Only ssoxy's own browser starts here. Under the extension, a page the user hasn't allowed
+    /// is drawn by the renderer with no session ([`Browser::anonymous`]), and one the renderer
+    /// can't draw waits for the user's click.
     pub render: bool,
     /// A URL path: once the page has loaded, the extension calls again, in the page, the latest
     /// request the page made to a path ending with it, on the page's own origin, and the body is
@@ -155,9 +156,10 @@ pub struct Load {
     /// the user's browser like any other page, and `scope` is its own site.
     pub isolated: bool,
     /// Under the extension, a page the extension refuses (the user hasn't allowed its site) may
-    /// load without any session in ssoxy's quiet client instead, when the page needs no scripts
-    /// and nothing questions what comes back (ADR 0066). Set for a page that has no business with
-    /// the user's session: one the site's own entry doesn't read with it, and no action's.
+    /// load without any session instead, in ssoxy's quiet client or, when the page needs its
+    /// scripts, drawn by the renderer, when nothing questions what comes back (ADR 0066, ADR
+    /// 0067). Set for a page that has no business with the user's session: one the site's own
+    /// entry doesn't read with it, and no action's.
     pub anonymous: bool,
     /// Where the tab may go. A redirect or navigation anywhere else is stopped before it is sent,
     /// and its target loads as a page of its own.
@@ -284,6 +286,9 @@ pub struct Browser {
     /// The quiet tier ([`Browser::enable_quiet`]). Under [`Via::User`] it is read only by
     /// [`Browser::anonymous`], which loads with no session (ADR 0066).
     quiet: std::sync::OnceLock<crate::quiet::Quiet>,
+    /// The renderer, started by the first page that needs it ([`Browser::renderer`]); `None` when
+    /// it could not start. Under [`Via::User`] only, for [`Browser::anonymous`] (ADR 0067).
+    renderer: std::sync::OnceLock<Option<crate::render::Renderer>>,
 }
 
 /// What a look at the extension found.
@@ -398,6 +403,7 @@ impl Browser {
             act_host: Default::default(),
             reach: Default::default(),
             quiet: Default::default(),
+            renderer: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
@@ -448,10 +454,28 @@ impl Browser {
         self.quiet.get().map(crate::quiet::Quiet::major)
     }
 
+    /// The renderer for a page loaded with no session under the extension (ADR 0067), started on
+    /// the first call: only when the quiet tier is on, so that `web.quiet: false` and a proxy set
+    /// on the machine turn it off too, and saying the Chrome version the quiet tier says. `None`
+    /// when it can't start, with a line saying why, once.
+    fn renderer(&self) -> Option<&crate::render::Renderer> {
+        let major = self.quiet.get().filter(|_| self.via == Via::User)?.major();
+        self.renderer
+            .get_or_init(|| {
+                crate::render::Renderer::start(major)
+                    .map_err(|e| ssoxy_core::eprintln!("ssoxy web: {e:#}"))
+                    .ok()
+            })
+            .as_ref()
+    }
+
     /// Ends the run: the tabs held for the user close, ssoxy's own browser quits, and its
     /// profile goes. The user's browser stays.
     pub async fn shutdown(&self) {
         self.closed.store(true, Ordering::Relaxed);
+        if let Some(Some(renderer)) = self.renderer.get() {
+            renderer.stop().await;
+        }
         let held: Vec<Held> = lock(&self.held).drain().map(|(_, h)| h).collect();
         for h in held {
             close_held(h).await;
@@ -764,17 +788,45 @@ impl Browser {
         page
     }
 
-    /// The page at `url` with no session, from the quiet client, for a site the extension refused:
-    /// when `load` says it may and needs no scripts, and what came back is an answer ([`answers`]).
-    /// `None` for anything else, which stays the user's to allow in the extension: a check, a
-    /// sign-in, an error status, a blank page, a connection that failed, or an address on this
-    /// machine or its network.
+    /// The page at `url` with no session, for a site the extension refused: when `load` says it
+    /// may, from the quiet client, and when what came back is an answer ([`answers`]). A page that
+    /// needs its scripts (its markup says so, or its site's `render`) is drawn by the renderer
+    /// instead, and judged the same way (ADR 0067). `None` for anything else, which stays the
+    /// user's to allow in the extension: a check, a sign-in, an error status, a blank page, a
+    /// connection that failed, or an address on this machine or its network.
     async fn anonymous(&self, url: &Url, load: &Load) -> Option<Page> {
         let client = self
             .anonymous_quiet()
-            .filter(|_| load.anonymous && quiet_fits(load))?;
+            .filter(|_| load.anonymous && anonymous_fits(load))?;
+        // A page its site says needs a rendered page has nothing to do without the renderer.
+        let renderer = match load.render {
+            true => Some(self.renderer()?),
+            false => None,
+        };
+        // What the quiet client sees first: a page whose content is in the response is its own
+        // answer, and a check or an error status is never drawn again by anything else.
         let page = client.fetch(url, load, &self.paced).await.ok()?;
-        answers(&page, &load.marks).then_some(page)
+        if !load.render && answers(&page, &load.marks) {
+            return Some(page);
+        }
+        if !draws_itself(&page, load) {
+            return None;
+        }
+        let renderer = renderer.or_else(|| self.renderer())?;
+        // A second load of the same host, a moment after the quiet client's.
+        pace(&self.paced, url.host_str().unwrap_or_default(), PACE).await;
+        let drawn = match renderer.load(url, load.ready.as_deref()).await {
+            Ok(drawn) => drawn,
+            // Said where the tools say what they tried, when that is on: the page waits for the
+            // click either way.
+            Err(e) => {
+                let host = url.host_str().unwrap_or_default();
+                let why = crate::page::line(&format!("{e:#}"), 300);
+                crate::tools::trace_line(host, "ssoxy's renderer", &why);
+                return None;
+            }
+        };
+        answers(&drawn, &load.marks).then_some(drawn)
     }
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
@@ -834,18 +886,31 @@ fn refusal(e: &anyhow::Error) -> Option<&ssoxy_extension::NotAllowed> {
         .find_map(|e| e.downcast_ref::<ssoxy_extension::NotAllowed>())
 }
 
-/// Whether the page the quiet client fetched with no session is an answer: the site served it
-/// (2xx), it is an HTML page that shows text of its own and needs no scripts, no mark takes it for
-/// a check, a sign-in, a consent page or a block, and it asks for no password. Anything else could
-/// differ with the user's session, or be a check or a sign-in no mark names, and is the user's to
-/// allow in the extension (ADR 0066). A response that isn't a web page (JSON, plain text, a PDF) is
-/// left to the user's browser too: the quiet client doesn't read it.
+/// Whether the page loaded with no session (by the quiet client, or drawn by the renderer) is an
+/// answer: the site served it (2xx), it is an HTML page that shows text of its own and shows no
+/// sign that its scripts have yet to draw it, no mark takes it for a check, a sign-in, a consent
+/// page or a block, and it asks for no password. Anything else could differ with the user's
+/// session, or be a check or a sign-in no mark names, and is the user's to allow in the extension
+/// (ADR 0066). A response that isn't a web page (JSON, plain text, a PDF) is left to the user's
+/// browser too: neither reads it.
 fn answers(page: &Page, marks: &Marks) -> bool {
     (200..300).contains(&page.status)
         && !crate::page::needs_scripts(page, &Ok(false), &Ok(()))
+        && !crate::page::still_a_shell(page)
         && !crate::page::shows_nothing(page)
         && !crate::page::asks_for_password(page)
         && marks.check(page, false).is_ok()
+}
+
+/// Whether the quiet client's page asks the renderer to draw it (ADR 0067): an HTML page the site
+/// served, which no mark takes for a check, a sign-in, a consent page or a block, and that either
+/// says it needs its scripts (`<noscript>`, an empty app root) or belongs to a site whose `render`
+/// says so.
+fn draws_itself(page: &Page, load: &Load) -> bool {
+    page.content_type.contains("html")
+        && (200..300).contains(&page.status)
+        && load.marks.check(page, false).is_ok()
+        && (load.render || crate::page::needs_scripts(page, &Ok(false), &Ok(())))
 }
 
 /// [`hop_not_allowed`]'s failure, marked: there is no site to allow, so nothing waits for the user
@@ -1182,11 +1247,16 @@ pub(crate) fn belongs(c: &Cookie, host: &str) -> bool {
 /// page, that is read with scripts running (scrolled, a file its scripts fetch, the page's own
 /// request or its probe).
 fn quiet_fits(load: &Load) -> bool {
-    !load.render
-        && load.scroll == 0
-        && load.linked.is_none()
-        && !load.probe
-        && load.probe_request.is_none()
+    !load.render && anonymous_fits(load)
+}
+
+/// Whether a page loaded with no session under the extension can be read as `load` says: by the
+/// quiet client, or drawn by the renderer when the page needs its scripts. Not one that is read
+/// scrolled, with a file its scripts fetch, the page's own request or its probe: the renderer has
+/// no scroll (it read 12 of the 42 cards of a store's list that Chrome read, ADR 0067) and none of
+/// the others.
+fn anonymous_fits(load: &Load) -> bool {
+    load.scroll == 0 && load.linked.is_none() && !load.probe && load.probe_request.is_none()
 }
 
 /// A cookie of `host`'s as CDP's `Network.CookieParam`: a domain cookie (`.example.com`) by its
@@ -2076,6 +2146,8 @@ pub(crate) mod tests {
         let quiet = crate::quiet::Quiet::with_reachable(BrowserKind::Chrome, &["127.0.0.1"]);
         let b = Browser::new(BrowserKind::Chrome, None, Via::User);
         b.quiet.set(quiet.unwrap()).ok();
+        // No renderer: a test never starts the real one, which points `SSL_CERT_FILE` at its own file.
+        b.renderer.set(None).ok();
         let at = |port: u16| Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
         let may = Load {
             anonymous: true,
@@ -2085,7 +2157,8 @@ pub(crate) mod tests {
         assert_eq!(page.tier, Tier::Quiet);
         assert!(page.html.contains("words of the page"));
         assert_eq!(hits.load(Ordering::Relaxed), 1);
-        // A load that doesn't say it may, or that needs scripts, never sends a request.
+        // A load that doesn't say it may, or that needs scripts with no renderer to draw them,
+        // never sends a request.
         let render = Load {
             render: true,
             ..may.clone()
@@ -2100,6 +2173,184 @@ pub(crate) mod tests {
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         // What came back is not an answer: the site said 404 to nobody.
         assert!(b.anonymous(&at(gone), &may).await.is_none());
+    }
+
+    /// A browser under the extension whose quiet client and renderer both go through `web`, a test's
+    /// own web: no address of this machine is a page's.
+    fn through(web: &crate::render::tests::Web) -> Arc<Browser> {
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        b.quiet
+            .set(crate::quiet::Quiet::through(BrowserKind::Chrome, &web.proxy).unwrap())
+            .ok();
+        b.renderer.set(Some(web.renderer())).ok();
+        b
+    }
+
+    fn may() -> Load {
+        Load {
+            anonymous: true,
+            ..Load::default()
+        }
+    }
+
+    /// The documents a test's web was asked for, which is what a page load costs it.
+    fn documents(web: &crate::render::tests::Web) -> usize {
+        let asked = web.asked.lock().unwrap();
+        asked.iter().filter(|a| a.path == "/").count()
+    }
+
+    #[tokio::test]
+    async fn under_the_extension_a_page_its_scripts_draw_loads_with_no_session() {
+        use crate::render::tests::{Reply, one_at_a_time, spa};
+        let _one = one_at_a_time().await;
+        let web = crate::render::tests::Web::new(spa).await;
+        let b = through(&web);
+        let at = Url::parse("http://spa.test/").unwrap();
+        // Its shell is no answer, so the renderer draws it, and what it drew is.
+        let page = b.anonymous(&at, &may()).await.unwrap();
+        assert_eq!(page.tier, Tier::Renderer);
+        assert!(page.html.contains("first item"), "{}", page.html);
+        // The quiet client asked first, then the engine, each with no cookie.
+        assert_eq!(documents(&web), 2);
+        assert!(
+            web.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|a| a.cookie.is_empty())
+        );
+        // A page its site says needs a rendered page is drawn without asking the quiet client's
+        // answer, which holds text of its own here.
+        let web = crate::render::tests::Web::new(|a| match a.path.as_str() {
+            "/" => Reply::page(&format!("<main>{}</main>", "words of the page ".repeat(30))),
+            _ => spa(a),
+        })
+        .await;
+        let b = through(&web);
+        let render = Load {
+            render: true,
+            ..may()
+        };
+        let page = b.anonymous(&at, &render).await.unwrap();
+        assert_eq!(page.tier, Tier::Renderer);
+        assert_eq!(documents(&web), 2);
+    }
+
+    #[tokio::test]
+    async fn only_a_page_that_asks_for_its_scripts_and_is_nothing_else_is_drawn() {
+        use crate::render::tests::{Reply, one_at_a_time, spa};
+        let _one = one_at_a_time().await;
+        let at = Url::parse("http://spa.test/").unwrap();
+        // Whatever the quiet client got that is not a page asking for its scripts never reaches
+        // the engine: a check, an error status, no web page, a mark's host, and a load the engine
+        // can't read (scrolled, with a probe).
+        let shell = || spa(&Default::default());
+        let challenge = Marks {
+            captcha: crate::page::Mark {
+                headers: vec!["cf-mitigated: challenge".into()],
+                ..Default::default()
+            },
+            ..Marks::default()
+        };
+        let cases: Vec<(&str, Reply, Load)> = vec![
+            (
+                "a bot-management header",
+                shell().with("cf-mitigated", "challenge"),
+                Load {
+                    marks: Arc::new(challenge),
+                    ..may()
+                },
+            ),
+            (
+                "an error status",
+                Reply::of(404, "text/html", crate::render::tests::SHELL),
+                may(),
+            ),
+            (
+                "no web page",
+                Reply::of(200, "application/json", "{}"),
+                may(),
+            ),
+            ("a scrolled load", shell(), Load { scroll: 3, ..may() }),
+            (
+                "a probe",
+                shell(),
+                Load {
+                    probe: true,
+                    ..may()
+                },
+            ),
+            ("a load that may not", shell(), Load::default()),
+        ];
+        for (what, reply, load) in cases {
+            let reply = std::sync::Mutex::new(Some(reply));
+            let web = crate::render::tests::Web::new(move |a| match reply.lock().unwrap().take() {
+                Some(first) if a.path == "/" => first,
+                _ => spa(a),
+            })
+            .await;
+            let b = through(&web);
+            assert!(b.anonymous(&at, &load).await.is_none(), "{what}");
+            let Some(Some(r)) = b.renderer.get() else {
+                panic!()
+            };
+            assert_eq!(r.loads.load(Ordering::Relaxed), 0, "{what}");
+        }
+        // A site's mark for a sign-in is no page to draw either.
+        let web = crate::render::tests::Web::new(spa).await;
+        let b = through(&web);
+        let marks = Marks {
+            sign_in: crate::page::Mark {
+                hosts: vec!["spa.test".into()],
+                ..Default::default()
+            },
+            ..Marks::default()
+        };
+        let load = Load {
+            marks: Arc::new(marks),
+            ..may()
+        };
+        assert!(b.anonymous(&at, &load).await.is_none());
+        let Some(Some(r)) = b.renderer.get() else {
+            panic!()
+        };
+        assert_eq!(r.loads.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_page_the_engine_drew_is_an_answer_only_when_it_shows_its_content() {
+        use crate::render::tests::{Reply, one_at_a_time};
+        let _one = one_at_a_time().await;
+        let at = Url::parse("http://spa.test/").unwrap();
+        // The shell whose script draws nothing is still a shell: the user's browser loads it.
+        let web = crate::render::tests::Web::new(|a| match a.path.as_str() {
+            "/app.js" => Reply::script("/* does nothing */"),
+            _ => Reply::page(crate::render::tests::SHELL),
+        })
+        .await;
+        let b = through(&web);
+        assert!(b.anonymous(&at, &may()).await.is_none());
+        let Some(Some(r)) = b.renderer.get() else {
+            panic!()
+        };
+        assert_eq!(r.loads.load(Ordering::Relaxed), 1);
+        // A script that fails is no answer either, and neither is a sign-in the page draws.
+        let web = crate::render::tests::Web::new(|a| match a.path.as_str() {
+            "/app.js" => Reply::script(
+                "document.getElementById('root').innerHTML = '<form><input type=password></form>' + 'x'.repeat(300);",
+            ),
+            _ => Reply::page(crate::render::tests::SHELL),
+        })
+        .await;
+        assert!(through(&web).anonymous(&at, &may()).await.is_none());
+        // And without a renderer (it could not start), the page waits for the click as before.
+        let web = crate::render::tests::Web::new(crate::render::tests::spa).await;
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        b.quiet
+            .set(crate::quiet::Quiet::through(BrowserKind::Chrome, &web.proxy).unwrap())
+            .ok();
+        b.renderer.set(None).ok();
+        assert!(b.anonymous(&at, &may()).await.is_none());
     }
 
     #[test]

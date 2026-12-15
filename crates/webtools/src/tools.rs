@@ -591,10 +591,11 @@ pub struct Web<B> {
 pub struct Loaded {
     /// What loaded the pages of this call, as they were loaded: `quiet` for an HTTP request with
     /// Chrome's fingerprint that held the content (under `extension`, a page of a site the user
-    /// hasn't allowed there, loaded with no session; `web.quiet` turns it off), `browser` for a
-    /// browser that rendered the page. Both when a page came back
-    /// from the quiet tier without its content and a browser loaded it again. Nothing when every
-    /// page came from the cache of an earlier call.
+    /// hasn't allowed there, loaded with no session; `web.quiet` turns it off), `renderer` for
+    /// ssoxy's embedded engine, which drew a page of such a site that needs its scripts (also with
+    /// no session, after a `quiet` request), `browser` for a browser that rendered the page. Both
+    /// `quiet` and `browser` when a page came back from the quiet tier without its content and a
+    /// browser loaded it again. Nothing when every page came from the cache of an earlier call.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tiers: Vec<Tier>,
     /// The config's `method`, where the session comes from: `extension` loads pages in the user's
@@ -1433,6 +1434,7 @@ impl<B: Browse> Web<B> {
             let mut verdict = judge(&page, &found);
             let by = match page.tier {
                 Tier::Quiet => "ssoxy's quiet client",
+                Tier::Renderer => "ssoxy's renderer",
                 Tier::Browser => by,
             };
             let _ = TIERS.try_with(|t| t.borrow_mut().insert(page.tier));
@@ -1483,10 +1485,10 @@ impl<B: Browse> Web<B> {
             let e = match verdict {
                 Ok(()) => {
                     trace_loaded(host, by);
-                    if via == Via::User && page.tier == Tier::Quiet {
-                        // Under the extension, the quiet tier means no session (ADR 0066): the
-                        // load is not kept, and the agent is told, with the way to the user's
-                        // version of the page.
+                    if via == Via::User && page.tier != Tier::Browser {
+                        // Under the extension, the quiet tier and the renderer mean no session
+                        // (ADR 0066, ADR 0067): the load is not kept, and the agent is told, with
+                        // the way to the user's version of the page.
                         let _ = ANONYMOUS.try_with(|a| a.set(true));
                         note(format!(
                             "{host} loaded without the user's session, as it isn't allowed in \
@@ -2950,7 +2952,7 @@ fn by(via: Via, isolated: bool) -> &'static str {
     }
 }
 
-fn trace_line(host: &str, by: &str, what: &str) {
+pub(crate) fn trace_line(host: &str, by: &str, what: &str) {
     let line = crate::printable(&format!("ssoxy web: {host} in {by}: {what}"));
     #[cfg(test)]
     TRACED.with(|t| t.borrow_mut().push(line.clone()));
@@ -3853,8 +3855,13 @@ pub(crate) mod tests {
                 lock(&self.anonymous_seen).push((host.to_owned(), load.anonymous));
                 let page = self.anonymous.get(host);
                 if let Some(page) = page.filter(|_| load.anonymous && !load.render) {
+                    // The quiet client's, unless the page says the renderer drew it.
+                    let tier = match page.tier {
+                        Tier::Renderer => Tier::Renderer,
+                        _ => Tier::Quiet,
+                    };
                     return Ok(Page {
-                        tier: Tier::Quiet,
+                        tier,
                         ..page.clone()
                     });
                 }
@@ -4784,6 +4791,36 @@ pub(crate) mod tests {
         let said = got.warnings.join(" ");
         assert!(said.contains("without the user's session"), "{said}");
         assert!(said.contains("allow it"), "{said}");
+    }
+
+    /// ADR 0067: the same for a page the renderer drew with no session, which `via.tiers` calls
+    /// `renderer`, and which the agent is told the user's session was not in.
+    #[tokio::test]
+    async fn an_unallowed_site_whose_page_the_renderer_draws_asks_nobody_either() {
+        let page = Page {
+            tier: Tier::Renderer,
+            ..Page::from_html(
+                "https://gated.example/",
+                "<main><p>Drawn for all.</p></main>",
+            )
+        };
+        let fake = Fake {
+            anonymous: [("gated.example", page)].into(),
+            until_allowed: Some(Arc::new(std::sync::atomic::AtomicBool::new(false))),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        let got = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+        assert!(got.content.contains("Drawn for all."), "{}", got.content);
+        assert_eq!(got.via.tiers, vec![Tier::Renderer]);
+        assert_eq!(got.via.method, "extension");
+        assert_eq!(lock(&w.browser.loads).len(), 1);
+        assert!(lock(&w.extension_asks).is_empty());
+        let said = got.warnings.join(" ");
+        assert!(said.contains("without the user's session"), "{said}");
     }
 
     /// ADR 0066: what the quiet client saw with no session is not kept, so that once the user

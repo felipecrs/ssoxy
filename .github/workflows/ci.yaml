@@ -20,7 +20,9 @@ jobs:
     # Not for release tags, which the tested job checks instead.
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     # Windows takes 23 to 30 minutes (a cold cache is the slow case): 30 cancelled it on 2026-12-14.
-    timeout-minutes: 45
+    # With obscura and its V8 in the build (ADR 0067) it had run 36 minutes when it reached the tests
+    # of ssoxy-webtools, on 2026-12-15.
+    timeout-minutes: 60
     # One target per OS. The other shipped targets (Linux and Windows ARM64, Intel macOS) only build
     # (the build job): no workspace code depends on the architecture.
     strategy:

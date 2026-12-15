@@ -820,7 +820,7 @@ mod pty {
     /// already, since a shell puts back its own modes when something else stops ssoxy, such as a
     /// SIGSTOP; the modes from before the first time stay the ones to put back.
     fn raw() -> std::io::Result<()> {
-        // Release builds abort on a panic, which runs no Drop: this puts the terminal back.
+        // A panic aborts the process (`crate::panic`), which runs no Drop: this puts the terminal back.
         static RESTORE_ON_PANIC: std::sync::Once = std::sync::Once::new();
         RESTORE_ON_PANIC.call_once(|| {
             let previous = std::panic::take_hook();

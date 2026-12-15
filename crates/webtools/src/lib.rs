@@ -17,6 +17,8 @@ pub mod mcp;
 pub mod page;
 pub mod proto;
 mod quiet;
+mod render;
+pub use render::THREAD as RENDERER_THREAD;
 mod schema;
 pub mod sites;
 pub mod skills;

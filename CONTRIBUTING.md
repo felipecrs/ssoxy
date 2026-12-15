@@ -41,6 +41,13 @@ real `nasm.exe`). On Windows ARM64 set `CMAKE_GENERATOR=Ninja`,
 `CC=clang-cl`, `CXX=clang-cl` and `ASM=clang-cl` first, as the `build` job does. A debug build of
 it takes a few minutes the first time.
 
+The renderer (`ssoxy web`, ADR 0067) links obscura, whose V8 is a prebuilt static library of about
+39 MB that the `v8` crate downloads from its GitHub release while it builds (nothing compiles V8). The
+first build needs the network, and `RUSTY_V8_MIRROR` or `RUSTY_V8_ARCHIVE` say where else to take it
+from. The release profile unwinds (`panic = "unwind"`: obscura needs it; a hook in `main` still aborts on
+a panic on every thread but the renderer's, ADR 0067), which makes `ssoxy`
+a third larger.
+
 `install:local` puts `ssoxy` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows), which has to
 be on the `PATH` your browser and MCP host see. On Windows it first moves a running `ssoxy.exe`
 aside as `ssoxy.old.exe`, which you can delete once the browser and the MCP host have closed. If it
