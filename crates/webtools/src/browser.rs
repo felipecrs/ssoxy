@@ -747,8 +747,8 @@ impl Browser {
                     Err(e) => Err(e),
                 };
                 // A browser that said a policy disallows remote debugging is why its page failed,
-                // whatever the last probe was answered before the connection ended: `blocked` is
-                // set before `closed` is, so no failure after the line can be anything else.
+                // whatever its last probe was answered just before: the watcher of its stderr sets
+                // `blocked` before it ends the connection.
                 page.map_err(|e| match mux.is_blocked() {
                     true => self.verdict(cdp::Stop::PolicyBlocked.into()),
                     false => self.verdict(e),

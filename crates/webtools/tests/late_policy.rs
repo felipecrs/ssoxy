@@ -11,7 +11,8 @@
 //!
 //! The file `SSOXY_FAKE_MODE` says what the page-load browser does at that time: `policy` prints
 //! the policy line and goes silent; `hang` closes its pipe and stays alive, as a browser that
-//! hangs does, with no policy line.
+//! hangs does, with no policy line; `race` prints the policy line the moment after it answers the
+//! page's first probe, so that the answer and the line reach ssoxy together.
 use serde_json::{Value, json};
 use ssoxy_cdp::Stop;
 use ssoxy_core::config::BrowserKind;
@@ -53,6 +54,8 @@ fn main() {
     std::fs::remove_file(&starts).unwrap();
     mode("hang");
     rt.block_on(a_browser_that_hangs(&starts));
+    mode("race");
+    rt.block_on(a_policy_that_comes_with_a_probe_s_answer());
     println!("late_policy: ok");
 }
 
@@ -71,8 +74,9 @@ fn fake_browser(dir: &Path, args: &[String]) -> ! {
             .unwrap();
         writeln!(f, "start").unwrap();
     }
-    let hang = std::fs::read_to_string(std::env::var_os("SSOXY_FAKE_MODE").unwrap())
-        .is_ok_and(|m| m.trim() == "hang");
+    let mode = std::fs::read_to_string(std::env::var_os("SSOXY_FAKE_MODE").unwrap());
+    let is = |m: &str| mode.as_ref().is_ok_and(|mode| mode.trim() == m);
+    let (hang, race) = (is("hang"), is("race"));
     let after: u64 = std::env::var("SSOXY_FAKE_POLICY_MS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -81,7 +85,7 @@ fn fake_browser(dir: &Path, args: &[String]) -> ! {
     let silent = Arc::new(AtomicBool::new(false));
     let s = silent.clone();
     std::thread::spawn(move || {
-        if own {
+        if own && !race {
             std::thread::sleep(Duration::from_millis(after));
             if !hang {
                 eprintln!("{POLICY_LINE}");
@@ -123,10 +127,16 @@ fn fake_browser(dir: &Path, args: &[String]) -> ! {
             "Runtime.evaluate" => json!({ "exceptionDetails": { "text": "no context" } }),
             _ => json!({}),
         };
+        let probe = result.get("exceptionDetails").is_some();
         let reply = json!({ "id": m["id"], "result": result }).to_string();
         let sent = to
             .write_all(reply.as_bytes())
             .and_then(|_| to.write_all(b"\0"));
+        if race && own && probe {
+            // The answer is on its way, and the line follows at once.
+            eprintln!("{POLICY_LINE}");
+            silent.store(true, Ordering::Relaxed);
+        }
         if sent.is_err() || m["method"] == "Browser.close" {
             break;
         }
@@ -224,4 +234,17 @@ async fn a_browser_that_hangs(starts: &Path) {
     assert!(!format!("{e:#}").contains("holds that profile"), "{e:#}");
     assert_eq!(started(starts), 2, "no new browser started on the profile");
     browser.shutdown().await;
+}
+
+/// The policy line comes the moment after the answer to the page's first probe (`no context`, here
+/// and always): the probe's error and the browser's end race, and the page must fail with the
+/// policy whichever comes first. Many browsers, since the window is short.
+async fn a_policy_that_comes_with_a_probe_s_answer() {
+    let url = Url::parse("https://page.test/").unwrap();
+    for i in 0..12 {
+        let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let e = browser.open(&url, Load::default()).await.unwrap_err();
+        assert!(is_policy(&e), "browser {i}: {e:#}");
+        browser.shutdown().await;
+    }
 }
