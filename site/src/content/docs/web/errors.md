@@ -46,7 +46,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
 | `site_not_allowed` | The user hasn't allowed the site: in the ssoxy extension, so the browser won't let ssoxy read it, and the page needed more than a request with no session could give (a sign-in, a check, an error status, a blank page or its scripts: [the quiet fetch](/web/browsers/#sites-you-havent-allowed-in-the-extension) tries first) (`message` names the host, and `user` the click), or in `allow` in ssoxy's config file, which `run`, `mcp`, `request` and `cookies` check for every method (`message` says which, `host` the host, and `user` the command to fix it). A command exits `1` for it, as for `needs_user`: it is the user's to fix. `ssoxy web` waits for the extension's permission when somebody can be told (see below), so there this is what is left when they said no, or didn't allow it within five minutes; `run` and `request` wait the same way, and stop at once only when nobody can be told. | Ask the user to click the extension's icon on that site and "Allow", or to run `ssoxy allow add <host>`, then call again. |
 | `extension_not_connected` | ssoxy can't reach the extension in the user's browser, or an action's step got no answer from it (then `message` says so). `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
-| `extension_required` | The site loads only in the user's own browser, or the command (`web probe`) reads only there, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`). | Use another source, or ask the user to switch `web.method` (or `method`) to `extension`, or to pass `--method extension`. |
+| `extension_required` | The site loads only in the user's own browser, or the command (`web probe`) reads only there, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`, or `render` is set). | Use another source, or ask the user to use the `extension` method with no `render`: `--method extension` or `web.method` (or `method`) set to `extension`, and neither `--render` nor `web.render`. |
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
 | `invalid_input` | An argument is wrong, or the URL isn't http or https; `message` says which. | Fix it and call again. |
 | `not_found` | There is nothing at that address, or the site lists nothing for it. | Check the address or the name. |
@@ -73,8 +73,9 @@ Every answer has a `via` field, so an agent can say which browser read the pages
 
 `method` is the config's `method`. `extension` loads every page of a site you allowed in your running
 browser, through the ssoxy extension, and a page of one you haven't with no session in ssoxy's quiet
-fetch (`tiers` says `quiet`); no other browser loads one. `cookies` and
-`capture` load in ssoxy's own browser, started without a window. `browser` is the id of the browser
+fetch (`tiers` says `quiet`); no other browser loads one, unless `render` is set (below). `cookies` and
+`capture`, and `extension` with `render`, load in ssoxy's own browser, started without a window,
+behind the quiet fetch, which then carries the session it copied in. `browser` is the id of the browser
 that loaded the pages, as `--browser` and `--render` take it (`chrome`, `edge`, `brave`), when ssoxy
 knows it: with `--render` that is the one it names, not the browser the session was read from.
 

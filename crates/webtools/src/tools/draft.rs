@@ -147,7 +147,7 @@ impl<B: Browse + 'static> Web<B> {
                      extension, and the config has ssoxy's own browser load pages.",
                 )
                 .host(&host)
-                .agent("Ask the user to pass `--method extension`, or to set `web.method` (or `method`) to `extension` in ssoxy's config file.");
+                .agent("Ask the user to use the `extension` method with no `render`: `--method extension`, `web.method` (or `method`) set to `extension` in ssoxy's config file, and no `web.render` there and no `--render`.");
                 return Err(f.into());
             }
             let backend = self.sites.backend(&host);

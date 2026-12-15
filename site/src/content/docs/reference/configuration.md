@@ -71,9 +71,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   shims keep the top-level values. A key `web` leaves out is the top-level one, and then the
   default. Without it, `ssoxy web` takes the top-level `method` and `browser`, as before. `method`
   and `browser` say where the session is. `render` says which browser ssoxy starts to load the
-  pages under `cookies` and `capture`, as in `"web": {"method": "cookies", "browser": "chrome",
-  "render": "brave"}`, which reads Chrome's cookie store and loads the pages in Brave; the
-  `extension` method refuses it, since your own browser loads the pages there. See
+  pages, as in `"web": {"method": "cookies", "browser": "chrome", "render": "brave"}`, which reads
+  Chrome's cookie store and loads the pages in Brave. Under `extension` it makes ssoxy read the
+  session through the extension and load the pages in that browser, not in your own. See
   [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
   off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
   ssoxy's own browser starts, and `extension` uses, with no session, for a site you haven't allowed

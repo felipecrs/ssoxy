@@ -67,8 +67,9 @@ pub struct Config {
     pub schema: Option<String>,
     /// Where ssoxy gets your session from, for the sites without a `method` of their own and for
     /// `ssoxy web` unless `web` names another: `extension` when not set. In `ssoxy web`,
-    /// `extension` also loads the pages in your own browser, which keeps the session; `cookies`
-    /// and `capture` copy the session into a browser of ssoxy's own, which `web.render` names.
+    /// `extension` also loads the pages in your own browser, which keeps the session, unless
+    /// `web.render` names a browser for ssoxy to start; `cookies` and `capture` always copy the
+    /// session into a browser of ssoxy's own, which `web.render` can name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
     /// The browser your session is in, for every site that doesn't name its own: the one `cookies`
@@ -169,14 +170,15 @@ pub struct Web {
     /// top-level one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
-    /// The browser ssoxy starts, without a window, to load the pages of `ssoxy web` under the
-    /// `cookies` and `capture` methods, with your session copied in: `{"method": "cookies",
-    /// "browser": "chrome", "render": "brave"}` reads Chrome's cookie store and loads the pages in
-    /// Brave. Not set, it is the `browser` when that is Chromium-based, and else the first of
-    /// Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Set it where a policy of your
-    /// organization stops ssoxy from starting the browser your session is in (`chrome://policy`).
-    /// The `extension` method refuses it: your own browser loads the pages there, with the
-    /// session it holds.
+    /// The browser ssoxy starts, without a window, to load the pages of `ssoxy web`, with your
+    /// session copied in: `{"method": "cookies", "browser": "chrome", "render": "brave"}` reads
+    /// Chrome's cookie store and loads the pages in Brave. Under `cookies` and `capture`, not set,
+    /// it is the `browser` when that is Chromium-based, and else the first of Chrome, Edge,
+    /// Brave, Chromium and Vivaldi that is installed. Under `extension`, not set, your own browser
+    /// loads the pages and keeps the session; set, ssoxy asks the extension for the session of
+    /// each site you allowed there and loads the pages in this browser. Set it where a policy of
+    /// your organization stops ssoxy from starting the browser your session is in
+    /// (`chrome://policy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<Choice<BrowserKind>>,
     /// Whether a page whose content is in the first response is fetched with a plain HTTP request
@@ -185,9 +187,10 @@ pub struct Web {
     /// that came back without its content because it needs its scripts, and a page the request
     /// couldn't reach (a proxy that only the browser gets through, or a TLS inspection whose root
     /// is only in the browser: turn it off there; a root in the system's certificate store is
-    /// trusted). Under `extension` it loads, with no session, a page of a site you haven't allowed
-    /// in the extension; a page that needs your session or its scripts waits for you to allow the
-    /// site. A captcha, a sign-in or a consent page is never loaded again another way.
+    /// trusted). Under `extension` with no `render` it loads, with no session, a page of a site
+    /// you haven't allowed in the extension; a page that needs your session or its scripts waits
+    /// for you to allow the site. A captcha, a sign-in or a consent page is never loaded again
+    /// another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
 }
@@ -826,8 +829,8 @@ impl Config {
     }
 
     /// The method `ssoxy web` gets your session with, which also says who loads the pages
-    /// (`extension`: your own browser): `web`'s `method`, else the top-level one, else the default.
-    /// A `--method` flag overrides it.
+    /// (`extension`: your own browser, unless `render` is set): `web`'s `method`, else the
+    /// top-level one, else the default. A `--method` flag overrides it.
     pub fn web_method(&self) -> Method {
         self.web_method_from().0
     }
@@ -863,8 +866,8 @@ impl Config {
         }
     }
 
-    /// The browser ssoxy starts to load the pages of `ssoxy web` under `cookies` and `capture`:
-    /// `web.render`, when the file sets it. A `--render` flag overrides it.
+    /// The browser ssoxy starts to load the pages of `ssoxy web`: `web.render`, when the file sets
+    /// it. A `--render` flag overrides it.
     pub fn web_render(&self) -> Option<BrowserKind> {
         self.web.as_ref()?.render.map(|r| r.0)
     }
@@ -1202,14 +1205,6 @@ pub fn check(own: &str, cli: &clap::Command, config: &Config, only: Option<&str>
     };
     // As for a site, the top-level browser is for the methods that need one.
     let method = config.web_method();
-    if web.render.is_some() && method == Method::Extension {
-        bail!(
-            "{}: `web.render` names the browser ssoxy starts under the cookies and capture \
-             methods, and `web` reads pages with the extension method, where your own browser \
-             loads them: remove `web.render`, or set `web.method` to `cookies`",
-            config.path.display()
-        );
-    }
     let browser = match (web.browser, method) {
         (Some(b), _) => Some(b.0),
         (None, Method::Extension) => None,
@@ -2347,14 +2342,13 @@ mod tests {
         assert!(refused(r#"{"browser":"firefox","web":{"method":"capture"}}"#).contains("capture"));
         accepted(r#"{"browser":"firefox","web":{"method":"extension"}}"#);
         accepted(r#"{"browser":"firefox","web":{"method":"cookies"}}"#);
-        // `web.render` is the browser ssoxy starts under cookies and capture: the extension, which
-        // is the default method, has none to name.
-        assert!(
-            refused(r#"{"web":{"method":"extension","render":"brave"}}"#).contains("web.render")
-        );
-        assert!(refused(r#"{"web":{"render":"brave"}}"#).contains("web.render"));
+        // `web.render` is the browser ssoxy starts, with every method: the session's is another
+        // matter, and Firefox can't be driven, so it is never the one that loads the pages.
+        accepted(r#"{"web":{"method":"extension","render":"brave"}}"#);
+        accepted(r#"{"web":{"render":"brave"}}"#);
         accepted(r#"{"method":"cookies","web":{"render":"brave"}}"#);
         accepted(r#"{"web":{"method":"capture","browser":"chrome","render":"brave"}}"#);
+        accepted(r#"{"browser":"firefox","web":{"method":"cookies","render":"brave"}}"#);
         accepted(r#"{}"#);
     }
 

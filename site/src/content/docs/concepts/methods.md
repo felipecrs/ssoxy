@@ -21,8 +21,9 @@ load another way than the sites you run.
 
 A method is about the session, and `--browser` says which browser it is in. In `ssoxy web` the
 method also decides who loads the pages, because under `extension` your browser already holds the
-session and loads them itself. Under `cookies` and `capture` ssoxy copies the session into a
-browser of its own, which `web.render` can name: read it from Chrome and load the pages in Brave
+session and loads them itself. Under `cookies` and `capture`, and under `extension` when you set
+`web.render`, ssoxy copies the session into a browser of its own, which `web.render` names: read
+it from Chrome and load the pages in Brave
 ([which browser loads the pages](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)).
 
 | | `extension` (default) | `cookies` | `capture` (experimental) |
