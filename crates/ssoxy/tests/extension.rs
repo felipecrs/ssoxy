@@ -1525,7 +1525,7 @@ fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
     // The page said sign in, and the session is what the extension says it is for this site.
     let req = ext.recv();
     assert_eq!(req["type"], "cookies", "request: {req}");
-    assert_eq!(req["url"], format!("{url}"), "request: {req}");
+    assert_eq!(req["url"], url, "request: {req}");
     ext.send(json!({
         "type": "cookies",
         "id": req["id"],
