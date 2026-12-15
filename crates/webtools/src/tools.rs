@@ -1324,6 +1324,10 @@ impl<B: Browse> Web<B> {
             hold: true,
             marks: self.marks.clone(),
             isolated,
+            // Under the extension, a page the user hasn't allowed may load with no session, when it
+            // has none to use: not a page the site reads with it, an action's, or one of a site
+            // that turns automated clients away (ADR 0066).
+            anonymous: via == Via::User && isolated && !acting && backend != Backend::User,
             scope,
             ..load
         };
@@ -1387,6 +1391,9 @@ impl<B: Browse> Web<B> {
                 }
                 Err(e) => {
                     let mut f = Failure::of(&e);
+                    // The browser has tried this page with no session, if it could: not on every
+                    // look of the wait below.
+                    load.anonymous = false;
                     // The extension isn't allowed on the site yet: tell the user, and wait for them
                     // to allow it, looking again every POLL, then go on with this call (ADR 0049).
                     // Not for a redirect to a site the browser doesn't name: nothing to allow.
@@ -3758,6 +3765,11 @@ pub(crate) mod tests {
         quiet_seeded: HashMap<&'static str, Page>,
         /// What loaded each page, by host.
         tiers: Mutex<Vec<(String, Tier)>>,
+        /// What the quiet client gets, with no session, for a site the extension refuses, by
+        /// host: for a load that says it may (`Load::anonymous`) and needs no scripts.
+        anonymous: HashMap<&'static str, Page>,
+        /// Each refusal of the extension, with whether the load said it may go without a session.
+        anonymous_seen: Mutex<Vec<(String, bool)>>,
     }
 
     impl Browse for Fake {
@@ -3806,6 +3818,14 @@ pub(crate) mod tests {
                 && theirs
                 && !allowed.load(Ordering::Relaxed)
             {
+                lock(&self.anonymous_seen).push((host.to_owned(), load.anonymous));
+                let page = self.anonymous.get(host);
+                if let Some(page) = page.filter(|_| load.anonymous && !load.render) {
+                    return Ok(Page {
+                        tier: Tier::Quiet,
+                        ..page.clone()
+                    });
+                }
                 let how = format!("click the ssoxy extension icon and click \"Allow {host}\".");
                 let f = Failure::new(Code::SiteNotAllowed, "the user hasn't allowed the site");
                 return Err(f.user(how).into());
@@ -4704,6 +4724,47 @@ pub(crate) mod tests {
         assert!(asked[0].contains("Allow gated.example"), "{}", asked[0]);
         assert!(!asked[0].contains("  "), "{}", asked[0]);
         assert_eq!(lock(&w.browser.loads).len(), 2);
+    }
+
+    /// ADR 0066: a site the user hasn't allowed in the extension loads with no session when the
+    /// quiet client got an answer for it: nobody is asked, nothing waits, and the answer says the
+    /// quiet client loaded it.
+    #[tokio::test]
+    async fn an_unallowed_site_that_loads_with_no_session_asks_nobody() {
+        let page = Page::from_html("https://gated.example/", "<main><p>Open to all.</p></main>");
+        let fake = Fake {
+            anonymous: [("gated.example", page)].into(),
+            until_allowed: Some(Arc::new(std::sync::atomic::AtomicBool::new(false))),
+            ..Fake::default()
+        };
+        // Attended: a refusal would wait five minutes for a click.
+        let w = web_with(Via::User, fake).attended(true);
+        let got = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+        assert!(got.content.contains("Open to all."), "{}", got.content);
+        assert_eq!(got.via.tiers, vec![Tier::Quiet]);
+        assert_eq!(got.via.method, "extension");
+        assert_eq!(lock(&w.browser.loads).len(), 1);
+        assert!(lock(&w.extension_asks).is_empty());
+    }
+
+    /// ADR 0066: when the quiet client had no answer, the user is asked as before, and the load
+    /// that was tried with no session is not tried again on each look of the wait.
+    #[tokio::test(start_paused = true)]
+    async fn the_try_with_no_session_is_made_once_and_not_on_every_look_of_the_wait() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone()).attended(true);
+        allow_after(&flag, Duration::from_secs(7));
+        let got = w
+            .fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await;
+        assert!(got.unwrap().content.contains("Welcome in."));
+        let seen = lock(&w.browser.anonymous_seen).clone();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert_eq!(seen[0], ("gated.example".to_owned(), true));
+        assert!(seen[1..].iter().all(|(_, may)| !may), "{seen:?}");
     }
 
     /// The dashboard's strip of what waits for you reads the log: a call that waits for the user to

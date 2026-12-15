@@ -101,7 +101,8 @@ pub struct Config {
     /// hosts never give it your session. A host that isn't allowed fails with `site_not_allowed`,
     /// except in `ssoxy web`, where its page loads in a private browser context with no cookies,
     /// or, with the `extension` method, in your running browser if you allowed its site in the
-    /// extension. Read when a command starts.
+    /// extension, and else, when it needs no session, in ssoxy's quiet fetch with none. Read when a
+    /// command starts.
     /// A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or
     /// `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals,
     /// `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or
@@ -162,13 +163,14 @@ pub struct Web {
     /// The browser `ssoxy web` uses; see the top-level `browser`. Default: the top-level one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
-    /// Whether, under the `cookies` and `capture` methods, a page whose content is in the first
-    /// response is fetched with a plain HTTP request that has Chrome's TLS and HTTP/2 fingerprint,
-    /// before ssoxy's own browser is started. Default: `true`. The browser still loads a page
+    /// Whether a page whose content is in the first response is fetched with a plain HTTP request
+    /// that has Chrome's TLS and HTTP/2 fingerprint. Default: `true`. Under the `cookies` and
+    /// `capture` methods it comes before ssoxy's own browser is started, which still loads a page
     /// that came back without its content because it needs its scripts, and a page the request
     /// couldn't reach (a proxy or a TLS inspection that only the browser gets through: turn it off
-    /// there). A captcha, a sign-in or a consent page is never loaded again another way. Under
-    /// `extension` pages always load in your browser, and this has no effect.
+    /// there). Under `extension` it loads, with no session, a page of a site you haven't allowed
+    /// in the extension; a page that needs your session or its scripts waits for you to allow the
+    /// site. A captcha, a sign-in or a consent page is never loaded again another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
 }
@@ -822,8 +824,8 @@ impl Config {
     }
 
     /// Whether `ssoxy web` fetches a page whose content is in the response with a quiet HTTP
-    /// request before it starts ssoxy's own browser: `web.quiet`, default `true`. Only for the
-    /// methods that use ssoxy's own browser.
+    /// request: `web.quiet`, default `true`. Before ssoxy's own browser starts, or, under the
+    /// extension, for a site the user hasn't allowed there (ADR 0066).
     pub fn web_quiet(&self) -> bool {
         self.web.as_ref().and_then(|w| w.quiet).unwrap_or(true)
     }

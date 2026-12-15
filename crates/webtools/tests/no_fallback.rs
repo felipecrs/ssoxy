@@ -1,10 +1,13 @@
-//! Under the method `extension`, the user's own browser loads every page, and nothing else does:
-//! no plain request, no quiet client, no browser of ssoxy's own (ADR 0030, ADR 0058). A runtime
-//! test (`browser::tests::under_the_extension_no_other_client_loads_a_page`) shows it for a call;
-//! this reads the source, so that a new path to an HTTP client or to ssoxy's own browser has to
-//! come through the one place these tests look at, and fails when it doesn't. The type system does
-//! the rest: the quiet client can't be made without an `OwnBrowser`, which only `Browser` makes, and
-//! only for its own-browser method.
+//! Under the method `extension`, the user's own browser loads every page it may, and nothing else
+//! does but one thing: a page the extension refused (the user hasn't allowed its site) may load in
+//! the quiet client with no session at all (ADR 0066, which narrows ADR 0030 and ADR 0058). Never
+//! ssoxy's own browser, never a plain request, never the quiet client with a session. Two runtime
+//! tests (`browser::tests::under_the_extension_ssoxys_own_browser_never_starts_and_the_quiet_client_needs_the_load_to_say_so`
+//! and the quiet module's) show it for a call; this reads the source, so that a new path to an
+//! HTTP client or to ssoxy's own browser has to come through the one place these tests look at,
+//! and fails when it doesn't. The one path is `Browser::anonymous`, which loads through
+//! `Quiet::fetch_anonymous`, the only method of the client that sends no cookie and can't reach a
+//! private address.
 //!
 //! The source is parsed as Rust (`syn`), without the items marked `#[cfg(test)]` wherever they
 //! sit in a file, so that nothing after a test module hides, and compared as tokens, which leave
@@ -238,47 +241,40 @@ fn nothing_in_webtools_makes_a_plain_request() {
 }
 
 #[test]
-fn the_quiet_client_and_ssoxys_own_browser_start_only_under_the_own_browser() {
+fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_session() {
     let text = fs::read_to_string(crates().join("webtools/src/browser.rs")).unwrap();
     let file = parse(&text.replace("\r\n", "\n"));
     let browser = shipped(&text);
-    // The client is made in one place, which asks for the proof that the browser is ssoxy's own.
+    // The client is made in one place, and read through one accessor.
     assert_eq!(browser.matches("Quiet::new(").count(), 1);
-    let enable = &functions(&file, "enable_quiet")[0];
-    assert!(
-        enable.contains("self.own_token()") && enable.contains("Quiet::new(own,"),
-        "{enable}"
-    );
-    // The proof is made in one place, for the own browser alone, and nowhere else can make it: its
-    // field is private to the module.
-    // (The definition and the one constructor.)
-    assert_eq!(browser.matches("OwnBrowser(())").count(), 2);
-    let token = &functions(&file, "own_token")[0];
-    assert!(
-        token.contains("self.via==Via::Own") && token.contains("OwnBrowser(())"),
-        "{token}"
-    );
-    assert!(
-        browser.contains("struct OwnBrowser(());"),
-        "the proof's field is not private"
-    );
-    // It is read through an accessor that is none under the extension.
-    for quiet in functions(&file, "quiet") {
-        assert!(quiet.contains("self.via==Via::Own"), "{quiet}");
-    }
-    // Its one use is in the arm that loads in ssoxy's own browser.
+    assert_eq!(browser.matches("self.quiet.get()").count(), 1);
+    // The extension's arm of `open_once` doesn't name it: it asks `anonymous` after the extension's
+    // refusal, and only then.
     let open = &functions(&file, "open_once")[0];
-    let own_arm = open.split("Via::Own=>").nth(1).expect("an own-browser arm");
-    assert!(own_arm.contains("self.quiet()"), "{open}");
+    let (user_arm, own_arm) = open.split_once("Via::Own=>").expect("an own-browser arm");
+    assert!(!user_arm.contains("quiet"), "{user_arm}");
     assert!(
-        !open.split("Via::Own=>").next().unwrap().contains("quiet"),
-        "the extension's arm of `open_once` reaches the quiet tier"
+        user_arm.contains("refusal(&e)") && user_arm.contains("self.anonymous("),
+        "{user_arm}"
     );
+    assert_eq!(browser.matches("self.anonymous(").count(), 1);
+    // `anonymous` loads through the one method with no session, when the load says it may, and
+    // never through the one that has it.
+    let anonymous = &functions(&file, "anonymous")[0];
+    assert!(
+        anonymous.contains("load.anonymous") && anonymous.contains(".fetch_anonymous("),
+        "{anonymous}"
+    );
+    assert!(!anonymous.contains(".fetch("), "{anonymous}");
+    assert_eq!(browser.matches(".fetch_anonymous(").count(), 1);
+    // The session's method is for ssoxy's own browser: its one use is in that arm.
+    assert!(own_arm.contains("quiet.fetch("), "{own_arm}");
+    assert_eq!(browser.matches("quiet.fetch(").count(), 1);
     // And the browser itself refuses to start under the extension.
     for own in functions(&file, "own") {
         assert!(own.contains("self.via!=Via::Own"), "{own}");
     }
-    // No other file builds, proves or reads either.
+    // No other file builds or reads the quiet tier.
     for (file, text) in sources() {
         if file == "webtools/src/browser.rs" || file == "webtools/src/quiet.rs" {
             continue;
@@ -288,8 +284,7 @@ fn the_quiet_client_and_ssoxys_own_browser_start_only_under_the_own_browser() {
             "Quiet::new(",
             ".quiet.get(",
             "quiet::Quiet",
-            "OwnBrowser(",
-            "own_token",
+            "fetch_anonymous",
         ] {
             assert!(
                 !text.contains(call),

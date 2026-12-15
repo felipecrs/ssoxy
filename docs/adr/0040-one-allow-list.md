@@ -1,6 +1,6 @@
 # ADR 0040: One allow list answers "may this site use my session"
 
-Status: accepted (2026-12-09). Part of the v0.11.0 breaking batch. Replaces `webtools.allow`
+Status: accepted (2026-12-09). Under the extension, the click now gates the session and a page of a site not allowed there loads first with none ([ADR 0066](0066-anonymous-first-under-the-extension.md)). Part of the v0.11.0 breaking batch. Replaces `webtools.allow`
 (ADR 0017) and the unlisted `run` of ADR 0021; narrows what ADR 0030 says about `allow`.
 
 ## Context

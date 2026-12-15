@@ -1561,19 +1561,23 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
         Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
     };
     let browser = Browser::new(kind, config.lang.clone(), via);
-    match via {
-        Via::User => browser.act_through(Arc::new(crate::act::extension::NativeHost)),
-        // The quiet tier is for ssoxy's own browser alone (ADR 0058).
-        // If it can't be built, the browser still loads the pages: a line says so.
-        Via::Own if config.web_quiet() => {
-            if let Err(e) = browser.enable_quiet() {
-                ssoxy_core::eprintln!(
-                    "ssoxy web: the quiet fetch could not start ({e:#}), so pages load in ssoxy's \
-                     own browser. Set `web.quiet` to false in the config to stop this line"
-                );
-            }
-        }
-        Via::Own => {}
+    if via == Via::User {
+        browser.act_through(Arc::new(crate::act::extension::NativeHost));
+    }
+    // The quiet tier is the first try of ssoxy's own browser (ADR 0058) and, under the extension,
+    // loads with no session a page the user hasn't allowed (ADR 0066). If it can't be built, the
+    // browser, or the user's allow, still loads the pages: a line says so.
+    if config.web_quiet()
+        && let Err(e) = browser.enable_quiet()
+    {
+        let then = match via {
+            Via::Own => "pages load in ssoxy's own browser",
+            Via::User => "a site the extension refuses waits for the user to allow it",
+        };
+        ssoxy_core::eprintln!(
+            "ssoxy web: the quiet fetch could not start ({e:#}), so {then}. Set `web.quiet` to \
+             false in the config to stop this line"
+        );
     }
     let web = Web::new(
         browser.clone(),

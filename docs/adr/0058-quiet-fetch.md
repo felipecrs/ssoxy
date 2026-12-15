@@ -1,6 +1,6 @@
 # ADR 0058: A quiet fetch before ssoxy's own browser
 
-Status: accepted (2026-12-11), with the size of the binary (section 3) accepted by the owner. Builds on [ADR 0026](0026-own-browser-looks-regular.md) (the
+Status: accepted (2026-12-11), with the size of the binary (section 3) accepted by the owner. Section 1 ("under `extension` nothing else loads a page") is narrowed by [ADR 0066](0066-anonymous-first-under-the-extension.md) (2026-12-14): the quiet client loads, with no session, a page of a site the extension refuses. Builds on [ADR 0026](0026-own-browser-looks-regular.md) (the
 disguise of ssoxy's own browser), [ADR 0030](0030-extension-loads-every-page.md) (under
 `extension`, every page loads in the user's browser) and [ADR 0048](0048-replay-the-pages-own-request.md).
 The owner's decision on [#191](https://github.com/felipecrs/ssoxy/issues/191): keep the stealth

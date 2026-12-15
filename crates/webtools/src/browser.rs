@@ -148,6 +148,11 @@ pub struct Load {
     /// cookies or storage, closed with the tab, and is never held. Under the extension it loads in
     /// the user's browser like any other page, and `scope` is its own site.
     pub isolated: bool,
+    /// Under the extension, a page the extension refuses (the user hasn't allowed its site) may
+    /// load without any session in ssoxy's quiet client instead, when the page needs no scripts
+    /// and nothing questions what comes back (ADR 0066). Set for a page that has no business with
+    /// the user's session: one the site's own entry doesn't read with it, and no action's.
+    pub anonymous: bool,
     /// Where the tab may go. A redirect or navigation anywhere else is stopped before it is sent,
     /// and its target loads as a page of its own.
     pub scope: Scope,
@@ -270,15 +275,10 @@ pub struct Browser {
     /// The extension's act host, which runs actions in the user's browser: set with the
     /// extension method.
     pub(crate) act_host: std::sync::OnceLock<Arc<dyn crate::act::extension::ActHost>>,
-    /// The quiet tier ([`Browser::enable_quiet`]): never set when `via` is [`Via::User`].
+    /// The quiet tier ([`Browser::enable_quiet`]). Under [`Via::User`] it is read only by
+    /// [`Browser::anonymous`], which loads with no session (ADR 0066).
     quiet: std::sync::OnceLock<crate::quiet::Quiet>,
 }
-
-/// The proof that a [`Browser`] is ssoxy's own (methods `cookies` and `capture`): the quiet client
-/// can't be made without one, and its field is private to this module, so only
-/// [`Browser::own_token`] makes it, and only for [`Via::Own`]. Under the extension no code outside
-/// this module can build the client, whatever it calls (ADR 0058).
-pub(crate) struct OwnBrowser(());
 
 /// What a look at the extension found.
 #[derive(Clone)]
@@ -398,14 +398,9 @@ impl Browser {
     }
 
     /// Puts the quiet tier in front of ssoxy's own browser (ADR 0058), sending the Chrome nearest
-    /// the installed one. An error under the extension, whose pages the user's own browser loads
-    /// and nothing else (ADR 0030).
+    /// the installed one. Under the extension it is for the pages the extension refuses, which
+    /// load with no session (ADR 0066); the user's own browser loads every other.
     pub fn enable_quiet(&self) -> Result<()> {
-        let Some(own) = self.own_token() else {
-            bail!(
-                "the quiet tier is for ssoxy's own browser: pages of the extension load in the user's"
-            );
-        };
         // TODO: a proxy set by a PAC file or WPAD (Windows' "Use setup script" and "Automatically
         // detect settings", macOS' "Auto Proxy Configuration") or by GNOME's `org.gnome.system.proxy`
         // isn't detected, and the quiet client then fails with a message that names `web.quiet`.
@@ -414,27 +409,24 @@ impl Browser {
         // A proxy is the browser's to use: the quiet client has none, and a site only the proxy
         // reaches would fail it. One line, once; the browser loads the pages.
         if ssoxy_core::proxy_in_use() {
+            let then = match self.via {
+                Via::Own => "pages load in ssoxy's own browser",
+                Via::User => "a site the extension refuses waits for the user to allow it",
+            };
             ssoxy_core::eprintln!(
                 "ssoxy web: a proxy is set on this machine, which ssoxy's quiet fetch doesn't use, \
-                 so pages load in ssoxy's own browser. Set `web.quiet` to false in the config to \
-                 stop this line"
+                 so {then}. Set `web.quiet` to false in the config to stop this line"
             );
             return Ok(());
         }
-        let quiet = crate::quiet::Quiet::new(own, self.kind, self.lang.as_deref())?;
+        let quiet = crate::quiet::Quiet::new(self.kind, self.lang.as_deref())?;
         let _ = self.quiet.set(quiet);
         Ok(())
     }
 
-    /// The proof that this is ssoxy's own browser, which the quiet client needs to be made; `None`
-    /// under the extension. It is made here and nowhere else.
-    fn own_token(&self) -> Option<OwnBrowser> {
-        (self.via == Via::Own).then_some(OwnBrowser(()))
-    }
-
-    /// The quiet tier, when it is on: only for ssoxy's own browser.
+    /// The quiet tier, when it is on.
     fn quiet(&self) -> Option<&crate::quiet::Quiet> {
-        self.quiet.get().filter(|_| self.via == Via::Own)
+        self.quiet.get()
     }
 
     /// The Chrome major version the quiet tier sends, when it is on.
@@ -716,10 +708,15 @@ impl Browser {
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
         let page = match self.via {
-            Via::User => {
-                let got = self.through_extension(url, load).await;
-                got.map_err(|e| not_allowed(url, e))
-            }
+            Via::User => match self.through_extension(url, load).await {
+                // The user hasn't allowed the site in the extension: a page that needs no session
+                // may load without one (ADR 0066). The user's browser stays the one for the rest.
+                Err(e) if refusal(&e).is_some() => match self.anonymous(url, load).await {
+                    Some(page) => Ok(page),
+                    None => Err(not_allowed(url, e)),
+                },
+                got => got.map_err(|e| not_allowed(url, e)),
+            },
             Via::Own => {
                 // A page whose content is in the response needs no browser. One that the tools
                 // found short of it loads again with `render` (ADR 0058).
@@ -743,6 +740,19 @@ impl Browser {
         };
         *lock(&self.last_use) = Instant::now();
         page
+    }
+
+    /// The page at `url` with no session, from the quiet client, for a site the extension refused:
+    /// when `load` says it may and needs no scripts, and what came back is an answer ([`answers`]).
+    /// `None` for anything else, which stays the user's to allow in the extension: a check, a
+    /// sign-in, an error status, a blank page, a connection that failed, or an address on this
+    /// machine or its network.
+    async fn anonymous(&self, url: &Url, load: &Load) -> Option<Page> {
+        let quiet = self
+            .quiet()
+            .filter(|_| load.anonymous && quiet_fits(load))?;
+        let page = quiet.fetch_anonymous(url, load, &self.paced).await.ok()?;
+        answers(&page, &load.marks).then_some(page)
     }
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
@@ -778,10 +788,7 @@ impl Browser {
 /// with the extension's own text, which names the click, as what to ask the user. Any other
 /// failure as it is.
 fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
-    let Some(refused) = e
-        .chain()
-        .find_map(|e| e.downcast_ref::<ssoxy_extension::NotAllowed>())
-    else {
+    let Some(refused) = refusal(&e) else {
         return e;
     };
     let host = url.host_str().unwrap_or_default();
@@ -791,6 +798,22 @@ fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
         .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
         .user(refused.0.clone())
         .into()
+}
+
+/// The extension's refusal inside `e`, when it is one.
+fn refusal(e: &anyhow::Error) -> Option<&ssoxy_extension::NotAllowed> {
+    e.chain()
+        .find_map(|e| e.downcast_ref::<ssoxy_extension::NotAllowed>())
+}
+
+/// Whether the page the quiet client fetched with no session is an answer: the site served it
+/// (2xx), it shows text of its own, and no mark takes it for a check, a sign-in, a consent page or
+/// a block. Anything else could differ with the user's session, or be a check no mark names, and
+/// is the user's to allow in the extension (ADR 0066).
+fn answers(page: &Page, marks: &Marks) -> bool {
+    (200..300).contains(&page.status)
+        && !crate::page::shows_nothing(page)
+        && marks.check(page, false).is_ok()
 }
 
 /// [`hop_not_allowed`]'s failure, marked: there is no site to allow, so nothing waits for the user
@@ -1983,18 +2006,56 @@ pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn under_the_extension_no_other_client_loads_a_page() {
+    async fn under_the_extension_ssoxys_own_browser_never_starts_and_the_quiet_client_needs_the_load_to_say_so()
+     {
         let b = Browser::new(BrowserKind::Chrome, None, Via::User);
-        // The quiet tier is refused, and so is ssoxy's own browser: neither starts, whatever asks.
-        assert!(b.enable_quiet().is_err());
-        assert_eq!(b.quiet_version(), None);
-        assert!(b.quiet().is_none());
+        // ssoxy's own browser doesn't start, whatever asks.
         assert!(b.own().await.is_err());
         assert!(b.profile_dir().is_none());
-        // Where it is allowed, it is there: the guard is the method's, not a missing feature.
-        let own = Browser::new(BrowserKind::Chrome, None, Via::Own);
-        own.enable_quiet().unwrap();
-        assert!(own.quiet_version().is_some());
+        // The quiet client is there (ADR 0066), and loads a page only when the load says it may:
+        // a load that doesn't, or needs scripts, never reaches it. The address is the loopback's,
+        // which it refuses before sending anything, so no test here touches the network.
+        b.enable_quiet().unwrap();
+        assert!(b.quiet_version().is_some());
+        let url = Url::parse("http://127.0.0.1:9/").unwrap();
+        let may = |f: fn(&mut Load)| {
+            let mut l = Load {
+                anonymous: true,
+                ..Load::default()
+            };
+            f(&mut l);
+            l
+        };
+        assert!(b.anonymous(&url, &Load::default()).await.is_none());
+        assert!(b.anonymous(&url, &may(|l| l.render = true)).await.is_none());
+        assert!(b.anonymous(&url, &may(|_| {})).await.is_none());
+    }
+
+    #[test]
+    fn a_page_the_quiet_client_got_with_no_session_is_an_answer_only_when_nothing_questions_it() {
+        let page = |status: u16, html: &str| Page {
+            status,
+            tier: Tier::Quiet,
+            ..Page::from_html("https://docs.test/a", html)
+        };
+        let text = "<main>".to_owned() + &"words of the page ".repeat(20) + "</main>";
+        let marks = Marks::default();
+        assert!(answers(&page(200, &text), &marks));
+        // An error status is what the site said to nobody: it may say another to the user.
+        for status in [301, 401, 403, 404, 429, 500] {
+            assert!(!answers(&page(status, &text), &marks), "{status}");
+        }
+        // A blank page may be a check no mark names.
+        assert!(!answers(&page(200, "<html><body></body></html>"), &marks));
+        // A mark that names a sign-in or a check.
+        let marks = Marks {
+            sign_in: crate::page::Mark {
+                hosts: vec!["docs.test".into()],
+                ..Default::default()
+            },
+            ..Marks::default()
+        };
+        assert!(!answers(&page(200, &text), &marks));
     }
 
     #[test]

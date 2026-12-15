@@ -185,10 +185,7 @@ fn web_from(from: WebFrom, key: &str) -> String {
 /// Why `field` would do nothing for `site`, or what its edit is refused for.
 fn note(config: &Config, scope: &Scope, field: &Field) -> Option<String> {
     let Scope::Site(name) = scope else {
-        // The quiet fetch is a tier of ssoxy's own browser: the extension loads pages in yours.
-        return (field.name() == "web.quiet" && config.web_method() == Method::Extension).then(
-            || "no effect under the extension method: pages always load in your browser".to_owned(),
-        );
+        return None;
     };
     let (_, site) = config.site(name)?;
     let method = Method::of(config, site);
@@ -1152,13 +1149,14 @@ pub mod tests {
     #[test]
     fn the_quiet_fetch_and_the_overlay_are_rows_in_the_words_of_the_docs() {
         let (_d, a) = open();
-        // `web.quiet` is on unless the file says no, and does nothing under the extension.
+        // `web.quiet` is on unless the file says no, under every method (the extension's too: it
+        // loads the pages the user hasn't allowed there, ADR 0066).
         let q = row(&a, "web.quiet");
         assert_eq!(
             (q.effective.as_str(), q.source.as_str()),
             ("true", "default")
         );
-        assert!(q.note.as_deref().unwrap().contains("extension method"));
+        assert!(q.note.is_none());
         assert!(matches!(q.field.kind, Kind::Bool));
         let n = row(&a, "notify");
         assert_eq!(
@@ -1176,16 +1174,15 @@ pub mod tests {
                 .unwrap();
             assert!(n.field.doc.contains("overlay card"), "{}", n.field.doc);
         }
-        // Under a method that uses ssoxy's browser it is a plain switch.
-        for (config, effective, source, note) in [
-            (r#"{"method":"cookies"}"#, "true", "default", false),
+        // Under any method it is a plain switch.
+        for (config, effective, source) in [
+            (r#"{"method":"cookies"}"#, "true", "default"),
             (
                 r#"{"web":{"method":"cookies","quiet":false}}"#,
                 "false",
                 "file",
-                false,
             ),
-            (r#"{"web":{"quiet":false}}"#, "false", "file", true),
+            (r#"{"web":{"quiet":false}}"#, "false", "file"),
         ] {
             let (_d, mut a) = app_with(config, "");
             a.tab = crate::tabs::Tab::Settings;
@@ -1195,7 +1192,7 @@ pub mod tests {
                 (effective, source),
                 "{config}"
             );
-            assert_eq!(q.note.is_some(), note, "{config}");
+            assert!(q.note.is_none(), "{config}");
         }
         // And the key walks true, false and not set like any switch, writing the nested key.
         let (_d, mut a) = open();

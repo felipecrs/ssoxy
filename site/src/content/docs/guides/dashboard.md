@@ -282,8 +282,7 @@ read only here, and `Enter` on it says where to change it; a site's `env` and `c
 shown; and a key this version skips reading the file is listed at the bottom with where it is.
 Every key of the config file's schema is a row, the quiet fetch (`web.quiet`) and the overlay's
 `notify` included: a test fails on a key that has neither a row nor a place in that list. A row
-that does nothing says so, as `web.quiet` does under the `extension` method, where pages always load
-in your browser.
+that does nothing says so, as a site's `profile` does under a method that doesn't take it.
 
 <!-- keys: Settings -->
 | Key | What it does |
