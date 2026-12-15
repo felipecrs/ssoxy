@@ -52,7 +52,8 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - `env` takes the placeholders `--env` takes: `{token}`, `{url}`, `{proxy}` and `{ca}`. Keep a
   tool's own token out of the file, which may end up in a public repository; the tool still reads it
   from its config or your environment.
-- `method` is `--method`: how ssoxy reads the site's session. Some keys are for one method only:
+- `method` is `--method`: where ssoxy gets the site's session from, and `browser` is the browser
+  the session is in. Some keys are for one method only:
   `profile` for `cookies`, and `capture` for the capture method, an object that holds `attach`,
   `launch`, `url`, `timeout` and `user-data-dir`, the flags `--attach`, `--launch`, `--capture-url`,
   `--capture-timeout` and `--user-data-dir`. A site that has one its method doesn't take is an
@@ -64,11 +65,16 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - `command` is what `run <site>` runs when no `--` follows, by default the site's name. Its program
   is a name on `PATH`, a full path, or a path under `~/`. ssoxy refuses another relative path, which
   would run a different program in each directory you call it from.
-- `web` is the `method` and `browser` of `ssoxy web` (`--method` and `--browser`), apart from the
-  sites: `"web": {"method": "extension", "browser": "brave"}` loads web pages in Brave through the
-  extension while `run`, `mcp` and the shims keep the top-level values. A key `web` leaves out is
-  the top-level one, and then the default. Without it, `ssoxy web` takes the top-level `method` and
-  `browser`, as before. See [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
+- `web` is the `method`, `browser` and `render` of `ssoxy web` (`--method`, `--browser` and
+  `--render`), apart from the sites: `"web": {"method": "extension", "browser": "brave"}` reads your
+  session through the extension in Brave, and loads web pages there, while `run`, `mcp` and the
+  shims keep the top-level values. A key `web` leaves out is the top-level one, and then the
+  default. Without it, `ssoxy web` takes the top-level `method` and `browser`, as before. `method`
+  and `browser` say where the session is. `render` says which browser ssoxy starts to load the
+  pages, as in `"web": {"method": "cookies", "browser": "chrome", "render": "brave"}`, which reads
+  Chrome's cookie store and loads the pages in Brave. Under `extension` it makes ssoxy read the
+  session through the extension and load the pages in that browser, not in your own. See
+  [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
   off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
   ssoxy's own browser starts, and `extension` uses, with no session, for a site you haven't allowed
   in the extension, with the renderer that draws such a page when it needs its scripts, which it
@@ -136,8 +142,9 @@ own browser, so a site works the same everywhere or fails the same way:
 A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`. A
 variable you set with `--env` replaces the site's of that name. A site's own value wins over the
 defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`. For `ssoxy web`, `--method`
-and `--browser` win over `web`, which wins over the top-level `method` and `browser`; there is no
-environment variable for either, and the sites never read `web`.
+and `--browser` win over `web`, which wins over the top-level `method` and `browser`, and `--render`
+wins over `web.render`, which has no top-level key; there is no environment variable for any of
+them, and the sites never read `web`.
 
 ## Format
 

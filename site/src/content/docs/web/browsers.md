@@ -1,12 +1,27 @@
 ---
 title: Which browser loads the pages
-description: Your running browser through the extension, or ssoxy's own headless browser, and which hosts get your session.
+description: Your running browser through the extension, or ssoxy's own headless browser (and which one), and which hosts get your session.
 sidebar:
   order: 2
 ---
 
-The `method` in [ssoxy's config file](/reference/configuration/) picks one of two, and ssoxy never
-switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
+Two settings decide it, and they are about different things:
+
+- **Where your session is.** `method` and `browser` in
+  [ssoxy's config file](/reference/configuration/) (`--method` and `--browser`). `extension` asks the
+  ssoxy extension in your running browser, `cookies` reads a browser's cookie store and `capture`
+  copies the session from a browser's DevTools ([the methods](/concepts/methods/)).
+- **Which browser loads the pages.** One of two, and ssoxy never switches to the other
+  ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md#webtools-backends)):
+  your running browser, which `extension` picks, or ssoxy's own, which `cookies` and `capture` pick
+  and `extension` picks when `render` is set. `render` names it
+  ([below](#read-the-session-in-one-browser-and-load-the-pages-in-another)).
+
+| `method` | The session is in | The pages load in |
+|---|---|---|
+| `extension` (the default) | The browser that runs the extension: `browser` picks it when it runs in several | The same browser, in background tabs; with `render`, ssoxy's own browser, which the extension's session is copied into |
+| `cookies` | The cookie store of `browser` | ssoxy's own browser: `render`, else `browser`, else the first installed |
+| `capture` | `browser`, copied from its DevTools | The same |
 
 - `extension` (the default): **your running browser**, through the
   [ssoxy browser extension](/getting-started/extension/), in background tabs that close once read. Sites work
@@ -25,7 +40,8 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   The one other plain request is an action's list that is a public JSON endpoint (ADR 0019): data, not
   a page.
 - `cookies` or `capture`: **ssoxy's own browser**, behind [a quiet fetch](#the-quiet-fetch),
-  started without a window on the first request that needs it, on a new temporary profile that ssoxy deletes
+  with your session copied in for the sites you allowed, started without a window on the first
+  request that needs it, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
   and closed after five idle minutes. Nothing shows on screen. Pages, their frames, the windows they open and their
   dedicated workers see no `navigator.webdriver`, no `HeadlessChrome` in its user agent, and a
@@ -41,10 +57,59 @@ switches to the other ([ADR 0025](https://github.com/felipecrs/ssoxy/blob/master
   `skipped`, and an agent that names one gets a `extension_required` error that says how to
   switch to `extension`.
 
-`ssoxy web` takes its own method and browser: `web.method` and `web.browser` in the config file, else
-the top-level `method` and `browser`, with `--method` and `--browser` over both. That keeps `ssoxy run`
-and `ssoxy mcp` on another method and browser without a line on each site, as in
+`ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`
+in the config file, else the top-level `method` and `browser`, with `--method`, `--browser` and
+`--render` over both. That keeps `ssoxy run` and `ssoxy mcp` on another method and browser without
+a line on each site, as in
 `{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`.
+
+## Read the session in one browser and load the pages in another
+
+`render` is for a machine where the browser your session is in can't be the one ssoxy starts: one
+ssoxy can't drive (Firefox), or one your organization's policy stops. Say Chrome has
+`RemoteDebuggingAllowed` set to `false` and Brave isn't managed: read the cookies from Chrome, and
+let Brave load the pages.
+
+```jsonc
+{
+  "web": {
+    "method": "cookies",
+    "browser": "chrome", // where the session is
+    "render": "brave"    // which browser loads the pages
+  }
+}
+```
+
+The same as `ssoxy web mcp --method cookies --browser chrome --render brave`.
+[The policy check](/guides/company-machines/#devtools) runs on the browser that loads the pages, so
+Chrome's policy no longer stops the call, and the answer's `via.browser` says `brave`.
+
+- That example is for macOS and Linux. On Windows, `cookies` can't read Chrome or Edge 127 and later
+  ([why](/reference/browsers/)): read the session through the extension instead,
+  `{"web": {"method": "extension", "browser": "chrome", "render": "brave"}}`, or from a browser
+  `cookies` can read, such as Firefox (`"browser": "firefox"`).
+- `render` takes the Chromium-based names `--browser` takes: `chrome`, `edge`, `brave`,
+  `chromium` and `vivaldi`. Not set, it is the browser the session is in when that is
+  Chromium-based, else the first of them that is installed. `browser` not set is the first
+  installed too, whatever `render` says.
+- Under `extension`, `render` makes ssoxy start a browser of its own instead of your browser
+  loading the pages, and read the session through the extension, which hands over the cookies of a
+  site you allowed in its popup. The pages load in that browser, and a site you haven't allowed
+  there loads with no session: if it shows a sign-in page, the answer tells you to allow it. Sites
+  marked `"browser": "user"` still load only in your own browser, so with `render` they fail with
+  `extension_required`, as they do under `cookies`.
+- ssoxy copies your session into the browser that loads the pages, only for the hosts in `allow`,
+  as it does when that browser is also the one you read it from. Under `extension` the site must
+  be allowed in the extension too.
+- `capture` still drives `browser`'s DevTools to copy the session, so a policy that stops DevTools
+  there stops it.
+- `SSOXY_BROWSER_PATH`, when it is set, is the executable of the browser ssoxy starts, whichever
+  one `render` or `browser` names, and the one that opens a sign-in page for the browser the session
+  is read from.
+- A catalog entry's `"render": true` is another thing: it says a site's pages need their scripts
+  run ([the catalog format](/web/sites/)).
+
+([ADR 0068](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0068-the-browser-that-loads-the-pages-is-not-the-one-the-session-is-in.md).)
 
 ## The quiet fetch
 
@@ -67,11 +132,11 @@ its pages: `quiet`, `browser`, or both (and, under `extension`, `renderer`, belo
 - It goes at the pace of the browser (one page load per host every 1.5 seconds, four at a time),
   sends the cookies your session holds for the hosts that may see it (and none elsewhere), reads
   at most 8 MiB of a page (as it unpacks), and uses no proxy. When a proxy is set on your machine,
-  the quiet fetch doesn't start: under `cookies` and `capture` a line says so and ssoxy's own
-  browser loads the pages, and under `extension` nothing is said and every site you haven't allowed
-  waits for your click.
-- Under `extension` it is for sites you haven't allowed there, below. When the extension can't be
-  reached the call fails, as above, instead of loading the page another way.
+  the quiet fetch doesn't start: under `cookies` and `capture`, and under `extension` with
+  `render`, a line says so and ssoxy's own browser loads the pages, and under `extension` with no
+  `render` nothing is said and every site you haven't allowed waits for your click.
+- Under `extension` with no `render` it is for sites you haven't allowed there, below. When the
+  extension can't be reached the call fails, as above, instead of loading the page another way.
 - It trusts the certificates your system trusts, besides the Mozilla roots it carries, so a network
   that inspects TLS works when the company's root is installed where the system keeps them
   ([company machines](/guides/company-machines/#proxies-and-tls-inspection)); `SSL_CERT_FILE` and
@@ -79,7 +144,8 @@ its pages: `quiet`, `browser`, or both (and, under `extension`, `renderer`, belo
 - `"web": {"quiet": false}` in the config file turns it off, and the renderer below with it. Do
   that where only a browser gets through to a site: a firewall that lets only the browser out, or a
   TLS inspection whose root isn't in the system's store, makes the quiet fetch fail with a message
-  that says so. Under `extension` it then waits for your click on every site you haven't allowed.
+  that says so. Under `extension` with no `render` it then waits for your click on every site you
+  haven't allowed.
 
 ### Sites you haven't allowed in the extension
 
@@ -118,9 +184,9 @@ nothing to protect, so ssoxy sends one first, for a page of a site you haven't a
   linked file or `probe`, isn't loaded this way: the extension loads it once you allow the site.
 - Sites that turn automated clients away (`"browser": "user"`), an action's pages and the pages a
   site's entry reads with your session never load this way.
-- `via` says `"tiers": ["quiet"]` with `"method": "extension"`: under `extension` that means ssoxy
-  fetched the page itself, with no session. `"tiers": ["renderer"]` says its engine drew the page
-  (after a `quiet` request that showed the page needs its scripts).
+- `via` says `"tiers": ["quiet"]` with `"method": "extension"`: under `extension` with no `render`
+  that means ssoxy fetched the page itself, with no session. `"tiers": ["renderer"]` says its
+  engine drew the page (after a `quiet` request that showed the page needs its scripts).
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and
@@ -178,7 +244,8 @@ one with `ssoxy allow add intranet.example.org`:
 
 `"*"` lets every host load with your session: any page an agent opens could then read what you
 see signed in. An agent can't change the list. Here the list is for ssoxy's own browser; under
-`extension` your permission in the extension decides, and `allow` is not read. An agent with a shell can
+`extension` your permission in the extension decides, and `allow` is not read, unless `render` is set:
+then both must allow a host. An agent with a shell can
 run `ssoxy allow add`, as it can edit any of your files; the MCP tools can't. When a host outside it sends ssoxy's own browser to a
 sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy

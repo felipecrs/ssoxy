@@ -340,17 +340,29 @@ fn param(s: &str) -> Result<(String, String), String> {
 
 #[derive(Args, Debug)]
 pub struct BrowserArgs {
-    /// How ssoxy reads your session to load pages. Default: `web.method` in the ssoxy config file,
-    /// else `method`, else `extension`.
+    /// Where ssoxy gets your session to load pages: `extension` loads them in your own browser,
+    /// which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own,
+    /// as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else
+    /// `method`, else `extension`.
     #[arg(long, value_enum)]
     method: Option<Method>,
-    /// ssoxy's own browser, which loads the pages under the `cookies` and `capture` methods.
-    /// Default: `web.browser` in the ssoxy config file, else `browser`, when it is Chromium-based,
-    /// else the first of these that is installed. Under the `extension` method, pages load in the
-    /// browser that runs the extension: this one, or the config file's, when it runs in more
-    /// than one.
+    /// The browser your session is in: the cookie store `cookies` reads, the browser `capture`
+    /// drives, or, under `extension`, the one whose extension is asked, when it runs in more than
+    /// one. Default: `web.browser` in the ssoxy config file, else `browser`; under
+    /// `cookies` and `capture`, else the first Chromium-based browser that is installed.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
+    /// The browser ssoxy starts, without a window, to load the pages under `cookies` and
+    /// `capture`, with your session copied in: read it from Chrome and load pages in Brave, where
+    /// your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes
+    /// ssoxy start one too, and read your session through the extension, for the sites you allowed
+    /// there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy
+    /// config file; else, under `cookies` and `capture`, the browser the session is in when it is
+    /// Chromium-based, else the first Chromium-based browser that is installed; under `extension`,
+    /// your own browser.
+    /// `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names.
+    #[arg(long, value_enum)]
+    render: Option<BrowserKind>,
     /// The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is
     /// set or there is no desktop (and `never` leaves only the line on stderr).
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
@@ -1533,24 +1545,29 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let config = Config::load(&paths.config)?;
     config.warn();
     crate::browser::check_allow(&config.allow)?;
-    // One browser loads every page, the one the method names: never the other (ADR 0025).
+    // The method says who loads every page, and never the other (ADR 0025): the user's own browser
+    // under `extension`, else one of ssoxy's own, which `render` names, and which it makes
+    // `extension` start (ADR 0068).
     let method = b.method.unwrap_or_else(|| config.web_method());
-    // Only ssoxy's own browser needs one installed: the extension's loads the pages, so `kind`
-    // goes unused there.
-    let kind = match method {
-        Method::Extension => b.browser.unwrap_or(BrowserKind::Chrome),
-        Method::Cookies | Method::Capture => pick(b.browser, &config)?,
-    };
+    let render = b.render.or_else(|| config.web_render());
+    let Browsers { session, loads } =
+        browsers(method, b.browser, render, &config, first_installed)?;
     let (via, cookies): (Via, Option<Arc<dyn CookieSource>>) = match method {
         Method::Extension => {
             ssoxy_extension::use_browser(extension_browser(b.browser, &config)?);
-            (Via::User, None)
+            // The user's own browser loads the pages. With `render`, ssoxy starts one of its own
+            // and copies the session in, as the extension hands it over for a site the user
+            // allowed there.
+            match render {
+                None => (Via::User, None),
+                Some(_) => (Via::Own, Some(Arc::new(ssoxy_extension::ExtensionSource))),
+            }
         }
         Method::Cookies => {
             let src = ssoxy_cookies::SourceArgs {
                 // Unread: each read names its own target.
                 target: Url::parse("about:blank")?,
-                browser: cookies_browser(b.browser, kind, &config),
+                browser: cookies_browser(b.browser, session, &config),
                 profile: None,
             };
             (
@@ -1558,9 +1575,9 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
                 Some(Arc::new(ssoxy_cookies::RookieSource::new(src))),
             )
         }
-        Method::Capture => (Via::Own, Some(Arc::new(Capture(kind)))),
+        Method::Capture => (Via::Own, Some(Arc::new(Capture(session)))),
     };
-    let browser = Browser::new(kind, config.lang.clone(), via);
+    let browser = Browser::new(loads, config.lang.clone(), via);
     if via == Via::User {
         browser.act_through(Arc::new(crate::act::extension::NativeHost));
     }
@@ -1655,11 +1672,11 @@ fn exit_of(got: &impl Answer) -> u8 {
 }
 
 /// The browser whose cookie store `ssoxy web` reads: `--browser`, else the config file's
-/// `web.browser` or `browser`, which may be Firefox, else `kind`, the one `pick` found.
-fn cookies_browser(flag: Option<BrowserKind>, kind: BrowserKind, config: &Config) -> AnyBrowser {
+/// `web.browser` or `browser`, which may be Firefox, else `session`, the one [`browsers`] found.
+fn cookies_browser(flag: Option<BrowserKind>, session: BrowserKind, config: &Config) -> AnyBrowser {
     let flag = flag.map(AnyBrowser::Chromium);
     flag.or_else(|| config.web_browser())
-        .unwrap_or(AnyBrowser::Chromium(kind))
+        .unwrap_or(AnyBrowser::Chromium(session))
 }
 
 /// The browser whose extension loads the pages: `--browser`, else the config file's `web.browser`
@@ -1691,22 +1708,76 @@ pub fn extension_browser(
 }
 
 /// `--browser`, else the config file's `web.browser` or `browser` when it is Chromium-based, else
-/// the first Chromium-based browser installed.
-fn pick(flag: Option<BrowserKind>, config: &Config) -> Result<BrowserKind> {
+/// the first Chromium-based browser installed, which `first` finds.
+fn pick(
+    flag: Option<BrowserKind>,
+    config: &Config,
+    first: impl FnOnce() -> Result<BrowserKind>,
+) -> Result<BrowserKind> {
     if let Some(b) = flag {
         return Ok(b);
     }
     if let Some(AnyBrowser::Chromium(b)) = config.web_browser() {
         return Ok(b);
     }
+    first()
+}
+
+/// The first Chromium-based browser installed in a standard location.
+fn first_installed() -> Result<BrowserKind> {
     BrowserKind::value_variants()
         .iter()
         .copied()
         .find(|&b| ssoxy_core::browser::installed(b).is_some())
         .context(
             "no Chromium-based browser (Chrome, Edge, Brave, Chromium, Vivaldi) is installed in \
-             a standard location: install one, or pass --browser and set SSOXY_BROWSER_PATH",
+             a standard location: install one, or pass --browser or --render and set \
+             SSOXY_BROWSER_PATH",
         )
+}
+
+/// The two browsers of `ssoxy web` (ADR 0068).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Browsers {
+    /// Where the session is: the cookie store `cookies` reads and the browser `capture` drives.
+    /// Under `extension` it goes unused: the browser whose extension answers is
+    /// [`extension_browser`]'s.
+    session: BrowserKind,
+    /// The browser that loads the pages. Under `extension`, with no `render`, that is the user's
+    /// own, which ssoxy never starts: this is the same name and goes unused.
+    loads: BrowserKind,
+}
+
+/// The browsers `ssoxy web` reads the session from and loads the pages in. `--browser` (`flag`),
+/// else the config's, else the first installed (`first`) is the session's, and, unless `render`
+/// names another, loads the pages that ssoxy starts a browser for.
+fn browsers(
+    method: Method,
+    flag: Option<BrowserKind>,
+    render: Option<BrowserKind>,
+    config: &Config,
+    first: impl FnOnce() -> Result<BrowserKind>,
+) -> Result<Browsers> {
+    let same = |kind| Browsers {
+        session: kind,
+        loads: kind,
+    };
+    match (method, render) {
+        (Method::Extension, None) => Ok(same(flag.unwrap_or(BrowserKind::Chrome))),
+        // The extension runs in the browser `--browser` or the config names, or the only one that
+        // is connected: no installed browser is picked for it.
+        (Method::Extension, Some(render)) => Ok(Browsers {
+            session: flag.unwrap_or(BrowserKind::Chrome),
+            loads: render,
+        }),
+        (_, None) => pick(flag, config, first).map(same),
+        // The browser that loads the pages need not be one the session can be read from, and no
+        // browser may be named or installed for the session: then the one that loads stands in.
+        (_, Some(render)) => Ok(Browsers {
+            session: pick(flag, config, first).unwrap_or(render),
+            loads: render,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -2014,6 +2085,7 @@ mod tests {
             c.web = web.map(|b| Web {
                 method: Some(Choice(Method::Extension)),
                 browser: Some(Choice(b)),
+                render: None,
                 quiet: None,
             });
             c
@@ -2031,8 +2103,9 @@ mod tests {
             extension_browser(Some(edge), &split).unwrap(),
             Some(HostBrowser::Edge)
         );
-        assert_eq!(pick(None, &split).unwrap(), brave);
-        assert_eq!(pick(Some(edge), &split).unwrap(), edge);
+        let none = || -> Result<BrowserKind> { Err(anyhow::anyhow!("none installed")) };
+        assert_eq!(pick(None, &split, none).unwrap(), brave);
+        assert_eq!(pick(Some(edge), &split, none).unwrap(), edge);
         let cookies = |flag, config: &Config| cookies_browser(flag, chrome, config);
         assert_eq!(cookies(None, &split), AnyBrowser::Chromium(brave));
         assert_eq!(cookies(Some(edge), &split), AnyBrowser::Chromium(edge));
@@ -2043,6 +2116,86 @@ mod tests {
         assert_eq!(
             cookies(None, &Config::default()),
             AnyBrowser::Chromium(chrome)
+        );
+    }
+
+    /// The browser the session is in and the one that loads the pages are two (ADR 0068): `render`
+    /// moves the second and leaves the first, and the extension refuses it.
+    #[test]
+    fn render_moves_the_browser_that_loads_pages_and_leaves_the_session_s() {
+        use ssoxy_core::settings::Choice;
+        let (chrome, brave, edge) = (BrowserKind::Chrome, BrowserKind::Brave, BrowserKind::Edge);
+        let installed = |b| move || -> Result<BrowserKind> { Ok(b) };
+        let none = || -> Result<BrowserKind> { Err(anyhow::anyhow!("none installed")) };
+        let of = |session, loads| Browsers { session, loads };
+        let mut config = Config::default();
+        // The first installed browser is Edge.
+        let got = |method, flag, render, config: &Config| {
+            browsers(method, flag, render, config, installed(edge))
+        };
+        // Nothing set: one browser does both.
+        assert_eq!(
+            got(Method::Cookies, None, None, &config).unwrap(),
+            of(edge, edge)
+        );
+        // The config's browser is the session's, and loads the pages when `render` isn't set.
+        config.browser = Some(Choice(AnyBrowser::Chromium(chrome)));
+        for method in [Method::Cookies, Method::Capture] {
+            assert_eq!(
+                got(method, None, None, &config).unwrap(),
+                of(chrome, chrome)
+            );
+            // Read from Chrome, loaded in Brave.
+            assert_eq!(
+                got(method, None, Some(brave), &config).unwrap(),
+                of(chrome, brave)
+            );
+            // `--browser` is the session's, and `render` still loads the pages.
+            assert_eq!(
+                got(method, Some(edge), Some(brave), &config).unwrap(),
+                of(edge, brave)
+            );
+        }
+        // No browser named for the session, and `render` set: the first installed holds it.
+        config.browser = None;
+        assert_eq!(
+            got(Method::Cookies, None, Some(brave), &config).unwrap(),
+            of(edge, brave)
+        );
+        // Firefox holds the session, and the first installed browser loads the pages.
+        config.browser = Some(Choice(AnyBrowser::Firefox));
+        assert_eq!(
+            got(Method::Cookies, None, None, &config).unwrap(),
+            of(edge, edge)
+        );
+        assert_eq!(
+            got(Method::Cookies, None, Some(brave), &config).unwrap(),
+            of(edge, brave)
+        );
+        // No browser to read from by name or installed: the one that loads the pages stands in.
+        let alone = browsers(Method::Cookies, None, Some(brave), &config, none).unwrap();
+        assert_eq!(alone, of(brave, brave));
+        let e = browsers(Method::Cookies, None, None, &config, none).unwrap_err();
+        assert!(e.to_string().contains("none installed"), "{e}");
+        // The extension's own browser loads pages there: `render` has nothing to name.
+        config.browser = None;
+        assert_eq!(
+            got(Method::Extension, None, None, &config).unwrap(),
+            of(chrome, chrome)
+        );
+        assert_eq!(
+            got(Method::Extension, Some(edge), None, &config).unwrap(),
+            of(edge, edge)
+        );
+        // `render` under `extension`: the session is read through the extension, from the browser
+        // it runs in, and a browser of ssoxy's own loads the pages.
+        assert_eq!(
+            got(Method::Extension, None, Some(brave), &config).unwrap(),
+            of(chrome, brave)
+        );
+        assert_eq!(
+            got(Method::Extension, Some(edge), Some(brave), &config).unwrap(),
+            of(edge, brave)
         );
     }
 
@@ -2059,6 +2212,7 @@ mod tests {
             each.extend(cmd.get_subcommands());
             let has = |long: &str| cmd.get_arguments().any(|a| a.get_long() == Some(long));
             assert_eq!(has("browser"), has("method"), "{}", cmd.get_name());
+            assert_eq!(has("render"), has("method"), "{}", cmd.get_name());
             seen += usize::from(has("method"));
         }
         assert!(seen > 5, "{seen}");

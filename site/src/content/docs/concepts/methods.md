@@ -19,6 +19,13 @@ flowchart LR
 top or for one site. `ssoxy web` has its own `web.method` there, so the pages an agent reads can
 load another way than the sites you run.
 
+A method is about the session, and `--browser` says which browser it is in. In `ssoxy web` the
+method also decides who loads the pages, because under `extension` your browser already holds the
+session and loads them itself. Under `cookies` and `capture`, and under `extension` when you set
+`web.render`, ssoxy copies the session into a browser of its own, which `web.render` names: read
+it from Chrome and load the pages in Brave
+([which browser loads the pages](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)).
+
 | | `extension` (default) | `cookies` | `capture` (experimental) |
 |-|-----------------------|-----------|--------------------------|
 | How | A browser extension and a small native helper hand the cookies over | Reads and decrypts the browser's own cookie store | Copies the session on screen through the browser's DevTools |
