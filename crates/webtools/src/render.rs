@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
+/// The name of the renderer's thread, and of the threads its runtime starts: the one name a panic
+/// may unwind on (`ssoxy_core::panic::abort_on_panic`, ADR 0067).
+pub const THREAD: &str = "ssoxy-renderer";
 /// How long the engine has to load a page and run its scripts, which it cuts off at the end (it
 /// stops running them a second after).
 const NAVIGATION: Duration = Duration::from_secs(20);
@@ -217,7 +220,7 @@ fn start_thread(settings: Settings, live: &Arc<AtomicUsize>) -> Result<mpsc::Unb
     let (jobs, rx) = mpsc::unbounded_channel();
     let alive = Alive::new(live);
     std::thread::Builder::new()
-        .name("ssoxy-renderer".into())
+        .name(THREAD.into())
         .spawn(move || {
             let _alive = alive;
             run(rx, settings)
@@ -259,6 +262,7 @@ fn run(mut jobs: mpsc::UnboundedReceiver<Msg>, settings: Settings) {
     let mut prepared = false;
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .thread_name(THREAD)
         .build()
     else {
         return;
@@ -285,7 +289,10 @@ fn run(mut jobs: mpsc::UnboundedReceiver<Msg>, settings: Settings) {
                         .map(|s| (*s).to_owned())
                         .or_else(|| panic.downcast_ref::<String>().cloned())
                         .unwrap_or_default();
-                    Err(anyhow!("the renderer failed on the page: {said}"))
+                    Err(anyhow!(
+                        "the renderer failed on the page: {}",
+                        crate::page::cut(&scrub(&said), 200)
+                    ))
                 });
                 let _ = reply.send(drawn);
             }

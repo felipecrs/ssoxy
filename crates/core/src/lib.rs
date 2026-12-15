@@ -96,6 +96,7 @@ pub mod notify;
 pub mod output;
 pub mod overlay;
 pub mod packaged;
+pub mod panic;
 pub mod policy;
 #[cfg(feature = "test-hooks")]
 pub mod probe;

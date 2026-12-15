@@ -44,7 +44,8 @@ it takes a few minutes the first time.
 The renderer (`ssoxy web`, ADR 0067) links obscura, whose V8 is a prebuilt static library of about
 39 MB that the `v8` crate downloads from its GitHub release while it builds (nothing compiles V8). The
 first build needs the network, and `RUSTY_V8_MIRROR` or `RUSTY_V8_ARCHIVE` say where else to take it
-from. The release profile unwinds (`panic = "unwind"`: obscura needs it), which makes `ssoxy`
+from. The release profile unwinds (`panic = "unwind"`: obscura needs it; a hook in `main` still aborts on
+a panic on every thread but the renderer's, ADR 0067), which makes `ssoxy`
 a third larger.
 
 `install:local` puts `ssoxy` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows), which has to

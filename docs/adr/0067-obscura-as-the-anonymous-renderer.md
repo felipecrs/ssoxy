@@ -246,14 +246,11 @@ Each requirement above, as it turned out:
   30,715,904 with `unwind`: +7.66 MB, +33%**. The start-up is the same: `ssoxy --version`, median
   of 30 runs, three rounds, 18.4, 17.8 and 18.0 ms with `abort` and 17.8, 18.0 and 17.8 ms with
   `unwind`. Cargo takes `panic` from the workspace profile only, so there is no way to unwind
-  in obscura's crates and abort in the others, and every crate unwinds. What changes besides the
-  bytes: a panic in a thread or a task no longer takes the process down (a task's is a `JoinError`;
-  the main thread exits with 101 instead of a fast fail), and `Drop` runs while a panic unwinds. Two
-  comments took `panic = "abort"` for granted, on the panic hooks that put the clipboard (`capture`)
-  and the terminal (the relay) back: the hooks still run first, at the moment of the panic, and what
-  they do is idempotent, so `Drop` running after them is harmless; the comments say so now. `cargo
-  test` has always built tests with unwinding, so every test ran that way already. The sum is
-  smaller than a child process would be: the executable stays 23 MB and obscura's own is 79 MB in
+  in obscura's crates and abort in the others, and every crate unwinds. What that would change
+  for everything else, and what is done about it, is [below](#what-panic--unwind-does-outside-the-renderer):
+  a hook puts the abort back for every thread but the renderer's. `cargo test` has always built
+  tests with unwinding, so every test ran that way already. The sum is smaller than a child
+  process would be: the executable stays 23 MB and obscura's own is 79 MB in
   the release archive, with a second copy of wreq and BoringSSL, where embedding adds 52.5 MB and
   shares them.
 - **`Page` is not `Send`.** One thread, `ssoxy-renderer`, owns the engine, with a current-thread
@@ -386,11 +383,49 @@ Each requirement above, as it turned out:
   `renovate.json` updates its two crates together, in a pull request of its own, with no wait (git
   tags carry no release date). It runs the scripts of pages inside the process with no sandbox, so
   a security fix in obscura, V8 or deno_core reaches users only with a release of ssoxy: the
-  `advisories` job of cargo-deny reports the ones that have a RUSTSEC entry. Not audited: the
-  detached threads and tasks that a panic used to take the process down with (the CDP reader, the
-  relay, the extension's worker). Each now dies alone, and what waits for it waits, and a standard
-  lock it held is poisoned for the sites that `.unwrap()` it (the extension's host, the server, the
-  proxy), which now panic in turn where they would have been gone already.
+  `advisories` job of cargo-deny reports the ones that have a RUSTSEC entry.
+
+### What `panic = "unwind"` does outside the renderer
+
+Audited on 2026-12-15 by reading every site outside the tests. Left at the profile, a panic in any
+thread or task but the renderer's would no longer end the process, and `abort` had let nobody look
+at what happens then:
+
+| Where | Under `abort` | Under `unwind` |
+|---|---|---|
+| 28 `std::thread` spawn sites in 17 files (the CDP reader and writer, the relay's copiers, the extension host's worker, the overlay server, the dashboard's workers, the screen "hands") | the process died | the thread dies alone, and whatever waits on it (a channel, a pipe, a join) waits for ever, with the process up |
+| 47 `tokio::spawn`, `spawn_blocking` and `JoinSet` sites in 16 files (the proxy's connections, the bridge, `serve`, the extension host, the tools) | the process died | a task's panic is a `JoinError`, and tokio's `Display` for it carries the panic's message (`task 3 panicked with message "..."`, tokio 1.54.2) |
+| 34 `.lock().unwrap()` on std locks in 7 files (`serve.rs`'s grants and tokens, the proxy's CSRF state, the upstream's cookie jar, the extension host's pending map, the bridge's state) | the process died with the panic | the panic poisons the lock, and every request after it panics in turn: a proxy or a server that is up and answers nothing, where the process used to die and be started again |
+| 25 `Drop` impls (the proxy's CA file, the DevTools browser ssoxy started, a takeover's consent, the dialogs, the terminal) | none ran | each runs on the way out of the panic |
+| 3 panic hooks (the clipboard, the terminal, the dashboard) | ran, then the process ended | run first, as before |
+
+None of those is a bug today: each is a path `abort` never let anyone reach. The one that matters
+for what ssoxy promises is the second row. At least three sites turn a `JoinError` into an error with `?`
+(`browser.rs` and `act/extension.rs`, which read pages and drive the extension, the places that hold
+cookie values), so a panic message could end in an answer to the agent, where under `abort` it went
+to stderr and nothing else. The `Drop` row is not all loss, a `Drop` that deletes a file would help,
+but it is the same row: what a process that survives a panic leaves behind is a new thing to look
+at, at 140 sites.
+
+**The fix is one hook, and the audit stops there.** `ssoxy_core::panic::abort_on_panic` is the first
+statement of `main` (a source test reads it): a panic on any thread but the renderer's runs the hooks
+installed before it (the default, which prints the message, as `abort` did), and then the hooks that
+wrap it (the clipboard, the terminal, the dashboard, which all call the one before them), and then
+aborts, before anything unwinds. So nothing in that table changes: no thread survives, no lock is
+poisoned, no `Drop` runs, no `JoinError` carries a message, and a cookie value in a panic message
+goes where it went before and nowhere new. On the renderer's thread (and the threads its runtime
+starts, which carry its name) the panic unwinds into the `catch_unwind` of the load, which says only
+where it happened, never the message, because a page's text may be in it, and the load's error
+scrubs its addresses. Tested: a child process of the test binary installs the hook and panics, and
+is aborted (neither an exit nor a 101, nothing after the panic runs, the default hook's message is
+on stderr); on a thread named for the exception it catches the panic, exits normally and prints no
+message. What the hook does not do: it cannot stop a crate that replaces the hook without calling
+the one before it (the three that do wrap it call it), and a library that catches panics on its own
+threads (obscura's V8 ops are on the renderer's) would abort where it meant to recover.
+
+This is the conservative choice, and a reversible one: a part of ssoxy that should survive a
+panic is named for the hook (or runs on the renderer's thread), after its own audit of the rows
+above. Unwinding everywhere would have kept `Drop` cleanups, and cost the rest.
 
 ### Size and speed of the build
 
