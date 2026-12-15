@@ -738,7 +738,7 @@ impl Browser {
                     return got;
                 }
                 let (mux, disguise) = self.own().await?;
-                let page = match Tab::open(mux, load.isolated, Some(disguise)).await {
+                let page = match Tab::open(mux.clone(), load.isolated, Some(disguise)).await {
                     Ok(tab) => {
                         let page = tab.load(url, load).await;
                         tab.close().await;
@@ -746,7 +746,13 @@ impl Browser {
                     }
                     Err(e) => Err(e),
                 };
-                page.map_err(|e| self.verdict(e))
+                // A browser that said a policy disallows remote debugging is why its page failed,
+                // whatever the last probe was answered before the connection ended: `blocked` is
+                // set before `closed` is, so no failure after the line can be anything else.
+                page.map_err(|e| match mux.is_blocked() {
+                    true => self.verdict(cdp::Stop::PolicyBlocked.into()),
+                    false => self.verdict(e),
+                })
             }
         };
         *lock(&self.last_use) = Instant::now();
