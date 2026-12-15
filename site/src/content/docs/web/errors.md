@@ -73,7 +73,8 @@ Every answer has a `via` field, so an agent can say which browser read the pages
 
 `method` is the config's `method`. `extension` loads every page of a site you allowed in your running
 browser, through the ssoxy extension, and a page of one you haven't with no session in ssoxy's quiet
-fetch (`tiers` says `quiet`); no other browser loads one. `cookies` and
+fetch (`tiers` says `quiet`) or, when the page needs its scripts, drawn by its embedded renderer
+(`renderer`); no other browser loads one. `cookies` and
 `capture` load in ssoxy's own browser, started without a window. `browser` is the browser's id, as
 `--browser` takes it (`chrome`, `edge`, `brave`), when ssoxy knows it.
 

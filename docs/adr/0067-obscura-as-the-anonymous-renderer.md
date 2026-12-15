@@ -5,7 +5,7 @@ reached only from `Browser::anonymous`; what each requirement turned out to be i
 built](#what-was-built-2026-12-15). The owner asked on 2026-12-14 to integrate [obscura](https://github.com/h4ckf0r0day/obscura) and
 replace what ssoxy has for loading pages with it, in the hope that it gets Google through the
 `cookies` method and lets code go. This ADR is the investigation, and what it led to: obscura does
-not replace ssoxy's own browser, and it is the planned renderer for the session-less load of
+not replace ssoxy's own browser, and it is the renderer for the session-less load of
 [ADR 0066](0066-anonymous-first-under-the-extension.md), embedded in the binary. The owner accepts
 the 50 MB or more that costs. It builds on [ADR 0026](0026-own-browser-looks-regular.md),
 [ADR 0056](0056-own-browser-lab-and-leaks.md) and [ADR 0058](0058-quiet-fetch.md), and on the
@@ -156,7 +156,7 @@ ignored `HTTP_PROXY`, which was wrong). It blocks private addresses unless told 
 
 **obscura does not replace ssoxy's own browser, which stays the installed Chromium browser. It is
 the renderer for a page loaded with no session that needs its scripts, embedded in the binary,
-after ADR 0066 ships.** Why it is not a replacement:
+on top of ADR 0066.** Why it is not a replacement:
 
 - **It does not do what was first asked.** Google answers it with a captcha where headless Chrome
   with ssoxy's flags gets results, so it opens no Google through `cookies`.
@@ -233,8 +233,10 @@ only when the quiet client is on (`web.quiet: false` and a proxy on the machine 
 `via.tiers` says `renderer`. A load that scrolls, reads a file its scripts fetch or probes is not
 drawn: the renderer has no scroll, and the one page measured with scrolling came back with 12 of
 its 42 cards (above). It waits for a site's `ready`, or for the page's text to
-stand still for half a second (three seconds when `ready` never matches), at most 25 s as the
-quiet client does, and is paced as a second load of the host (1.5 s).
+stand still for half a second (three seconds when `ready` never matches; the own browser's tab
+waits for 400 ms), at most 25 s as the quiet client does, and is paced as a second load of the host
+(1.5 s). A page whose data arrives later than that stillness, with static text enough to be
+an answer, is read as it was: no test serves a slow API.
 
 Each requirement above, as it turned out:
 
@@ -280,13 +282,15 @@ Each requirement above, as it turned out:
   the depth, 1.2 s at 2,000, 2.3 s at 5,000, 20 s at 20,000 and over 30 s at 40,000 (debug build,
   Windows). So a caller that hears nothing in 30 s takes the thread for stuck, starts a new one for
   the next loads and leaves the old to end when it gets out of that, or with the process; a hostile
-  page can still burn one core for as long as its document takes. That, a fatal V8 failure (which
+  page can still burn one core for as long as its document takes, for up to four threads at
+  once, after which loads go to the stuck one and wait 30 s for the click. That, a fatal V8 failure (which
   ends the process) and a page's memory (1.5 GB at the heap's limit) are what a child process
   would contain, and the argument for one if they matter.
 - **The guard covers a page's own requests.** Read in obscura's source at the commit pinned:
   every request of the page, the document's and its scripts', styles', frames' and the rest's, goes
   through `validate_url`, which refuses a private, loopback or link-local address (the whole range
-  list of `obscura-ssrf`, which is wider than ADR 0066's: 6to4, Teredo, `192.88.99.0/24`) and the
+  list of `obscura-ssrf`, which is wider than ADR 0066's in places: 6to4, Teredo and
+  `192.88.99.0/24`, where ADR 0066 alone has `fec0::/10`) and the
   names `localhost` and `*.localhost`; every redirect hop is checked again before it is followed
   (`validate_url(&next_url)`, and `validate_fetch_url` for a script's `fetch` and XHR, hop by hop);
   and the DNS resolver of the engine's HTTP client, stealth and not, is `SsrfGuardResolver`, which
@@ -314,8 +318,8 @@ Each requirement above, as it turned out:
   the guard is shown for the six that do. A `<meta http-equiv=refresh>` is not followed at all.
   What the tests can't show: a name that resolves to a private address (the test web is a proxy,
   which resolves for the engine); that is obscura's own tests.
-- **No state between loads.** Each load builds a browser of its own (`obscura::Browser`) and drops
-  it with the page: no cookie jar, storage, IndexedDB or cache is shared, and none is read from
+- **No state between loads.** Each load builds a browser context and a page of its own
+  (`BrowserContext` and `Page`) and drops them with the page: no cookie jar, storage, IndexedDB or cache is shared, and none is read from
   disk (no `storage_dir`). One thing is process-wide: obscura keeps a cache of compiled classic
   scripts of up to 32 MB, keyed by their origin, name and source, so a script one load ran is
   compiled once for the next; it holds what the web served any visitor and nothing the user
@@ -354,7 +358,7 @@ Each requirement above, as it turned out:
   (`quiet/fingerprint.rs`), the renderer and the quiet client at Chrome 149 send the same JA4 (`t13d1516h2_8daaf6152771_d8a2da3f94cd`) and the same JA3 with its extensions
   sorted, the same HTTP/2 SETTINGS (`1: 65536, 2: 0, 4: 6291456, 6: 262144`), the same connection
   WINDOW_UPDATE (15,663,105), the same pseudo-header order, the same user agent and the same
-  `sec-ch-ua`. One difference shows: the order of the other request headers is the engine's own
+  `sec-ch-ua`; this is the page's own request only, and not what its scripts fetch. One difference shows: the order of the other request headers is the engine's own
   (`user-agent` right after `sec-ch-ua-platform`, `upgrade-insecure-requests` and `sec-fetch-user`
   last), where the quiet client sends Chrome's, which ADR 0058 measured against a real Chrome. A
   site that fingerprints the order of headers can tell them apart.
@@ -384,7 +388,9 @@ Each requirement above, as it turned out:
   a security fix in obscura, V8 or deno_core reaches users only with a release of ssoxy: the
   `advisories` job of cargo-deny reports the ones that have a RUSTSEC entry. Not audited: the
   detached threads and tasks that a panic used to take the process down with (the CDP reader, the
-  relay, the extension's worker). Each now dies alone, and what waits for it waits.
+  relay, the extension's worker). Each now dies alone, and what waits for it waits, and a standard
+  lock it held is poisoned for the sites that `.unwrap()` it (the extension's host, the server, the
+  proxy), which now panic in turn where they would have been gone already.
 
 ### Size and speed of the build
 

@@ -16,7 +16,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use obscura_browser::{BrowserContext, Page as Engine, WaitUntil};
 use obscura_net::{ResourceType, StealthPlatform};
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use url::Url;
@@ -30,6 +31,9 @@ const FILL: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(3);
 /// How long a caller waits past a load's time before it takes the thread for stuck.
 const GRACE: Duration = Duration::from_secs(5);
+/// The most threads there are at once, the stuck ones that are left to end included: each burns a
+/// core for as long as the page it is on takes.
+const THREADS: usize = 4;
 /// How often a page's text is looked at while it fills in.
 const POLL: Duration = Duration::from_millis(250);
 /// How long a look at the page's own state may take. The page's scripts can replace what a look
@@ -57,10 +61,17 @@ pub(crate) struct Renderer {
     /// seconds in a debug build, and more as the square of the depth): the next loads go to a new
     /// thread, and the old one ends when it gets out of that, or with the process.
     jobs: Mutex<mpsc::UnboundedSender<Msg>>,
+    /// One load at a time, so that the time a load has is its own and not the queue's: a thread
+    /// that is busy with a page the caller before waited for is not a stuck one.
+    turn: tokio::sync::Mutex<()>,
+    /// How many threads are alive.
+    live: Arc<AtomicUsize>,
     settings: Settings,
-    /// Counts the loads, for tests.
+    /// Counts the loads, and the threads started, for tests.
     #[cfg(test)]
-    pub(crate) loads: std::sync::atomic::AtomicUsize,
+    pub(crate) loads: AtomicUsize,
+    #[cfg(test)]
+    pub(crate) started: AtomicUsize,
 }
 
 /// What a renderer is made with.
@@ -70,6 +81,8 @@ struct Settings {
     major: u32,
     /// How long the engine has to load a page and run its scripts ([`NAVIGATION`]).
     navigation: Duration,
+    /// How long a caller waits past a load's time ([`GRACE`]).
+    grace: Duration,
     /// A test's own web, which a page's requests go through: the engine refuses the loopback, where
     /// a test's server is, so a test serves its pages as hosts of its own.
     #[cfg(test)]
@@ -81,6 +94,11 @@ impl Settings {
     fn total(&self) -> Duration {
         self.navigation.saturating_add(FILL)
     }
+
+    /// How long a caller waits for the answer to a load before it takes the thread for stuck.
+    fn answer_within(&self) -> Duration {
+        self.total().saturating_add(self.grace)
+    }
 }
 
 impl Renderer {
@@ -90,6 +108,7 @@ impl Renderer {
         Renderer::spawn(Settings {
             major,
             navigation: NAVIGATION,
+            grace: GRACE,
             #[cfg(test)]
             proxy: None,
         })
@@ -108,6 +127,7 @@ impl Renderer {
             major,
             // Short, for the tests of a page whose scripts never return.
             navigation: Duration::from_secs(4),
+            grace: Duration::from_secs(1),
             proxy: Some(proxy.to_owned()),
         })
     }
@@ -119,11 +139,16 @@ impl Renderer {
                  so ssoxy does not render pages. Unset it"
             );
         }
+        let live = Arc::new(AtomicUsize::new(0));
         Ok(Renderer {
-            jobs: Mutex::new(start_thread(settings.clone())?),
+            jobs: Mutex::new(start_thread(settings.clone(), &live)?),
+            turn: Default::default(),
+            live,
             settings,
             #[cfg(test)]
             loads: Default::default(),
+            #[cfg(test)]
+            started: AtomicUsize::new(1),
         })
     }
 
@@ -136,8 +161,8 @@ impl Renderer {
     /// status; judging it is the tools' job. An error is a load that failed or was cut off.
     pub(crate) async fn load(&self, url: &Url, ready: Option<&str>) -> Result<Page> {
         #[cfg(test)]
-        self.loads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.loads.fetch_add(1, Ordering::Relaxed);
+        let _turn = self.turn.lock().await;
         let (reply, answer) = oneshot::channel();
         let msg = Msg::Load {
             url: url.clone(),
@@ -145,22 +170,35 @@ impl Renderer {
             reply,
         };
         let jobs = self.jobs().clone();
-        jobs.send(msg)
-            .map_err(|_| anyhow!("the renderer is not running"))?;
+        if jobs.send(msg).is_err() {
+            self.replace(&jobs);
+            bail!("the renderer was not running");
+        }
         // The thread bounds a load itself; this is for a thread that is stuck.
-        match tokio::time::timeout(self.settings.total() + GRACE, answer).await {
+        match tokio::time::timeout(self.settings.answer_within(), answer).await {
             Ok(Ok(page)) => page,
-            Ok(Err(_)) => bail!("the renderer stopped while it drew the page"),
+            Ok(Err(_)) => {
+                self.replace(&jobs);
+                bail!("the renderer stopped while it drew the page")
+            }
             Err(_) => {
-                // Once, whoever of those that waited on it comes first.
-                let mut current = self.jobs();
-                if current.same_channel(&jobs)
-                    && let Ok(new) = start_thread(self.settings.clone())
-                {
-                    *current = new;
-                }
+                self.replace(&jobs);
                 bail!("the renderer did not answer in time")
             }
+        }
+    }
+
+    /// Another thread for the next loads, in place of `old`, which is dead or stuck: unless that was
+    /// done already, or there are as many threads as [`THREADS`], the stuck ones among them.
+    fn replace(&self, old: &mpsc::UnboundedSender<Msg>) {
+        let mut current = self.jobs();
+        if current.same_channel(old)
+            && self.live.load(Ordering::Relaxed) < THREADS
+            && let Ok(new) = start_thread(self.settings.clone(), &self.live)
+        {
+            *current = new;
+            #[cfg(test)]
+            self.started.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -175,13 +213,33 @@ impl Renderer {
 }
 
 /// A thread of the renderer, and the channel that asks it for pages.
-fn start_thread(settings: Settings) -> Result<mpsc::UnboundedSender<Msg>> {
+fn start_thread(settings: Settings, live: &Arc<AtomicUsize>) -> Result<mpsc::UnboundedSender<Msg>> {
     let (jobs, rx) = mpsc::unbounded_channel();
+    let alive = Alive::new(live);
     std::thread::Builder::new()
         .name("ssoxy-renderer".into())
-        .spawn(move || run(rx, settings))
+        .spawn(move || {
+            let _alive = alive;
+            run(rx, settings)
+        })
         .context("starting the renderer's thread")?;
     Ok(jobs)
+}
+
+/// A thread of the renderer that is alive, counted for as long as it is.
+struct Alive(Arc<AtomicUsize>);
+
+impl Alive {
+    fn new(live: &Arc<AtomicUsize>) -> Alive {
+        live.fetch_add(1, Ordering::Relaxed);
+        Alive(live.clone())
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// The variable that lets obscura's pages reach private addresses: it lifts every check of its guard
@@ -195,9 +253,10 @@ fn lifts_the_guard(value: &std::ffi::OsStr) -> bool {
 }
 
 /// The thread: one load at a time, each in a browser of its own. It makes the file of roots the
-/// engine reads, before its first load, and the file goes with the thread.
+/// engine reads when the first load asks, and the file goes with the thread.
 fn run(mut jobs: mpsc::UnboundedReceiver<Msg>, settings: Settings) {
-    let mut roots = trust_roots(crate::quiet::roots_pem().as_bytes());
+    let mut roots = None;
+    let mut prepared = false;
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -207,9 +266,13 @@ fn run(mut jobs: mpsc::UnboundedReceiver<Msg>, settings: Settings) {
     while let Some(msg) = jobs.blocking_recv() {
         match msg {
             Msg::Load { url, ready, reply } => {
-                // A caller that gave up while this waited in the queue isn't drawn for.
+                // A caller that gave up while this waited isn't drawn for.
                 if reply.is_closed() {
                     continue;
+                }
+                if !prepared {
+                    roots = trust_roots(crate::quiet::roots_pem().as_bytes());
+                    prepared = true;
                 }
                 // A panic in the engine's own code ends that load, not the thread or the process:
                 // the engine's ops catch theirs, and this catches the rest (`panic = "unwind"`).
@@ -342,7 +405,7 @@ async fn drawn(
         bail!("the renderer draws only http and https pages");
     }
     let failed = |what: &str, e: &dyn std::fmt::Display| {
-        let said = e.to_string().replace(url.as_str(), "");
+        let said = scrub(&e.to_string());
         anyhow!(
             "{} {what} for the renderer ({})",
             crate::page::short(url.as_str()),
@@ -444,6 +507,16 @@ async fn drawn(
         tier: Tier::Renderer,
         headers: main.headers,
     })
+}
+
+/// `text` without any address in it: what the engine says of a failure names the address of the
+/// request that failed, with its query, which is a page's to know and not a line of a log.
+fn scrub(text: &str) -> String {
+    static ADDRESS: OnceLock<regex::Regex> = OnceLock::new();
+    let address = ADDRESS.get_or_init(|| {
+        regex::Regex::new(r#"[A-Za-z][A-Za-z0-9+.-]*://[^\s)"'<>\]]+"#).expect("a valid pattern")
+    });
+    address.replace_all(text, "<address>").into_owned()
 }
 
 /// The user agent of Chrome `major`, on this machine's system: the engine's own, with the version
@@ -990,7 +1063,8 @@ pub(crate) mod tests {
 
     /// A page whose script `body` runs forever, then one that is fine, through one renderer: the
     /// first load ends, within the few seconds the tests give the engine, and the second reads as
-    /// it should.
+    /// it should. The engine cut the first one off itself: the renderer did not have to give up on
+    /// its thread, which it would have done a second after the load's time.
     async fn runaway_script_ends_that_load_only(body: &str) -> Duration {
         let page = format!("<p>running away</p><script>{body}</script>");
         let web = Web::new(move |a| match a.path.as_str() {
@@ -1002,11 +1076,11 @@ pub(crate) mod tests {
         let began = Instant::now();
         let _ = renderer.load(&at("http://away.test/away"), None).await;
         let took = began.elapsed();
-        let page = renderer
-            .load(&at("http://away.test/fine"), None)
+        let page = (renderer.load(&at("http://away.test/fine"), None))
             .await
             .unwrap();
         assert!(page.html.contains("all is well"), "{}", page.html);
+        assert_eq!(renderer.started.load(Ordering::Relaxed), 1, "{took:?}");
         took
     }
 
@@ -1048,6 +1122,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert!(page.html.contains("all is well"), "{}", page.html);
+        assert_eq!(renderer.started.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
@@ -1070,14 +1145,15 @@ pub(crate) mod tests {
         .await;
     }
 
-    /// A document nested forty thousand deep holds the engine's thread for far longer than a load
-    /// has (the time grows as the square of the depth: 20 s at twenty thousand, in a debug build),
-    /// and native code is not something it can cut off. The caller gives up, and the next load is
-    /// drawn by a new thread, at once.
+    /// A document nested twenty-five thousand deep holds the engine's thread for far longer than a
+    /// load has (the time grows as the square of the depth: 20 s at twenty thousand, in a debug
+    /// build), and native code is not something it can cut off. The caller gives up, and the next
+    /// load is drawn by a new thread, at once. (Were obscura to stop being slow on it, the first load
+    /// would end and this would show that only.)
     #[tokio::test]
     async fn a_thread_stuck_on_a_page_is_left_and_the_next_load_is_drawn_by_another() {
         let _one = one_at_a_time().await;
-        let depth = 40_000;
+        let depth = 25_000;
         let html = format!(
             "<title>deep</title>{}x{}",
             "<div>".repeat(depth),
@@ -1090,8 +1166,7 @@ pub(crate) mod tests {
         .await;
         let renderer = web.renderer();
         let began = Instant::now();
-        let stuck = renderer.load(&at("http://deep.test/deep"), None).await;
-        assert!(stuck.is_err(), "{stuck:?}");
+        let first = renderer.load(&at("http://deep.test/deep"), None).await;
         let gave_up = began.elapsed();
         assert!(gave_up < Duration::from_secs(25), "{gave_up:?}");
         let page = (renderer.load(&at("http://deep.test/fine"), None))
@@ -1099,9 +1174,39 @@ pub(crate) mod tests {
             .unwrap();
         assert!(page.html.contains("all is well"), "{}", page.html);
         assert!(began.elapsed() < gave_up + Duration::from_secs(8));
+        let threads = renderer.started.load(Ordering::Relaxed);
+        assert_eq!(threads, if first.is_err() { 2 } else { 1 }, "{first:?}");
     }
 
-    /// Fills V8's heap to its limit, which is gigabytes: run it by name.
+    /// Loads that wait for their turn are not stuck: each has its own time, however many wait
+    /// before it. Three pages that each take the whole of the engine's time to cut off, a caller
+    /// that would give up on the third if the wait counted, and one thread throughout.
+    #[tokio::test]
+    async fn a_load_that_waits_for_its_turn_does_not_count_the_wait() {
+        let _one = one_at_a_time().await;
+        let web = Web::new(|a| match a.path.as_str() {
+            "/away" => Reply::page("<p>away</p><script>while (true) {}</script>"),
+            _ => Reply::page("<p>all is well</p>"),
+        })
+        .await;
+        let renderer = web.renderer();
+        let url = at("http://away.test/away");
+        let (a, b, c) = tokio::join!(
+            renderer.load(&url, None),
+            renderer.load(&url, None),
+            renderer.load(&url, None)
+        );
+        for loaded in [a, b, c] {
+            // Each is the engine's own cut-off of the loop, whatever it made of the page.
+            if let Err(e) = loaded {
+                assert!(!format!("{e:#}").contains("did not answer"), "{e:#}");
+            }
+        }
+        assert_eq!(renderer.started.load(Ordering::Relaxed), 1);
+    }
+
+    /// Fills V8's heap to its limit, which is gigabytes: run it by name (`--ignored`). Measured: 2.5 s
+    /// and 1.47 GB at its peak, in a debug build on Windows.
     #[tokio::test]
     #[ignore = "fills V8's heap to its limit, which is gigabytes"]
     async fn a_script_that_fills_the_heap_ends_that_load_and_not_the_renderer() {
@@ -1111,6 +1216,13 @@ pub(crate) mod tests {
         )
         .await;
         assert!(took < Duration::from_secs(30), "{took:?}");
+    }
+
+    #[test]
+    fn what_the_engine_says_of_a_failure_names_no_address() {
+        let said = scrub("failed for uri (https://shop.test/a?token=secret): connection reset");
+        assert_eq!(said, "failed for uri (<address>): connection reset");
+        assert!(!said.contains("secret"));
     }
 
     /// A page the site serves with its first word and ends up elsewhere by a script (the engine

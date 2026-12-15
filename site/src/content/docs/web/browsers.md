@@ -56,7 +56,7 @@ says in its markup that its scripts draw it (a `<noscript>` that asks for JavaSc
 app root with scripts to fill it, and no text of its own), and for a site whose file says
 `"render": true` ([the catalog format](/web/sites/)). A short page, a page of no results and a
 blank page load once, in the quiet fetch. Each answer's `via.tiers` says which loaded
-its pages: `quiet`, `browser`, or both.
+its pages: `quiet`, `browser`, or both (and, under `extension`, `renderer`, below).
 ([ADR 0058](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0058-quiet-fetch.md).)
 
 - It is never a way around a check. A captcha, a bot check, a sign-in, a consent page, a rate
