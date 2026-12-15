@@ -2,7 +2,10 @@
 
 Status: accepted (2026-12-15, the owner's decision). Amends [ADR 0050](0050-web-has-its-own-method-and-browser.md)
 (`web`'s `method` and `browser`) and the sentence of [ADR 0025](0025-consolidate-the-methods.md)
-that has one browser load every page "the method names".
+that has one browser load every page "the method names". Narrows [ADR 0030](0030-extension-loads-every-page.md)
+and [ADR 0066](0066-anonymous-first-under-the-extension.md), which say that under `extension` the
+user's browser loads every page (and the quiet client a page of a site not allowed): with `render`
+set, ssoxy's own browser does.
 
 ## Context
 
@@ -50,10 +53,19 @@ ssoxy can drive can load the pages: the two are chosen apart.
   the pages in the browser `render` names, with the session copied in as under `cookies`. Both
   gates apply: the extension answers only for a site the user allowed in its popup, and ssoxy
   copies the session only for a host in `allow` (ADR 0040), and only when a page meets a sign-in
-  wall, as under `cookies`. A site the user hasn't allowed in the extension loads in ssoxy's
-  browser with no session; its sign-in page says to allow it. A site that loads only in the
-  user's own browser (`"browser": "user"`) fails with `extension_required`, as under `cookies`,
-  and its advice says to leave `render` out.
+  wall, as under `cookies`. A host outside `allow`, or that the user hasn't allowed in the
+  extension, loads in ssoxy's browser with no session. When a host in `allow` shows a sign-in page
+  and the extension refuses to read it, the answer carries the extension's words, which name the
+  click, and the call fails: ssoxy doesn't wait for the click as it does when the user's own
+  browser loads the pages (ADR 0049), since that wait belongs to a tab it holds. A site that loads
+  only in the user's own browser (`"browser": "user"`) fails with `extension_required`, as under
+  `cookies`, and its advice says to leave `render` out.
+- **`via.method` stays the config's `method`** (`extension`), as the contract says (ADR 0038): it
+  says where the session came from, and `via.browser` says which browser loaded the pages. It no
+  longer says who started that browser, so `ssoxy web catalog check`'s report still writes "through
+  the ssoxy extension" for it and its fix for a host outside `allow` is the extension's click, not
+  `ssoxy allow add`. A field of `via` for who loaded the page would fix both; it isn't added, to
+  keep this change to the setting.
 - The policy error says what can be done: another browser that the organization doesn't manage can
   load the pages, with `--render` or `web.render`.
 

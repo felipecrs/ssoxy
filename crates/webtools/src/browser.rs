@@ -9,7 +9,8 @@
 //!   user (a captcha, a sign-in) can
 //!   stay open for them: see [`Load::hold`]. A page whose host isn't one of [`Load::scope`]'s
 //!   ([`Load::isolated`]) loads in a tab that may roam only its own site.
-//! - [`Via::Own`] (`cookies` or `capture`): ssoxy's own browser, headless, over the DevTools
+//! - [`Via::Own`] (`cookies` or `capture`, or `extension` with `render`): ssoxy's own browser,
+//!   headless, over the DevTools
 //!   protocol, on a throwaway profile made for the run and deleted on exit. It starts on the first
 //!   request and quits after a few idle minutes. The tools copy the user's cookies into it, read
 //!   by that method, for the hosts that may see their session ([`Browse::seed`]). Its pages,
@@ -17,10 +18,11 @@
 //!   desktop's screen; shared and service workers still see `HeadlessChrome`
 //!   (docs/adr/0026-own-browser-looks-regular.md). It never solves a captcha.
 //!
-//! Under `cookies` and `capture`, ssoxy's own browser has a quiet tier in front of it: a page whose
-//! content is in the response is fetched over HTTP with Chrome's fingerprint ([`crate::quiet`],
-//! ADR 0058). Under `extension` the same client is reached only through [`Browser::anonymous`],
-//! with no session (ADR 0066).
+//! Under `cookies` and `capture`, and under `extension` with `render` (ADR 0068), ssoxy's own
+//! browser has a quiet tier in front of it: a page whose content is in the response is fetched
+//! over HTTP with Chrome's fingerprint ([`crate::quiet`], ADR 0058). Under `extension` with no
+//! `render` the same client is reached only through [`Browser::anonymous`], with no session
+//! (ADR 0066).
 //!
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
 use crate::failure::{Code, Failure};
@@ -63,7 +65,8 @@ const PROFILE_PREFIX: &str = "ssoxy-webtools-";
 /// The file in a profile that its run keeps locked while it lives (see [`sweep`]).
 const IN_USE: &str = "ssoxy-in-use";
 
-/// The browser that loads the pages: the config's `method` picks it.
+/// The browser that loads the pages: the config's `method` picks it, and `render` makes the
+/// `extension` method pick ssoxy's own (ADR 0068).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Via {

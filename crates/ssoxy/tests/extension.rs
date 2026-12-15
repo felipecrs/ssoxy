@@ -1485,35 +1485,29 @@ fn walled_server() -> u16 {
     port
 }
 
-/// `--render` under the extension (ADR 0068): ssoxy's own browser loads the page, and the session
-/// is the one the extension answers with, for the site it was asked about. The extension here is
-/// the test process; the quiet fetch carries the page, so no browser has to be installed.
-#[test]
-fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
-    let port = walled_server();
-    let dir = tempfile::tempdir().unwrap();
-    let ep = endpoint(&dir);
-    let mut ext = FakeExtension::connect(&ep, Some("chrome"));
-    assert_eq!(ext.recv(), ready(json!("chrome")));
-
-    let url = format!("http://127.0.0.1:{port}/orders");
-    let web = Command::new(BIN)
+/// Starts `ssoxy web fetch <url> --method extension --render brave --json` with the extension at
+/// `endpoint` and only `allowed` hosts allowed in its config. No notification, dialog or opened
+/// page can come of it.
+fn spawn_web_with_render(
+    url: &str,
+    endpoint: &str,
+    dir: &tempfile::TempDir,
+    allowed: &[&str],
+) -> Child {
+    Command::new(BIN)
         .args([
             "web",
             "fetch",
-            &url,
+            url,
             "--method",
             "extension",
             "--render",
             "brave",
             "--json",
         ])
-        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_ENDPOINT", endpoint)
         .env("SSOXY_HOME", dir.path())
-        .env(
-            "SSOXY_CONFIG",
-            common::allow_hosts(dir.path(), &["127.0.0.1"]),
-        )
+        .env("SSOXY_CONFIG", common::allow_hosts(dir.path(), allowed))
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
         .env("SSOXY_NO_OPEN", "1")
@@ -1521,7 +1515,38 @@ fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn ssoxy web");
+        .expect("spawn ssoxy web")
+}
+
+/// What the extension was sent after `ssoxy` ended: the host closes when its stdin does.
+fn sent_to_the_extension(mut ext: FakeExtension) -> Vec<Value> {
+    drop(ext.to_host);
+    let mut sent = Vec::new();
+    while let Some(body) = read_frame(&mut ext.from_host).unwrap() {
+        sent.push(serde_json::from_slice(&body).unwrap());
+    }
+    assert!(ext.host.wait().unwrap().success());
+    sent
+}
+
+/// `--render` under the extension (ADR 0068): ssoxy's own browser loads the page, and the session
+/// is the one the extension answers with, for the site it was asked about. The extension here is
+/// the test process; the quiet fetch carries the page, so no browser has to be installed.
+#[test]
+fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
+    // The quiet fetch is off where a proxy is set, and a browser would load the page.
+    if ssoxy_core::proxy_in_use() {
+        eprintln!("skipping: a proxy is set on this machine");
+        return;
+    }
+    let port = walled_server();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("chrome"));
+    assert_eq!(ext.recv(), ready(json!("chrome")));
+
+    let url = format!("http://127.0.0.1:{port}/orders");
+    let web = spawn_web_with_render(&url, &ep, &dir, &["127.0.0.1"]);
     // The page said sign in, and the session is what the extension says it is for this site.
     let req = ext.recv();
     assert_eq!(req["type"], "cookies", "request: {req}");
@@ -1534,10 +1559,45 @@ fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
 
     let out = web.wait_with_output().unwrap();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(
+        !stderr(&out).contains("session-value"),
+        "no cookie value in what it says"
+    );
     let got: Value = serde_json::from_slice(&out.stdout).unwrap();
     let content = got["data"]["content"].as_str().unwrap_or_default();
     assert!(content.contains("Two orders are waiting"), "{got}");
     // The extension is the session's, and the browser that was named is the one that loads.
     assert_eq!(got["data"]["via"]["method"], "extension", "{got}");
     assert_eq!(got["data"]["via"]["browser"], "brave", "{got}");
+    sent_to_the_extension(ext);
+}
+
+/// The other gate of that pair: a host outside `allow` is never asked of the extension, whatever
+/// the extension would answer, and its page loads with no session.
+#[test]
+fn web_never_asks_the_extension_for_a_host_outside_allow_when_it_renders_in_its_own_browser() {
+    if ssoxy_core::proxy_in_use() {
+        eprintln!("skipping: a proxy is set on this machine");
+        return;
+    }
+    let port = walled_server();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("chrome"));
+    assert_eq!(ext.recv(), ready(json!("chrome")));
+
+    let url = format!("http://127.0.0.1:{port}/orders");
+    let web = spawn_web_with_render(&url, &ep, &dir, &["other.test"]);
+    let out = web.wait_with_output().unwrap();
+    // The sign-in page is what comes back, and nothing was read from the user's browser.
+    assert!(
+        !out.status.success(),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let sent = sent_to_the_extension(ext);
+    assert!(
+        sent.iter().all(|m| m["type"] != "cookies"),
+        "sent: {sent:?}"
+    );
 }

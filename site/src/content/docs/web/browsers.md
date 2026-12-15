@@ -130,11 +130,11 @@ its pages: `quiet`, `browser`, or both.
 - It goes at the pace of the browser (one page load per host every 1.5 seconds, four at a time),
   sends the cookies your session holds for the hosts that may see it (and none elsewhere), reads
   at most 8 MiB of a page (as it unpacks), and uses no proxy. When a proxy is set on your machine,
-  the quiet fetch doesn't start: under `cookies` and `capture` a line says so and ssoxy's own
-  browser loads the pages, and under `extension` nothing is said and every site you haven't allowed
-  waits for your click.
-- Under `extension` it is for sites you haven't allowed there, below. When the extension can't be
-  reached the call fails, as above, instead of loading the page another way.
+  the quiet fetch doesn't start: under `cookies` and `capture`, and under `extension` with
+  `render`, a line says so and ssoxy's own browser loads the pages, and under `extension` with no
+  `render` nothing is said and every site you haven't allowed waits for your click.
+- Under `extension` with no `render` it is for sites you haven't allowed there, below. When the
+  extension can't be reached the call fails, as above, instead of loading the page another way.
 - It trusts the certificates your system trusts, besides the Mozilla roots it carries, so a network
   that inspects TLS works when the company's root is installed where the system keeps them
   ([company machines](/guides/company-machines/#proxies-and-tls-inspection)); `SSL_CERT_FILE` and
@@ -142,7 +142,7 @@ its pages: `quiet`, `browser`, or both.
 - `"web": {"quiet": false}` in the config file turns it off. Do that where only a browser gets
   through to a site: a firewall that lets only the browser out, or a TLS inspection whose root
   isn't in the system's store, makes the quiet fetch fail with a message that says so. Under
-  `extension` it then waits for your click on every site you haven't allowed.
+  `extension` with no `render` it then waits for your click on every site you haven't allowed.
 
 ### Sites you haven't allowed in the extension
 
@@ -167,8 +167,8 @@ nothing to protect, so ssoxy sends one first, for a page of a site you haven't a
   (JSON, plain text, a PDF) isn't loaded this way: the extension loads it once you allow the site.
 - Sites that turn automated clients away (`"browser": "user"`), an action's pages and the pages a
   site's entry reads with your session never load this way.
-- `via` says `"tiers": ["quiet"]` with `"method": "extension"`: under `extension` that means ssoxy
-  fetched the page itself, with no session.
+- `via` says `"tiers": ["quiet"]` with `"method": "extension"`: under `extension` with no `render`
+  that means ssoxy fetched the page itself, with no session.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and

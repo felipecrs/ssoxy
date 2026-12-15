@@ -597,8 +597,9 @@ pub struct Loaded {
     /// page came from the cache of an earlier call.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tiers: Vec<Tier>,
-    /// The config's `method`: `extension` loads pages in the user's running browser, `cookies`
-    /// and `capture` in ssoxy's own browser, started without a window on a temporary profile.
+    /// The config's `method`, where the session comes from: `extension` loads pages in the user's
+    /// running browser, unless `render` is set, and `cookies` and `capture` in ssoxy's own browser,
+    /// started without a window on a temporary profile, as `render` does for `extension`.
     pub method: String,
     /// The browser that loaded them, by its id (`chrome`, `edge`, `brave`), as `--browser` takes
     /// it, when ssoxy knows it.
@@ -1352,7 +1353,7 @@ impl<B: Browse> Web<B> {
                 ),
                 format!(
                     "to let ssoxy load {host}, install the ssoxy extension (`ssoxy setup`) \
-                     and pass `--method extension` and no `--render`, or set `web.method` (or `method`) to `extension` in ssoxy's config file, with no `web.render`."
+                     and use the `extension` method with no `render`: pass `--method extension`, or set `web.method` (or `method`) to `extension` in ssoxy's config file, and leave out `--render` and `web.render`."
                 ),
             );
         }

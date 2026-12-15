@@ -187,9 +187,10 @@ pub struct Web {
     /// that came back without its content because it needs its scripts, and a page the request
     /// couldn't reach (a proxy that only the browser gets through, or a TLS inspection whose root
     /// is only in the browser: turn it off there; a root in the system's certificate store is
-    /// trusted). Under `extension` it loads, with no session, a page of a site you haven't allowed
-    /// in the extension; a page that needs your session or its scripts waits for you to allow the
-    /// site. A captcha, a sign-in or a consent page is never loaded again another way.
+    /// trusted). Under `extension` with no `render` it loads, with no session, a page of a site
+    /// you haven't allowed in the extension; a page that needs your session or its scripts waits
+    /// for you to allow the site. A captcha, a sign-in or a consent page is never loaded again
+    /// another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
 }
@@ -828,8 +829,8 @@ impl Config {
     }
 
     /// The method `ssoxy web` gets your session with, which also says who loads the pages
-    /// (`extension`: your own browser): `web`'s `method`, else the top-level one, else the default.
-    /// A `--method` flag overrides it.
+    /// (`extension`: your own browser, unless `render` is set): `web`'s `method`, else the
+    /// top-level one, else the default. A `--method` flag overrides it.
     pub fn web_method(&self) -> Method {
         self.web_method_from().0
     }
@@ -865,8 +866,8 @@ impl Config {
         }
     }
 
-    /// The browser ssoxy starts to load the pages of `ssoxy web` under `cookies` and `capture`:
-    /// `web.render`, when the file sets it. A `--render` flag overrides it.
+    /// The browser ssoxy starts to load the pages of `ssoxy web`: `web.render`, when the file sets
+    /// it. A `--render` flag overrides it.
     pub fn web_render(&self) -> Option<BrowserKind> {
         self.web.as_ref()?.render.map(|r| r.0)
     }
