@@ -1518,6 +1518,16 @@ fn spawn_web_with_render(
         .expect("spawn ssoxy web")
 }
 
+/// Ends this test binary if it is still running after `limit`: a read from the fake extension
+/// blocks for good when `ssoxy` never asks it, and nothing else would fail the test.
+fn watchdog(limit: Duration) {
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        eprintln!("the test waited {limit:?} for the extension to be asked, and ssoxy never did");
+        std::process::exit(101);
+    });
+}
+
 /// What the extension was sent after `ssoxy` ended: the host closes when its stdin does.
 fn sent_to_the_extension(mut ext: FakeExtension) -> Vec<Value> {
     drop(ext.to_host);
@@ -1539,6 +1549,7 @@ fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
         eprintln!("skipping: a proxy is set on this machine");
         return;
     }
+    watchdog(Duration::from_secs(120));
     let port = walled_server();
     let dir = tempfile::tempdir().unwrap();
     let ep = endpoint(&dir);
@@ -1569,7 +1580,8 @@ fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
     // The extension is the session's, and the browser that was named is the one that loads.
     assert_eq!(got["data"]["via"]["method"], "extension", "{got}");
     assert_eq!(got["data"]["via"]["browser"], "brave", "{got}");
-    sent_to_the_extension(ext);
+    // Asked once, for the one site.
+    assert_eq!(sent_to_the_extension(ext), Vec::<Value>::new());
 }
 
 /// The other gate of that pair: a host outside `allow` is never asked of the extension, whatever
@@ -1589,12 +1601,16 @@ fn web_never_asks_the_extension_for_a_host_outside_allow_when_it_renders_in_its_
     let url = format!("http://127.0.0.1:{port}/orders");
     let web = spawn_web_with_render(&url, &ep, &dir, &["other.test"]);
     let out = web.wait_with_output().unwrap();
-    // The sign-in page is what comes back, and nothing was read from the user's browser.
+    // The sign-in page's 401 is what comes back, so the page did load, and nothing was read from
+    // the user's browser.
     assert!(
         !out.status.success(),
         "stdout: {}",
         String::from_utf8_lossy(&out.stdout)
     );
+    let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(got["error"]["code"], "http_status", "{got}");
+    assert_eq!(got["error"]["status"], 401, "{got}");
     let sent = sent_to_the_extension(ext);
     assert!(
         sent.iter().all(|m| m["type"] != "cookies"),

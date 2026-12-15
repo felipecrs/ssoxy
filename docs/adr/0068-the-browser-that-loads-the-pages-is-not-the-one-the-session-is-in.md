@@ -66,6 +66,12 @@ ssoxy can drive can load the pages: the two are chosen apart.
   the ssoxy extension" for it and its fix for a host outside `allow` is the extension's click, not
   `ssoxy allow add`. A field of `via` for who loaded the page would fix both; it isn't added, to
   keep this change to the setting.
+- **The extension's hints are partly lost where the session is read for ssoxy's own browser.** A
+  read that finds no cookie for the host says "sign in" (`seed` takes `NoCookies` for "the user
+  isn't signed in", as for `cookies`), so the extension's sentence about a session cookie kept on
+  a parent domain (`*.example.com`) doesn't reach the answer, and the reads of an action's origins
+  drop every error. A page fetch that the extension refuses keeps its words. A follow-up can carry
+  them.
 - The policy error says what can be done: another browser that the organization doesn't manage can
   load the pages, with `--render` or `web.render`.
 

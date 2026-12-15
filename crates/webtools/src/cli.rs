@@ -347,8 +347,8 @@ pub struct BrowserArgs {
     #[arg(long, value_enum)]
     method: Option<Method>,
     /// The browser your session is in: the cookie store `cookies` reads, the browser `capture`
-    /// drives, or, under `extension`, the one whose extension loads the pages, when it runs in
-    /// more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under
+    /// drives, or, under `extension`, the one whose extension is asked, when it runs in more than
+    /// one. Default: `web.browser` in the ssoxy config file, else `browser`; under
     /// `cookies` and `capture`, else the first Chromium-based browser that is installed.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
@@ -1545,8 +1545,9 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let config = Config::load(&paths.config)?;
     config.warn();
     crate::browser::check_allow(&config.allow)?;
-    // The method says who loads every page, and never the other (ADR 0025); under `cookies` and
-    // `capture`, `render` says which browser of ssoxy's own does (ADR 0068).
+    // The method says who loads every page, and never the other (ADR 0025): the user's own browser
+    // under `extension`, else one of ssoxy's own, which `render` names, and which it makes
+    // `extension` start (ADR 0068).
     let method = b.method.unwrap_or_else(|| config.web_method());
     let render = b.render.or_else(|| config.web_render());
     let Browsers { session, loads } =
