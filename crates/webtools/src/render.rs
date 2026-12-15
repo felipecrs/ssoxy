@@ -16,7 +16,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use obscura_browser::{BrowserContext, Page as Engine, WaitUntil};
 use obscura_net::{ResourceType, StealthPlatform};
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
