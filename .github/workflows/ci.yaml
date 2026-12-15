@@ -19,7 +19,8 @@ jobs:
   ci:
     # Not for release tags, which the tested job checks instead.
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-    timeout-minutes: 30
+    # Windows takes 23 to 30 minutes (a cold cache is the slow case): 30 cancelled it on 2026-12-14.
+    timeout-minutes: 45
     # One target per OS. The other shipped targets (Linux and Windows ARM64, Intel macOS) only build
     # (the build job): no workspace code depends on the architecture.
     strategy:
