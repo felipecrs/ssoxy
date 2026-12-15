@@ -114,6 +114,36 @@ impl CookieSource for ExtensionSource {
     fn refused_until_allowed(&self, e: &anyhow::Error) -> bool {
         e.is::<NotAllowed>()
     }
+
+    /// In the browser the extension runs in, not the system's default one: signing in or allowing a
+    /// site anywhere else could not help.
+    fn open_login(&self, login_url: &Url) {
+        match login_browser(chosen()) {
+            Some(kind) => ssoxy_core::browser::open(kind, login_url, None),
+            None => {
+                let _ = ssoxy_core::browser::open_default(login_url);
+            }
+        }
+    }
+
+    fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
+        sign_in_in(chosen())
+    }
+}
+
+/// The browser to open a page in for the user: the one the extension runs in, if known, else the
+/// system's default.
+fn login_browser(browser: Option<HostBrowser>) -> Option<ssoxy_core::config::BrowserKind> {
+    browser.map(HostBrowser::kind)
+}
+
+/// How the user signs in or allows a site, with the browser's name when the extension's is known.
+fn sign_in_in(browser: Option<HostBrowser>) -> ssoxy_core::expiry::login::SignIn {
+    let mut how = ssoxy_core::expiry::login::SignIn::default();
+    if let Some(kind) = login_browser(browser) {
+        how.browser = kind.name().to_owned();
+    }
+    how
 }
 
 /// Frames `msg` as one native messaging message.
@@ -1269,6 +1299,19 @@ fn map(host: &str, c: ExtCookie) -> Option<Cookie> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_for_the_user_opens_in_the_browser_the_extension_runs_in() {
+        use ssoxy_core::config::BrowserKind;
+        assert_eq!(
+            login_browser(Some(HostBrowser::Brave)),
+            Some(BrowserKind::Brave)
+        );
+        assert_eq!(sign_in_in(Some(HostBrowser::Brave)).browser, "Brave");
+        // Unknown: the system's default browser, and the generic name.
+        assert_eq!(login_browser(None), None);
+        assert_eq!(sign_in_in(None).browser, "your browser");
+    }
 
     #[test]
     fn the_no_cookies_hint_names_the_parent_domain_to_allow_or_none() {

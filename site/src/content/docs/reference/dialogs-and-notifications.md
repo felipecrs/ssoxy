@@ -100,7 +100,7 @@ While ssoxy waits for you, the card says where the wait stands:
 | No sign-in cookie yet | The wait has gone on 30 seconds and ssoxy found no cookie that looks like a login. It says what it looked at (the site's cookies in your browser); keep signing in there. |
 | Signed in | The session showed up. The card turns green and leaves after two seconds. |
 | Stopped waiting | Ten minutes passed. Run the command again to retry. When you stop the wait yourself (the × or the stop button) the card just closes. |
-| Allow this site in the ssoxy extension | A site is waiting for your yes in the extension's popup. The card has one button, which brings your browser forward; it goes away when you have answered, and ssoxy carries on by itself. |
+| Allow this site in the ssoxy extension | A site is waiting for your yes in the extension's popup. The card names the browser the extension runs in and has one button, which brings that browser forward (your default browser when ssoxy doesn't know which one); it goes away when you have answered, and ssoxy carries on by itself. |
 
 A card for a wait waits only as long as ssoxy does: it goes away when the command ends. The cards
 that say how something ended, and the notices below, stay a few seconds so you can read them, even
