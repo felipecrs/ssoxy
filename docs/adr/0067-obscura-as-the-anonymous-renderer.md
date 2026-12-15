@@ -134,8 +134,9 @@ and docs; not tried, because trying it means installing a certificate in the use
 would have to export the company CA to a bundle and set the variable. The quiet fetch has the same
 limit today (ADR 0058 names `web.quiet: false` for it), so on a machine that inspects TLS and
 blocks remote debugging, nothing ssoxy has works and obscura would work only after that export.
-It ignores `HTTP_PROXY`, so ssoxy would pass `--proxy`. It blocks private addresses unless told
-not to.
+It does read the machine's proxy settings itself (`HTTP_PROXY`, `ALL_PROXY`, the Windows and
+macOS system proxy: its wreq 6.0.0-rc.29 has `auto_sys_proxy` on; an earlier line here said it
+ignored `HTTP_PROXY`, which was wrong). It blocks private addresses unless told not to.
 
 **What the library's source says about embedding it**
 
@@ -169,7 +170,7 @@ after ADR 0066 ships.** Why it is not a replacement:
 - **It has no window.** A check or a sign-in that needs a person (ADR 0017, ADR 0021) has nowhere to
   show.
 - **It costs more than it removes.** The archive holds 85.7 MB and 79.1 MB of executables, against
-  ssoxy's 19 MB. As a library it is a git dependency, adds 51.5 MB to a binary (spike above), and
+  ssoxy's 19 MB. As a library it is a git dependency, adds 51.5 MB to a binary (spike above; 52.5 MB in ssoxy's own build, below), and
   needs the `panic = "unwind"` profile and a thread of its own (above). It has no
   `aarch64-pc-windows-msvc` build and ssoxy ships one. `crates/cdp` talks over a pipe so that no
   other local process reaches a browser with the user's sessions (ADR 0003); obscura serves a
@@ -257,7 +258,9 @@ Each requirement above, as it turned out:
   runtime and a channel in front; it starts with the first load, so a run that never draws a page
   has no thread and no V8. Loads go through it one at a time, each in a `catch_unwind` (the
   engine's ops catch their own panics; this catches the rest), and the caller has 30 s (25 s of
-  load and 5 s of grace). The engine is used through `obscura-browser` and `obscura-net`, not the
+  load and 5 s of grace). A caller that gave up while its load waited in the queue is not drawn
+  for. A page's time is shared out: 20 s for the engine to load it and run its scripts, `settle`
+  waiting until 3 s before the 25 s are up and the last 3 s to read what is there. The engine is used through `obscura-browser` and `obscura-net`, not the
   `obscura` crate, a thin wrapper that can't do three things the renderer needs: bound a look at
   the page (its `evaluate` has no limit, so a page that replaces `document.body` or `outerHTML`
   with a loop would hold the thread; `evaluate_with_timeout` has one), cap the navigation
@@ -269,8 +272,17 @@ Each requirement above, as it turned out:
   page reads as it should each time. A first version on the wrapper did not: `while (true) {}`
   held the thread for 30 s, the engine's default. A script that fills the heap (`#[ignore]`, by
   name) ends the load in 2.5 s, with 1,465 MB at its peak (debug build, Windows, whole test
-  process), against 44 MB for a load of an ordinary script-built page. Not tested: a failure V8
-  itself treats as fatal, which still ends the process, and the memory of a real page.
+  process), against 44 MB for a load of an ordinary script-built page. A DOM nested 100,000 deep
+  by script and a script that recurses without end both ended without overflowing the thread's
+  default stack (obscura gives its own threads 512 MiB, for rendering code this build leaves out:
+  its `render` feature is off). What it cannot cut off is native code. A document nested 40,000
+  deep by markup holds the thread for far longer than a load has: the time grew as the square of
+  the depth, 1.2 s at 2,000, 2.3 s at 5,000, 20 s at 20,000 and over 30 s at 40,000 (debug build,
+  Windows). So a caller that hears nothing in 30 s takes the thread for stuck, starts a new one for
+  the next loads and leaves the old to end when it gets out of that, or with the process; a hostile
+  page can still burn one core for as long as its document takes. That, a fatal V8 failure (which
+  ends the process) and a page's memory (1.5 GB at the heap's limit) are what a child process
+  would contain, and the argument for one if they matter.
 - **The guard covers a page's own requests.** Read in obscura's source at the commit pinned:
   every request of the page, the document's and its scripts', styles', frames' and the rest's, goes
   through `validate_url`, which refuses a private, loopback or link-local address (the whole range
@@ -290,15 +302,24 @@ Each requirement above, as it turned out:
   test's server is, and a request for an address of this machine would show up there): a page that
   asks for nine spellings of this machine's addresses (`127.0.0.1`, `localhost`, `[::1]`, the
   metadata address, a private `10.` and `192.168.` address, `0x7f.1`, a decimal form and a mapped
-  IPv6 one) by `fetch`, XHR, `sendBeacon`, `WebSocket`, `Worker`, `EventSource`, `<script>`, `<img>`,
-  `<iframe>`, `<link>` and markup, a redirect and a navigation by script and by `<meta>`, reaches
-  nothing; a page whose own address is one of them, or redirects to one, fails; a `file:` URL as the
-  page and as everything a script can name (`fetch`, XHR, `<iframe>`, `<script>`, `<img>`) reads
-  nothing of a file next to it. What the tests can't show: a name that resolves to a private
-  address (the test web is a proxy, which resolves for the engine); that is obscura's own tests.
+  IPv6 one) in every way the engine has of asking (a script's `fetch`, XHR and `Worker`, and a
+  `<script>`, `<link>` and `<iframe>`, as written in the markup and as a script adds them), by a
+  redirect, and by a navigation by script, reaches nothing; a page whose own address is one of
+  them, or redirects to one, fails; a `file:` URL as the page and as everything a script can name
+  (`fetch`, XHR, `<iframe>`, `<script>`, `<img>`) reads nothing of a file next to it. The control
+  is the same page asking for a public host of the test web, which is asked for by each of those
+  ways. The page asks for more (an image, a beacon, a `WebSocket`, an `EventSource`) and none of
+  that reaches the web for a public host either: the engine, built without its render layer, does
+  not load images, and the other three are stubs that never connect, so those prove nothing, and
+  the guard is shown for the six that do. A `<meta http-equiv=refresh>` is not followed at all.
+  What the tests can't show: a name that resolves to a private address (the test web is a proxy,
+  which resolves for the engine); that is obscura's own tests.
 - **No state between loads.** Each load builds a browser of its own (`obscura::Browser`) and drops
   it with the page: no cookie jar, storage, IndexedDB or cache is shared, and none is read from
-  disk (no `storage_dir`). Tested: a page that sets a cookie with `Set-Cookie` and with
+  disk (no `storage_dir`). One thing is process-wide: obscura keeps a cache of compiled classic
+  scripts of up to 32 MB, keyed by their origin, name and source, so a script one load ran is
+  compiled once for the next; it holds what the web served any visitor and nothing the user
+  has. Tested: a page that sets a cookie with `Set-Cookie` and with
   `document.cookie`, `localStorage` and `sessionStorage` is followed by a page on the same host
   that reads `[]`, `null` and `null`, and whose request carried no `Cookie` header.
 - **A company's TLS inspection.** The engine reads `SSL_CERT_FILE` (and `SSL_CERT_DIR`) and never the
@@ -342,12 +363,28 @@ Each requirement above, as it turned out:
 - **Windows ARM64 and the others.** The V8 build the engine links is `v8` 150.4.0, whose release has
   a prebuilt static library for each of the six targets ssoxy ships (`x86_64` and `aarch64` for
   Linux gnu, macOS and Windows msvc; checked on the release's asset list), so no target compiles
-  V8 from source. The CI's `build` job runs on this change's pull request (it builds each of the six
-  natively, and the Linux ones against glibc 2.28): not yet known when this was written (see the pull request).
+  V8 from source. The CI's `build` job ran on this change's pull request (it builds each of the six
+  natively, and the Linux ones against glibc 2.28) and all six built, with the V8 library linking
+  statically on each, including the glibc 2.28 builds: macOS aarch64 18 min, macOS x86_64 5.6 min,
+  Linux x86_64 8.7 min, Linux aarch64 10.1 min, Windows x64 16.7 min and Windows ARM64 19.8 min,
+  against the job's 30 minutes. Only the build and `--version` (Windows) ran there: nothing was
+  drawn on an architecture but this machine's.
 - **Marks, pace and the word.** A drawn page goes through the same `answers` and marks as any other,
-  the same 1.5 s per host, and `via.tiers` says `renderer` (`Tier::Renderer`; a new value, so the
+  judged by the status and headers of the document it ended on (a stub that moves on by script or
+  `<meta>` to a 403 with a bot-management header is the 403), the same 1.5 s per host, and `via.tiers` says `renderer` (`Tier::Renderer`; a new value, so the
   contract's `CONTRACT` stays). The tools tell the agent, as for a quiet page, that it loaded without
-  the user's session. `web.quiet: false` turns the renderer off with the quiet client.
+  the user's session. `web.quiet: false` turns the renderer off with the quiet client, and so does a
+  proxy on the machine (`proxy_in_use()`: the environment's and the system's, which the engine would
+  otherwise read itself), so the engine never has one. A load that fails says why in the line the
+  tools write for each page (`ssoxy web: host in ssoxy's renderer: ...`, in the MCP host's log of
+  the server), and the page waits for the click as before.
+- **Updates.** The engine is a git dependency on the tag of its release, locked to the commit, and
+  `renovate.json` updates its two crates together, in a pull request of its own, with no wait (git
+  tags carry no release date). It runs the scripts of pages inside the process with no sandbox, so
+  a security fix in obscura, V8 or deno_core reaches users only with a release of ssoxy: the
+  `advisories` job of cargo-deny reports the ones that have a RUSTSEC entry. Not audited: the
+  detached threads and tasks that a panic used to take the process down with (the CDP reader, the
+  relay, the extension's worker). Each now dies alone, and what waits for it waits.
 
 ### Size and speed of the build
 

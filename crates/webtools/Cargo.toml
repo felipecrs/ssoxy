@@ -90,12 +90,13 @@ sys-locale = "0.3.2"
 # The renderer (ADR 0067): obscura, a headless browser engine (V8, its own DOM) run in this process
 # for a page loaded with no session that needs its scripts. `stealth` is its Chrome 145 identity and
 # its wreq and BoringSSL transport, the one ssoxy's quiet client uses; wreq's two versions share one
-# BoringSSL. Not on crates.io, so a git dependency, pinned to the commit of v0.2.9. It needs
-# `panic = "unwind"`, which the workspace sets. Its two engine crates and not its `obscura` crate,
-# whose `Page` cannot bound a script that a page makes hang (`evaluate_with_timeout`), and whose
-# `Browser` cannot say that this machine's network is off limits.
-obscura-browser = { git = "https://github.com/h4ckf0r0day/obscura", rev = "96b49561f5682443c560bd602829360d81b7b25f", features = ["stealth"] }
-obscura-net = { git = "https://github.com/h4ckf0r0day/obscura", rev = "96b49561f5682443c560bd602829360d81b7b25f", features = ["stealth"] }
+# BoringSSL. Not on crates.io, so a git dependency, on the tag of v0.2.9 (Cargo.lock holds its
+# commit, and renovate.json updates both crates together). It needs `panic = "unwind"`, which the
+# workspace sets. Its two engine crates and not its `obscura` crate, whose `Page` cannot bound a
+# script that a page makes hang (`evaluate_with_timeout`), and whose `Browser` cannot say that this
+# machine's network is off limits.
+obscura-browser = { git = "https://github.com/h4ckf0r0day/obscura", tag = "v0.2.9", features = ["stealth"] }
+obscura-net = { git = "https://github.com/h4ckf0r0day/obscura", tag = "v0.2.9", features = ["stealth"] }
 
 [dev-dependencies]
 # `testkit::golden`: what each command prints with `--json` is checked against a file.

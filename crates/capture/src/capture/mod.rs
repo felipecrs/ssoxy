@@ -29,8 +29,9 @@ mod clipboard {
 
     /// The clipboard for one capture, cleared however the capture ends: by `Drop` on return or
     /// unwind, and by a panic hook at the moment of a panic, which clears before anything unwinds.
-    /// On Windows `Drop` also deletes what it read from clipboard history; the panic hook only
-    /// clears, since a panicking process is no place to wait on WinRT.
+    /// On Windows `Drop` also deletes what it read from clipboard history, which now runs as a panic
+    /// unwinds too; the hook only clears, as it runs before the unwinding and a hook is no place to
+    /// wait on WinRT.
     pub(crate) struct ClipboardGuard {
         pub(crate) clipboard: Clipboard,
         /// The commands read off the clipboard, which hold the session cookies.

@@ -804,7 +804,17 @@ impl Browser {
         let renderer = renderer.or_else(|| self.renderer())?;
         // A second load of the same host, a moment after the quiet client's.
         pace(&self.paced, url.host_str().unwrap_or_default(), PACE).await;
-        let drawn = renderer.load(url, load.ready.as_deref()).await.ok()?;
+        let drawn = match renderer.load(url, load.ready.as_deref()).await {
+            Ok(drawn) => drawn,
+            // Said where the tools say what they tried, when that is on: the page waits for the
+            // click either way.
+            Err(e) => {
+                let host = url.host_str().unwrap_or_default();
+                let why = crate::page::line(&format!("{e:#}"), 300);
+                crate::tools::trace_line(host, "ssoxy's renderer", &why);
+                return None;
+            }
+        };
         answers(&drawn, &load.marks).then_some(drawn)
     }
 

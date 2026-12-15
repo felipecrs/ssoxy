@@ -108,10 +108,12 @@ nothing to protect, so ssoxy sends one first, for a page of a site you haven't a
   and what a name resolves to are refused when they name this machine or a private network (and
   `file:` and every scheme but `http` and `https`), and it won't start if
   `OBSCURA_ALLOW_PRIVATE_NETWORK` is set. It trusts the same certificates as the quiet fetch, and it
-  says the same Chrome version and system. A page it draws is judged as any other, and is the
-  answer only if it then shows text of its own, so a page that needs a person, more of a browser
-  than it is (a page that loads more as you scroll, such as AliExpress's lists, comes back short),
-  or a check it can't pass, still waits for your click.
+  says the same Chrome version and system, but always in `en-US`, where the quiet fetch asks for
+  your language. A page it draws is judged as any other, by the status and headers of the page it
+  ended on, and is the answer only if it then shows text of its own, so a page that needs a
+  person, more of a browser than it is (it has no scroll, so a page that loads more as you scroll
+  comes back with its first screen), or a check it can't pass, still waits for your click. A page
+  that holds it up for more than 30 seconds does too.
 - A response that isn't a web page (JSON, plain text, a PDF), and a load that needs `scroll`, a
   linked file or `probe`, isn't loaded this way: the extension loads it once you allow the site.
 - Sites that turn automated clients away (`"browser": "user"`), an action's pages and the pages a

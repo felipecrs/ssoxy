@@ -745,8 +745,11 @@ but `http` and `https`, `file:` included, in what a script fetches (a variable o
 `OBSCURA_ALLOW_PRIVATE_NETWORK`, lifts every one of those checks, so ssoxy does not start the engine
 while it is set). It holds nothing of the user's. A panic inside it, a page that runs a script
 forever, hooks what ssoxy reads of it with one, or fills V8's heap, ends that load, not the process
-(tested); a failure V8 itself treats as fatal still ends the process.
-`web.quiet: false` turns it off too.
+(tested); a failure V8 itself treats as fatal still ends the process, and a document nested tens
+of thousands deep holds the engine's thread for minutes (the next pages are drawn by a new one).
+There is no sandbox around it, so a security fix in obscura, V8 or deno_core reaches users with a
+release of ssoxy: the dependency is updated by its own Renovate pull request, and the `advisories`
+job of cargo-deny reports the ones with a RUSTSEC entry. `web.quiet: false` turns it off too.
 
 ## The allow list
 

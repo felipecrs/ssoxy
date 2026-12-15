@@ -26,8 +26,10 @@ use url::Url;
 const NAVIGATION: Duration = Duration::from_secs(20);
 /// How long the page then has to fill in and be read.
 const FILL: Duration = Duration::from_secs(5);
-/// How long a page has to load and fill in, as the quiet client's and the browser's own.
-const TOTAL: Duration = NAVIGATION.saturating_add(FILL);
+/// How much of that is kept, after the page stops being waited for, to read it ([`LOOK`] and more).
+const READ: Duration = Duration::from_secs(3);
+/// How long a caller waits past a load's time before it takes the thread for stuck.
+const GRACE: Duration = Duration::from_secs(5);
 /// How often a page's text is looked at while it fills in.
 const POLL: Duration = Duration::from_millis(250);
 /// How long a look at the page's own state may take. The page's scripts can replace what a look
@@ -47,16 +49,22 @@ enum Msg {
     Stop(oneshot::Sender<()>),
 }
 
-/// The engine, on its own thread. It starts with the first load; a run that never needs a page
+/// The engine, on a thread of its own. It starts with the first load; a run that never needs a page
 /// drawn pays nothing for it.
 pub(crate) struct Renderer {
-    jobs: mpsc::UnboundedSender<Msg>,
+    /// The thread that takes the loads. A load that never answers means that thread is stuck in
+    /// native code the engine does not bound (a document nested twenty thousand deep took it twenty
+    /// seconds in a debug build, and more as the square of the depth): the next loads go to a new
+    /// thread, and the old one ends when it gets out of that, or with the process.
+    jobs: Mutex<mpsc::UnboundedSender<Msg>>,
+    settings: Settings,
     /// Counts the loads, for tests.
     #[cfg(test)]
     pub(crate) loads: std::sync::atomic::AtomicUsize,
 }
 
 /// What a renderer is made with.
+#[derive(Clone)]
 struct Settings {
     /// The Chrome major version the quiet client sends: the renderer says the same.
     major: u32,
@@ -111,17 +119,16 @@ impl Renderer {
                  so ssoxy does not render pages. Unset it"
             );
         }
-        let (jobs, rx) = mpsc::unbounded_channel();
-        let renderer = Renderer {
-            jobs,
+        Ok(Renderer {
+            jobs: Mutex::new(start_thread(settings.clone())?),
+            settings,
             #[cfg(test)]
             loads: Default::default(),
-        };
-        std::thread::Builder::new()
-            .name("ssoxy-renderer".into())
-            .spawn(move || run(rx, settings))
-            .context("starting the renderer's thread")?;
-        Ok(renderer)
+        })
+    }
+
+    fn jobs(&self) -> std::sync::MutexGuard<'_, mpsc::UnboundedSender<Msg>> {
+        self.jobs.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// The page at `url` as the engine draws it, with no session: waits for `ready` to match, or
@@ -137,24 +144,44 @@ impl Renderer {
             ready: ready.map(str::to_owned),
             reply,
         };
-        self.jobs
-            .send(msg)
+        let jobs = self.jobs().clone();
+        jobs.send(msg)
             .map_err(|_| anyhow!("the renderer is not running"))?;
-        // The thread bounds a load itself; this is for a thread that never answers.
-        match tokio::time::timeout(TOTAL + Duration::from_secs(5), answer).await {
+        // The thread bounds a load itself; this is for a thread that is stuck.
+        match tokio::time::timeout(self.settings.total() + GRACE, answer).await {
             Ok(Ok(page)) => page,
             Ok(Err(_)) => bail!("the renderer stopped while it drew the page"),
-            Err(_) => bail!("the renderer did not answer in time"),
+            Err(_) => {
+                // Once, whoever of those that waited on it comes first.
+                let mut current = self.jobs();
+                if current.same_channel(&jobs)
+                    && let Ok(new) = start_thread(self.settings.clone())
+                {
+                    *current = new;
+                }
+                bail!("the renderer did not answer in time")
+            }
         }
     }
 
     /// Ends the thread and what it left in the temporary folder, once the load it is on is done.
     pub(crate) async fn stop(&self) {
         let (done, stopped) = oneshot::channel();
-        if self.jobs.send(Msg::Stop(done)).is_ok() {
+        let sent = self.jobs().send(Msg::Stop(done)).is_ok();
+        if sent {
             let _ = tokio::time::timeout(Duration::from_secs(2), stopped).await;
         }
     }
+}
+
+/// A thread of the renderer, and the channel that asks it for pages.
+fn start_thread(settings: Settings) -> Result<mpsc::UnboundedSender<Msg>> {
+    let (jobs, rx) = mpsc::unbounded_channel();
+    std::thread::Builder::new()
+        .name("ssoxy-renderer".into())
+        .spawn(move || run(rx, settings))
+        .context("starting the renderer's thread")?;
+    Ok(jobs)
 }
 
 /// The variable that lets obscura's pages reach private addresses: it lifts every check of its guard
@@ -180,6 +207,10 @@ fn run(mut jobs: mpsc::UnboundedReceiver<Msg>, settings: Settings) {
     while let Some(msg) = jobs.blocking_recv() {
         match msg {
             Msg::Load { url, ready, reply } => {
+                // A caller that gave up while this waited in the queue isn't drawn for.
+                if reply.is_closed() {
+                    continue;
+                }
                 // A panic in the engine's own code ends that load, not the thread or the process:
                 // the engine's ops catch theirs, and this catches the rest (`panic = "unwind"`).
                 let drawn = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -237,36 +268,47 @@ fn trust_roots(pem: &[u8]) -> Option<tempfile::TempPath> {
             return None;
         }
     };
+    // On Windows the C runtime's copy of the environment, which the engine's C library reads, is set
+    // first, and a path the runtime's code page can't hold would not come out as this file: with
+    // the variable set and no readable file the engine trusts no root at all, so the engine keeps
+    // its own roots instead.
+    #[cfg(windows)]
+    if !file.to_str().is_some_and(str::is_ascii) || !c_runtime_setenv("SSL_CERT_FILE", &file) {
+        ssoxy_core::eprintln!(
+            "ssoxy web: the renderer uses its bundled certificates, not the system's: the \
+             temporary folder's name has characters the C runtime can't pass on"
+        );
+        return None;
+    }
     // SAFETY: the engine reads this variable only on this thread, after this line. Other threads of
     // this process read it through `rustls-native-certs`, whose answer from now on is the bundle's
-    // own certificates, and std's environment lock covers every other reader in Rust; no C code in
-    // this process is known to read the environment while this writes it (a resolver's own
-    // variables are not this one).
+    // own certificates, and std's environment lock covers every other reader in Rust. C code that
+    // reads the environment while this writes it would race: glibc's resolver reads variables of
+    // its own in `getaddrinfo`, which the runtime's blocking threads call, so the window is this one
+    // call, once per renderer thread, and why it is a TODO (above).
     unsafe { std::env::set_var("SSL_CERT_FILE", &file) };
-    #[cfg(windows)]
-    c_runtime_setenv("SSL_CERT_FILE", file.as_os_str());
     Some(file)
 }
 
-/// `name=value` in the C runtime's own copy of the environment. On Windows `std::env::set_var` sets
-/// the process's environment block and not that copy, which the engine's C library (BoringSSL)
-/// reads with `getenv`: left out, it finds no `SSL_CERT_FILE`, trusts no root, and fails every
-/// HTTPS page. The value goes through the runtime's code page, so a path of characters it can't
-/// hold is one the engine can't read either: its pages fail, and are the user's to allow.
+/// `name=value` in the C runtime's own copy of the environment, `false` when it fails. On Windows
+/// `std::env::set_var` sets the process's environment block and not that copy, which the engine's C
+/// library (BoringSSL) reads with `getenv`: left out, it finds no `SSL_CERT_FILE`, trusts no root,
+/// and fails every HTTPS page.
 #[cfg(windows)]
-fn c_runtime_setenv(name: &str, value: &std::ffi::OsStr) {
+fn c_runtime_setenv(name: &str, value: &std::path::Path) -> bool {
     use std::os::windows::ffi::OsStrExt as _;
     unsafe extern "C" {
         fn _wputenv_s(name: *const u16, value: *const u16) -> i32;
     }
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
     // SAFETY: both strings end in a NUL and live through the call, which copies them.
-    unsafe {
+    let done = unsafe {
         _wputenv_s(
             wide(std::ffi::OsStr::new(name)).as_ptr(),
-            wide(value).as_ptr(),
+            wide(value.as_os_str()).as_ptr(),
         )
     };
+    done == 0
 }
 
 /// What the engine said of the page's own response.
@@ -279,7 +321,8 @@ struct Main {
 /// One load: a browser with nothing in it, the page, and the browser dropped with the page.
 async fn draw(url: &Url, ready: Option<&str>, settings: &Settings) -> Result<Page> {
     let total = settings.total();
-    tokio::time::timeout(total, drawn(url, ready, settings))
+    let deadline = Instant::now() + total;
+    tokio::time::timeout(total, drawn(url, ready, settings, deadline))
         .await
         .map_err(|_| {
             anyhow!(
@@ -289,7 +332,12 @@ async fn draw(url: &Url, ready: Option<&str>, settings: &Settings) -> Result<Pag
         })?
 }
 
-async fn drawn(url: &Url, ready: Option<&str>, settings: &Settings) -> Result<Page> {
+async fn drawn(
+    url: &Url,
+    ready: Option<&str>,
+    settings: &Settings,
+    deadline: Instant,
+) -> Result<Page> {
     if !matches!(url.scheme(), "http" | "https") {
         bail!("the renderer draws only http and https pages");
     }
@@ -319,12 +367,13 @@ async fn drawn(url: &Url, ready: Option<&str>, settings: &Settings) -> Result<Pa
     context.stealth_platform = StealthPlatform::host();
     let mut page = Engine::new("ssoxy".into(), Arc::new(context));
     page.set_navigation_timeout(settings.navigation);
-    let main: Arc<Mutex<Option<Main>>> = Default::default();
-    let seen = main.clone();
+    // Every document the page got, with where it came from: a frame's, and the next one of a page
+    // that moves on, are among them, and the page that is read is the one it ended on.
+    let documents: Arc<Mutex<Vec<(Url, Main)>>> = Default::default();
+    let seen = documents.clone();
     page.on_response(Arc::new(move |request, response| {
-        let mut main = seen.lock().unwrap_or_else(|p| p.into_inner());
-        if request.resource_type == ResourceType::Document && main.is_none() {
-            *main = Some(Main {
+        if request.resource_type == ResourceType::Document {
+            let main = Main {
                 status: response.status,
                 content_type: (response.content_type())
                     .unwrap_or("text/html")
@@ -335,24 +384,15 @@ async fn drawn(url: &Url, ready: Option<&str>, settings: &Settings) -> Result<Pa
                         .iter()
                         .map(|(k, v)| (k.as_str(), v.as_str())),
                 ),
-            });
+            };
+            let mut seen = seen.lock().unwrap_or_else(|p| p.into_inner());
+            seen.push((response.url.clone(), main));
         }
     }));
-    let until = Instant::now() + settings.total();
     page.navigate_with_wait(url.as_str(), WaitUntil::Load)
         .await
         .map_err(|e| failed("did not load", &e))?;
-    settle(&mut page, ready, until).await;
-    let main = (main.lock().unwrap_or_else(|p| p.into_inner()))
-        .take()
-        .context("the page's own response never came")?;
-    if !main.content_type.contains("html") {
-        bail!(
-            "{} is no web page ({}), which the renderer does not draw",
-            crate::page::short(url.as_str()),
-            crate::page::cut(&main.content_type, 60)
-        );
-    }
+    settle(&mut page, ready, deadline - READ).await;
     let html = (page.evaluate_with_timeout("document.documentElement.outerHTML", LOOK))
         .as_str()
         .map(str::to_owned)
@@ -373,6 +413,23 @@ async fn drawn(url: &Url, ready: Option<&str>, settings: &Settings) -> Result<Pa
         );
     }
     crate::quiet::reach(&at, &[])?;
+    // The response of the document it ended on, or the first, for a page that changed its address
+    // without a request (`history.pushState`).
+    let mut documents = documents.lock().unwrap_or_else(|p| p.into_inner());
+    let ended = |u: &Url| u.as_str().split('#').next() == at.as_str().split('#').next();
+    let at_end = documents.iter().rposition(|(u, _)| ended(u));
+    let main = match documents.len() {
+        0 => None,
+        _ => Some(documents.swap_remove(at_end.unwrap_or(0)).1),
+    };
+    let main = main.context("the page's own response never came")?;
+    if !main.content_type.contains("html") {
+        bail!(
+            "{} is no web page ({}), which the renderer does not draw",
+            crate::page::short(url.as_str()),
+            crate::page::cut(&main.content_type, 60)
+        );
+    }
     Ok(Page {
         title: crate::quiet::title(&html),
         url: at,
@@ -663,11 +720,13 @@ pub(crate) mod tests {
     async fn a_load_has_nothing_from_any_other() {
         let _one = one_at_a_time().await;
         let web = Web::new(|a| match a.path.as_str() {
-            // The first page leaves everything a page can leave.
+            // The first page leaves everything a page can leave, and reads it back.
             "/set" => Reply::page(
-                "<title>set</title><p>set</p><script>document.cookie = 'js=1; path=/';\
+                "<title>set</title><p id=back></p><script>document.cookie = 'js=1; path=/';\
                  localStorage.setItem('k', 'stored'); sessionStorage.setItem('s', 'stored');\
-                 fetch('/ping');</script>",
+                 fetch('/ping');\
+                 back.textContent = 'cookie=[' + document.cookie + '] local=[' + localStorage.getItem('k') + \
+                 '] session=[' + sessionStorage.getItem('s') + ']';</script>",
             )
             .with("set-cookie", "server=1; Path=/"),
             // The second says what it finds.
@@ -679,10 +738,14 @@ pub(crate) mod tests {
         })
         .await;
         let renderer = web.renderer();
-        renderer
-            .load(&at("http://shop.test/set"), None)
+        let first = (renderer.load(&at("http://shop.test/set"), None))
             .await
             .unwrap();
+        // The state is there for the load that made it: so that the second finding none is a
+        // result, and not an engine that keeps nothing.
+        for kept in ["server=1", "js=1", "local=[stored]", "session=[stored]"] {
+            assert!(first.html.contains(kept), "{kept} in {}", first.html);
+        }
         let page = renderer
             .load(&at("http://shop.test/get"), None)
             .await
@@ -692,8 +755,10 @@ pub(crate) mod tests {
             "{}",
             page.html
         );
-        // And what the first page's own request sent on, the second never did.
+        // The first page's own request carried what it set, and the second page's carried nothing.
         let asked = web.asked.lock().unwrap();
+        let ping = asked.iter().find(|a| a.path == "/ping").unwrap();
+        assert!(ping.cookie.contains("server=1"), "{ping:?}");
         let get = asked.iter().find(|a| a.path == "/get").unwrap();
         assert_eq!(get.cookie, "");
     }
@@ -711,11 +776,11 @@ pub(crate) mod tests {
         "[::ffff:127.0.0.1]",
     ];
 
-    #[tokio::test]
-    async fn a_page_reaches_nothing_on_this_machine_or_its_network() {
-        let _one = one_at_a_time().await;
+    /// A page that asks for each of `hosts` in every way a page can, by script and by markup, and
+    /// marks itself once its script ran to the end.
+    fn page_that_asks_for(hosts: &[&str]) -> String {
         // A script that tries every way a page can ask for an address, for each of them.
-        let tries: String = PRIVATE
+        let tries: String = hosts
             .iter()
             .map(|h| {
                 format!(
@@ -730,7 +795,7 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        let tags: String = PRIVATE
+        let tags: String = hosts
             .iter()
             .map(|h| {
                 format!(
@@ -740,9 +805,61 @@ pub(crate) mod tests {
             })
             .collect();
         // A mark at the end, so that the test knows the script ran to it.
-        let page = format!(
+        format!(
             "<title>p</title><p>a page</p>{tags}<script>{tries} document.body.setAttribute('data-ran', 'yes');</script>"
+        )
+    }
+
+    /// The same page, asking for a host of the public internet (a test's own): what the engine does
+    /// ask for shows up in the web. This is the control of the test below, which would pass just the
+    /// same if no way of asking reached the web at all.
+    #[tokio::test]
+    async fn the_ways_a_page_can_ask_do_reach_the_web_for_a_public_host() {
+        let _one = one_at_a_time().await;
+        let page = page_that_asks_for(&["pub.test"]);
+        let web = Web::new(move |_| Reply::page(&page)).await;
+        let loaded = (web.renderer().load(&at("http://spy.test/"), None)).await;
+        assert!(
+            loaded
+                .as_ref()
+                .is_ok_and(|p| p.html.contains("data-ran=\"yes\"")),
+            "{loaded:?}"
         );
+        let asked = web.asked.lock().unwrap();
+        let paths: std::collections::BTreeSet<&str> = (asked.iter())
+            .filter(|a| a.host == "pub.test")
+            .map(|a| a.path.as_str())
+            .collect();
+        // What the engine asks for, by script and by markup: a script's `fetch`, XHR and `Worker`, and a
+        // `<script>`, `<link>` and `<iframe>`, as written and as a script adds them. Not what it
+        // never asks for, which the page below asks for as well and that therefore shows nothing: an
+        // image, a beacon, and a `WebSocket` and an `EventSource`, which are stubs.
+        let asks = [
+            "/fetch",
+            "/xhr",
+            "/worker.js",
+            "/s.js",
+            "/script",
+            "/c.css",
+            "/link",
+            "/f",
+            "/iframe",
+        ];
+        for way in asks {
+            assert!(paths.contains(way), "{way} not asked for: {paths:?}");
+        }
+        for never in ["/i.png", "/img", "/beacon", "/socket", "/events"] {
+            assert!(
+                !paths.contains(never),
+                "{never} is asked for now: {paths:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_reaches_nothing_on_this_machine_or_its_network() {
+        let _one = one_at_a_time().await;
+        let page = page_that_asks_for(&PRIVATE);
         let web = Web::new(move |a| match a.path.as_str() {
             "/jump" => Reply::redirect("http://127.0.0.1:9/redirected"),
             "/jump-name" => Reply::redirect("http://localhost:9/redirected"),
@@ -915,6 +1032,75 @@ pub(crate) mod tests {
         }
     }
 
+    /// A page that nests a very deep DOM by script, and one whose script recurses without end: a
+    /// stack overflow ends the process, and `catch_unwind` does not see it. Neither overflowed the
+    /// thread's default stack when measured (100,000 deep, in a debug build).
+    async fn deep_page_ends_that_load_only(html: &str) {
+        let html = html.to_owned();
+        let web = Web::new(move |a| match a.path.as_str() {
+            "/deep" => Reply::page(&html),
+            _ => Reply::page("<p>all is well</p>"),
+        })
+        .await;
+        let renderer = web.renderer();
+        let _ = renderer.load(&at("http://deep.test/deep"), None).await;
+        let page = (renderer.load(&at("http://deep.test/fine"), None))
+            .await
+            .unwrap();
+        assert!(page.html.contains("all is well"), "{}", page.html);
+    }
+
+    #[tokio::test]
+    async fn a_dom_a_script_nests_very_deep_ends_that_load_and_not_the_process() {
+        let _one = one_at_a_time().await;
+        deep_page_ends_that_load_only(
+            "<title>deep</title><script>let at = document.body; \
+             for (let i = 0; i < 30000; i++) { const d = document.createElement('div'); \
+             at.appendChild(d); at = d; }</script>",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_script_that_recurses_without_end_ends_that_load_and_not_the_process() {
+        let _one = one_at_a_time().await;
+        deep_page_ends_that_load_only(
+            "<title>deep</title><script>function f() { return f() + 1; } f();</script>",
+        )
+        .await;
+    }
+
+    /// A document nested forty thousand deep holds the engine's thread for far longer than a load
+    /// has (the time grows as the square of the depth: 20 s at twenty thousand, in a debug build),
+    /// and native code is not something it can cut off. The caller gives up, and the next load is
+    /// drawn by a new thread, at once.
+    #[tokio::test]
+    async fn a_thread_stuck_on_a_page_is_left_and_the_next_load_is_drawn_by_another() {
+        let _one = one_at_a_time().await;
+        let depth = 40_000;
+        let html = format!(
+            "<title>deep</title>{}x{}",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        let web = Web::new(move |a| match a.path.as_str() {
+            "/deep" => Reply::page(&html),
+            _ => Reply::page("<p>all is well</p>"),
+        })
+        .await;
+        let renderer = web.renderer();
+        let began = Instant::now();
+        let stuck = renderer.load(&at("http://deep.test/deep"), None).await;
+        assert!(stuck.is_err(), "{stuck:?}");
+        let gave_up = began.elapsed();
+        assert!(gave_up < Duration::from_secs(25), "{gave_up:?}");
+        let page = (renderer.load(&at("http://deep.test/fine"), None))
+            .await
+            .unwrap();
+        assert!(page.html.contains("all is well"), "{}", page.html);
+        assert!(began.elapsed() < gave_up + Duration::from_secs(8));
+    }
+
     /// Fills V8's heap to its limit, which is gigabytes: run it by name.
     #[tokio::test]
     #[ignore = "fills V8's heap to its limit, which is gigabytes"]
@@ -925,6 +1111,90 @@ pub(crate) mod tests {
         )
         .await;
         assert!(took < Duration::from_secs(30), "{took:?}");
+    }
+
+    /// A page the site serves with its first word and ends up elsewhere by a script (the engine
+    /// does not follow a `<meta http-equiv=refresh>`, which is tried too, and would be the same):
+    /// the status and the headers that are judged are the last page's, and not the first's (a check
+    /// behind a stub that said 200 would show as 200).
+    #[tokio::test]
+    async fn the_status_judged_is_that_of_the_page_it_ended_on() {
+        let _one = one_at_a_time().await;
+        let web = Web::new(|a| match a.path.as_str() {
+            "/by-script" => Reply::page(
+                "<p>stub</p><script>setTimeout(() => { location.href = '/blocked'; }, 50);</script>",
+            ),
+            "/by-meta" => Reply::page(
+                "<p>stub</p><meta http-equiv=\"refresh\" content=\"0;url=/blocked\">",
+            ),
+            "/blocked" => Reply::of(403, "text/html", "<title>blocked</title><p>no entry</p>")
+                .with("cf-mitigated", "challenge"),
+            _ => Reply::page("<p>hi</p>"),
+        })
+        .await;
+        let renderer = web.renderer();
+        for path in ["/by-script", "/by-meta"] {
+            let page = (renderer.load(&at(&format!("http://stub.test{path}")), None))
+                .await
+                .unwrap();
+            let (status, check) = match page.url.path() {
+                "/blocked" => (403, true),
+                _ => (200, false),
+            };
+            assert_eq!(page.status, status, "{path}: {page:?}");
+            assert_eq!(
+                page.headers.contains("cf-mitigated: challenge"),
+                check,
+                "{path}"
+            );
+            // The script's page is the one that moves on, so that this would fail if the status
+            // stayed with the first document.
+            if path == "/by-script" {
+                assert_eq!(page.url.path(), "/blocked", "{page:?}");
+            }
+        }
+    }
+
+    /// A page whose text never stops changing is read at the end of its time, as far as it got, and
+    /// is not a failure.
+    #[tokio::test]
+    async fn a_page_that_keeps_changing_is_read_when_its_time_is_up() {
+        let _one = one_at_a_time().await;
+        let web = Web::new(|_| {
+            Reply::page(
+                "<p>always more</p><script>setInterval(() => { document.body.appendChild(\
+                 document.createTextNode(' more')); }, 50);</script>",
+            )
+        })
+        .await;
+        let began = Instant::now();
+        let page = (web.renderer().load(&at("http://busy.test/"), None))
+            .await
+            .unwrap();
+        assert!(page.html.contains("always more"));
+        assert!(
+            began.elapsed() < Duration::from_secs(9),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    /// A renderer won't start with the guard lifted, and the file of roots goes when it stops.
+    #[tokio::test]
+    async fn it_does_not_start_with_the_guard_lifted_and_its_roots_go_when_it_stops() {
+        let _one = one_at_a_time().await;
+        // SAFETY: every test that starts a renderer holds `one_at_a_time`.
+        unsafe { std::env::set_var(LIFT, "1") };
+        let lifted = Renderer::through("http://127.0.0.1:9");
+        unsafe { std::env::remove_var(LIFT) };
+        assert!(lifted.is_err());
+        let web = Web::new(|_| Reply::page("<p>hi</p>")).await;
+        let renderer = web.renderer();
+        renderer.load(&at("http://hi.test/"), None).await.unwrap();
+        let roots = std::path::PathBuf::from(std::env::var_os("SSL_CERT_FILE").unwrap());
+        assert!(roots.exists(), "{roots:?}");
+        renderer.stop().await;
+        assert!(!roots.exists(), "{roots:?}");
     }
 
     #[test]

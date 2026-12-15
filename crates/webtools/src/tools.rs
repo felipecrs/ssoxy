@@ -2951,7 +2951,7 @@ fn by(via: Via, isolated: bool) -> &'static str {
     }
 }
 
-fn trace_line(host: &str, by: &str, what: &str) {
+pub(crate) fn trace_line(host: &str, by: &str, what: &str) {
     let line = crate::printable(&format!("ssoxy web: {host} in {by}: {what}"));
     #[cfg(test)]
     TRACED.with(|t| t.borrow_mut().push(line.clone()));
