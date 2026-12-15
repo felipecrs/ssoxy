@@ -55,7 +55,7 @@ fn main() {
     mode("hang");
     rt.block_on(a_browser_that_hangs(&starts));
     mode("race");
-    rt.block_on(a_policy_that_comes_with_a_probe_s_answer());
+    rt.block_on(a_policy_that_comes_with_the_answer_to_a_probe());
     println!("late_policy: ok");
 }
 
@@ -239,12 +239,13 @@ async fn a_browser_that_hangs(starts: &Path) {
 /// The policy line comes the moment after the answer to the page's first probe (`no context`, here
 /// and always): the probe's error and the browser's end race, and the page must fail with the
 /// policy whichever comes first. Many browsers, since the window is short.
-async fn a_policy_that_comes_with_a_probe_s_answer() {
+async fn a_policy_that_comes_with_the_answer_to_a_probe() {
     let url = Url::parse("https://page.test/").unwrap();
     for i in 0..12 {
         let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
         let e = browser.open(&url, Load::default()).await.unwrap_err();
         assert!(is_policy(&e), "browser {i}: {e:#}");
+        assert!(format!("{e:#}").contains("your organization disallows remote debugging"));
         browser.shutdown().await;
     }
 }
