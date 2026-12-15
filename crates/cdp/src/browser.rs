@@ -91,7 +91,9 @@ fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
 fn policy_message(browser: BrowserKind, policy: &str) -> String {
     format!(
         "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot load pages \
-         in its own browser, and does not work around it. See {}://policy.",
+         in its own browser, and does not work around it. See {}://policy. If the user agrees, a \
+         Chromium-based browser your organization doesn't manage can load the pages instead, with \
+         their session copied in: they pass --render, or set `web.render` in ssoxy's config.",
         if policy == DEVTOOLS {
             "DevTools"
         } else {
@@ -114,5 +116,21 @@ mod tests {
         for stop in [Stop::TimedOut, Stop::Closed] {
             assert!(attach_allowed(Err(stop.into())).is_err());
         }
+    }
+
+    /// The error of a blocked browser names the policy, and what can be done: load the pages in
+    /// another browser (ADR 0068).
+    #[test]
+    fn the_policy_error_names_the_browser_the_policy_and_the_flag_that_loads_pages_elsewhere() {
+        let said = format!("{:#}", policy_blocked(BrowserKind::Chrome));
+        assert!(
+            said.starts_with("your organization disallows remote debugging in Chrome"),
+            "{said}"
+        );
+        assert!(said.contains("chrome://policy"), "{said}");
+        assert!(
+            said.contains("--render") && said.contains("web.render"),
+            "{said}"
+        );
     }
 }

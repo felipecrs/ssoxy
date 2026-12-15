@@ -1,7 +1,10 @@
 # ADR 0050: `ssoxy web` has its own method and browser
 
 Status: accepted (2026-12-10). Amends [ADR 0015](0015-config-file.md) (the top-level keys) and
-[ADR 0025](0025-consolidate-the-methods.md) (one method loads every page). Comes from
+[ADR 0025](0025-consolidate-the-methods.md) (one method loads every page). Amended by
+[ADR 0068](0068-the-browser-that-loads-the-pages-is-not-the-one-the-session-is-in.md) (2026-12-15):
+`web` also has `render`, the browser that loads the pages under `cookies` and `capture`, while
+`method` and `browser` say where the session is. Comes from
 [#247](https://github.com/felipecrs/ssoxy/issues/247).
 
 ## Context

@@ -74,8 +74,9 @@ Every answer has a `via` field, so an agent can say which browser read the pages
 `method` is the config's `method`. `extension` loads every page of a site you allowed in your running
 browser, through the ssoxy extension, and a page of one you haven't with no session in ssoxy's quiet
 fetch (`tiers` says `quiet`); no other browser loads one. `cookies` and
-`capture` load in ssoxy's own browser, started without a window. `browser` is the browser's id, as
-`--browser` takes it (`chrome`, `edge`, `brave`), when ssoxy knows it.
+`capture` load in ssoxy's own browser, started without a window. `browser` is the id of the browser
+that loaded the pages, as `--browser` and `--render` take it (`chrome`, `edge`, `brave`), when ssoxy
+knows it: with `--render` that is the one it names, not the browser the session was read from.
 
 Right after you upgrade ssoxy, the extension's host that is still running from before reports its
 version as unknown, and ssoxy lists it that way in `extension_not_connected`, until the browser
