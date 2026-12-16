@@ -85,7 +85,9 @@ jobs:
       # One run: the normal suite plus the #[ignore] browser e2e (a real browser on throwaway
       # profiles against the fake upstream), minus the policy tests, which need an enterprise policy
       # set and run in the next step. Through `mise run test`, as a developer runs them: its env
-      # (mise.toml) is every test's own endpoint and folders, and no login page opens. Linux needs a
+      # (mise.toml) is every test's own endpoint and folders, and no login page opens. A test that
+      # fails runs again, twice at most, before the job fails (the ci profile of
+      # .config/nextest.toml, docs/adr/0070-retry-failed-tests-in-ci.md). Linux needs a
       # virtual display for the test that opens a window. `-noreset` stops Xvfb resetting whenever
       # its last client leaves: a headless Chrome's GPU process is a client too, and a windowed
       # Chrome that connects during a reset is dropped ("Missing X server or $DISPLAY"; 6 of 120
@@ -95,7 +97,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
-          mise run test -- -- --include-ignored --skip policy_disallowing --skip firefox_tab
+          mise run test -- --profile ci --run-ignored all
+          -E 'not (test(policy_disallowing) | test(firefox_tab))'
       # Firefox's test is built first, so the time limit below covers only the test.
       - run: mise run test -- -p ssoxy --test firefox --no-run
       # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
@@ -103,7 +106,7 @@ jobs:
       # frame under another site.
       - name: Read a running Firefox
         timeout-minutes: 5
-        run: mise run test -- -p ssoxy --test firefox -- --include-ignored --nocapture
+        run: mise run test -- -p ssoxy --test firefox --run-ignored all --no-capture
       # The browsers' throwaway profiles go to TEMP, which Windows keeps on C:, the runner's slow OS
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
@@ -112,12 +115,15 @@ jobs:
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: mise run test -- -- --include-ignored --skip policy_disallowing --skip firefox_tab
+        run: >-
+          mise run test -- --profile ci --run-ignored all
+          -E 'not (test(policy_disallowing) | test(firefox_tab))'
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
       # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
       # macOS (https://www.chromium.org/administrators/mac-quick-start/), for the machine or for one
-      # user. `--tests` builds what the run above built, minus the doctests.
+      # user. nextest's lines go to stderr, in colour when CARGO_TERM_COLOR says so, so `--color never`
+      # and `2>&1` keep them for the count below.
       - name: Test the enterprise policies
         if: runner.os != 'Windows'
         timeout-minutes: 15
@@ -148,10 +154,10 @@ jobs:
           fi
           with_policy() {
             set_policy "$1" "$4"
-            mise run test -- --tests -- --include-ignored "$2" | tee "$RUNNER_TEMP/policy.out"
+            mise run test -- --color never --run-ignored all -E "test($2)" 2>&1 | tee "$RUNNER_TEMP/policy.out"
             clear_policy
             # The number of tests of that name ($3): a renamed test must not pass unrun.
-            test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq "$3"
+            test "$(grep -c "^ *PASS .* $2$" "$RUNNER_TEMP/policy.out")" -eq "$3"
           }
           # `ssoxy web`'s own browser stops with the policy's name.
           with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 1
@@ -379,6 +385,12 @@ jobs:
   # red. A pull request that changes either can cause or fix it, so there it fails, as it does on
   # master and tags, which is how it gets noticed. `continue-on-error` is on the step, not the job as
   # in the README: a job that fails with it still shows a failed check on the pull request.
+  #
+  # cargo-deny comes from mise (mise.toml), not from EmbarkStudios/cargo-deny-action: that action
+  # builds its Dockerfile on every run, `FROM rust:1.85.0-alpine3.20` from Docker Hub, which refuses
+  # anonymous pulls from a hosted runner: on 2026-12-16 both runs of a pull request lost all four deny
+  # jobs to a 429 from auth.docker.io before cargo-deny started. mise downloads the release from
+  # GitHub, as it does the other tools.
   deny:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -398,11 +410,12 @@ jobs:
           if git diff --quiet HEAD^ HEAD -- Cargo.lock deny.toml; then
             echo "unchanged=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: jdx/mise-action@v5
+      - name: Run cargo-deny
         id: deny
         continue-on-error: ${{ steps.deps.outputs.unchanged == 'true' }}
-        with:
-          command: check ${{ matrix.checks }}
+        # The action's own log level, `error`.
+        run: mise exec -- cargo deny --log-level error check ${{ matrix.checks }}
       - if: steps.deny.outcome == 'failure'
         run: echo "::warning title=cargo-deny::Not caused by this pull request, which leaves Cargo.lock and deny.toml alone, so it only warns here. A new advisory or yank, or an ignore that no longer matches, fails master's run until deny.toml or Cargo.lock deals with it; see this job's log."
 
@@ -664,10 +677,10 @@ jobs:
           name: assets-${{ matrix.target }}
           path: ssoxy-${{ matrix.target }}.*
 
-  # A release tag doesn't run the ci matrix again: its commit must already have passed it after
-  # the merge to master. Running it again on the tag only gave its flaky tests another chance to
-  # fail, and one macOS test held v0.8.0 back three times on a commit master had passed (run
-  # 47338896981). This job finds that run of this workflow (a push to master, this commit) and
+  # A release tag doesn't run the ci matrix again: its commit must pass it on master, and the tag
+  # can go on a commit right after its merge. Running it again on the tag only gave its flaky tests
+  # another chance to fail, and one macOS test held v0.8.0 back three times on a commit master had
+  # passed (run 47338896981). This job finds that run of this workflow (a push to master, this commit) and
   # waits for it while it is still going; packslip and release need it, so nothing is signed or
   # published without it. The build runs beside it.
   tested:
@@ -692,7 +705,7 @@ jobs:
             grep -qvE '^(completed |$)' <<< "$runs" || break
             sleep 30
           done
-          echo "::error title=Not tested on master::$GITHUB_SHA has no successful run of this workflow from a push to master. Tag a commit on master once its run has passed. If that run failed on a flaky test, re-run its failed jobs, then re-run this one."
+          echo "::error title=Not tested on master::$GITHUB_SHA has no successful run of this workflow from a push to master. If master's run of this commit failed, re-run its failed jobs, then re-run this job. If there is no run, the tag is not on a master commit, or its run had not been created yet: re-run this job."
           exit 1
 
   # The browser extension as the Chrome Web Store and Edge Add-ons take it, a release asset:

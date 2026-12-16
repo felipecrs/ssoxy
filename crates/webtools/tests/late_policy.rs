@@ -29,6 +29,14 @@ const POLICY_LINE: &str = "DevTools remote debugging is disallowed by the system
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // cargo-nextest lists a binary's tests with `--list --format terse`, and the ignored ones with
+    // `--ignored` added: this one is a single test, with none ignored.
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("late_policy: test");
+        }
+        return;
+    }
     if let Some(dir) = args.iter().find_map(|a| a.strip_prefix("--user-data-dir=")) {
         fake_browser(Path::new(dir), &args);
     }

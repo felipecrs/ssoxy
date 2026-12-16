@@ -37,6 +37,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # Docker Hub refuses anonymous pulls from a hosted runner (429 and 401): on 2026-12-16 both runs of
+      # a pull request lost all four e2e-sso jobs to it, and one e2e-wayland job. Google's mirror serves
+      # every digest this repo pins from Docker Hub, with no credentials (checked by digest for each
+      # image), and the daemon falls back to Docker Hub for what it doesn't have
+      # (https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images).
+      - name: Pull Docker Hub images through a mirror
+        run: |
+          sudo systemctl stop docker docker.socket
+          config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          echo "$config" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - run: mise run e2e:sso -- ${{ matrix.lab != 'grafana' && format('--{0}', matrix.lab) || '' }}
       # The lab's logs, which the xtask saves before it takes the lab down when a scenario fails.
       - if: failure()
