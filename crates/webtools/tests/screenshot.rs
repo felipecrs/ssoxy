@@ -55,6 +55,15 @@ fn answer(mut conn: TcpStream) {
              <div id=hidden style='display:none'></div>\
              <div style='top:3990px;height:10px;width:10px'></div>"
         ),
+        // A script that adds an element every 0.6 s, the fifth a blue box of 200 by 100 at 0,400:
+        // the page's text stands still from the start, so only the wait for a quiet page takes
+        // the picture with the last one.
+        "/slow" => format!(
+            "<title>slow</title>{style}<main>A slow box.</main>\
+             <script>let n = 0; const t = setInterval(() => {{ const d = document.createElement('div'); \
+             d.style.cssText = ++n == 5 ? 'left:0;top:400px;width:200px;height:100px;background:#00f' \
+             : 'width:1px;height:1px'; document.body.append(d); if (n == 5) clearInterval(t) }}, 600)</script>"
+        ),
         "/screen" => format!(
             "<title>screen</title>{style}<main id=m></main><script>m.textContent = [screen.width, \
              screen.height, innerWidth, innerHeight, devicePixelRatio]\
@@ -139,6 +148,10 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     assert_eq!((px.0, px.1), (1280, 800));
     assert_eq!(at(&px, 300, 200), [255, 0, 0]);
     assert_eq!(at(&px, 50, 200), [255, 255, 255]);
+
+    // A page that is still drawing itself is waited for, and then pictured.
+    let page = take("/slow", Shoot::default()).await;
+    assert_eq!(at(&pixels(&shot(&page).data), 100, 450), [0, 0, 255]);
 
     // A window that the address scrolled (`#far`) is pictured as it shows, not as the page's top;
     // and an element in it, and one past it, come out at their own size.
@@ -237,6 +250,5 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
         (SHOT_SIDE, SHOT_SIDE, true)
     );
 
-    // None of it showed a window or left the browser's profile behind.
     browser.shutdown().await;
 }

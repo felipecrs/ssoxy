@@ -76,7 +76,7 @@ pub struct Page {
 }
 
 /// A picture of a page, as ssoxy's own browser took it: the bytes of a PNG or a JPEG.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Picture {
     pub data: Vec<u8>,
     /// `image/png` or `image/jpeg`.
@@ -86,6 +86,20 @@ pub struct Picture {
     pub height: u32,
     /// The page or the element was larger than ssoxy takes, so the picture is its top left.
     pub cut: bool,
+}
+
+/// Its size and format, not its bytes: a `{:?}` of a page would print a megabyte of them.
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Picture({} {}x{}, {} bytes)",
+            self.mime,
+            self.width,
+            self.height,
+            self.data.len()
+        )
+    }
 }
 
 impl Page {

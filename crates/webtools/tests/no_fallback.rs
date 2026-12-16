@@ -193,7 +193,12 @@ fn only_the_quiet_module_uses_the_quiet_http_client() {
 #[test]
 fn only_screenshot_reads_the_web_of_ssoxys_own_browser() {
     for (file, text) in sources() {
-        if file == "webtools/src/tools/screenshot.rs" || file == "webtools/src/tools.rs" {
+        // `tools.rs` sets it once, in `with_pictures`; every tool in it would read it as `self.pictures`.
+        if file == "webtools/src/tools.rs" {
+            assert_eq!(shipped(&text).matches(".pictures").count(), 1, "{file}");
+            continue;
+        }
+        if file == "webtools/src/tools/screenshot.rs" {
             continue;
         }
         assert!(

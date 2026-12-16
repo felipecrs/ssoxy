@@ -47,13 +47,22 @@ A site that turns automated browsers away and loads only in your own browser (a 
 `"browser": "user"`) has no picture: it fails as `unsupported`, and `fetch` reads it.
 
 A captcha, a sign-in page or a consent page is `needs_user`, as for `fetch`: ssoxy never answers one,
-and takes no picture of it. A page that answers an error (a 404, a 500) is pictured, with a warning:
+and takes no picture of it. As for `fetch`, a page with a long body of text (over 1,500 characters) is
+not taken for one that only asks, so a long consent notice over an article is pictured as it shows. A page that answers an error (a 404, a 500) is pictured, with a warning:
 what it shows is what a person would see.
+
+## How long it takes
+
+The page is taken once it is quiet: no request finished, no element added and no change of height for
+1.2 seconds, and 12 seconds at most. A page that never stops (a dashboard that refreshes) costs the
+12. In the author's browser: `example.com` 5 seconds, a selector that matches nothing 18 (it waits for
+one), a Grafana dashboard 12, and one panel of it 25.
 
 ## What it leaves out
 
-- It doesn't scroll, click or type: the picture is of the page as it loads. Images a page loads
-  lazily, below the window, are missing from a `--full-page` picture.
+- It doesn't click or type, and it scrolls only to bring an element of `--selector` into view, which
+  the page sees. Images a page loads lazily, below the window, are missing from a `--full-page`
+  picture.
 - A page that scrolls inside its own container, as a dashboard or a mail app does, is only as tall
   as the window to the browser: `--full-page` gives the window. Take its parts with `--selector`
   ([#334](https://github.com/felipecrs/ssoxy/issues/334)).

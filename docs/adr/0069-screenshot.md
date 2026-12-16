@@ -50,7 +50,9 @@ tool of its own, which an agent calls when text won't do, and `fetch` stays the 
   it is `unsupported`, not the `extension_required` that ssoxy's own browser would answer, which
   tells the user to use the method they already use.
 - **A picture is no way around a check.** A captcha, a sign-in or a consent page is `needs_user`,
-  with no picture of it. A page that answers an error is pictured, with a warning: its error page
+  with no picture of it, by the rule `fetch` has: a page with over 1,500 characters of text is not
+  taken for a wall that only asks, and is pictured. A picture of a wall is what the person sees, and
+  holds no session of its own. A page that answers an error is pictured, with a warning: its error page
   is what a person sees, and an agent checking something it built wants it.
 - **The answer is an image, not text.** The MCP tool sends the picture as an image content block
   next to the JSON of its address, title, size and `via`, which holds no bytes. The same bytes as
@@ -64,16 +66,18 @@ tool of its own, which an agent calls when text won't do, and `fetch` stays the 
   are hidden for the picture (`Emulation.setScrollbarsHidden`), which takes 15 pixels of the page.
 - **Size is capped.** A picture is at most 6,000 pixels each way, and a larger page or element is
   cut at its top left, with a warning. A model downsizes what is larger, and a page that is miles
-  long would be megabytes. Before the picture the page has 5 seconds at most to load its fonts and
-  the images it loads at once, and one frame to draw.
+  long would be megabytes. The page is taken once it is quiet (no request finished, no element added, no change of height
+  for 1.2 seconds, 12 at most), and then has up to 5 seconds for its fonts, 5 for the images it loads
+  at once and half a second for two frames. A page at a path the marks name (a captcha, a sign-in)
+  is refused at once, with no wait.
 
 ## Alternatives
 
 - **The user's browser, through `captureVisibleTab`.** Above: it moves the user's tab, and it
   needs a new message in the extension.
 - **A second key to choose the browser for pictures.** Not needed: `--browser`, `--render` and the
-  config already pick the browser, and the one for pictures follows them. If a user wants a
-  browser kept for pictures, `--render` on the command line does it.
+  config already pick the browser, and the one for pictures follows them. With `--render`,
+  `ssoxy web screenshot` uses that browser, as every other tool does.
 - **`web.render` as an object** (`method`, `browser`, `profile`), which the issue floated. Not
   adopted: this tool needed none of it, and `render`, `method` and `browser` already say where the
   session is and who loads the pages (ADR 0068's table). A `profile` for the browser that loads the
@@ -111,10 +115,11 @@ ssoxy's own browser is a headless Brave on a throwaway profile, on Windows 11, 2
 
 | Case | Result |
 |---|---|
-| `https://example.com`, defaults | 1280×800 PNG, 47,452 bytes, 5 s |
+| `https://example.com`, defaults | 1280×800 PNG, 47,452 bytes, 5 s (4 to 5 s over runs) |
+| The same, with a selector that matches nothing | `not_found` after 18 s: it waits for one |
 | A busy Grafana dashboard (`play.grafana.org`), window | PNG 251,097 bytes; JPEG 117,082 bytes |
 | The same, `--full-page` | 1280×800: the page scrolls inside a container, so the browser sees it as tall as the window |
-| One panel below the fold, by `--selector` | 852×258 PNG, 28,486 bytes |
+| One panel below the fold, by `--selector` | 852×258 PNG, 28,486 bytes, 25 s: the dashboard never stops asking, so the 12 s of waiting for quiet are spent |
 | An element that isn't there | `not_found`, no image |
 | `width` 50 | `invalid_input`: "`width` is 50: it must be from 200 to 3840" |
 | MCP `tools/call`, `format: jpeg`, 800×600 | content `text` and `image/jpeg`; `structuredContent` is 199 characters, with no bytes |

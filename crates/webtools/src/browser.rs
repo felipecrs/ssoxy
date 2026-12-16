@@ -1622,7 +1622,7 @@ impl Tab {
     /// (a dashboard's spinner) does long before it is done. A picture is of what a person would
     /// see once the page is quiet: no request finished, no element added and no change of height
     /// for [`QUIET`], or [`SHOT_SETTLE`] at most.
-    async fn quiet_down(&self, selector: Option<&str>) {
+    async fn quiet_down(&self, marks: &Marks, selector: Option<&str>) {
         // An element is brought into view each time, as a person would scroll to it: a page that
         // scrolls in a box of its own (a dashboard) draws nothing of it outside that box, and one
         // that draws what is in view (a chart) draws it.
@@ -1634,9 +1634,13 @@ impl Tab {
                  catch {{ return true }} }})()"
             )
         });
+        // A page at a path the marks name (a captcha, a sign-in) is refused as it stands: no wait.
+        let stops = serde_json::to_string(&marks.stops()).expect("strings serialize");
+        let at = crate::page::AT_PATH_JS;
         let probe = format!(
             "[globalThis.performance?.getEntriesByType?.('resource')?.length ?? 0, \
-             document.getElementsByTagName('*').length, document.documentElement.scrollHeight, {found}]"
+             document.getElementsByTagName('*').length, document.documentElement.scrollHeight, {found}, \
+             {at}({stops}, location.pathname)]"
         );
         let deadline = Instant::now() + SHOT_SETTLE;
         let (mut last, mut still) = (None, Duration::ZERO);
@@ -1653,7 +1657,7 @@ impl Tab {
                 Duration::ZERO
             };
             last = Some(state);
-            if v[3] == true && still >= QUIET {
+            if v[4] == true || (v[3] == true && still >= QUIET) {
                 return;
             }
         }
@@ -1785,7 +1789,8 @@ impl Tab {
         // For a picture, the page is quiet before it is checked and read: what the checks see is
         // what the picture shows, and a late redirect out of the scope is stopped as any other.
         if let Some(shoot) = &load.shoot {
-            self.quiet_down(shoot.selector.as_deref()).await;
+            self.quiet_down(&load.marks, shoot.selector.as_deref())
+                .await;
         }
         if let Some(to) = left() {
             return Err(escaped(to));

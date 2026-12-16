@@ -1379,7 +1379,7 @@ mod tests {
         );
         let json = got.structured_content.unwrap();
         assert_eq!(json["bytes"], 4);
-        assert!(!json.to_string().contains("UE5H"), "{json}");
+        assert!(!json.to_string().contains("iVBOR"), "{json}");
     }
 
     #[tokio::test]

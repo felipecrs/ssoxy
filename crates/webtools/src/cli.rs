@@ -718,6 +718,15 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                         .into());
                     }
                 };
+                // Nor does a folder that is not there cost a page's load.
+                let folder = output.parent().filter(|p| !p.as_os_str().is_empty());
+                if let Some(folder) = folder.filter(|p| !p.is_dir()) {
+                    return Err(Failure::new(
+                        Code::InvalidInput,
+                        format!("`{}` is not a folder", folder.display()),
+                    )
+                    .into());
+                }
                 let shoot = Shoot {
                     selector,
                     full_page,
