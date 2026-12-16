@@ -4132,7 +4132,7 @@ pub(crate) mod tests {
     }
 
     /// A page that holds a picture of itself, as ssoxy's own browser reads it when it is asked for one.
-    fn pictured(url: &str, width: u32, height: u32) -> Page {
+    pub(crate) fn pictured(url: &str, width: u32, height: u32) -> Page {
         Page {
             title: "Ops dashboard".into(),
             shot: Some(Box::new(Picture {
@@ -4224,10 +4224,15 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_page_that_asks_to_sign_in_is_no_picture() {
+        // Even one the browser took a picture of.
+        let page = Page {
+            shot: pictured("about:blank", 1280, 800).shot,
+            ..signin()
+        };
         let w = web_with(
             Via::Own,
             Fake {
-                pages: [("lista.mercadolivre.com.br", signin())].into(),
+                pages: [("lista.mercadolivre.com.br", page)].into(),
                 ..Fake::default()
             },
         );

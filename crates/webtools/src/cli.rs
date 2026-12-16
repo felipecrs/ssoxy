@@ -575,7 +575,8 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         },
         Command::Catalog { .. } => unreachable!("handled above"),
     };
-    let (web, browsers) = web(args)?;
+    let pictures = matches!(command, Command::Screenshot { .. } | Command::Mcp(_));
+    let (web, browsers) = web(args, pictures)?;
     let json = command.json();
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
     // deletes the profile it left (`browser::sweep`).
@@ -1602,7 +1603,9 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
     Ok(0)
 }
 
-fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Vec<Arc<Browser>>)> {
+/// `pictures`: the command can take a picture, so it gets a browser of ssoxy's own for it besides
+/// the one that loads its pages (ADR 0069).
+fn web(b: &BrowserArgs, pictures: bool) -> Result<(Web<Browser>, Vec<Arc<Browser>>)> {
     ssoxy_core::notify::init(b.notify);
     ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
@@ -1622,7 +1625,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Vec<Arc<Browser>>)> {
     // The user's browser gives no picture, so `screenshot` has a browser of ssoxy's own, which
     // starts only when it is asked for one, and finds no page of any other tool (ADR 0069).
     let own = match (method, render) {
-        (Method::Extension, None) => pick(b.browser, &config, first_installed).ok(),
+        (Method::Extension, None) if pictures => pick(b.browser, &config, first_installed).ok(),
         _ => None,
     };
     let Some(own) = own else {

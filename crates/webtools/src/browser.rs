@@ -1572,16 +1572,33 @@ impl Tab {
             return self.load(url, load).await;
         };
         self.size(shoot.width, shoot.height).await?;
+        if let Some(selector) = &shoot.selector {
+            self.parses(selector).await?;
+        }
         self.go(url, load).await?;
-        // Before the page is read, so that what the checks see of it is what the picture will
-        // show: a page that draws itself from requests holds a spinner until now.
-        self.quiet_down(shoot.selector.as_deref()).await;
         let mut page = self.read(url, load).await?;
         if !load.isolated && outside(&load.scope, &page.url) {
             return Err(Escaped { to: page.url }.into());
         }
         page.shot = self.shoot(shoot).await?.map(Box::new);
         Ok(page)
+    }
+
+    /// Fails as `invalid_input` for a selector the browser can't parse, before the page waits for
+    /// a match that can never come.
+    async fn parses(&self, selector: &str) -> Result<()> {
+        let probe = format!(
+            "(() => {{ try {{ document.createDocumentFragment().querySelector({selector:?}); \
+             return '' }} catch (e) {{ return e.message }} }})()"
+        );
+        match self.eval_again(&probe).await?.as_str().unwrap_or_default() {
+            "" => Ok(()),
+            why => Err(Failure::new(
+                Code::InvalidInput,
+                format!("`selector` is not a CSS selector: {why}"),
+            )
+            .into()),
+        }
     }
 
     /// Makes the window the page lays out in `width` by `height` pixels, one per CSS pixel. Its
@@ -1612,7 +1629,8 @@ impl Tab {
         let found = selector.map_or("true".to_owned(), |s| {
             format!(
                 "(() => {{ try {{ const e = document.querySelector({s:?}); \
-                 if (!e) return false; e.scrollIntoViewIfNeeded?.(true); return true }} \
+                 if (!e) return false; e.scrollIntoViewIfNeeded?.(true); \
+                 const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 }} \
                  catch {{ return true }} }})()"
             )
         });
@@ -1650,7 +1668,7 @@ impl Tab {
             const wait = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]); \
             await wait(document.fonts?.ready, 5000); \
             const images = [...document.images].filter((i) => !i.complete && i.loading !== 'lazy'); \
-            await wait(Promise.all(images.map((i) => new Promise((r) => { i.onload = i.onerror = r; }))), 5000); \
+            await wait(Promise.all(images.map((i) => new Promise((r) => { for (const e of ['load', 'error']) i.addEventListener(e, r, { once: true }); }))), 5000); \
             await wait(new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), 500); \
         })()";
         self.eval_again(ready).await?;
@@ -1668,6 +1686,9 @@ impl Tab {
                 };
                 let n = |i: usize| r.get(i).and_then(Value::as_f64).unwrap_or_default();
                 let (left, top, w, h) = (n(0), n(1), n(2), n(3));
+                if w < 1.0 || h < 1.0 {
+                    return Ok(None);
+                }
                 // In the window, it is a part of what the window shows. Past it, the browser draws
                 // the rest, which a page that scrolls in a box of its own leaves out.
                 let inside = left >= 0.0
@@ -1682,21 +1703,31 @@ impl Tab {
                 let n = |k: &str| size[k].as_f64().unwrap_or_default();
                 (0.0, 0.0, n("width"), n("height"), true)
             }
-            (None, false) => (
-                0.0,
-                0.0,
-                f64::from(shoot.width),
-                f64::from(shoot.height),
-                false,
-            ),
+            // What the window shows: the page's top, unless the address scrolled it (`#section`).
+            (None, false) => {
+                let at = self.eval_again("[scrollX, scrollY]").await?;
+                let n = |i: usize| at[i].as_f64().unwrap_or_default();
+                (
+                    n(0),
+                    n(1),
+                    f64::from(shoot.width),
+                    f64::from(shoot.height),
+                    false,
+                )
+            }
         };
         if w < 1.0 || h < 1.0 {
-            bail!("the element the selector matches has no size, so it has nothing to show");
+            bail!("the page has no size, so it has nothing to show");
         }
-        let (cw, ch) = (w.min(side).round(), h.min(side).round());
+        // The pixels the region touches, so that an edge that falls between two is not cut.
+        let (x0, y0) = (x.floor(), y.floor());
+        let (cw, ch) = (
+            ((x + w.min(side)).ceil() - x0).min(side),
+            ((y + h.min(side)).ceil() - y0).min(side),
+        );
         let mut params = json!({
             "format": if shoot.jpeg { "jpeg" } else { "png" },
-            "clip": { "x": x.round(), "y": y.round(), "width": cw, "height": ch, "scale": 1 },
+            "clip": { "x": x0, "y": y0, "width": cw, "height": ch, "scale": 1 },
             "captureBeyondViewport": beyond,
             "fromSurface": true,
         });
@@ -1751,6 +1782,11 @@ impl Tab {
             bail!("{} did not load: {err}", crate::page::short(url.as_str()));
         }
         self.settle(load).await?;
+        // For a picture, the page is quiet before it is checked and read: what the checks see is
+        // what the picture shows, and a late redirect out of the scope is stopped as any other.
+        if let Some(shoot) = &load.shoot {
+            self.quiet_down(shoot.selector.as_deref()).await;
+        }
         if let Some(to) = left() {
             return Err(escaped(to));
         }

@@ -25,8 +25,8 @@ as an image, with the page's address, title and size in the answer's JSON.
 | `--output` | The file to save, which ends in `.png` or `.jpg`: the ending says the format. The MCP tool takes `format` (`png` or `jpeg`, about half the size) instead and saves nothing. |
 
 A page or an element larger than 6,000 pixels either way is cut at its top left, and the answer
-says so in `warnings`. A selector that matches nothing fails as `not_found`, and one that isn't a
-CSS selector as `invalid_input`.
+says so in `warnings`. A selector that matches nothing, or only an element with no size (a hidden one), fails as
+`not_found`, and one that isn't a CSS selector as `invalid_input`.
 
 ## Where the page loads
 
@@ -43,6 +43,9 @@ Chromium-based browser installed (Chrome, Edge, Brave, Chromium or Vivaldi).
   comes through the extension, for a site you allowed in its popup and have in `allow`; any other
   page loads with no session. Every other tool still loads its pages in your browser.
 
+A site that turns automated browsers away and loads only in your own browser (a catalog entry marked
+`"browser": "user"`) has no picture: it fails as `unsupported`, and `fetch` reads it.
+
 A captcha, a sign-in page or a consent page is `needs_user`, as for `fetch`: ssoxy never answers one,
 and takes no picture of it. A page that answers an error (a 404, a 500) is pictured, with a warning:
 what it shows is what a person would see.
@@ -52,9 +55,10 @@ what it shows is what a person would see.
 - It doesn't scroll, click or type: the picture is of the page as it loads. Images a page loads
   lazily, below the window, are missing from a `--full-page` picture.
 - A page that scrolls inside its own container, as a dashboard or a mail app does, is only as tall
-  as the window to the browser: `--full-page` gives the window. Take its parts with `--selector`.
+  as the window to the browser: `--full-page` gives the window. Take its parts with `--selector`
+  ([#334](https://github.com/felipecrs/ssoxy/issues/334)).
 - A selector finds elements of the page itself, not those inside a frame or a shadow root.
-- A chart drawn on a canvas stays pixels. There is no SVG to hand back, which would let an agent
-  restyle it.
+- A chart drawn on a canvas stays pixels, and an `<svg>` too: there is no SVG to hand back, which
+  would let an agent restyle it ([#335](https://github.com/felipecrs/ssoxy/issues/335)).
 - The page sees a window of the size you asked for, and a desktop's screen as it always does, but
   with no scrollbar.

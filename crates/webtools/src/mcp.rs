@@ -1334,6 +1334,54 @@ mod tests {
         }
     }
 
+    /// `screenshot` through an in-process client: the picture is image content next to the
+    /// structured answer, which holds none of its bytes.
+    #[tokio::test]
+    async fn a_picture_is_image_content_and_its_json_holds_no_bytes() {
+        let page = crate::tools::tests::pictured("https://grafana.test/d/ops", 1280, 800);
+        let web = crate::tools::tests::web(vec![("grafana.test", page)]);
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
+        let host = asking(false, None);
+        let info = rmcp::ClientHandler::get_info(&host);
+        let mut seen = rmcp::model::InitializeResult::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        );
+        seen.protocol_version = rmcp::model::ProtocolVersion::V_2025_11_25;
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let s = tokio::spawn(async move {
+            let _ = rmcp::service::serve_directly::<RoleServer, _, _, _, _>(server, a, Some(info))
+                .waiting()
+                .await;
+        });
+        let client = rmcp::service::serve_directly::<rmcp::RoleClient, _, _, _, _>(
+            host,
+            b,
+            Some(seen.into()),
+        );
+        let args = serde_json::json!({ "url": "https://grafana.test/d/ops" });
+        let call = rmcp::model::CallToolRequestParams::new("screenshot")
+            .with_arguments(serde_json::from_value(args).unwrap());
+        let got = client.call_tool(call).await.unwrap();
+        s.abort();
+        assert_eq!(got.is_error, Some(false), "{got:?}");
+        let image = got
+            .content
+            .iter()
+            .find_map(|c| c.as_image())
+            .expect("an image block");
+        assert_eq!(image.mime_type, "image/png");
+        assert_eq!(
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &image.data)
+                .unwrap(),
+            [0x89, b'P', b'N', b'G']
+        );
+        let json = got.structured_content.unwrap();
+        assert_eq!(json["bytes"], 4);
+        assert!(!json.to_string().contains("UE5H"), "{json}");
+    }
+
     #[tokio::test]
     async fn a_host_that_can_ask_waits_for_the_user_and_goes_on_with_the_same_call() {
         let host = asking(true, Some(ElicitationAction::Accept));

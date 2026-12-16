@@ -45,6 +45,10 @@ tool of its own, which an agent calls when text won't do, and `fetch` stays the 
   for a host in `allow` that the user allowed in the extension, and any other host loads with none.
   The other tools are unchanged, and `crates/webtools/tests/no_fallback.rs` still holds: the browser
   of the user's `Web` never starts ssoxy's, and the second `Web` is a different one (`Web::pictures`).
+  Only `screenshot` and `mcp` build it, and a source test (`no_fallback.rs`) fails when another file
+  reads it. A site that loads only in the user's browser (`"browser": "user"`) has no picture:
+  it is `unsupported`, not the `extension_required` that ssoxy's own browser would answer, which
+  tells the user to use the method they already use.
 - **A picture is no way around a check.** A captcha, a sign-in or a consent page is `needs_user`,
   with no picture of it. A page that answers an error is pictured, with a warning: its error page
   is what a person sees, and an agent checking something it built wants it.
@@ -78,7 +82,7 @@ tool of its own, which an agent calls when text won't do, and `fetch` stays the 
   say reopens it.
 - **SVG.** It would let an agent restyle a chart, but a page draws most of them on a canvas, and a
   page's `<svg>` needs the styles of the page inlined to be worth anything. Not built; the element
-  as pixels is. Tracked in a follow-up issue.
+  as pixels is. Tracked in [#335](https://github.com/felipecrs/ssoxy/issues/335).
 - **Scrolling to load lazy images before a full-page picture.** It reads a page the way a person
   doesn't (the page sees the scrolls), and a picture that lacks the images below the window says so
   in the docs. Not built.

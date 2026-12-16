@@ -4,6 +4,7 @@
 //! browser to run it in (`brave`).
 use ssoxy_core::config::BrowserKind;
 use ssoxy_webtools::browser::{Browse, Browser, Load, SHOT_SIDE, Shoot, Via};
+use ssoxy_webtools::failure::{Code, Failure};
 use ssoxy_webtools::page::{Page, Picture};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -45,6 +46,14 @@ fn answer(mut conn: TcpStream) {
              <script>setTimeout(() => {{ const d = document.createElement('div'); d.id = 'late'; \
              d.style.cssText = 'left:0;top:400px;width:200px;height:100px;background:#00f'; \
              document.body.append(d) }}, 1200)</script>"
+        ),
+        // 4000 tall, with a blue box of 300 by 200 at 0,2000 that `#far` scrolls the window to, and
+        // a hidden one.
+        "/far" => format!(
+            "<title>far</title>{style}<main>A far box.</main>\
+             <div id=far style='left:0;top:2000px;width:300px;height:200px;background:#00f'></div>\
+             <div id=hidden style='display:none'></div>\
+             <div style='top:3990px;height:10px;width:10px'></div>"
         ),
         "/screen" => format!(
             "<title>screen</title>{style}<main id=m></main><script>m.textContent = [screen.width, \
@@ -117,6 +126,11 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
         browser.open(&url(path), load).await.unwrap()
     };
 
+    let by = |selector: &str| Shoot {
+        selector: Some(selector.into()),
+        ..Shoot::default()
+    };
+
     // The window, 1280 by 800 as asked for: the red box is where the page put it.
     let page = take("/page", Shoot::default()).await;
     let got = shot(&page);
@@ -125,6 +139,37 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     assert_eq!((px.0, px.1), (1280, 800));
     assert_eq!(at(&px, 300, 200), [255, 0, 0]);
     assert_eq!(at(&px, 50, 200), [255, 255, 255]);
+
+    // A window that the address scrolled (`#far`) is pictured as it shows, not as the page's top;
+    // and an element in it, and one past it, come out at their own size.
+    let page = take("/far#far", Shoot::default()).await;
+    let px = pixels(&shot(&page).data);
+    assert_eq!((px.0, px.1), (1280, 800));
+    assert_eq!(at(&px, 10, 10), [0, 0, 255]);
+    assert_eq!(at(&px, 600, 10), [255, 255, 255]);
+    for path in ["/far#far", "/far"] {
+        let page = take(path, by("#far")).await;
+        let px = pixels(&shot(&page).data);
+        assert_eq!((px.0, px.1), (300, 200), "{path}");
+        assert_eq!(at(&px, 0, 0), [0, 0, 255], "{path}");
+        assert_eq!(at(&px, 299, 199), [0, 0, 255], "{path}");
+    }
+
+    // A selector the browser can't parse fails at once, as the agent's mistake.
+    let load = Load {
+        ready: Some("a[".into()),
+        shoot: Some(Box::new(by("a["))),
+        isolated: true,
+        ..Load::default()
+    };
+    let started = std::time::Instant::now();
+    let e = browser.open(&url("/far"), load).await.unwrap_err();
+    assert_eq!(Failure::of(&e).code, Code::InvalidInput, "{e:#}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+
+    // An element with no size shows nothing, so it is no picture.
+    let page = take("/far", by("#hidden")).await;
+    assert!(page.shot.is_none());
 
     // The page sees the window it has, and the desktop's screen it always shows (ADR 0026).
     let page = take("/screen", Shoot::default()).await;
@@ -142,10 +187,6 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     assert_eq!((shot(&page).width, shot(&page).height), (375, 667));
 
     // An element, cut out of the page at its own size.
-    let by = |selector: &str| Shoot {
-        selector: Some(selector.into()),
-        ..Shoot::default()
-    };
     let page = take("/page", by("#box")).await;
     let px = pixels(&shot(&page).data);
     assert_eq!((px.0, px.1), (600, 300));

@@ -81,7 +81,9 @@ impl<B: Browse> Web<B> {
     pub async fn screenshot(&self, url: &str, shoot: Shoot) -> Result<Screenshot> {
         if self.browser.via() == Via::User {
             return match &self.pictures {
-                Some(own) => Box::pin(own.screenshot(url, shoot)).await,
+                Some(own) => Box::pin(own.screenshot(url, shoot))
+                    .await
+                    .map_err(user_only),
                 None => Err(Failure::new(
                     Code::Unsupported,
                     "ssoxy takes pictures in a browser of its own, and none is installed",
@@ -121,7 +123,7 @@ impl<B: Browse> Web<B> {
                     Some(selector) => Failure::new(
                         Code::NotFound,
                         format!(
-                            "nothing on {} matches `{}`",
+                            "nothing on {} matches `{}`, or what matches has no size",
                             crate::page::short(page.url.as_str()),
                             crate::page::line(selector, SELECTOR_MAX)
                         ),
@@ -164,6 +166,28 @@ impl<B: Browse> Web<B> {
     }
 }
 
+/// A site that loads only in the user's own browser is no picture: the answer of the browser of
+/// ssoxy's own says to use the extension method, which is what the user has.
+fn user_only(e: anyhow::Error) -> anyhow::Error {
+    let Some(f) = e
+        .downcast_ref::<Failure>()
+        .filter(|f| f.code == Code::ExtensionRequired)
+    else {
+        return e;
+    };
+    let host = f.host.clone().unwrap_or_default();
+    Failure::new(
+        Code::Unsupported,
+        format!(
+            "{host} turns automated browsers away: ssoxy loads it only in the user's own browser, \
+             and takes a picture only in a browser of its own."
+        ),
+    )
+    .host(host)
+    .agent("Read the page with `fetch`, which loads it in the user's browser.")
+    .into()
+}
+
 /// `shoot`'s limits, as an argument's failure says them.
 fn check(shoot: &Shoot) -> Result<()> {
     let wrong = |what: String| -> anyhow::Error { Failure::new(Code::InvalidInput, what).into() };
@@ -184,4 +208,28 @@ fn check(shoot: &Shoot) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_site_of_the_users_browser_only_is_unsupported_for_a_picture() {
+        let own: anyhow::Error = Failure::new(Code::ExtensionRequired, "use the extension method")
+            .host("google.com")
+            .into();
+        let got = user_only(own);
+        let f = got.downcast_ref::<Failure>().unwrap();
+        assert_eq!(f.code, Code::Unsupported);
+        assert_eq!(f.host.as_deref(), Some("google.com"));
+        assert!(
+            f.message
+                .starts_with("google.com turns automated browsers away")
+        );
+        // Any other failure is as it was.
+        let other: anyhow::Error = Failure::new(Code::NotFound, "nothing").into();
+        let got = user_only(other);
+        assert_eq!(got.downcast_ref::<Failure>().unwrap().code, Code::NotFound);
+    }
 }
