@@ -137,8 +137,8 @@ before anything else that moves focus.
 
 ## Limitations
 
-- Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
-  rebuilt-rarely cache, so this is reproducible enough.
+- Chrome is pinned to one MSI by SHA-256 (`CHROME_MSI_SHA256` in `e2e/src/consts.rs`), and the
+  URL always serves the latest, so each Chrome release fails the job until the pin is bumped.
 - Only one local run can go at a time, since runs share the VM's container and cache.
 - Clipboard history in the VM records nothing, not even a copy made in Notepad, until Suggested
   actions is off too (ADR 0007, "The clipboard"), so `e2e/logon.ps1` turns history on and Suggested
