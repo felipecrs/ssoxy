@@ -1,7 +1,7 @@
 //! `ssoxy web`: web search, pages as Markdown, and product and cashback search for agents, all
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
-use crate::browser::{Browser, Via};
+use crate::browser::{Browser, Shoot, Via};
 use crate::check::{Checked, Env, Results, Run};
 use crate::draft;
 use crate::failure::{Code, Failure};
@@ -77,6 +77,29 @@ pub enum Command {
         /// `GET`, which a page that changes something on a `GET` would do again.
         #[arg(long)]
         request: Option<String>,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Save a picture of a page, or of one element of it, as a PNG or a JPEG, taken in a browser
+    /// that ssoxy starts without a window, with your session where `fetch` would use it.
+    Screenshot {
+        url: String,
+        /// Where to save it: a file that ends in `.png` or `.jpg`.
+        #[arg(long)]
+        output: std::path::PathBuf,
+        /// A CSS selector: the picture is of the first element it matches (a chart, a panel, a
+        /// form), and ssoxy waits for one to show. Without it, the page.
+        #[arg(long)]
+        selector: Option<String>,
+        /// The whole page from its top, up to 6000 pixels, in place of the part a window shows.
+        #[arg(long)]
+        full_page: bool,
+        /// The window's width in pixels, 200 to 3840: 375 for a phone.
+        #[arg(long, default_value_t = Shoot::default().width)]
+        width: u32,
+        /// The window's height in pixels, 200 to 3840.
+        #[arg(long, default_value_t = Shoot::default().height)]
+        height: u32,
         #[command(flatten)]
         out: Out,
     },
@@ -399,6 +422,7 @@ impl Command {
             Command::Search { .. } => "web search",
             Command::Fetch { .. } => "web fetch",
             Command::Probe { .. } => "web probe",
+            Command::Screenshot { .. } => "web screenshot",
             Command::Products { .. } => "web products",
             Command::Stays { .. } => "web stays",
             Command::Flights { .. } => "web flights",
@@ -425,6 +449,7 @@ impl Command {
         let address = match self {
             Command::Fetch { url, .. }
             | Command::Probe { url, .. }
+            | Command::Screenshot { url, .. }
             | Command::Catalog {
                 command: CatalogCommand::New { url, .. },
             } => url,
@@ -447,6 +472,7 @@ impl Command {
             Command::Search { out, .. }
             | Command::Fetch { out, .. }
             | Command::Probe { out, .. }
+            | Command::Screenshot { out, .. }
             | Command::Products { out, .. }
             | Command::Stays { out, .. }
             | Command::Flights { out, .. }
@@ -532,6 +558,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         Command::Search { out, .. }
         | Command::Fetch { out, .. }
         | Command::Probe { out, .. }
+        | Command::Screenshot { out, .. }
         | Command::Products { out, .. }
         | Command::Stays { out, .. }
         | Command::Flights { out, .. }
@@ -548,7 +575,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         },
         Command::Catalog { .. } => unreachable!("handled above"),
     };
-    let (web, browser) = web(args)?;
+    let (web, browsers) = web(args)?;
     let json = command.json();
     // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
     // deletes the profile it left (`browser::sweep`).
@@ -568,7 +595,9 @@ async fn async_dispatch(command: Command) -> Result<u8> {
     };
     // ssoxy's own browser quits and its profile goes, with the user's cookies copied into it, on
     // success and on error alike.
-    browser.shutdown().await;
+    for browser in browsers {
+        browser.shutdown().await;
+    }
     done
 }
 
@@ -660,6 +689,45 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
         } => {
             Box::pin(async move {
                 let got = Box::pin(web.probe(&url, &selects, request.as_deref())).await?;
+                answer(&out, &got)
+            })
+            .await
+        }
+        Command::Screenshot {
+            url,
+            output,
+            selector,
+            full_page,
+            width,
+            height,
+            out,
+        } => {
+            Box::pin(async move {
+                // The file's ending says the format, and a wrong one fails before a page loads.
+                let jpeg = match output.extension().and_then(|e| e.to_str()) {
+                    Some(e) if e.eq_ignore_ascii_case("png") => false,
+                    Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => {
+                        true
+                    }
+                    _ => {
+                        return Err(Failure::new(
+                            Code::InvalidInput,
+                            format!("`{}` must end in .png or .jpg", output.display()),
+                        )
+                        .into());
+                    }
+                };
+                let shoot = Shoot {
+                    selector,
+                    full_page,
+                    jpeg,
+                    width,
+                    height,
+                };
+                let mut got = Box::pin(web.screenshot(&url, shoot)).await?;
+                std::fs::write(&output, &got.image)
+                    .with_context(|| format!("saving the picture to {}", output.display()))?;
+                got.path = Some(output.display().to_string());
                 answer(&out, &got)
             })
             .await
@@ -1534,7 +1602,7 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
     Ok(0)
 }
 
-fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
+fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Vec<Arc<Browser>>)> {
     ssoxy_core::notify::init(b.notify);
     ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
@@ -1550,11 +1618,35 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     // `extension` start (ADR 0068).
     let method = b.method.unwrap_or_else(|| config.web_method());
     let render = b.render.or_else(|| config.web_render());
-    let Browsers { session, loads } =
-        browsers(method, b.browser, render, &config, first_installed)?;
+    let (web, browser) = build(b, &paths, &config, method, render, attended, true)?;
+    // The user's browser gives no picture, so `screenshot` has a browser of ssoxy's own, which
+    // starts only when it is asked for one, and finds no page of any other tool (ADR 0069).
+    let own = match (method, render) {
+        (Method::Extension, None) => pick(b.browser, &config, first_installed).ok(),
+        _ => None,
+    };
+    let Some(own) = own else {
+        return Ok((web, vec![browser]));
+    };
+    let (pictures, own_browser) = build(b, &paths, &config, method, Some(own), attended, false)?;
+    Ok((web.with_pictures(pictures), vec![browser, own_browser]))
+}
+
+/// The tools over one browser, which loads the pages as `method` and `render` say. `quiet` turns
+/// the quiet tier on, as the config's `web.quiet` allows.
+fn build(
+    b: &BrowserArgs,
+    paths: &Paths,
+    config: &Config,
+    method: Method,
+    render: Option<BrowserKind>,
+    attended: bool,
+    quiet: bool,
+) -> Result<(Web<Browser>, Arc<Browser>)> {
+    let Browsers { session, loads } = browsers(method, b.browser, render, config, first_installed)?;
     let (via, cookies): (Via, Option<Arc<dyn CookieSource>>) = match method {
         Method::Extension => {
-            ssoxy_extension::use_browser(extension_browser(b.browser, &config)?);
+            ssoxy_extension::use_browser(extension_browser(b.browser, config)?);
             // The user's own browser loads the pages. With `render`, ssoxy starts one of its own
             // and copies the session in, as the extension hands it over for a site the user
             // allowed there.
@@ -1567,7 +1659,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
             let src = ssoxy_cookies::SourceArgs {
                 // Unread: each read names its own target.
                 target: Url::parse("about:blank")?,
-                browser: cookies_browser(b.browser, session, &config),
+                browser: cookies_browser(b.browser, session, config),
                 profile: None,
             };
             (
@@ -1584,7 +1676,8 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     // The quiet tier is the first try of ssoxy's own browser (ADR 0058) and, under the extension,
     // loads with no session a page the user hasn't allowed (ADR 0066). If it can't be built, the
     // browser, or the user's allow, still loads the pages: a line says so.
-    if config.web_quiet()
+    if quiet
+        && config.web_quiet()
         && let Err(e) = browser.enable_quiet()
     {
         let then = match via {
@@ -1598,7 +1691,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     }
     let web = Web::new(
         browser.clone(),
-        Sites::load(&catalog(&paths))?,
+        Sites::load(&catalog(paths))?,
         &config.allow,
     )
     .attended(attended)

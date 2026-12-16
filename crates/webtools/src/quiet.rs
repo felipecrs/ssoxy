@@ -550,6 +550,7 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         state: String::new(),
         tier: Tier::Quiet,
         headers,
+        shot: None,
     })
 }
 

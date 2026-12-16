@@ -5018,6 +5018,7 @@ dependencies = [
  "jiff",
  "jsonc-parser",
  "md-5",
+ "png",
  "psl",
  "quote",
  "rcgen",

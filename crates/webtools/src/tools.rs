@@ -24,6 +24,7 @@ mod flights;
 mod probe;
 mod promos;
 mod rewards;
+mod screenshot;
 
 /// Why a wait for the user ended without them.
 pub(crate) fn late() -> Option<String> {
@@ -40,6 +41,7 @@ pub use flights::{Flown, journey};
 pub use probe::{Probed, SELECTS};
 pub(crate) use probe::{mask_path as probe_mask, opaque as probe_opaque};
 pub use promos::Promos;
+pub use screenshot::{SIZE, Screenshot};
 pub use stays::{SiteAnswer, Stayed, trip};
 
 /// The most characters of a page's URL after its host, as a result shows it: a page can
@@ -584,6 +586,9 @@ pub struct Web<B> {
     /// What a point of each program is worth in the prices' currency, from the config's
     /// `points-value`: how a points offer counts in a cashback-aware price.
     points_value: BTreeMap<String, f64>,
+    /// Under the user's browser, the tools over ssoxy's own, for the one tool that can't use theirs:
+    /// `screenshot` (ADR 0069).
+    pictures: Option<Arc<Web<B>>>,
 }
 
 /// How a tool's pages were loaded, on every answer: so an agent can say which browser read them.
@@ -878,7 +883,16 @@ impl<B: Browse> Web<B> {
             },
             grace: PASS_BY_ITSELF,
             points_value: BTreeMap::new(),
+            pictures: None,
         }
+    }
+
+    /// Takes the pictures of `screenshot` with `own`, the tools over ssoxy's own browser, when this
+    /// loads pages in the user's browser, which gives no picture without the `debugger` permission
+    /// that the extension never asks for.
+    pub fn with_pictures(mut self, own: Web<B>) -> Self {
+        self.pictures = Some(Arc::new(own));
+        self
     }
 
     /// Says what a point of each program is worth, by the program's name as the cashback site
@@ -3727,8 +3741,9 @@ pub(crate) mod tests {
         assert!(!shown.chars().any(char::is_control), "{shown}");
         assert!(shown.contains(r"\u{1b}]52;c;aGk=\u{7}\u{9b}2J"), "{shown}");
     }
+    use crate::browser::Shoot;
     use crate::failure::Reason;
-    use crate::page::{Page, Tier};
+    use crate::page::{Page, Picture, Tier};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Serves saved pages by whole URL, else by host, from ssoxy's profile or the user's browser,
@@ -4116,6 +4131,154 @@ pub(crate) mod tests {
         lock(&w.browser.loads).clone()
     }
 
+    /// A page that holds a picture of itself, as ssoxy's own browser reads it when it is asked for one.
+    fn pictured(url: &str, width: u32, height: u32) -> Page {
+        Page {
+            title: "Ops dashboard".into(),
+            shot: Some(Box::new(Picture {
+                data: vec![0x89, b'P', b'N', b'G'],
+                mime: "image/png",
+                width,
+                height,
+                cut: false,
+            })),
+            ..Page::from_html(url, "<main class=\"panel\">CPU 41%</main>")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_comes_back_with_what_loaded_the_page() {
+        let page = pictured("https://grafana.test/d/ops", 600, 300);
+        let w = web(vec![("grafana.test", page)]);
+        let shoot = Shoot {
+            selector: Some(".panel".into()),
+            ..Shoot::default()
+        };
+        let got = w
+            .screenshot("https://grafana.test/d/ops", shoot)
+            .await
+            .unwrap();
+        assert_eq!(got.image, [0x89, b'P', b'N', b'G']);
+        assert_eq!((got.width, got.height, got.bytes), (600, 300, 4));
+        assert_eq!(got.selector.as_deref(), Some(".panel"));
+        assert_eq!(got.via.method, "cookies");
+        assert_eq!(loads(&w), [("grafana.test".to_owned(), Via::Own)]);
+        // The bytes never reach the JSON: the MCP tool sends them as image content.
+        let json = serde_json::to_string(&got).unwrap();
+        assert!(
+            !json.contains("\"image\"") && !json.contains("\"data\""),
+            "{json}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_users_browser_gives_no_picture_and_loads_nothing_for_one() {
+        let page = pictured("https://grafana.test/d/ops", 1280, 800);
+        let w = web_user(vec![("grafana.test", page)]);
+        let e = w
+            .screenshot("https://grafana.test/d/ops", Shoot::default())
+            .await
+            .unwrap_err();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::Unsupported, "{f}");
+        assert!(f.user.unwrap().contains("Chromium-based browser"));
+        assert!(loads(&w).is_empty());
+    }
+
+    #[tokio::test]
+    async fn under_the_users_browser_a_browser_of_ssoxys_own_takes_the_picture() {
+        let page = pictured("https://grafana.test/d/ops", 1280, 800);
+        let own = web(vec![("grafana.test", page.clone())]);
+        let w = web_user(vec![("grafana.test", page)]).with_pictures(own);
+        let got = w
+            .screenshot("https://grafana.test/d/ops", Shoot::default())
+            .await
+            .unwrap();
+        assert_eq!(got.via.tiers, [Tier::Browser]);
+        // Not the user's browser, which no tool but this one leaves out.
+        assert!(loads(&w).is_empty());
+        let own = w.pictures.as_ref().unwrap();
+        assert_eq!(loads(own), [("grafana.test".to_owned(), Via::Own)]);
+        // Its other pages still load in the user's.
+        w.fetch("https://grafana.test/d/ops", Extract::Auto, 0, 1000)
+            .await
+            .unwrap();
+        assert_eq!(loads(&w), [("grafana.test".to_owned(), Via::User)]);
+    }
+
+    #[tokio::test]
+    async fn an_element_that_is_not_there_is_not_found() {
+        let page = Page::from_html("https://grafana.test/d/ops", "<main>CPU 41%</main>");
+        let w = web(vec![("grafana.test", page)]);
+        let shoot = Shoot {
+            selector: Some(".missing".into()),
+            ..Shoot::default()
+        };
+        let e = (w.screenshot("https://grafana.test/d/ops", shoot))
+            .await
+            .unwrap_err();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::NotFound, "{f}");
+        assert!(f.message.contains(".missing"), "{f}");
+    }
+
+    #[tokio::test]
+    async fn a_page_that_asks_to_sign_in_is_no_picture() {
+        let w = web_with(
+            Via::Own,
+            Fake {
+                pages: [("lista.mercadolivre.com.br", signin())].into(),
+                ..Fake::default()
+            },
+        );
+        let e = (w.screenshot("https://lista.mercadolivre.com.br/ssd", Shoot::default()))
+            .await
+            .unwrap_err();
+        assert_eq!(Failure::of(&e).code, Code::NeedsUser);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_answered_with_an_error_is_pictured_with_a_warning() {
+        let mut page = pictured("https://shop.test/gone", 1280, 800);
+        page.status = 404;
+        let w = web(vec![("shop.test", page)]);
+        let got = (w.screenshot("https://shop.test/gone", Shoot::default()))
+            .await
+            .unwrap();
+        assert!(got.warnings[0].contains("HTTP 404"), "{:?}", got.warnings);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_size_selector_or_address_is_invalid_input() {
+        let w = web(vec![]);
+        for shoot in [
+            Shoot {
+                width: 199,
+                ..Shoot::default()
+            },
+            Shoot {
+                height: 3841,
+                ..Shoot::default()
+            },
+            Shoot {
+                selector: Some("  ".into()),
+                ..Shoot::default()
+            },
+            Shoot {
+                selector: Some("a".repeat(301)),
+                ..Shoot::default()
+            },
+        ] {
+            let e = w.screenshot("https://shop.test/", shoot).await.unwrap_err();
+            assert_eq!(Failure::of(&e).code, Code::InvalidInput);
+        }
+        let e = (w.screenshot("not a url", Shoot::default()))
+            .await
+            .unwrap_err();
+        assert_eq!(Failure::of(&e).code, Code::InvalidInput);
+        assert!(loads(&w).is_empty());
+    }
+
     /// What each command prints with `--json` is the envelope the golden files say (ADR 0038).
     #[tokio::test]
     async fn the_json_of_each_web_command_is_the_contract() {
@@ -4173,6 +4336,21 @@ pub(crate) mod tests {
             Some("/api/v4/search"),
         );
         golden_answer("web_probe", &got.await.unwrap());
+
+        // A screenshot of an element, as the command line saved it.
+        let w = web(vec![(
+            "grafana.test",
+            pictured("https://grafana.test/d/ops", 600, 300),
+        )]);
+        let shoot = Shoot {
+            selector: Some(".panel".into()),
+            ..Shoot::default()
+        };
+        let mut got = (w.screenshot("https://grafana.test/d/ops", shoot))
+            .await
+            .unwrap();
+        got.path = Some("panel.png".into());
+        golden_answer("web_screenshot", &got);
 
         // One store answers and one fails, with a page that shows none of its results (`unfinished`):
         // the answer is partial, `ok` false and `data` there.

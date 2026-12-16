@@ -227,7 +227,7 @@ impl<B: Browse + 'static> Web<B> {
     ) -> Result<(Option<Result<Reported, String>>, Page)> {
         let load = Load {
             probe: true,
-            probe_request: request.map(str::to_owned),
+            probe_request: request.map(Into::into),
             ..Load::default()
         };
         self.visit(url, load, backend, |p| {
