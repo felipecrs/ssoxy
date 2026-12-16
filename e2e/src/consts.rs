@@ -19,11 +19,11 @@ pub const CHROME_MSI_URL: &str =
     "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi";
 
 /// The Chrome version `CHROME_MSI_SHA256` pins (documentary; the hash is the real check).
-pub const CHROME_MSI_VERSION: &str = "159.0.8154.59";
+pub const CHROME_MSI_VERSION: &str = "160.0.8195.45";
 
 /// SHA-256 of the MSI at `CHROME_MSI_URL`, checked after download.
 pub const CHROME_MSI_SHA256: &str =
-    "c91b7ae1978271471c109e5e6b7ca76780b2e61d2e2da1620f4bb45b5a1aad1a";
+    "d5659ce5fff6c59a2a74a5e7c3c8ae5d0d353a1fb8700240b9a01090ba17e701";
 
 /// The name the MSI is saved and shared under.
 pub const CHROME_MSI_NAME: &str = "chrome.msi";
