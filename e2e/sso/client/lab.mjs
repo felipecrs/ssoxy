@@ -363,8 +363,8 @@ class FirefoxPage extends Page {
     // A navigation the page starts itself aborts ours: Grafana reloads with `?chunkNotFound=true`
     // when, after a logout, a script chunk gets a 401. Chromium's Page.navigate reports that only in
     // its result, so go again once that navigation has started. Once was not enough: the grafana
-    // scenario under Firefox failed with this error in 5 of the 6 runs of the week of 2026-12-09
-    // that it failed in at all, and the retry's own navigation was aborted the same way.
+    // scenario under Firefox failed with this error in 5 runs of the week of 2026-12-09, and the
+    // retry's own navigation was aborted the same way.
     for (let tries = 0; ; tries++) {
       try {
         await go();

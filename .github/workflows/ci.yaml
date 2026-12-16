@@ -43,8 +43,8 @@ jobs:
       # `mise run check` never launches a browser; CI sets it so they are actually exercised.
       SSOXY_REQUIRE_BROWSER: "1"
     steps:
-      # Windows Update and Defender update themselves while a Windows job runs, which spikes its disk
-      # reads. The runner-images team's partial workaround stops the Windows Update scan and install,
+      # Windows Update and Defender update themselves while a Windows job runs. The runner-images
+      # team's partial workaround stops the Windows Update scan and install,
       # not Defender's first update or its platform update about 10 minutes after boot
       # (https://github.com/actions/runner-images/issues/15542#issuecomment-7766876162).
       # TODO: remove once https://github.com/actions/runner-images/issues/15542 is fixed and rolled out.
@@ -428,8 +428,8 @@ jobs:
       - name: Run cargo-deny
         id: deny
         continue-on-error: ${{ steps.deps.outputs.unchanged == 'true' }}
-        # The action's own log level, `error`.
-        run: mise exec -- cargo deny --log-level error check ${{ matrix.checks }}
+        # What the action ran: its default log level and `--all-features`.
+        run: mise exec -- cargo deny --log-level warn --all-features check ${{ matrix.checks }}
       - if: steps.deny.outcome == 'failure'
         run: echo "::warning title=cargo-deny::Not caused by this pull request, which leaves Cargo.lock and deny.toml alone, so it only warns here. A new advisory or yank, or an ignore that no longer matches, fails master's run until deny.toml or Cargo.lock deals with it; see this job's log."
 

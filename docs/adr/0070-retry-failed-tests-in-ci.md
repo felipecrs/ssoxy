@@ -40,7 +40,8 @@ nextest's `--list` as a single test.
 - The policy steps, Firefox's step and the e2e suites keep running as they did. The first two run
   one test or a few and read their output; the e2e suites drive a desktop, where a repeat of a
   failed case could act on a desktop that the first try left changed.
-- No assertion and no timeout in a test was loosened to make this work.
+- No assertion in a test was loosened to make this work. The popup tests' wait for the page grew
+  from 10 s to a minute, as long as the other browser tests wait.
 
 ## Consequences
 

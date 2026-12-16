@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       # Docker Hub refuses anonymous pulls from a hosted runner (429 and 401): on 2026-12-16 both runs of
-      # a pull request lost all four e2e-sso jobs to it, and one e2e-wayland job. Google's mirror serves
+      # a pull request lost all four e2e-sso jobs and both e2e-wayland jobs to it. Google's mirror serves
       # every digest this repo pins from Docker Hub, with no credentials (checked by digest for each
       # image), and the daemon falls back to Docker Hub for what it doesn't have
       # (https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images).
