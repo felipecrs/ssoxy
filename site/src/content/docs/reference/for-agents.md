@@ -77,6 +77,14 @@ requests it makes, the shape of its JSON, the names of its cookies, and what `--
 match. It never gives a value and runs no script of yours: [Find where a page's data comes
 from](/web/probe/). Use it, not a debugger, before writing a catalog entry.
 
+## A picture of a page
+
+`ssoxy web screenshot <url> --output page.png` (the MCP tool `screenshot`, which sends the picture as
+image content) takes a picture of a page, or of one element with `--selector`. It costs about 1,400
+tokens, where `fetch` costs a few hundred: read a page with `fetch`, and take a picture only for what
+text can't say (how something looks, a chart). It takes none of a captcha, a sign-in or a consent
+page, which are `needs_user` as for `fetch`: [Take a screenshot](/web/screenshot/).
+
 ## What a command takes and changes
 
 ```sh

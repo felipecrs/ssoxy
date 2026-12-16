@@ -69,6 +69,37 @@ pub struct Page {
     /// <name>` for each cookie it set (never a value): what [`Mark::headers`] reads. Empty for a
     /// page a browser loaded, which shows no headers.
     pub headers: String,
+    /// A picture of the page, when [`Load::shoot`](crate::browser::Load) asked for one and
+    /// ssoxy's own browser took it. `None` when it was not asked, or the element it asked for was
+    /// not there.
+    pub shot: Option<Box<Picture>>,
+}
+
+/// A picture of a page, as ssoxy's own browser took it: the bytes of a PNG or a JPEG.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub data: Vec<u8>,
+    /// `image/png` or `image/jpeg`.
+    pub mime: &'static str,
+    /// Its size in pixels, one per CSS pixel.
+    pub width: u32,
+    pub height: u32,
+    /// The page or the element was larger than ssoxy takes, so the picture is its top left.
+    pub cut: bool,
+}
+
+/// Its size and format, not its bytes: a `{:?}` of a page would print a megabyte of them.
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Picture({} {}x{}, {} bytes)",
+            self.mime,
+            self.width,
+            self.height,
+            self.data.len()
+        )
+    }
 }
 
 impl Page {
@@ -87,6 +118,7 @@ impl Page {
             state: String::new(),
             tier: Tier::Browser,
             headers: String::new(),
+            shot: None,
         }
     }
 

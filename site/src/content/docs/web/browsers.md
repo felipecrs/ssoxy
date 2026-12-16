@@ -97,6 +97,8 @@ Chrome's policy no longer stops the call, and the answer's `via.browser` says `b
   there loads with no session: if it shows a sign-in page, the answer tells you to allow it. Sites
   marked `"browser": "user"` still load only in your own browser, so with `render` they fail with
   `extension_required`, as they do under `cookies`.
+- `screenshot` is the one tool that starts ssoxy's own browser without `render`: a picture needs
+  one ([Take a screenshot](/web/screenshot/)).
 - ssoxy copies your session into the browser that loads the pages, only for the hosts in `allow`,
   as it does when that browser is also the one you read it from. Under `extension` the site must
   be allowed in the extension too.

@@ -383,19 +383,20 @@ Web search, pages as Markdown, and product, stay, flight, cashback and points pr
 Usage: ssoxy web <COMMAND>
 
 Commands:
-  mcp       Serve the tools on stdio, for any MCP host
-  search    Search the web
-  fetch     Print a page as Markdown
-  probe     Tell how a page can be read, by its structure: the requests it makes, the shape of the JSON it carries, the names of its cookies and what CSS selectors match, never a value. For finding where a site's data comes from before writing its catalog entry. Needs the extension: the page loads in your browser
-  products  Search stores for a product
-  stays     Search hotels and other places to stay for a trip's dates
-  flights   Search flights between two airports on a date, one way or with a return
-  promos    Points promotions that still run, such as a bonus for moving points to an airline
-  cashback  What cashback sites and points programs pay at a store
-  website   Search one website with its own search: a domain or URL, or the id of a catalog entry that defines its search, such as `booking` (built in) or one you added
-  catalog   The catalog: the entries that tell `ssoxy web` how to search a store, a lodging site or a flight search, and what to do on a site
-  actions   Act for yourself on a site, as an agent would through `list_actions` and `run_action`: claim a free game, turn on cashback at a store
-  help      Print this message or the help of the given subcommand(s)
+  mcp         Serve the tools on stdio, for any MCP host
+  search      Search the web
+  fetch       Print a page as Markdown
+  probe       Tell how a page can be read, by its structure: the requests it makes, the shape of the JSON it carries, the names of its cookies and what CSS selectors match, never a value. For finding where a site's data comes from before writing its catalog entry. Needs the extension: the page loads in your browser
+  screenshot  Save a picture of a page, or of one element of it, as a PNG or a JPEG, taken in a browser that ssoxy starts without a window, with your session where `fetch` would use it
+  products    Search stores for a product
+  stays       Search hotels and other places to stay for a trip's dates
+  flights     Search flights between two airports on a date, one way or with a return
+  promos      Points promotions that still run, such as a bonus for moving points to an airline
+  cashback    What cashback sites and points programs pay at a store
+  website     Search one website with its own search: a domain or URL, or the id of a catalog entry that defines its search, such as `booking` (built in) or one you added
+  catalog     The catalog: the entries that tell `ssoxy web` how to search a store, a lodging site or a flight search, and what to do on a site
+  actions     Act for yourself on a site, as an agent would through `list_actions` and `run_action`: claim a free game, turn on cashback at a store
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -613,6 +614,84 @@ Options:
 
       --request <REQUEST>
           A URL path, such as `/api/v4/search`: the shape of what the page's own request to a path ending with it answers, as JSON, never a value. ssoxy calls that request again in the page, once, with your session, as a `page_request` of a catalog entry does: a `GET`, which a page that changes something on a `GET` would do again
+
+      --method <METHOD>
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
+      --browser <BROWSER>
+          The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --render <RENDER>
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          
+          [possible values: chrome, edge, brave, chromium, vivaldi]
+
+      --notify <NOTIFY>
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web screenshot`
+
+```text
+Save a picture of a page, or of one element of it, as a PNG or a JPEG, taken in a browser that ssoxy starts without a window, with your session where `fetch` would use it
+
+Usage: ssoxy web screenshot [OPTIONS] --output <OUTPUT> <URL>
+
+Arguments:
+  <URL>
+          
+
+Options:
+      --output <OUTPUT>
+          Where to save it: a file that ends in `.png` or `.jpg`
+
+      --selector <SELECTOR>
+          A CSS selector: the picture is of the first element it matches (a chart, a panel, a form), and ssoxy waits for one to show. Without it, the page
+
+      --full-page
+          The whole page from its top, up to 6000 pixels, in place of the part a window shows
+
+      --width <WIDTH>
+          The window's width in pixels, 200 to 3840: 375 for a phone
+          
+          [default: 1280]
+
+      --height <HEIGHT>
+          The window's height in pixels, 200 to 3840
+          
+          [default: 800]
 
       --method <METHOD>
           Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`

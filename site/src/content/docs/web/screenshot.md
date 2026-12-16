@@ -1,0 +1,73 @@
+---
+title: Take a screenshot
+description: "ssoxy web screenshot saves a picture of a page, or of one element of it, taken in a browser ssoxy starts without a window, with your session where fetch would use it."
+sidebar:
+  order: 10
+---
+
+Text is what an agent should read first: `fetch` costs a few hundred tokens a page where a picture
+costs about 1,400 (a 1280×800 image, [ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md)
+measured it). A picture is for what text can't say: how a page looks to a person, a chart a page
+draws, or a panel you want to put in a document.
+
+```sh
+ssoxy web screenshot "https://grafana.example/d/ops" --selector ".panel-container" --output ops.png
+```
+
+The MCP tool `screenshot` does the same and sends the picture as image content, so the agent sees it
+as an image, with the page's address, title and size in the answer's JSON.
+
+| Option | What it does |
+|---|---|
+| `--selector` (`selector`) | Takes the first element a CSS selector matches (a chart, a panel, a form), at its own size. ssoxy waits for it to show, as it waits for a site's results. Without it, the picture is of the page. |
+| `--full-page` (`full_page`) | The whole page from its top, up to 6,000 pixels, in place of the part a window shows. |
+| `--width`, `--height` | The window the page lays out in, in pixels, 200 to 3,840: 1280×800 by default, 375 wide for a phone. |
+| `--output` | The file to save, which ends in `.png` or `.jpg`: the ending says the format. The MCP tool takes `format` (`png` or `jpeg`, about half the size) instead and saves nothing. |
+
+A page or an element larger than 6,000 pixels either way is cut at its top left, and the answer
+says so in `warnings`. A selector that matches nothing, or only an element with no size (a hidden one), fails as
+`not_found`, and one that isn't a CSS selector as `invalid_input`.
+
+## Where the page loads
+
+Always in a browser that ssoxy starts, without a window, on a throwaway profile: the browser you
+use gives no picture without the `debugger` permission, which the extension never asks for
+([ADR 0069](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0069-screenshot.md)). It takes a
+Chromium-based browser installed (Chrome, Edge, Brave, Chromium or Vivaldi).
+
+- With `cookies` or `capture`, or `extension` with [`render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another),
+  nothing changes: the page loads in the browser `fetch` would use, the same checks apply, and your
+  session is copied in where `fetch` would copy it (a host in `allow`, at a sign-in page).
+- With `extension` and no `render`, only this tool starts a browser of its own: the one
+  `--browser` or the config names when it is Chromium-based, else the first installed. Your session
+  comes through the extension, for a site you allowed in its popup and have in `allow`; any other
+  page loads with no session. Every other tool still loads its pages in your browser.
+
+A site that turns automated browsers away and loads only in your own browser (a catalog entry marked
+`"browser": "user"`) has no picture: it fails as `unsupported`, and `fetch` reads it.
+
+A captcha, a sign-in page or a consent page is `needs_user`, as for `fetch`: ssoxy never answers one,
+and takes no picture of it. As for `fetch`, a page with a long body of text (over 1,500 characters) is
+not taken for one that only asks, so a long consent notice over an article is pictured as it shows. A page that answers an error (a 404, a 500) is pictured, with a warning:
+what it shows is what a person would see.
+
+## How long it takes
+
+The page is taken once it is quiet: no request finished, no element added and no change of height for
+1.2 seconds, and 12 seconds at most. A page that never stops (a dashboard that refreshes) costs the
+12. In the author's browser: `example.com` 5 seconds, a selector that matches nothing 18 (it waits for
+one), a Grafana dashboard 12, and one panel of it 25.
+
+## What it leaves out
+
+- It doesn't click or type, and it scrolls only to bring an element of `--selector` into view, which
+  the page sees. Images a page loads lazily, below the window, are missing from a `--full-page`
+  picture.
+- A page that scrolls inside its own container, as a dashboard or a mail app does, is only as tall
+  as the window to the browser: `--full-page` gives the window. Take its parts with `--selector`
+  ([#334](https://github.com/felipecrs/ssoxy/issues/334)).
+- A selector finds elements of the page itself, not those inside a frame or a shadow root.
+- A chart drawn on a canvas stays pixels, and an `<svg>` too: there is no SVG to hand back, which
+  would let an agent restyle it ([#335](https://github.com/felipecrs/ssoxy/issues/335)).
+- The page sees a window of the size you asked for, and a desktop's screen as it always does, but
+  with no scrollbar.
