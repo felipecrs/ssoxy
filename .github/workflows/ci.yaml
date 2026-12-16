@@ -43,6 +43,20 @@ jobs:
       # `mise run check` never launches a browser; CI sets it so they are actually exercised.
       SSOXY_REQUIRE_BROWSER: "1"
     steps:
+      # Windows Update and Defender update themselves while a Windows job runs, which spikes its disk
+      # reads. The runner-images team's partial workaround stops the Windows Update scan and install,
+      # not Defender's first update or its platform update about 10 minutes after boot
+      # (https://github.com/actions/runner-images/issues/15542#issuecomment-7766876162).
+      # TODO: remove once https://github.com/actions/runner-images/issues/15542 is fixed and rolled out.
+      - name: Stop background updates
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
+          Set-MpPreference -SignatureUpdateCatchupInterval 0
+          Stop-Service UsoSvc, wuauserv -Force
+          Set-Service UsoSvc -StartupType Disabled
+          Set-Service wuauserv -StartupType Disabled
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       # Caches only the dependencies' build output and the registry, 0.6 to 1.3 GB, and builds the
