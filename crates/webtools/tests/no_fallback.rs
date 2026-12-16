@@ -1,7 +1,7 @@
 //! Under the method `extension`, the user's own browser loads every page it may, and nothing else
 //! does but one thing: a page the extension refused (the user hasn't allowed its site) may load in
 //! the quiet client with no session at all (ADR 0066, which narrows ADR 0030 and ADR 0058). Never
-//! ssoxy's own browser, never a plain request, never the quiet client with a session. Two runtime
+//! ssoxy's own browser (but for `screenshot`'s, below), never a plain request, never the quiet client with a session. Two runtime
 //! tests (`browser::tests::under_the_extension_ssoxys_own_browser_never_starts_and_the_quiet_client_needs_the_load_to_say_so`
 //! and the quiet module's) show it for a call; this reads the source, so that a new path to an
 //! HTTP client or to ssoxy's own browser has to come through the one place these tests look at,
@@ -183,6 +183,27 @@ fn only_the_quiet_module_uses_the_quiet_http_client() {
             !text.contains("wreq"),
             "{file} names the quiet tier's HTTP client: it belongs in webtools/src/quiet.rs, which \
              only `Browser` reaches (ADR 0058, ADR 0066)"
+        );
+    }
+}
+
+/// The one exception to "never ssoxy's own browser": under `extension` with no `render`, `screenshot`
+/// takes its picture in a browser of ssoxy's own, which is a second `Web` that only it reads (ADR 0069).
+/// Any other file that reads it would load a page of another tool there.
+#[test]
+fn only_screenshot_reads_the_web_of_ssoxys_own_browser() {
+    for (file, text) in sources() {
+        // `tools.rs` sets it once, in `with_pictures`; every tool in it would read it as `self.pictures`.
+        if file == "webtools/src/tools.rs" {
+            assert_eq!(shipped(&text).matches(".pictures").count(), 1, "{file}");
+            continue;
+        }
+        if file == "webtools/src/tools/screenshot.rs" {
+            continue;
+        }
+        assert!(
+            !shipped(&text).contains(".pictures"),
+            "{file} reads `Web::pictures`, the browser of ssoxy's own that only `screenshot` uses (ADR 0069)"
         );
     }
 }

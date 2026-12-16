@@ -731,7 +731,7 @@ impl<B: Browse + 'static> Web<B> {
             let backend = self.sites.backend(url.host_str().unwrap_or_default());
             let load = Load {
                 probe: true,
-                probe_request: request.map(str::to_owned),
+                probe_request: request.map(Into::into),
                 ..Load::default()
             };
             let (seen, page): (Seen, Page) = self

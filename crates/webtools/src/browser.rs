@@ -26,7 +26,7 @@
 //!
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
 use crate::failure::{Code, Failure};
-use crate::page::{Marks, Page, Tier};
+use crate::page::{Marks, Page, Picture, Tier};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
@@ -46,6 +46,14 @@ const COMMAND: Duration = Duration::from_secs(30);
 const LOAD: Duration = Duration::from_secs(25);
 /// Tabs open at once. A search across four stores loads them side by side.
 const TABS: usize = 4;
+
+/// The desktop's screen that ssoxy's own browser shows pages ([`Browser::launch`]'s `--screen-info`).
+const SCREEN: (u32, u32) = (1920, 1080);
+/// How long a page stands still before a picture is taken of it, and the most it waits for that.
+const QUIET: Duration = Duration::from_millis(1200);
+const SHOT_SETTLE: Duration = Duration::from_secs(12);
+/// The quality of a JPEG picture: a page's text stays readable, at about half the PNG's size.
+const JPEG_QUALITY: u32 = 80;
 
 /// How long a window gets to answer the disguise before it is resumed to be able to.
 const WINDOW_ANSWERS: Duration = Duration::from_millis(300);
@@ -143,7 +151,9 @@ pub struct Load {
     pub probe: bool,
     /// With [`Load::probe`]: a URL path, whose request the page made is called again in the page
     /// and comes back as the shape of its answer, as [`Load::page_request`] is called (ADR 0052).
-    pub probe_request: Option<String>,
+    /// A `Box<str>`, so that [`Load`] stays the size it had before `shoot`: a debug test's stack and
+    /// clippy's `large_enum_variant` for [`Peek`] both sit a pointer away from it (ADR 0069).
+    pub probe_request: Option<Box<str>>,
     /// In the user's browser, leave the tab open when the page needs them (as `marks` tell): the
     /// page comes back with [`Page::held`] set, for [`Browse::front`] and [`Browse::peek`].
     pub hold: bool,
@@ -162,7 +172,42 @@ pub struct Load {
     /// Where the tab may go. A redirect or navigation anywhere else is stopped before it is sent,
     /// and its target loads as a page of its own.
     pub scope: Scope,
+    /// Take a picture of the page once it has loaded, which comes back as [`Page::shot`] (ADR
+    /// 0069). Only ssoxy's own browser takes one: it loads the page, never the quiet tier.
+    pub shoot: Option<Box<Shoot>>,
 }
+
+/// What a picture is of, and its size: [`Load::shoot`]. ssoxy's own browser lays the page out in a
+/// window of `width` by `height` pixels, with a desktop's screen as it always shows ([`Tab::size`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shoot {
+    /// A CSS selector: the picture is of its first match, and the page waits for one as
+    /// [`Load::ready`] does. Without one it is of the window, or of the whole page.
+    pub selector: Option<String>,
+    /// The whole page from its top, as far as [`SHOT_SIDE`] allows, not the window's part of it.
+    pub full_page: bool,
+    pub jpeg: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for Shoot {
+    /// The window of a picture of a page, which ADR 0019 measured at about 1,400 tokens.
+    fn default() -> Shoot {
+        Shoot {
+            selector: None,
+            full_page: false,
+            jpeg: false,
+            width: 1280,
+            height: 800,
+        }
+    }
+}
+
+/// The most pixels a picture is wide or high: a model downsizes what is larger, and a page that is
+/// miles long would be megabytes. A larger page or element is cut at its top left, and says so
+/// ([`Picture::cut`]).
+pub const SHOT_SIDE: u32 = 6000;
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
 pub trait Browse: Send + Sync + 'static {
@@ -629,7 +674,7 @@ impl Browser {
         let mut flags = vec![
             "--headless",
             "--disable-blink-features=AutomationControlled",
-            "--screen-info={1920x1080 workAreaBottom=40}",
+            "--screen-info={1920x1080 workAreaBottom=40}", // [`SCREEN`]
             "--window-size=1920,1040",
         ];
         flags.extend(lang.as_deref());
@@ -743,7 +788,7 @@ impl Browser {
                 let (mux, disguise) = self.own().await?;
                 let page = match Tab::open(mux.clone(), load.isolated, Some(disguise)).await {
                     Ok(tab) => {
-                        let page = tab.load(url, load).await;
+                        let page = tab.load_and_shoot(url, load).await;
                         tab.close().await;
                         page
                     }
@@ -1147,6 +1192,7 @@ fn page_from(v: &Value, asked: &Url) -> Page {
         state: v["state"].as_str().unwrap_or_default().to_owned(),
         tier: Tier::Browser,
         headers: String::new(),
+        shot: None,
     }
 }
 
@@ -1187,6 +1233,7 @@ fn quiet_fits(load: &Load) -> bool {
         && load.linked.is_none()
         && !load.probe
         && load.probe_request.is_none()
+        && load.shoot.is_none()
 }
 
 /// A cookie of `host`'s as CDP's `Network.CookieParam`: a domain cookie (`.example.com`) by its
@@ -1518,6 +1565,198 @@ impl Tab {
         Ok(id)
     }
 
+    /// [`Tab::load`], once the page is quiet, and the picture `load.shoot` asks for, taken of the
+    /// page as it was read.
+    async fn load_and_shoot(&self, url: &Url, load: &Load) -> Result<Page> {
+        let Some(shoot) = &load.shoot else {
+            return self.load(url, load).await;
+        };
+        self.size(shoot.width, shoot.height).await?;
+        if let Some(selector) = &shoot.selector {
+            self.parses(selector).await?;
+        }
+        self.go(url, load).await?;
+        let mut page = self.read(url, load).await?;
+        if !load.isolated && outside(&load.scope, &page.url) {
+            return Err(Escaped { to: page.url }.into());
+        }
+        page.shot = self.shoot(shoot).await?.map(Box::new);
+        Ok(page)
+    }
+
+    /// Fails as `invalid_input` for a selector the browser can't parse, before the page waits for
+    /// a match that can never come.
+    async fn parses(&self, selector: &str) -> Result<()> {
+        let probe = format!(
+            "(() => {{ try {{ document.createDocumentFragment().querySelector({selector:?}); \
+             return '' }} catch (e) {{ return e.message }} }})()"
+        );
+        match self.eval_again(&probe).await?.as_str().unwrap_or_default() {
+            "" => Ok(()),
+            why => Err(Failure::new(
+                Code::InvalidInput,
+                format!("`selector` is not a CSS selector: {why}"),
+            )
+            .into()),
+        }
+    }
+
+    /// Makes the window the page lays out in `width` by `height` pixels, one per CSS pixel. Its
+    /// `screen` stays the desktop's that the browser starts with ([`Browser::launch`]): the
+    /// override would otherwise make it the window's, which no real window's is (ADR 0026).
+    async fn size(&self, width: u32, height: u32) -> Result<()> {
+        let params = json!({
+            "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false,
+            "screenWidth": SCREEN.0, "screenHeight": SCREEN.1,
+        });
+        self.call("Emulation.setDeviceMetricsOverride", params)
+            .await?;
+        // A scrollbar in the picture says nothing, and takes 15 pixels of the page's width.
+        self.call("Emulation.setScrollbarsHidden", json!({ "hidden": true }))
+            .await?;
+        Ok(())
+    }
+
+    /// Waits for the page to stop changing, and for the element of `selector` to show: `settle`
+    /// reads a page once its text stands still, which a page that draws itself from requests
+    /// (a dashboard's spinner) does long before it is done. A picture is of what a person would
+    /// see once the page is quiet: no request finished, no element added and no change of height
+    /// for [`QUIET`], or [`SHOT_SETTLE`] at most.
+    async fn quiet_down(&self, marks: &Marks, selector: Option<&str>) {
+        // An element is brought into view each time, as a person would scroll to it: a page that
+        // scrolls in a box of its own (a dashboard) draws nothing of it outside that box, and one
+        // that draws what is in view (a chart) draws it.
+        let found = selector.map_or("true".to_owned(), |s| {
+            format!(
+                "(() => {{ try {{ const e = document.querySelector({s:?}); \
+                 if (!e) return false; e.scrollIntoViewIfNeeded?.(true); \
+                 const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 }} \
+                 catch {{ return true }} }})()"
+            )
+        });
+        // A page at a path the marks name (a captcha, a sign-in) is refused as it stands: no wait.
+        let stops = serde_json::to_string(&marks.stops()).expect("strings serialize");
+        let at = crate::page::AT_PATH_JS;
+        let probe = format!(
+            "[globalThis.performance?.getEntriesByType?.('resource')?.length ?? 0, \
+             document.getElementsByTagName('*').length, document.documentElement.scrollHeight, {found}, \
+             {at}({stops}, location.pathname)]"
+        );
+        let deadline = Instant::now() + SHOT_SETTLE;
+        let (mut last, mut still) = (None, Duration::ZERO);
+        let tick = Duration::from_millis(400);
+        while Instant::now() < deadline {
+            tokio::time::sleep(tick).await;
+            let Ok(v) = self.eval_again(&probe).await else {
+                continue;
+            };
+            let state = (v[0].as_u64(), v[1].as_u64(), v[2].as_u64());
+            still = if last == Some(state) {
+                still + tick
+            } else {
+                Duration::ZERO
+            };
+            last = Some(state);
+            if v[4] == true || (v[3] == true && still >= QUIET) {
+                return;
+            }
+        }
+    }
+
+    /// A picture of the page as it is now, as `shoot` says. `None` when its element is not there.
+    async fn shoot(&self, shoot: &Shoot) -> Result<Option<Picture>> {
+        // Fonts and the images the page loads at once are in, and a frame is drawn: a chart that a
+        // script paints has had its turn. None of it holds the picture for long: a page that
+        // never finishes (a hidden tab draws no frame) is taken as it is.
+        let ready = "(async () => { \
+            const wait = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]); \
+            await wait(document.fonts?.ready, 5000); \
+            const images = [...document.images].filter((i) => !i.complete && i.loading !== 'lazy'); \
+            await wait(Promise.all(images.map((i) => new Promise((r) => { for (const e of ['load', 'error']) i.addEventListener(e, r, { once: true }); }))), 5000); \
+            await wait(new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), 500); \
+        })()";
+        self.eval_again(ready).await?;
+        let side = f64::from(SHOT_SIDE);
+        // The region in the page's own coordinates, and its size before the cut.
+        let (x, y, w, h, beyond) = match (&shoot.selector, shoot.full_page) {
+            (Some(sel), _) => {
+                let find = format!(
+                    "(() => {{ const e = document.querySelector({sel:?}); if (!e) return null; \
+                     const r = e.getBoundingClientRect(); \
+                     return [r.left, r.top, r.width, r.height, scrollX, scrollY]; }})()"
+                );
+                let Some(r) = self.eval_again(&find).await?.as_array().cloned() else {
+                    return Ok(None);
+                };
+                let n = |i: usize| r.get(i).and_then(Value::as_f64).unwrap_or_default();
+                let (left, top, w, h) = (n(0), n(1), n(2), n(3));
+                if w < 1.0 || h < 1.0 {
+                    return Ok(None);
+                }
+                // In the window, it is a part of what the window shows. Past it, the browser draws
+                // the rest, which a page that scrolls in a box of its own leaves out.
+                let inside = left >= 0.0
+                    && top >= 0.0
+                    && left + w <= f64::from(shoot.width)
+                    && top + h <= f64::from(shoot.height);
+                (left + n(4), top + n(5), w, h, !inside)
+            }
+            (None, true) => {
+                let m = self.call("Page.getLayoutMetrics", json!({})).await?;
+                let size = &m["cssContentSize"];
+                let n = |k: &str| size[k].as_f64().unwrap_or_default();
+                (0.0, 0.0, n("width"), n("height"), true)
+            }
+            // What the window shows: the page's top, unless the address scrolled it (`#section`).
+            (None, false) => {
+                let at = self.eval_again("[scrollX, scrollY]").await?;
+                let n = |i: usize| at[i].as_f64().unwrap_or_default();
+                (
+                    n(0),
+                    n(1),
+                    f64::from(shoot.width),
+                    f64::from(shoot.height),
+                    false,
+                )
+            }
+        };
+        if w < 1.0 || h < 1.0 {
+            bail!("the page has no size, so it has nothing to show");
+        }
+        // The pixels the region touches, so that an edge that falls between two is not cut.
+        let (x0, y0) = (x.floor(), y.floor());
+        let (cw, ch) = (
+            ((x + w.min(side)).ceil() - x0).min(side),
+            ((y + h.min(side)).ceil() - y0).min(side),
+        );
+        let mut params = json!({
+            "format": if shoot.jpeg { "jpeg" } else { "png" },
+            "clip": { "x": x0, "y": y0, "width": cw, "height": ch, "scale": 1 },
+            "captureBeyondViewport": beyond,
+            "fromSurface": true,
+        });
+        if shoot.jpeg {
+            params["quality"] = json!(JPEG_QUALITY);
+        }
+        let got = self.call("Page.captureScreenshot", params).await?;
+        let data = got["data"]
+            .as_str()
+            .context("the browser sent no picture")?;
+        let data = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+            .context("the browser's picture was not base64")?;
+        Ok(Some(Picture {
+            data,
+            mime: if shoot.jpeg {
+                "image/jpeg"
+            } else {
+                "image/png"
+            },
+            width: cw as u32,
+            height: ch as u32,
+            cut: w > side || h > side,
+        }))
+    }
+
     async fn load(&self, url: &Url, load: &Load) -> Result<Page> {
         self.go(url, load).await?;
         let page = self.read(url, load).await?;
@@ -1547,6 +1786,12 @@ impl Tab {
             bail!("{} did not load: {err}", crate::page::short(url.as_str()));
         }
         self.settle(load).await?;
+        // For a picture, the page is quiet before it is checked and read: what the checks see is
+        // what the picture shows, and a late redirect out of the scope is stopped as any other.
+        if let Some(shoot) = &load.shoot {
+            self.quiet_down(&load.marks, shoot.selector.as_deref())
+                .await;
+        }
         if let Some(to) = left() {
             return Err(escaped(to));
         }

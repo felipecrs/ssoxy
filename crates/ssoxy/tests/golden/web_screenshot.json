@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "data": {
+    "url": "https://grafana.test/d/ops",
+    "title": "Ops dashboard",
+    "selector": ".panel",
+    "mime": "image/png",
+    "width": 600,
+    "height": 300,
+    "bytes": 4,
+    "path": "panel.png",
+    "via": {
+      "tiers": [
+        "browser"
+      ],
+      "method": "cookies",
+      "browser": "chrome"
+    }
+  },
+  "warnings": []
+}

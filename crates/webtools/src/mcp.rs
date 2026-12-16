@@ -2,6 +2,7 @@
 //! `outputSchema`, the same JSON as text (MCP 2025-11-25). A failed call answers `isError` with
 //! `{"error": Failure}` the same way, which the output schemas also describe.
 use crate::act::Acts;
+use crate::browser::Shoot;
 use crate::failure::Failure;
 use crate::items::Detail;
 use crate::markdown::Extract;
@@ -9,16 +10,16 @@ use crate::sites::Kind;
 use crate::skills::Catalog;
 use crate::tools::actions::Acting;
 use crate::tools::{
-    ASK, Allow, Ask, Cashback, Fetched, Flown, PROGRESS, Probed, Progress, Promos, Searched,
-    Shopped, SiteSearched, Sort, Stayed, Web,
+    ASK, Allow, Ask, Cashback, Fetched, Flown, PROGRESS, Probed, Progress, Promos, Screenshot,
+    Searched, Shopped, SiteSearched, Sort, Stayed, Web,
 };
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema,
-    EnumSchema, ErrorData, GetSkillRequestParams, GetSkillResult, Icon, JsonObject,
-    ListResourcesResult, ListSkillsResult, PaginatedRequestParams, ProgressNotificationParam,
-    ReadResourceRequestParams, ReadResourceResponse,
+    CallToolResult, ContentBlock, ElicitRequestParams, ElicitResult, ElicitationAction,
+    ElicitationSchema, EnumSchema, ErrorData, GetSkillRequestParams, GetSkillResult, Icon,
+    JsonObject, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
+    ProgressNotificationParam, ReadResourceRequestParams, ReadResourceResponse,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
@@ -97,6 +98,48 @@ pub struct ProbeArgs {
     /// request to a path ending with it answers.
     #[serde(default)]
     pub request: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ScreenshotArgs {
+    /// The http or https URL of the page.
+    pub url: String,
+    /// A CSS selector: the picture is of the first element it matches (a chart, a panel, a form),
+    /// and ssoxy waits for one to show. Leave it out for the page.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 300))]
+    pub selector: Option<String>,
+    /// The whole page from its top, up to 6000 pixels, in place of the part a window shows. With
+    /// a `selector`, the element alone.
+    #[serde(default)]
+    pub full_page: bool,
+    /// `png` is sharp; `jpeg` is about half the size, for a busy page.
+    #[serde(default)]
+    pub format: ShotFormat,
+    /// The window's width in pixels, as a person's screen would give the page: 375 for a phone.
+    #[serde(default = "shot_width")]
+    #[schemars(range(min = 200, max = 3840))]
+    pub width: u32,
+    /// The window's height in pixels.
+    #[serde(default = "shot_height")]
+    #[schemars(range(min = 200, max = 3840))]
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShotFormat {
+    #[default]
+    Png,
+    Jpeg,
+}
+
+fn shot_width() -> u32 {
+    Shoot::default().width
+}
+
+fn shot_height() -> u32 {
+    Shoot::default().height
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -329,10 +372,22 @@ impl Ask for Host {
 /// (form elicitation), reports its waits when the host sent a progress token, and it stops when
 /// the host cancels the request. In a call that may turn into a task, its first wait turns it
 /// into one, its waits are the task's status, and its owner stops it ([`tasks`]).
-async fn run<T: serde::Serialize>(
+// Not an `async fn`: a debug build keeps every layer of a future on the stack, and one more, in front
+// of the largest, overflowed a test thread's.
+fn run<T: serde::Serialize>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
     failed: impl Fn(&T) -> bool,
+) -> impl Future<Output = Result<CallToolResult, ErrorData>> {
+    run_with(cx, call, failed, |_| None)
+}
+
+/// [`run`], with the content `extra` makes of the answer after its JSON: a picture.
+async fn run_with<T: serde::Serialize>(
+    cx: RequestContext<RoleServer>,
+    call: impl Future<Output = anyhow::Result<T>>,
+    failed: impl Fn(&T) -> bool,
+    extra: impl Fn(&T) -> Option<ContentBlock>,
 ) -> Result<CallToolResult, ErrorData> {
     // On the heap: in a debug build, `search_site`'s future, moved through the blocks below,
     // overflowed a tokio worker's 2 MiB stack.
@@ -388,7 +443,10 @@ async fn run<T: serde::Serialize>(
     };
     let got = call.await;
     let failed = got.as_ref().map_or(true, &failed);
-    Ok(answer(got, failed))
+    let more = got.as_ref().ok().and_then(&extra);
+    let mut got = answer(got, failed);
+    got.content.extend(more);
+    Ok(got)
 }
 
 /// What a tool answers for `got`: its JSON as [`crate::tools::netted`] cuts it, or its
@@ -654,6 +712,44 @@ impl<B: Acts + 'static> Server<B> {
     }
 
     #[tool(
+        description = "A picture of a page, or of one element of it, taken in a real browser with the user's session where `fetch` has it: to see what the user sees, or to take a chart or a panel. About 1,400 tokens at the default size: read the page with `fetch` when text will do. Needs a Chromium-based browser installed.",
+        annotations(
+            title = "Screenshot a page",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = schema_for_output::<Screenshot>(),
+        // A camera.
+        icons = glyph(r#"<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>"#)
+    )]
+    async fn screenshot(
+        &self,
+        cx: RequestContext<RoleServer>,
+        Parameters(a): Parameters<ScreenshotArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let shoot = Shoot {
+            selector: a.selector,
+            full_page: a.full_page,
+            jpeg: matches!(a.format, ShotFormat::Jpeg),
+            width: a.width,
+            height: a.height,
+        };
+        run_with(
+            cx,
+            self.web.screenshot(&a.url, shoot),
+            |_| false,
+            |s| {
+                use base64::Engine as _;
+                let data = base64::engine::general_purpose::STANDARD.encode(&s.image);
+                Some(ContentBlock::image(data, s.mime.as_str()))
+            },
+        )
+        .await
+    }
+
+    #[tool(
         description = "Search stores for a product and compare offers side by side.",
         annotations(
             title = "Product search",
@@ -849,7 +945,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     `search_flights`. Search inside one website \
     with `search_website`: the stores and engines of the other tools are searched there instead. \
     Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
-    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`. To act for the user on a site (claim a free game, turn on cashback), \
+    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`, and what it looks like, or one element of it, with `screenshot`. To act for the user on a site (claim a free game, turn on cashback), \
     call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
     the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
     consent page in the user's browser, ssoxy brings its tab to the front, says which site and \
@@ -1101,7 +1197,10 @@ fn lean(schema: &rmcp::model::JsonObject) -> rmcp::model::JsonObject {
         match v {
             Value::Object(o) => {
                 o.remove("$schema");
-                o.remove("format");
+                // The annotation is a string; an argument that is called `format` is an object.
+                if o.get("format").is_some_and(Value::is_string) {
+                    o.remove("format");
+                }
                 if let Some(Value::Array(choices)) = o.get_mut("oneOf") {
                     for c in choices.iter_mut().filter_map(Value::as_object_mut) {
                         c.remove("description");
@@ -1235,6 +1334,54 @@ mod tests {
         }
     }
 
+    /// `screenshot` through an in-process client: the picture is image content next to the
+    /// structured answer, which holds none of its bytes.
+    #[tokio::test]
+    async fn a_picture_is_image_content_and_its_json_holds_no_bytes() {
+        let page = crate::tools::tests::pictured("https://grafana.test/d/ops", 1280, 800);
+        let web = crate::tools::tests::web(vec![("grafana.test", page)]);
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
+        let host = asking(false, None);
+        let info = rmcp::ClientHandler::get_info(&host);
+        let mut seen = rmcp::model::InitializeResult::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        );
+        seen.protocol_version = rmcp::model::ProtocolVersion::V_2025_11_25;
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let s = tokio::spawn(async move {
+            let _ = rmcp::service::serve_directly::<RoleServer, _, _, _, _>(server, a, Some(info))
+                .waiting()
+                .await;
+        });
+        let client = rmcp::service::serve_directly::<rmcp::RoleClient, _, _, _, _>(
+            host,
+            b,
+            Some(seen.into()),
+        );
+        let args = serde_json::json!({ "url": "https://grafana.test/d/ops" });
+        let call = rmcp::model::CallToolRequestParams::new("screenshot")
+            .with_arguments(serde_json::from_value(args).unwrap());
+        let got = client.call_tool(call).await.unwrap();
+        s.abort();
+        assert_eq!(got.is_error, Some(false), "{got:?}");
+        let image = got
+            .content
+            .iter()
+            .find_map(|c| c.as_image())
+            .expect("an image block");
+        assert_eq!(image.mime_type, "image/png");
+        assert_eq!(
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &image.data)
+                .unwrap(),
+            [0x89, b'P', b'N', b'G']
+        );
+        let json = got.structured_content.unwrap();
+        assert_eq!(json["bytes"], 4);
+        assert!(!json.to_string().contains("iVBOR"), "{json}");
+    }
+
     #[tokio::test]
     async fn a_host_that_can_ask_waits_for_the_user_and_goes_on_with_the_same_call() {
         let host = asking(true, Some(ElicitationAction::Accept));
@@ -1309,6 +1456,9 @@ mod tests {
             !input.contains("$schema") && !input.contains("\"format\""),
             "{input}"
         );
+        // An argument that is called `format` is no annotation, and stays.
+        let shot = tools.iter().find(|t| t.name == "screenshot").unwrap();
+        assert!(shot.input_schema["properties"]["format"].is_object());
         assert!(tools.iter().all(|t| t.output_schema.is_some()));
     }
 
@@ -1465,6 +1615,7 @@ mod tests {
                 "list_actions",
                 "probe",
                 "run_action",
+                "screenshot",
                 "search",
                 "search_cashback",
                 "search_flights",

@@ -88,6 +88,8 @@ encoding_rs = "0.8.44"
 sys-locale = "0.3.2"
 
 [dev-dependencies]
+# `screenshot`'s test reads the pixels of the picture the browser took.
+png = "0.18.1"
 # `testkit::golden`: what each command prints with `--json` is checked against a file.
 ssoxy-core = { path = "../core", features = ["schema", "testkit"] }
 # Tests point the extension method at a host of their own with `SSOXY_ENDPOINT`.
