@@ -71,5 +71,5 @@ jobs:
               -E 'not (test(policy_disallowing) | test(firefox_tab))' > "$RUNNER_TEMP/probe-$i.log" 2>&1 || status=$?
             tail -n 40 "$RUNNER_TEMP/probe-$i.log"
             echo "PROBE os=$RUNNER_OS shard=${{ matrix.shard }} run=$i exit=$status seconds=$((SECONDS - start)) failed_a_try=$(grep -cE '^ +(TRY [0-9]+ )?(FAIL|SIGABRT|SIGSEGV|TIMEOUT) ' "$RUNNER_TEMP/probe-$i.log" || true) flaky=$(grep -cE '^ +FLAKY ' "$RUNNER_TEMP/probe-$i.log" || true)"
-            grep -E '^ +(TRY [0-9]+ )?(FAIL|FLAKY|SIGABRT|SIGSEGV|TIMEOUT) ' "$RUNNER_TEMP/probe-$i.log" | sed "s/^/PROBE-TEST run=$i /" | sort -u
+            grep -E '^ +(TRY [0-9]+ )?(FAIL|FLAKY|SIGABRT|SIGSEGV|TIMEOUT) ' "$RUNNER_TEMP/probe-$i.log" | sed "s/^/PROBE-TEST run=$i /" | sort -u || true
           done
