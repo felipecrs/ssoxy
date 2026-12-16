@@ -170,8 +170,8 @@ jobs:
             set_policy "$1" "$4"
             mise run test -- --color never --run-ignored all -E "test($2)" 2>&1 | tee "$RUNNER_TEMP/policy.out"
             clear_policy
-            # The number of tests of that name ($3): a renamed test must not pass unrun.
-            test "$(grep -c "^ *PASS .* $2$" "$RUNNER_TEMP/policy.out")" -eq "$3"
+            # The number of tests whose name starts with that ($3): a renamed test must not pass unrun.
+            test "$(grep -c "^ *PASS .* $2[^ ]*$" "$RUNNER_TEMP/policy.out")" -eq "$3"
           }
           # `ssoxy web`'s own browser stops with the policy's name.
           with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 1
