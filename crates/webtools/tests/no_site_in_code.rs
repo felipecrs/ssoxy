@@ -52,6 +52,11 @@ const ALLOWED_LINES: &[(&str, &str, &str)] = &[
         "recipes/apis/google-home.md",
         "the name of a docs page whose copy the skill carries, not behaviour of the site",
     ),
+    (
+        "cookies/src/lib.rs",
+        "Google Chrome.app",
+        "the name of Chrome's app in macOS's privacy settings, not the search site",
+    ),
 ];
 
 /// Files that are data, not behaviour, and that name sites only as a list of every suffix does, as
