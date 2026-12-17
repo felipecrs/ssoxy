@@ -102,7 +102,9 @@ fn connected<'a>(ext: &'a [Ext], row: &BrowserRow) -> Option<&'a Ext> {
 /// How far `row` is from working, in words.
 fn verdict(ext: &[Ext], row: &BrowserRow) -> &'static str {
     match (connected(ext, row), row.manifests.is_empty(), row.present) {
-        (Some(e), _, _) if e.speaks && e.update_to().is_some() => {
+        (Some(e), _, _)
+            if e.speaks && ssoxy_extension::protocol::update_to(e.version.as_deref()).is_some() =>
+        {
             "connected, older than this ssoxy needs: update the extension"
         }
         (Some(e), _, _) if e.speaks => "ready",

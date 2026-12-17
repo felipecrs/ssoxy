@@ -474,15 +474,14 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
                 None => {
                     let _ = writeln!(out, "  extension: connected, version {version}");
                 }
+                // A note, not something missing: the connection works, and a store's review keeps
+                // the update from its users for days after the release that raised the minimum.
                 Some(min) => {
                     let _ = writeln!(
                         out,
                         "  extension: connected, version {version}, older than the {min} that \
-                         this ssoxy needs: update it"
+                         this ssoxy needs: update it (a copy from a store updates by itself)"
                     );
-                    missing.push(format!(
-                        "{name}: update the ssoxy extension to {min} or later (it is {version})"
-                    ));
                 }
             },
             (Some(None), _) => {
@@ -797,30 +796,37 @@ mod tests {
         chrome
     }
 
+    /// A store's review keeps the update from its users for days after the release that raised
+    /// the minimum, so an old extension is a note beside the line that names it: what is missing,
+    /// the exit code (which follows it) and what to do next stay as they were (ADR 0079).
     #[test]
-    fn an_extension_older_than_ssoxy_needs_is_missing_something() {
-        let mut chrome = connected_chrome();
-        chrome.connected = Some(Some("0.0.2".into()));
-        let (text, missing) = report_of(&facts(vec![chrome], vec![]));
+    fn an_extension_older_than_ssoxy_needs_is_a_note_and_nothing_is_missing() {
         let min = crate::MIN_EXTENSION;
-        assert!(
-            text.contains(&format!(
-                "extension: connected, version 0.0.2, older than the {min} that this ssoxy needs: update it\n"
-            )),
-            "{text}"
+        let with = |version: &str| {
+            let mut chrome = connected_chrome();
+            chrome.connected = Some(Some(version.into()));
+            report(&facts(vec![chrome], vec![]), false)
+        };
+        let (current, missing, next) = with(min);
+        let (old, old_missing, old_next) = with("0.0.2");
+        let note = format!(
+            "  extension: connected, version 0.0.2, older than the {min} that this ssoxy needs: \
+             update it (a copy from a store updates by itself)\n"
         );
+        assert!(old.contains(&note), "{old}");
         assert_eq!(
-            missing,
-            [format!(
-                "Chrome: update the ssoxy extension to {min} or later (it is 0.0.2)"
-            )]
+            old.replace(&note, &format!("  extension: connected, version {min}\n")),
+            current
         );
-        assert!(text.contains("Missing:"), "{text}");
-        // A development build of the extension is never missing an update.
-        let mut dev = connected_chrome();
-        dev.connected = Some(Some("0.0.1".into()));
-        let (_, missing) = report_of(&facts(vec![dev], vec![]));
-        assert!(missing.is_empty(), "{missing:?}");
+        assert!(old.contains("Everything works."), "{old}");
+        assert!(!old.contains("Missing:"), "{old}");
+        assert_eq!((old_missing, old_next), (missing, next));
+        // A development build of the extension has no note at all.
+        let (dev, ..) = with("0.0.1");
+        assert!(
+            dev.contains("extension: connected, version 0.0.1\n"),
+            "{dev}"
+        );
     }
 
     #[test]

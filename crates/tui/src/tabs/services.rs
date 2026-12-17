@@ -38,13 +38,6 @@ pub struct Ext {
     pub speaks: bool,
 }
 
-impl Ext {
-    /// The version to update it to, when it is older than this ssoxy needs.
-    pub fn update_to(&self) -> Option<&'static str> {
-        ssoxy_extension::protocol::update_to(self.version.as_deref())
-    }
-}
-
 /// The extensions connected now, asking each browser's host who it serves (never the extension).
 pub fn connected() -> Vec<Ext> {
     ssoxy_extension::connected()
@@ -618,7 +611,10 @@ fn extension_and_methods(f: &mut Frame, middle: Rect, d: &Data, t: &Theme) {
         .map(|e| {
             let name = e.browser.as_deref().unwrap_or("a browser");
             let version = e.version.as_deref().unwrap_or("unknown version");
-            let (style, note) = match (e.speaks, e.update_to()) {
+            let (style, note) = match (
+                e.speaks,
+                ssoxy_extension::protocol::update_to(e.version.as_deref()),
+            ) {
                 (false, _) => (t.warn(), " (speaks another protocol: update it)"),
                 (true, Some(_)) => (t.warn(), " (older than this ssoxy needs: update it)"),
                 (true, None) => (t.ok(), ""),
@@ -1345,6 +1341,25 @@ mod tests {
             !text.contains("B1, extension") && !text.contains("more"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn an_extension_older_than_ssoxy_needs_says_so_in_the_box() {
+        let (_d, mut a) = app();
+        a.snap.services.ext = vec![Ext {
+            browser: Some("Brave".into()),
+            version: Some("0.0.2".into()),
+            speaks: true,
+        }];
+        let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true));
+        // The note wraps in the box: each part is on one row.
+        for want in [
+            "Brave, extension 0.0.2 (older than this ssoxy",
+            "needs: update it)",
+        ] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        assert!(!text.contains("another protocol"), "{text}");
     }
 
     #[test]

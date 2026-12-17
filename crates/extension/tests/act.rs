@@ -1424,7 +1424,10 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
     );
     assert_eq!(
         out["fixed"],
-        json!({ "status": "ready", "code": null, "host": { "protocol": 2, "version": "0.11.0" } })
+        json!({
+            "status": "ready", "code": null,
+            "host": { "protocol": 2, "version": "0.11.0", "update": null },
+        })
     );
     assert_eq!(
         out["fresh"],

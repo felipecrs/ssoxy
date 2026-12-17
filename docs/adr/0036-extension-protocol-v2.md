@@ -43,7 +43,7 @@ and `ssoxy` to host.
 | Message | From → to | Fields besides `type` |
 |---|---|---|
 | `hello` | extension → host, first | `protocol`, `version`, `browser` (`null` for a browser ssoxy doesn't know) |
-| `ready` | host → extension | `protocol`, `version`, `browser` |
+| `ready` | host → extension | `protocol`, `version`, `browser`, and `update_extension` when the extension is older than ssoxy needs ([ADR 0079](0079-the-binary-tells-the-extension-when-to-update.md)) |
 | `error` | host → extension, instead of `ready` | `protocol`, `version`, `code`, `error` |
 | `cookies`, `read`, `act` | host → extension, and `ssoxy` → host | `id` (to the extension), `url`, `read` or `act` |
 | `cookies`, `read`, `act` | extension → host → `ssoxy`: the answer | `id` (host only), the payload: `cookies`, `page`, or the step's fields |

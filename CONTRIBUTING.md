@@ -209,13 +209,15 @@ A pull request that makes ssoxy rely on something new in the extension (a field 
 only a newer extension acts on, a new kind of request) sets `MIN_EXTENSION` in
 `crates/extension/src/protocol.rs` to the version of the release that will carry that change: the
 next minor, `0.N.0`. ssoxy then tells the extension, and says in `ssoxy setup` and the dashboard,
-when it is older than that. Only such a pull request touches it: a change that only fixes or hardens
+when it is older than that, as a note and never as a failure: after the release, users keep the old
+extension for the days a store's review takes. Only such a pull request touches it: a change that only fixes or hardens
 the extension leaves it alone ([ADR 0079](docs/adr/0079-the-binary-tells-the-extension-when-to-update.md)).
 
 ## Releases
 
 A maintainer pushes a `vX.Y.Z` tag on a master commit, right after its merge: there is no need to
-wait for master's CI run. The release workflow's `tested` job waits for that run and fails the
+wait for master's CI run (a release that would send the extension does wait for the other extension
+changes that are ready, below). The release workflow's `tested` job waits for that run and fails the
 release if the run fails; re-run the run's failed jobs, then the `tested` job. It also fails when
 the run takes longer than the job's 40 minutes (about one master run in ten did in December 2026) or
 does not exist yet when the tag is pushed; re-run the `tested` job. The workflow

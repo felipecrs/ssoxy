@@ -13,9 +13,9 @@ let shown = "";
 async function connect(since = Date.now()) {
   const late = Date.now() - since >= GIVE_UP_MS;
   const c = connection(await chrome.runtime.sendMessage({ type: "status" }), late ? "Then check again." : "This page checks again by itself.");
-  const line = statusLine(c);
-  // An extension that is connected but old has nothing to wait for.
+  // An extension that is connected but old has nothing to wait for: no asking again, and no "checks again by itself".
   const connected = c.state === "ok" || c.state === "warn";
+  const line = statusLine(connected ? { ...c, after: null } : c);
   // Only when it changed: #status is a live region, so each rewrite is read out again.
   if (line.textContent + late !== shown) {
     shown = line.textContent + late;

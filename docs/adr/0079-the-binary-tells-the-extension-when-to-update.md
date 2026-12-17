@@ -48,9 +48,11 @@ Two facts shape the fix:
   the protocol notice says; `ssoxy setup --browser <browser> --unpacked` for one loaded unpacked) and
   an amber dot. The connection still works, so it is not the red of a mismatch.
 - **ssoxy says the same where it already reports the connection**, from the same function: the
-  `extension:` line of `ssoxy setup` and a sentence under Missing (so `data.missing` and `data.report`
-  of `--json` carry it, with no new field), the "What ssoxy sees" sentence of the errors that name the
-  extension, and the dashboard's Extension and Services tabs.
+  `extension:` line of `ssoxy setup` (`data.report` of `--json` carries it, with no new field), the
+  "What ssoxy sees" sentence of the errors that name the extension, and the dashboard's Extension and
+  Services tabs. `ssoxy setup` says it as a note beside the extension, not under Missing: what is
+  missing, its exit code and "Everything works." stay as they were, since the connection works and the
+  user may not be able to fix it yet (see Consequences).
 - **`status`, the host's answer to ssoxy, is unchanged.** It already carries the extension's
   `version`, and the ssoxy that asks judges it with its own `MIN_EXTENSION`: the host may be a
   process an older ssoxy started, with an older constant.
@@ -58,10 +60,10 @@ Two facts shape the fix:
 ### Where `MIN_EXTENSION` starts
 
 0.12.1. Everything master uses of the extension, `prompt` included, is in the extension of v0.12.1.
-The only change to the extension since then (#345, which keeps a page's links out of the popup's
-list, answers `too_large` and refuses a host with a `*`) is the extension's own hardening: the binary
-does not rely on it (the host already reads through an older extension's too large answer), so it
-does not raise the minimum. Starting at 0.13.0 would tell every user of the store's current 0.12.1
+The changes to the extension since then (#345, which keeps a page's links out of the popup's list,
+answers `too_large` and refuses a host with a `*`, and the fixes of its lows) are the extension's own
+hardening: the binary does not rely on them (the host already reads through an older extension's too
+large answer), so they do not raise the minimum. Starting at 0.13.0 would tell every user of the store's current 0.12.1
 to update to a version that does not exist yet.
 
 ### When it changes
@@ -103,3 +105,9 @@ hardens the extension changes nothing here: its users update when the store does
   person who tags to check it before the tag.
 - A release that changes the extension sends it to the two stores, and a review is days. That is why
   extension changes are batched (CONTRIBUTING.md, "Releases").
+- **After a release that raises `MIN_EXTENSION`, users have the old extension for those days and
+  can't fix it.** The store still serves the old one, and an unpacked copy is replaced only by the
+  new release. So the notice is a note, never a failure: the popup is amber and says the connection
+  works, `ssoxy setup` keeps its exit code, and nothing in ssoxy refuses a request for it. It is also
+  why only the pull request that relies on the new capability moves the constant: any other would send
+  every user a notice for nothing.

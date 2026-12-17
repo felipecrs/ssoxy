@@ -387,14 +387,6 @@ pub struct Connected {
     pub protocol: Option<u64>,
 }
 
-impl Connected {
-    /// The version to update this extension to, when it is older than this ssoxy needs
-    /// ([`protocol::update_to`]).
-    pub fn update_to(&self) -> Option<&'static str> {
-        protocol::update_to(self.version.as_deref())
-    }
-}
-
 /// Each ssoxy extension connected now: the host of each browser answers who it serves, asking
 /// the extension nothing. Blocking; call from `spawn_blocking`.
 pub fn connected() -> Vec<Connected> {
@@ -432,7 +424,7 @@ pub fn sees(up: &[Connected]) -> String {
                 });
             let version = c.version.as_deref().unwrap_or("of unknown version");
             match c.protocol {
-                Some(PROTOCOL) => match c.update_to() {
+                Some(PROTOCOL) => match protocol::update_to(c.version.as_deref()) {
                     None => format!("{name} (extension {version})"),
                     Some(min) => format!(
                         "{name} (extension {version}, older than the {min} that this ssoxy needs: update it)"

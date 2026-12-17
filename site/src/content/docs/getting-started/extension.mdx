@@ -191,8 +191,9 @@ again and reloading it on the browser's extensions page
 A newer ssoxy may use something that only a newer extension has, with the protocol unchanged, and
 the older one then works without it: a popup that doesn't open by itself, for example. ssoxy knows
 the oldest extension it works fully with, and when yours is older, the popup says "Update the
-extension" with both versions, `ssoxy setup` lists it under Missing, and the dashboard's Extension
-tab says so. Everything still works as far as the old extension can. A copy from a store updates by
+extension" with both versions, `ssoxy setup` notes it beside the extension (it is not listed as
+missing, and the exit code is the same), and the dashboard's Extension tab says so. Everything still
+works as far as the old extension can. A copy from a store updates by
 itself, and the stores take a few days to approve a new version, so this can show for a while after an ssoxy
 release; click Update on the browser's extensions page to get it sooner. One loaded unpacked is
 replaced by running `ssoxy setup --browser <browser> --unpacked` and reloading it there. An
