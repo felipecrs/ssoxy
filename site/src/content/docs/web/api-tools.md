@@ -102,7 +102,7 @@ It is one `.jsonc` file in the `catalog` folder, installed with `ssoxy web catal
 
 | Key | What it does |
 |-----|--------------|
-| `params` | What the agent gives, by name, each used in the `url`, a header or a `fill` (not `item`, `url` or `site`, which `ssoxy web mcp` reads or logs for every tool): `string`, `integer`, `boolean` or `list` of strings. A value is checked as an action's [param](/web/actions/) is: no control or invisible character, within its length. |
+| `params` | What the agent gives, by name, each used in the `url`, a header or a `fill` (not `item`, `url` or `site`, which `ssoxy web mcp` reads or logs for every tool): `string`, `integer`, `boolean` or `list` of strings. A value is checked as an action's [param](/web/actions/) is: no control character, line separator or invisible character, within its length. |
 | `request.url` | `https` (`http` only to the machine itself). `{name}` takes a param or a setting, percent-encoded, and can't be in the scheme or the host: a value can't send your session elsewhere. |
 | `request.headers` | Not `Authorization`, `Cookie`, `Host` or `Content-Length`: your session is the credential. |
 | `request.json`, `fill` | The body as a template. `{"at": "/0", "param": "x"}` puts the param at a JSON Pointer ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)). The place has to be in the template when this fill is made, after the fills before it (put a `null` there; what is there is replaced). With `each`, a list param adds one element per item to the array at `at`, each a copy of `each` with `"{item}"` replaced. That is how a positional body (`application/json+protobuf`, the array index being the field's number minus one) takes a list. |
@@ -124,9 +124,9 @@ does not pass for an empty account.
 - `ssoxy web catalog add file.jsonc` checks the file before it saves it: a placeholder in a host, a
   `GET` with a body, a `fill` that finds nothing in `json` or an `each` with no `{item}`, a param that
   no address, header or `fill` uses, a misspelt key in a field, a pointer that isn't one, an item that
-  could hold over 8192 values, a tool with over 32 params, a param, setting, field or list name over
-  64 characters, and a tool name over 52 characters (a host adds `mcp__<server>__` and refuses a name
-  over 64) all fail then, with the reason.
+  could hold over 8192 values, a tool with over 32 params, a param, setting, field, list or header
+  name over 64 characters, and a tool name over 52 characters (a host adds `mcp__<server>__` and
+  refuses a name over 64) all fail then, with the reason.
 - A built-in entry comes with an answer recorded with invented values
   (`crates/webtools/tests/fixtures/api/<entry id>-<tool>.json`), and this repository's tests read it with
   the entry's mapping and fail unless every mapped field is in some item. That is how a change to a

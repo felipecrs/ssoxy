@@ -538,6 +538,13 @@ fn params_are_checked_before_anything_runs() {
             "{invisible:?}"
         );
     }
+    // The message is the one an API tool's param gets for the same value.
+    let said = format!(
+        "{:#}",
+        a.check_params(&params(&[("store", "a\u{2028}b")]))
+            .unwrap_err()
+    );
+    assert!(said.contains("line separator"), "{said}");
     assert!(
         a.check_params(&params(&[("store", "  ")])).is_err(),
         "blank"

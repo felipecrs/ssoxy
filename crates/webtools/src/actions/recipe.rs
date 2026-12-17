@@ -717,8 +717,8 @@ impl Action {
     }
 
     /// Checks the agent's values against the declared params: each one given, no others, no
-    /// control or invisible formatting characters, no `.` or `..` that a URL would resolve away,
-    /// within its length.
+    /// control characters, line separators or invisible characters, no `.` or `..` that a URL would
+    /// resolve away, within its length.
     pub fn check_params(&self, given: &BTreeMap<String, String>) -> Result<()> {
         for k in given.keys() {
             ensure!(
@@ -738,7 +738,7 @@ impl Action {
             // Bidi overrides and zero-width characters show the user one value and send another.
             ensure!(
                 !invisible(v),
-                "param `{name}` holds an invisible formatting character"
+                "param `{name}` holds a line separator or an invisible character"
             );
             ensure!(!dot_segment(v), "param `{name}` can't be `.` or `..`");
             let max = p.max_length.unwrap_or(PARAM_MAX_LEN).min(PARAM_MAX_LEN);

@@ -223,6 +223,9 @@ fn text_from_the_service_is_one_plain_line() {
     // A line or paragraph separator is a space, like the other breaks, and not a missing one.
     let got = map::result(tool, &json!({"n": "Living room\u{2028}Lamp\u{2029}1"})).unwrap();
     assert_eq!(got["items"][0]["n"], "Living room Lamp 1");
+    // So is a character that draws as a blank, as in a page's text: no run of them hides a line.
+    let got = map::result(tool, &json!({"n": "a\u{2800}\u{3164}b"})).unwrap();
+    assert_eq!(got["items"][0]["n"], "a b");
 }
 
 #[test]
@@ -1063,7 +1066,14 @@ fn a_name_over_64_characters_is_refused_and_not_printed_back_whole() {
                 "headers": {"X-K": format!("{{{name}}}")}}, "result": {"fields": {"n": "/n"}}}),
             json!({ (name.clone()): {"title": "k", "about": "a"} }),
         );
-        for (what, got) in [("param", param), ("list", list), ("setting", setting)] {
+        let header = plain(json!({"title": "t", "request": {"url": "https://a.test/",
+            "headers": {(name.clone()): "{key}"}}, "result": {"fields": {"n": "/n"}}}));
+        for (what, got) in [
+            ("param", param),
+            ("list", list),
+            ("setting", setting),
+            ("header", header),
+        ] {
             match (n, got) {
                 (64, got) => got.unwrap_or_else(|e| panic!("{what}: {e:#}")),
                 (_, got) => {
@@ -1073,6 +1083,18 @@ fn a_name_over_64_characters_is_refused_and_not_printed_back_whole() {
             }
         }
     }
+    // A header's name is shown by the disclosure, so a refusal doesn't print one of 100 KiB back.
+    let e = format!(
+        "{:#}",
+        plain(json!({"title": "t", "request": {"url": "https://a.test/",
+            "headers": {"X".repeat(100 * 1024): "{key}"}}, "result": {"fields": {"n": "/n"}}}))
+        .unwrap_err()
+    );
+    assert!(
+        e.len() < 600 && e.contains('…'),
+        "{}",
+        &e[..200.min(e.len())]
+    );
 }
 
 #[test]
