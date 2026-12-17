@@ -44,7 +44,7 @@ with mode 000 under a temporary `HOME` gave the same issue code.
   `installation_enumeration_failed`: it is raised only for a folder that `metadata` said is a
   directory and `read_dir` then refused, so it is the OS saying no in practice. This is a shortcut
   (a failing disk would be blamed on permissions), marked in the code with a TODO to read the real
-  error once rookie keeps it. The upstream issue is drafted, to be filed by the owner.
+  error once rookie keeps it. The upstream issue is [teng-lin/rookie-cookies#104](https://github.com/teng-lin/rookie-cookies/issues/104).
 - **Firefox**, whose profile folders ssoxy knows itself, tries those again.
 - **The message** says that the OS is blocking the app that runs ssoxy, names System Settings >
   Privacy & Security > Files and Folders on macOS, and offers `--method extension`. It is no new

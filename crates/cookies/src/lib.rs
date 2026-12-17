@@ -280,8 +280,8 @@ fn unsure(found: &str, unreadable: &[String], browser: &str, host: &str, checked
 /// be a directory, so a read that fails there is, in practice, the OS saying no.
 /// shortcut: every failure to list such a folder counts as a refusal, so a failing disk would be
 /// blamed on permissions too; read the error's kind once rookie keeps it.
-// TODO: remove this shortcut once rookie-cookies keeps the path and the error kind of a discovery
-// issue. The upstream issue is drafted, to be filed by the owner.
+// TODO: remove this shortcut once https://github.com/teng-lin/rookie-cookies/issues/104 is fixed and released:
+// rookie-cookies has to keep the path and the error kind of a discovery issue.
 fn blocked_by_os(report: &ExtractionReport) -> bool {
     let listing = issues(report).any(|i| i.code.as_str() == "installation_enumeration_failed");
     let databases = report
