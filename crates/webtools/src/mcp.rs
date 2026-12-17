@@ -125,8 +125,8 @@ pub struct ScreenshotArgs {
     #[serde(default = "shot_height")]
     #[schemars(range(min = 200, max = 3840))]
     pub height: u32,
-    /// The colour scheme the page is asked for, which its own `prefers-color-scheme` style
-    /// answers: a page with none looks as it always does. Leave it out for the browser's own.
+    /// The page's colour scheme. A page with no style for it is unchanged. Leave out for the
+    /// browser's own scheme.
     #[serde(default)]
     pub theme: Option<Theme>,
 }
@@ -1350,7 +1350,7 @@ mod tests {
     #[tokio::test]
     async fn a_picture_is_image_content_and_its_json_holds_no_bytes() {
         let page = crate::tools::tests::pictured("https://grafana.test/d/ops", 1280, 800);
-        let web = crate::tools::tests::web(vec![("grafana.test", page)]);
+        let (web, shots) = crate::tools::tests::web_shots(vec![("grafana.test", page)]);
         let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
         let host = asking(false, None);
         let info = rmcp::ClientHandler::get_info(&host);
@@ -1375,7 +1375,14 @@ mod tests {
         let call = rmcp::model::CallToolRequestParams::new("screenshot")
             .with_arguments(serde_json::from_value(args).unwrap());
         let got = client.call_tool(call).await.unwrap();
+        // `theme` reaches the browser's request for the picture, and without it none is sent.
+        let args = serde_json::json!({ "url": "https://grafana.test/d/ops", "theme": "dark" });
+        let call = rmcp::model::CallToolRequestParams::new("screenshot")
+            .with_arguments(serde_json::from_value(args).unwrap());
+        client.call_tool(call).await.unwrap();
         s.abort();
+        let themes: Vec<_> = shots.lock().unwrap().iter().map(|s| s.theme).collect();
+        assert_eq!(themes, [None, Some(crate::browser::Theme::Dark)]);
         assert_eq!(got.is_error, Some(false), "{got:?}");
         let image = got
             .content

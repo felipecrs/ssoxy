@@ -14,7 +14,8 @@ use url::Url;
 /// by 100 at 0,400 that a script adds after 1.2 s. `/screen` writes what the page sees of its
 /// window and its screen. `/huge` is a box of 7000 by 7000. `/dark` has a style for each colour
 /// scheme and says what a script asked for the scheme in `<head>`, once the page was parsed and
-/// when it loaded. `/plain` has only `color-scheme: light dark`. `/hop` goes to `/dark`.
+/// when it loaded. `/plain` has only `color-scheme: light dark`. `/hop` goes to `/dark`, and
+/// `/frame` frames it from another site.
 fn lab() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -33,11 +34,19 @@ fn answer(mut conn: TcpStream) {
         return;
     }
     let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    let mut port = "";
+    let mut host = String::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
             break;
         }
+        if let Some(h) = line.strip_prefix("Host: ") {
+            host = h.trim().to_owned();
+        }
+    }
+    if let Some((_, p)) = host.rsplit_once(':') {
+        port = p;
     }
     let style = "<style>body{margin:0;background:#fff}div{position:absolute}</style>";
     let body = match path.as_str() {
@@ -93,6 +102,13 @@ fn answer(mut conn: TcpStream) {
              <textarea style='position:absolute;left:600px;top:100px;width:200px;height:100px'>\
              </textarea>"
             .to_owned(),
+        // `/dark` in a frame of another site (`localhost` for `127.0.0.1`), which has a process of
+        // its own.
+        "/frame" => format!(
+            "<title>frame</title>{style}\
+             <iframe src='http://localhost:{port}/dark' style='position:absolute;left:0;top:0;\
+             width:900px;height:400px;border:0'></iframe>"
+        ),
         // A page that moves on to `/dark` once it has loaded.
         "/hop" => "<title>hop</title><script>location.replace('/dark')</script>".to_owned(),
         _ => "<title>none</title>".to_owned(),
@@ -282,6 +298,15 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     };
     let (light, dark) = (Some(Theme::Light), Some(Theme::Dark));
     let (white, navy, red, green) = ([255; 3], [18, 52, 86], [255, 0, 0], [0, 255, 0]);
+    // The browser's own, taken before any scheme is asked for in this browser, and again after
+    // each: a scheme that stayed behind would show. What the page's script read, and what it drew.
+    let unset = async || {
+        let page = take("/dark", themed(None)).await;
+        let read = page.html.contains("id=\"m\">true,true<");
+        (read, at(&pixels(&shot(&page).data), 900, 600))
+    };
+    let own = unset().await;
+    assert_eq!(own.1, if own.0 { navy } else { white });
     // What the page's script saw, in `<head>` and once loaded: one answer, never a switch.
     for (theme, seen, bg, box_) in [
         (light, "false,false", white, red),
@@ -296,6 +321,7 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
         let px = pixels(&shot(&page).data);
         assert_eq!(at(&px, 900, 600), bg, "{theme:?}");
         assert_eq!(at(&px, 300, 200), box_, "{theme:?}");
+        assert_eq!(unset().await, own, "after {theme:?}");
     }
     // A page that moves on to another keeps it, and one element of it and the whole page do too.
     let page = take("/hop", themed(dark)).await;
@@ -321,28 +347,25 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     let px = pixels(&shot(&page).data);
     assert_eq!((px.0, px.1), (1280, 3000));
     assert_eq!((at(&px, 900, 2900), at(&px, 300, 200)), (navy, green));
-    // With none asked for, the browser's own: what the page's script saw is what it drew.
-    let page = take("/dark", themed(None)).await;
-    let drawn = at(&pixels(&shot(&page).data), 900, 600);
-    let asked = if page.html.contains("id=\"m\">true,true<") {
-        navy
-    } else {
-        white
-    };
-    assert_eq!(drawn, asked);
-    // A page that only says it can be drawn in either has the browser's canvas and controls.
+    // A page that only says it can be drawn in either has the browser's canvas and controls, whose
+    // greys are the browser's to choose: close to what Chrome 159 drew, not exact.
+    let near = |got: [u8; 3], want: [u8; 3]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2);
     for (theme, canvas, control) in [(light, white, white), (dark, [18; 3], [59; 3])] {
         let page = take("/plain", themed(theme)).await;
         let px = pixels(&shot(&page).data);
-        assert_eq!(
-            (at(&px, 900, 600), at(&px, 700, 150)),
-            (canvas, control),
-            "{theme:?}"
-        );
+        let (got_canvas, got_control) = (at(&px, 900, 600), at(&px, 700, 150));
+        assert!(near(got_canvas, canvas), "{theme:?}: canvas {got_canvas:?}");
+        assert!(near(got_control, control), "{theme:?}: {got_control:?}");
     }
     // One with no style for the dark stays as it is: `dark` asks the page, it doesn't darken it.
     let page = take("/page", themed(dark)).await;
     assert_eq!(at(&pixels(&shot(&page).data), 900, 600), white);
+    // A frame of another site, in a process of its own, is asked too.
+    for (theme, box_) in [(light, red), (dark, green)] {
+        let page = take("/frame", themed(theme)).await;
+        let got = at(&pixels(&shot(&page).data), 300, 200);
+        assert_eq!(got, box_, "{theme:?}: the frame's box");
+    }
 
     browser.shutdown().await;
 }

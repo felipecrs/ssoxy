@@ -150,14 +150,18 @@ reads, so they say nothing there.
 
 The owner asked for an agent to be able to ask for a light or a dark picture, and for ssoxy to
 start the browser the right way. `screenshot` takes `theme`: `light` or `dark`
-(`ssoxy web screenshot --theme dark`). Unset, nothing is sent and the browser decides.
+(`ssoxy web screenshot --theme dark`). Unset, nothing is sent and the browser keeps its own scheme.
 
 - **How.** `Emulation.setEmulatedMedia` with `prefers-color-scheme`, sent to the tab before it
   navigates, next to the window's size (`Tab::size`). The emulation belongs to the tab, so it holds
   across a redirect and a script's own navigation, and the page's first script and first paint see
   the one answer: a `matchMedia('(prefers-color-scheme: dark)')` read in `<head>` is already true
   and its `change` event never fires. A page's CSS, its script, the canvas of a page that says
-  `color-scheme: light dark`, and the browser's form controls all follow it.
+  `color-scheme: light dark`, and the browser's form controls all follow it. A frame of another
+  site follows too, though it runs in a process of its own (the pair of hosts ADR 0026 measured the
+  user-agent override not reaching): `/frame`, which frames `/dark` from `localhost` in a
+  `127.0.0.1` page, had its box green in the dark and red in the light. The scheme asked for is
+  also not left behind: a call with none, made after each scheme, drew what one made before any.
 - **No launch flag.** `--force-dark-mode` and `--blink-settings` would set it for the whole
   browser, and ssoxy's own browser is one process that serves every call until it has been idle for
   a few minutes: a call for the other scheme would restart it, and two calls at once could not
@@ -170,10 +174,11 @@ start the browser the right way. `screenshot` takes `theme`: `light` or `dark`
   agent that wants a light picture on such a machine has to ask for one, which is why `light` is a
   value and not the absence of one.
 - **`dark` asks the page; it doesn't darken it.** A page with no dark style stays as it is.
-  `Emulation.setAutoDarkModeOverride` ("render all web contents using a dark theme", experimental)
-  would darken it, and was measured as a third value (`dark-forced`) and **not offered**:
-  - It is not what a person sees. Chrome's auto dark mode is off by default on desktop, and a picture of "what
-    the user sees" of a page that has no dark style is a light page.
+  `Emulation.setAutoDarkModeOverride` (Chrome's automatic dark mode for web contents, experimental
+  in the protocol) would darken it, and was measured as a third value (`dark-forced`) and
+  **not offered**:
+  - It is not what a person sees. Chrome's auto dark mode is off by default on desktop, so a
+    picture of what the user sees of a page that has no dark style is a light page.
   - It is Chrome's guess, surface by surface: on a white page with a red box it made the
     background #121212 and a text area #3b3b3b, and left the box red. It skipped a page that had its
     own dark style (the same #123456 as with the emulation alone).
@@ -208,7 +213,9 @@ reads `matchMedia` in `<head>` and on load:
 | a page with no dark style | `dark` | | white | red |
 
 `crates/webtools/tests/screenshot.rs` asserts these pixels, and for an element (`--selector`) and the
-whole page (`--full-page`) as well, so it fails if the emulation isn't applied.
+whole page (`--full-page`) as well, so it fails if the emulation isn't applied. It allows the
+browser's own greys (the canvas, a text area) 2 per channel, as they were measured on Windows only;
+the colours the page sets itself are exact.
 
 | Auto dark mode (`setAutoDarkModeOverride`) | Background | Box | Text area |
 |---|---|---|---|

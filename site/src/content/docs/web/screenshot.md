@@ -22,7 +22,7 @@ as an image, with the page's address, title and size in the answer's JSON.
 | `--selector` (`selector`) | Takes the first element a CSS selector matches (a chart, a panel, a form), at its own size. ssoxy waits for it to show, as it waits for a site's results. Without it, the picture is of the page. |
 | `--full-page` (`full_page`) | The whole page from its top, up to 6,000 pixels, in place of the part a window shows. |
 | `--width`, `--height` | The window the page lays out in, in pixels, 200 to 3,840: 1280×800 by default, 375 wide for a phone. |
-| `--theme` (`theme`) | `light` or `dark`: the colour scheme the page is asked for, before it loads, so the page's own `prefers-color-scheme` style, and a script that reads it, answer as for someone whose system is set that way. A page with no style for it looks as it always does: `dark` asks the page for its dark style, it doesn't darken a page that has none. Without it, the browser's own, which usually follows your system's setting. |
+| `--theme` (`theme`) | `light` or `dark`: the colour scheme the page is asked for, before it loads, so the page's own `prefers-color-scheme` style, and a script that reads it, answer as for someone whose system is set that way. A page with no style for it looks as it always does: `dark` asks the page for its dark style, it doesn't darken a page that has none. Without it, the browser's own scheme, which usually follows your system's setting. |
 | `--output` | The file to save, which ends in `.png` or `.jpg`: the ending says the format. The MCP tool takes `format` (`png` or `jpeg`, about half the size) instead and saves nothing. |
 
 ```sh
