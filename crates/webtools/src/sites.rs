@@ -42,6 +42,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("magalu", include_str!("../catalog/magalu.jsonc")),
     ("casasbahia", include_str!("../catalog/casasbahia.jsonc")),
     ("shopee", include_str!("../catalog/shopee.jsonc")),
+    ("olx", include_str!("../catalog/olx.jsonc")),
     (
         "google-shopping",
         include_str!("../catalog/google-shopping.jsonc"),
@@ -3465,6 +3466,7 @@ mod tests {
                 "magalu",
                 "casasbahia",
                 "shopee",
+                "olx",
                 "google_shopping",
                 "comparemania",
                 "comparemania_promos",

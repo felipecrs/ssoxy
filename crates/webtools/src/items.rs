@@ -987,6 +987,77 @@ mod tests {
     }
 
     #[test]
+    fn olx() {
+        // Trimmed from a page a third party saved from the site, not one ssoxy saved (see the
+        // fixture): it shows that the definition reads the markup of 2026-10-23, not that OLX
+        // still uses it.
+        let url = "https://www.olx.com.br/brasil?q=iphone";
+        let (items, _) = read(Kind::Shop, "olx", "olx.html", url, "iphone");
+        // The number its address ends with.
+        assert_eq!(items[0]["id"], "1542267399");
+        let got = shop("olx", "olx.html", url, "iphone");
+        assert_eq!(got.len(), 5, "{got:#?}");
+        let p = &got[0];
+        assert_eq!(p.title, "iPhone 15 no preçinho");
+        // The ad's own address, on its state's host.
+        assert_eq!(
+            p.url,
+            "https://rj.olx.com.br/rio-de-janeiro-e-regiao/celulares/iphone-15-no-precinho-1542267399"
+        );
+        // "R$ 2.200": the dot groups thousands, and the price is 2,200 reais.
+        assert_eq!(
+            (p.price, p.card_price, p.was_price),
+            (Some(2200.0), None, None)
+        );
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.shipping.as_deref(), Some("Frete grátis"));
+        assert_eq!(p.installments.as_deref(), Some("10x de R$ 220,00"));
+        assert!(!p.sponsored && !p.related);
+        // Lowered by its seller, and shown first for a fee ("Destaque").
+        let sale = &got[1];
+        assert_eq!((sale.price, sale.was_price), (Some(1500.0), Some(1800.0)));
+        assert!(sale.sponsored);
+        assert_eq!(got[2].was_price, Some(4599.0));
+        assert!(!got[2].sponsored);
+        assert!(got[3].sponsored && got[3].was_price.is_none());
+        // An ad that takes no OLX Pay has no such pills.
+        let plain = &got[4];
+        assert_eq!(plain.price, Some(2100.0));
+        assert_eq!(
+            (plain.shipping.as_deref(), plain.installments.as_deref()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn olx_marks_what_it_shows_for_no_match_as_related() {
+        let sites = Sites::built_in().unwrap();
+        let olx = sites.get(Kind::Shop, "olx").unwrap();
+        let card = |t: &str, n: u32| {
+            format!(
+                r#"<section class="olx-adcard"><a class="olx-adcard__link" href="https://sp.olx.com.br/x/{t}-{n}"><h2 class="olx-adcard__title">{t}</h2></a><h3 class="olx-adcard__price">R$ 10</h3></section>"#
+            )
+        };
+        let related = |html: String| {
+            let page = Page::from_html("https://www.olx.com.br/brasil?q=x", html);
+            let got = products(olx.read(&page, "x").unwrap().0, "olx", olx.style()).0;
+            got.iter().map(|p| p.related).collect::<Vec<_>>()
+        };
+        // Nothing found: the notice, and ads picked for the visitor under it (by hand: the page
+        // draws them after it loads).
+        let none = r#"<div class="AdNotFound-module-scss-module__YGp7Ka__wrapper"><span class="typo-title-large">Ops! Nenhum anúncio foi encontrado.</span></div>"#;
+        assert_eq!(related(format!("{none}{}", card("Bicicleta", 1))), [true]);
+        // The notice by its words alone, if its class changes.
+        let words = "<p><span>Ops! Nenhum anúncio foi encontrado.</span></p>";
+        assert_eq!(related(format!("{words}{}", card("Bicicleta", 1))), [true]);
+        // Results: all matches.
+        assert_eq!(
+            related(format!("{}{}", card("Bicicleta", 1), card("Bike", 2))),
+            [false, false]
+        );
+    }
+
+    #[test]
     fn shopee() {
         // Hand-written from the markup Shopee documents, not saved from the site (see the
         // fixture): it shows that the definition reads that markup, not that Shopee still uses it.

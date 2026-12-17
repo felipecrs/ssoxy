@@ -1,0 +1,64 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+//
+// OLX Brasil is a classifieds site: people and shops ask their own price for used and new things
+// near them, so a price here isn't a store's, and it stays out of searches and price comparisons
+// unless named (`--source olx`).
+//
+// Not measured by ssoxy yet (2026-12-17): OLX's Cloudflare answered a plain request from the
+// machine this was written on with "Sorry, you have been blocked" (HTTP 403, no challenge to
+// answer), and ssoxy never works around that. So the page it reads is the one a third party saved
+// from `https://www.olx.com.br/brasil?q=iphone` on 2026-10-23 or 24 (tests/fixtures/olx.html is a
+// trimmed copy of it), and the case below has not run against the real site: run
+// `ssoxy web catalog check olx` and replace the fixture with a page saved from it.
+//
+// What that page showed: a Next.js App Router page, with no `__NEXT_DATA__`, whose 50 cards are
+// in the HTML and whose listings are also data in `self.__next_f.push` scripts (`{"ads":[...]}`,
+// `listId`, `subject`, `priceValue`, `url`, `professionalAd`, `isFeatured`, `locationDetails`,
+// `date`). The entry reads the cards, not that data: the data writes its prices as text in
+// Brazilian format ("R$ 2.200"), and ssoxy reads a number from JSON as JSON writes it (2.2).
+// Its pages are `o`: that page's own search request ends `&o=1`, and the scraper that saved it
+// asks for page N with `?q=...&o=N` (and gets page 100 for any page past it).
+//
+// Not read, because a `shop` result has no such field: where the ad is (`.olx-adcard__location`,
+// "Rio de Janeiro, Padre Miguel"), when it was posted (`.olx-adcard__date`, "Ontem, 19:35"), and
+// whether the seller is a shop or a person (`professionalAd`, only in the data).
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "olx",
+      "name": "OLX",
+      "kind": "shop",
+      "test": { "query": "bicicleta", "min": 3, "fields": ["title", "url", "price"] },
+      "currency": "BRL",
+      "decimal": ",",
+      "default": false,
+      "url": "https://www.olx.com.br/brasil?q={query}",
+      "paging": { "param": "o", "first": 1, "step": 1 },
+      // Each ad is on the host of its state (`sp.olx.com.br`).
+      "session": ["*.olx.com.br"],
+      // A search for nothing says so in place of cards.
+      "ready": "section.olx-adcard, [class*=AdNotFound]",
+      "each": "section.olx-adcard",
+      // "Ops! Nenhum anúncio foi encontrado." and, under it, ads picked for the visitor: not matches.
+      "page": {
+        "related": ["[class*=AdNotFound]", { "css": "span", "matches": "Nenhum anúncio foi encontrado" }]
+      },
+      "fields": {
+        "title": ".olx-adcard__title",
+        // The listing's own number ends its address: ".../iphone-15-no-precinho-1542267399".
+        "id": { "css": "a.olx-adcard__link", "attr": "href", "matches": "-(\\d+)(?:[?#]|$)" },
+        "url": { "css": "a.olx-adcard__link", "attr": "href" },
+        "price": ".olx-adcard__price",
+        // The struck-through price, shown when the seller lowered it.
+        "was_price": ".olx-adcard__old-price",
+        // The pills OLX Pay adds: "Frete grátis" and "Até 10x sem juros".
+        "shipping": { "css": ".olx-adcard__badges > *", "matches": "^Frete.*" },
+        // "em até 10x de R$ 220,00 sem juros".
+        "installments": { "css": ".olx-adcard__price-info", "matches": "(\\d+x de R\\$ [\\d.,]+)" },
+        // The "Destaque" the seller pays for, over the picture.
+        "sponsored": { "css": ".olx-adcard__primary-badge", "matches": "^Destaque$" }
+      }
+    }
+  ]
+}
