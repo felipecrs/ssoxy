@@ -13,6 +13,7 @@
         "browser"
       ],
       "method": "extension",
+      "started_by": "user",
       "browser": "chrome"
     }
   },

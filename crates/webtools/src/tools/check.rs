@@ -21,7 +21,7 @@ impl<B: Browse> Web<B> {
     /// them when ssoxy knows which (the one the extension answers in, or its own).
     pub async fn env(&self) -> Env {
         let how = self.loaded().await;
-        Env::here(&how.method, how.browser)
+        Env::here(&how.method, how.browser, how.started_by)
     }
 
     /// Loads `site`'s results page for its case's sample query, once, as a tool call does, and

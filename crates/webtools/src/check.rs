@@ -3,6 +3,7 @@
 //! (docs/adr/0034-site-checks.md).
 use crate::failure::{Code, Failure, Reason};
 use crate::sites::{BUILT_IN, Kind, Site, Sites};
+use crate::tools::StartedBy;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -214,9 +215,9 @@ impl Checked {
     }
 
     /// What the user allows, and where, for a site that isn't allowed: a fixed sentence from the
-    /// failure's host alone, like every `why`. The method decides where, as the list is not read
-    /// under the extension: its popup, or ssoxy's `allow` list under the cookies and capture
-    /// methods, where ssoxy's own browser loads the pages.
+    /// failure's host alone, like every `why`. Who started the browser decides where, as the list
+    /// is not read when the user's own loads the pages: the extension's popup, or ssoxy's `allow`
+    /// list where ssoxy's own does (`cookies` and `capture`, and `extension` with `render`).
     fn allow_step(&self, failure: &Failure) -> String {
         let host = failure.host.as_deref().or(self.host.as_deref());
         let host = host.unwrap_or("the site");
@@ -227,9 +228,9 @@ impl Checked {
                 "allow the site {host} sends the browser on to, in the ssoxy extension's popup"
             );
         }
-        match failure.via.as_ref().map(|via| via.method.as_str()) {
-            Some("extension") => format!("allow {host} in the ssoxy extension's popup"),
-            Some(_) => format!("run `ssoxy allow add {host}`"),
+        match failure.via.as_ref().map(|via| via.started_by) {
+            Some(StartedBy::User) => format!("allow {host} in the ssoxy extension's popup"),
+            Some(StartedBy::Ssoxy) => format!("run `ssoxy allow add {host}`"),
             None => format!(
                 "allow {host} in the ssoxy extension's popup, or run `ssoxy allow add {host}`"
             ),
@@ -257,8 +258,11 @@ impl Checked {
 #[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Env {
     pub ssoxy: &'static str,
-    /// `extension`, `cookies` or `capture`.
+    /// `extension`, `cookies` or `capture`: where the session comes from.
     pub method: String,
+    /// Who started the browser that loaded the pages: `user`'s, through the extension, or
+    /// `ssoxy`'s own, which `render` makes `extension` use too.
+    pub started_by: StartedBy,
     /// The browser that loaded the pages, when ssoxy knows which.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<String>,
@@ -266,10 +270,11 @@ pub struct Env {
 }
 
 impl Env {
-    pub fn here(method: &str, browser: Option<String>) -> Env {
+    pub fn here(method: &str, browser: Option<String>, started_by: StartedBy) -> Env {
         Env {
             ssoxy: env!("CARGO_PKG_VERSION"),
             method: method.to_owned(),
+            started_by,
             browser,
             os: std::env::consts::OS,
         }
@@ -414,11 +419,13 @@ impl Run {
         }
         let host = c.host.as_deref().unwrap_or("?");
         let browser = self.env.browser.as_deref();
-        let browser = match (self.env.method.as_str(), browser) {
-            ("extension", Some(b)) => format!("{b}, through the ssoxy extension"),
-            ("extension", None) => "The browser that runs the ssoxy extension".to_owned(),
-            (_, Some(b)) => format!("{b}, started by ssoxy on a profile of its own"),
-            (_, None) => "The browser ssoxy started on a profile of its own".to_owned(),
+        let browser = match (self.env.started_by, browser) {
+            (StartedBy::User, Some(b)) => format!("{b}, through the ssoxy extension"),
+            (StartedBy::User, None) => "The browser that runs the ssoxy extension".to_owned(),
+            (StartedBy::Ssoxy, Some(b)) => format!("{b}, started by ssoxy on a profile of its own"),
+            (StartedBy::Ssoxy, None) => {
+                "The browser ssoxy started on a profile of its own".to_owned()
+            }
         };
         let sections = [
             (
@@ -658,7 +665,10 @@ mod tests {
     }
 
     fn run(sites: Vec<Checked>) -> Run {
-        Run::new(Env::here("extension", Some("brave".into())), sites)
+        Run::new(
+            Env::here("extension", Some("brave".into()), StartedBy::User),
+            sites,
+        )
     }
 
     /// What `web catalog check --json` prints, as the golden file says (ADR 0038): `ok` is the exit code
@@ -721,7 +731,7 @@ mod tests {
         );
         // Under the other methods ssoxy's own browser loads the pages.
         let own = Run::new(
-            Env::here("cookies", Some("chrome".into())),
+            Env::here("cookies", Some("chrome".into()), StartedBy::Ssoxy),
             vec![checked("kabum", Status::Broken)],
         );
         let report = own.report("kabum").unwrap();
@@ -730,6 +740,19 @@ mod tests {
             "{report}"
         );
         assert!(report.contains("(cookies method"), "{report}");
+        // `extension` with `render` reads the session through the extension, and ssoxy's own
+        // browser loads the pages: the report says whose it was, as the method stays `extension`.
+        let render = Run::new(
+            Env::here("extension", Some("brave".into()), StartedBy::Ssoxy),
+            vec![checked("kabum", Status::Broken)],
+        );
+        let report = render.report("kabum").unwrap();
+        assert!(
+            report.contains("brave, started by ssoxy on a profile of its own. Add its version"),
+            "{report}"
+        );
+        assert!(!report.contains("through the ssoxy extension"), "{report}");
+        assert!(report.contains("(extension method"), "{report}");
         // A site that works, or needs the user, has nothing to report; one never checked, neither.
         let r = run(vec![
             checked("a", Status::Works),
@@ -797,7 +820,14 @@ mod tests {
         assert_eq!(
             keys(&json),
             [
-                "browser", "checked", "counts", "method", "os", "sites", "ssoxy"
+                "browser",
+                "checked",
+                "counts",
+                "method",
+                "os",
+                "sites",
+                "ssoxy",
+                "started_by"
             ]
         );
         assert_eq!(
@@ -850,23 +880,27 @@ mod tests {
     #[test]
     fn a_site_that_is_not_allowed_says_what_to_allow_and_where() {
         let quoted = "https://one.test/login?token=SECRET";
-        let site = |id: &str, method: Option<&str>| {
+        let site = |id: &str, loaded: Option<(&str, StartedBy)>| {
             let mut failure = Failure::new(Code::SiteNotAllowed, quoted).host(format!("{id}.test"));
             failure.user = Some(format!("sign in at {quoted}"));
-            failure.via = method.map(|method| {
+            failure.via = loaded.map(|(method, started_by)| {
                 Box::new(crate::tools::Loaded {
                     method: method.into(),
+                    started_by,
                     browser: None,
                     ..Default::default()
                 })
             });
             checked(id, Status::Broken).failed(&failure)
         };
-        let extension = site("one", Some("extension"));
-        let cookies = site("two", Some("cookies"));
-        let capture = site("three", Some("capture"));
+        let extension = site("one", Some(("extension", StartedBy::User)));
+        let cookies = site("two", Some(("cookies", StartedBy::Ssoxy)));
+        let capture = site("three", Some(("capture", StartedBy::Ssoxy)));
         let unsaid = site("four", None);
-        for got in [&extension, &cookies, &capture, &unsaid] {
+        // `render` under the extension: the method stays, and ssoxy's own browser loads the page,
+        // so the click in the extension's popup is not what lets it in.
+        let render = site("six", Some(("extension", StartedBy::Ssoxy)));
+        for got in [&extension, &cookies, &capture, &unsaid, &render] {
             assert_eq!(
                 (got.status, got.code.as_deref()),
                 (Status::Allow, Some("site_not_allowed"))
@@ -879,6 +913,7 @@ mod tests {
         );
         assert_eq!(cookies.why, "run `ssoxy allow add two.test`");
         assert_eq!(capture.why, "run `ssoxy allow add three.test`");
+        assert_eq!(render.why, "run `ssoxy allow add six.test`");
         // With no method it names both, and with no host it falls back to the site's own.
         assert!(
             unsaid
@@ -888,6 +923,7 @@ mod tests {
         let mut hostless = Failure::new(Code::SiteNotAllowed, "x");
         hostless.via = Some(Box::new(crate::tools::Loaded {
             method: "cookies".into(),
+            started_by: StartedBy::Ssoxy,
             browser: None,
             ..Default::default()
         }));

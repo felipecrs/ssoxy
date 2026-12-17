@@ -3,6 +3,7 @@
   "data": {
     "ssoxy": "0.0.0",
     "method": "extension",
+    "started_by": "user",
     "browser": "brave",
     "os": "linux",
     "checked": "2026-12-09",

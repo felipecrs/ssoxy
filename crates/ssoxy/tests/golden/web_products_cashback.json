@@ -52,6 +52,7 @@
         "browser"
       ],
       "method": "cookies",
+      "started_by": "ssoxy",
       "browser": "chrome"
     }
   },

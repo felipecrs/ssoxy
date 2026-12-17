@@ -460,6 +460,9 @@ tokio::task_local! {
 enum Walled {
     No,
     Seeded(bool),
+    /// Their browser has no session for the host, in the words of the source that read it: the
+    /// extension's name a parent domain to allow, which "sign in" alone loses.
+    NoCookies(String),
     /// Reading or copying their cookies failed, for this reason.
     CouldNot(String),
 }
@@ -606,10 +609,35 @@ pub struct Loaded {
     /// running browser, unless `render` is set, and `cookies` and `capture` in ssoxy's own browser,
     /// started without a window on a temporary profile, as `render` does for `extension`.
     pub method: String,
+    /// Who started the browser that loads the pages, which `method` doesn't say: `user`, their
+    /// own running browser, through the extension, or `ssoxy`, one it started without a window
+    /// (`cookies`, `capture`, and `extension` with `render`). `tiers` says when a page came from
+    /// the quiet fetch instead.
+    pub started_by: StartedBy,
     /// The browser that loaded them, by its id (`chrome`, `edge`, `brave`), as `--browser` takes
     /// it, when ssoxy knows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<String>,
+}
+
+/// Who started the browser that loads a call's pages: see [`Loaded::started_by`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StartedBy {
+    /// The user: their own running browser, which the extension drives.
+    User,
+    /// ssoxy: a browser of its own, headless, on a throwaway profile.
+    #[default]
+    Ssoxy,
+}
+
+impl From<Via> for StartedBy {
+    fn from(via: Via) -> StartedBy {
+        match via {
+            Via::User => StartedBy::User,
+            Via::Own => StartedBy::Ssoxy,
+        }
+    }
 }
 
 /// A site left out of a call, and why, as any failure is told.
@@ -935,6 +963,7 @@ impl<B: Browse> Web<B> {
                 .try_with(|t| t.borrow().iter().copied().collect())
                 .unwrap_or_default(),
             method: self.method.to_owned(),
+            started_by: self.browser.via().into(),
             browser: self.browser.browser().await,
         }
     }
@@ -1534,13 +1563,17 @@ impl<B: Browse> Web<B> {
                         continue;
                     }
                     Ok(false) => {}
+                    Err(why) if why.is::<NoCookies>() => walled = Walled::NoCookies(said(&why)),
                     Err(why) => walled = Walled::CouldNot(format!("{why:#}")),
                 }
             }
-            self.tell_user(url, &e);
-            return Err(self
-                .refused(e, host, isolated, permitted, walled, waited, acting)
-                .await);
+            // The user hears what the answer says: `refused` knows why the session didn't come.
+            let could_not = matches!(walled, Walled::CouldNot(_));
+            let error = self
+                .refused(e.clone(), host, isolated, permitted, walled, waited, acting)
+                .await;
+            self.tell_user(url, &e, &error, could_not);
+            return Err(error);
         }
     }
 
@@ -1770,9 +1803,15 @@ impl<B: Browse> Web<B> {
                 .filter(|b| !b.is_empty())
                 .unwrap_or_else(|| "your browser".into());
             let after = (sign_in.and_then(|s| s.after)).map_or(String::new(), |a| format!(" {a}"));
+            // What the source said of finding nothing: the extension names the parent domain a
+            // session cookie may be kept on, which the user allows in its popup.
+            let found = match &walled {
+                Walled::NoCookies(words) => format!(" What ssoxy found there: {words}"),
+                _ => String::new(),
+            };
             f.user = Some(format!(
                 "sign in to {host} in {browser}, then ask again: ssoxy copies your session from \
-                 there on the next try.{after}"
+                 there on the next try.{after}{found}"
             ));
             return f.into();
         }
@@ -2071,12 +2110,25 @@ impl<B: Browse> Web<B> {
     }
 
     /// Tells the user, once per site and run, that `url` needs them: a captcha, a sign-in or a
-    /// consent page that ssoxy never answers for them. A line on stderr and a desktop
-    /// notification.
-    fn tell_user(&self, url: &Url, e: &Refusal) {
-        if e.page().is_some() && lock(&self.told).insert(url.host_str().unwrap_or_default().into())
-        {
-            ssoxy_core::notify::tell("needs you", &told(e));
+    /// consent page (`e`) that ssoxy never answers for them. A line on stderr and a desktop
+    /// notification, saying what `error`, the answer, says (`refused` knows the cause: the
+    /// extension may be what keeps the session out) and has them do: not at all when there is
+    /// nothing for them to do, or when their yes already has the page load again. `could_not`:
+    /// the session could not be copied, which `error`'s `user` says whole.
+    fn tell_user(&self, url: &Url, e: &Refusal, error: &anyhow::Error, could_not: bool) {
+        if e.page().is_none() || error.is::<Granted>() {
+            return;
+        }
+        let f = Failure::of(error);
+        let text = match (&f.user, could_not) {
+            (None, _) => return,
+            (Some(user), true) => crate::failure::sentence(user),
+            (Some(_), false) => told(&f),
+        };
+        if lock(&self.told).insert(url.host_str().unwrap_or_default().into()) {
+            #[cfg(test)]
+            TOLD.with(|t| t.borrow_mut().push(text.clone()));
+            ssoxy_core::notify::tell("needs you", &text);
         }
     }
 
@@ -2086,8 +2138,9 @@ impl<B: Browse> Web<B> {
     }
 
     /// Copies the user's cookies for `url` into ssoxy's browser, as the config's method reads
-    /// them from their browser. Whether it copied any: none when they are not signed in there,
-    /// and an error when they could not be read (a locked keyring, a declined capture).
+    /// them from their browser. Whether it copied any. An error when they could not be read (a
+    /// locked keyring, a declined capture) and a [`NoCookies`] when they are not signed in there,
+    /// with the source's words: what it says of where to look is the user's to read.
     async fn seed(&self, url: &Url) -> Result<bool> {
         let Some(source) = self.cookies.clone() else {
             return Ok(false);
@@ -2108,7 +2161,6 @@ impl<B: Browse> Web<B> {
         let read = tokio::task::spawn_blocking(move || source.load(&target));
         let found = match reporting(&what, first, read).await {
             Ok(Ok(found)) => found,
-            Ok(Err(e)) if e.is::<NoCookies>() => return Ok(false),
             Ok(Err(e)) => return Err(e),
             Err(e) => bail!("reading the session stopped unexpectedly: {e}"),
         };
@@ -3180,14 +3232,26 @@ fn said_once(stores: &mut [StoreAnswer]) {
     }
 }
 
-/// What the user hears of `e`, in a notification and on stderr: what happened, and what they can
+/// What the user hears of `f`, in a notification and on stderr: what happened, and what they can
 /// do, never the agent's part.
-fn told(e: &Refusal) -> String {
-    let f = Failure::from(e);
-    match f.user {
-        Some(ask) => format!("{} {}", f.message, crate::failure::sentence(&ask)),
-        None => f.message,
+fn told(f: &Failure) -> String {
+    match &f.user {
+        Some(ask) => format!("{} {}", f.message, crate::failure::sentence(ask)),
+        None => f.message.clone(),
     }
+}
+
+/// What a session source said of finding no session, as an answer quotes it: its first line (the
+/// lines under it list what it looked through), with an address cut to where it points.
+fn said(e: &anyhow::Error) -> String {
+    let text = e.to_string();
+    ssoxy_core::log::redact_urls(text.lines().next().unwrap_or_default())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`Web::tell_user`] told on this thread.
+    static TOLD: std::cell::RefCell<Vec<String>> = Default::default();
 }
 
 /// Whether `n` is zero, for `skip_serializing_if`.
@@ -4762,6 +4826,99 @@ pub(crate) mod tests {
         assert_eq!(loads(&w).len(), 1);
     }
 
+    /// A session source that finds nothing for the host, in these words, as the extension's
+    /// `no_cookies` does: a sentence about a parent domain, an address, and a list below.
+    struct Nothing(&'static str);
+
+    impl CookieSource for Nothing {
+        fn load(&self, _: &Url) -> Result<ssoxy_core::cookie::Found> {
+            Err(NoCookies(self.0.into()).into())
+        }
+    }
+
+    /// A session source that the extension refuses for a site the user hasn't allowed in it.
+    struct Refuses;
+
+    impl CookieSource for Refuses {
+        fn load(&self, _: &Url) -> Result<ssoxy_core::cookie::Found> {
+            let click =
+                "click the ssoxy extension icon and click \"Allow lista.mercadolivre.com.br\".";
+            Err(ssoxy_extension::NotAllowed(click.into()).into())
+        }
+    }
+
+    /// The host of a store whose search page is a sign-in wall in `walled`.
+    const ML: &str = "lista.mercadolivre.com.br";
+
+    fn walled() -> Fake {
+        Fake {
+            pages: [(ML, signin())].into(),
+            ..Fake::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_words_of_a_source_that_finds_no_session_reach_the_answer() {
+        let ml = ["mercadolivre".to_owned()];
+        let said = "the browser has no cookies for lista.mercadolivre.com.br. Log in to \
+                    https://lista.mercadolivre.com.br/ssd?q=secret in the browser that runs the \
+                    ssoxy extension, then try again. If you are signed in and the site keeps its \
+                    session cookie on mercadolivre.com.br, allow `*.mercadolivre.com.br` in the \
+                    ssoxy popup.\nChecked: Default";
+        let w = web_with(Via::Own, walled()).with_cookies(Arc::new(Nothing(said)));
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let user = got.stores[0].error.clone().unwrap().user.unwrap();
+        // Still the sign-in the page asks for, now with what the source said of where to look.
+        assert!(
+            user.starts_with("sign in to lista.mercadolivre.com.br in your browser"),
+            "{user}"
+        );
+        assert!(
+            user.contains("allow `*.mercadolivre.com.br` in the ssoxy popup"),
+            "{user}"
+        );
+        // Its first line, with the address cut to where it points: no query, no list below.
+        assert!(
+            !user.contains("secret") && !user.contains("Checked"),
+            "{user}"
+        );
+        assert!(
+            user.contains("https://lista.mercadolivre.com.br/ssd?…"),
+            "{user}"
+        );
+        assert_eq!(loads(&w).len(), 1);
+    }
+
+    /// The notification says what the answer says: when the extension is what keeps the session
+    /// out, that is what the user hears, not only that a sign-in is needed.
+    #[tokio::test]
+    async fn the_user_is_told_what_the_answer_says() {
+        let ml = ["mercadolivre".to_owned()];
+        TOLD.with(|t| t.borrow_mut().clear());
+        let w = web_with(Via::Own, walled()).with_cookies(Arc::new(Refuses));
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        assert!(e.user.unwrap().contains("click the ssoxy extension icon"));
+        let told = TOLD.with(|t| t.take());
+        assert_eq!(
+            told,
+            [
+                "Ssoxy could not copy your lista.mercadolivre.com.br session from your browser: \
+                 click the ssoxy extension icon and click \"Allow lista.mercadolivre.com.br\"."
+            ]
+        );
+        // Without a source for the session, the sign-in is the news, once per site.
+        let w = web_with(Via::Own, walled());
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let told = TOLD.with(|t| t.take());
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].contains("Sign in to lista.mercadolivre.com.br"),
+            "{told:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_source_that_takes_the_screen_copies_only_at_a_sign_in_page() {
         let ml = ["mercadolivre".to_owned()];
@@ -5463,6 +5620,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_user_decides_whether_an_outside_host_gets_their_session() {
         let url = "https://intranet.example/";
+        TOLD.with(|t| t.borrow_mut().clear());
         // In ssoxy's own browser: the user's browser needs no such question, as it holds its own
         // session and the extension's permission is the gate.
         let fake = || Fake {
@@ -5552,6 +5710,9 @@ pub(crate) mod tests {
         assert_eq!(lock(&no.asked).len(), 1);
         assert_eq!(*lock(&saved), ["intranet.example"]);
         assert!(!w.session.lock().unwrap().allows("intranet.example"));
+        // They were asked, and said so: no notification that a sign-in needs them, before their
+        // yes loads the page again or after their no.
+        assert!(TOLD.with(|t| t.borrow().is_empty()));
     }
 
     #[tokio::test]
@@ -6026,13 +6187,17 @@ pub(crate) mod tests {
         let want = Loaded {
             tiers: vec![Tier::Browser],
             method: "extension".into(),
+            started_by: StartedBy::User,
             browser: Some("chrome".into()),
         };
         assert_eq!(via, want);
         let json = serde_json::to_value(&via).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"tiers": ["browser"], "method": "extension", "browser": "chrome"})
+            serde_json::json!({
+                "tiers": ["browser"], "method": "extension", "started_by": "user",
+                "browser": "chrome"
+            })
         );
         // ssoxy's own browser, under the method the config named.
         let own = web_with(
@@ -6046,6 +6211,40 @@ pub(crate) mod tests {
         let got = own.fetch("https://shop.test/", Extract::Auto, 0, 100);
         let via = got.await.unwrap().via;
         assert_eq!(via.method, "capture");
+        assert_eq!(via.started_by, StartedBy::Ssoxy);
+    }
+
+    /// `via.method` stays where the session comes from (ADR 0038), so `extension` with `render`
+    /// says `extension` too: `started_by` says that ssoxy's own browser loaded the pages.
+    #[tokio::test]
+    async fn the_answer_says_who_started_the_browser_that_loaded_the_pages() {
+        let page = || Page::from_html("about:blank", "<main><p>Kettle for sale</p></main>");
+        let fake = || Fake {
+            pages: [("shop.test", page())].into(),
+            ..Fake::default()
+        };
+        let render = web_with(Via::Own, fake()).with_method("extension");
+        let got = render.fetch("https://shop.test/", Extract::Auto, 0, 100);
+        let via = got.await.unwrap().via;
+        assert_eq!(
+            (via.method.as_str(), via.started_by),
+            ("extension", StartedBy::Ssoxy)
+        );
+        let json = serde_json::to_value(&via).unwrap();
+        assert_eq!(json["started_by"], "ssoxy", "{json}");
+        let plain = web_with(Via::User, fake());
+        let got = plain.fetch("https://shop.test/", Extract::Auto, 0, 100);
+        assert_eq!(got.await.unwrap().via.started_by, StartedBy::User);
+        // A failure of a load says it too.
+        let render = web_with(Via::Own, Fake::default()).with_method("extension");
+        let e = render
+            .fetch("https://shop.test/", Extract::Auto, 0, 100)
+            .await;
+        let via = Failure::of(&e.err().unwrap()).via.unwrap();
+        assert_eq!(
+            (via.method.as_str(), via.started_by),
+            ("extension", StartedBy::Ssoxy)
+        );
     }
 
     #[tokio::test]
@@ -6153,6 +6352,7 @@ pub(crate) mod tests {
         // The failure says how it loaded, as an answer does.
         let via = Loaded {
             method: "extension".into(),
+            started_by: StartedBy::User,
             browser: Some("chrome".into()),
             ..Default::default()
         };
@@ -8380,7 +8580,7 @@ pub(crate) mod tests {
             site: "shop.test".into(),
             url: "https://shop.test/login".into(),
         };
-        let text = told(&e);
+        let text = told(&Failure::from(&e));
         assert!(
             text.contains("Sign in to shop.test in your own browser"),
             "{text}"
