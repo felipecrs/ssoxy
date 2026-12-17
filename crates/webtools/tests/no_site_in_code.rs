@@ -41,11 +41,18 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 ];
 
 /// Lines that may name a site, as `(file under crates/, text the line contains, why)`.
-const ALLOWED_LINES: &[(&str, &str, &str)] = &[(
-    "webtools/src/actions/guard.rs",
-    "\"pay.google.com\"",
-    "one host in a list of payment providers: a payment provider is a concept, not a catalog site",
-)];
+const ALLOWED_LINES: &[(&str, &str, &str)] = &[
+    (
+        "webtools/src/actions/guard.rs",
+        "\"pay.google.com\"",
+        "one host in a list of payment providers: a payment provider is a concept, not a catalog site",
+    ),
+    (
+        "webtools/src/skills.rs",
+        "recipes/apis/google-home.md",
+        "the name of a docs page whose copy the skill carries, not behaviour of the site",
+    ),
+];
 
 /// Files that are data, not behaviour, and that name sites only as a list of every suffix does, as
 /// `(file under crates/, why)`.

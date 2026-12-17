@@ -44,6 +44,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     page!("guides/install-tools.md" => "references/install-tools.md"),
     page!("guides/mcpproxy.md" => "references/mcpproxy.md"),
     page!("recipes/apis/gmail-calendar-tasks.md" => "references/apis/gmail-calendar-tasks.md"),
+    page!("recipes/apis/google-home.md" => "references/apis/google-home.md"),
     page!("recipes/apis/youtrack.md" => "references/apis/youtrack.md"),
     page!("recipes/cli/grafanactl.md" => "references/cli/grafanactl.md"),
     page!("recipes/cli/teamcity.md" => "references/cli/teamcity.md"),

@@ -195,3 +195,30 @@ after 4.06 s and 4.10 s (looks at 0, 2 and 4 s), and send the cookies, and with 
 with `--notify always`) `run` still exits 1 after one look. The real browser's popup and click
 were not exercised.
 
+
+## Amendment: only what ssoxy asked for is listed ([#287](https://github.com/felipecrs/ssoxy/issues/287))
+
+`allowed()` listed the host of every refusal, including the address a page chose: a click's link
+(`act.js` checks it as any other, and stops with `blocked` when it is on the run's sites and the user
+didn't allow it). Nothing waits for that host, since ssoxy fails the click, so it was not a request
+of ssoxy's, and a page on an allowed site could put a host of its choice under "Requested by
+ssoxy" (a host of the run's sites, the scope the caller named), from where "Allow all N sites"
+(ADR 0061) would take it in with the rest.
+
+Chosen: `allowed()` takes a fourth argument, `asked` (true unless said otherwise), and a click's
+check passes false, so that a page's host is never written to the list. It was simpler and safer
+than the other way the issue offers, listing such a host as asked for by the page: that needs a new
+field in the entry, a second kind of row in the popup, and a rule for "Allow all", where this
+removes the row. With nothing listed there is nothing for `tell` to show, so the badge cannot lag
+for this path: it never counts it. The other callers (`cookies`, `read` and a `goto` of the run)
+carry a URL of ssoxy's own request, which ssoxy waits for, and are listed as before.
+
+`allowed()` also answers `invalid_url` for a name with a `*`, and lists nothing: `new
+URL("https://*/").hostname` is `*`, a message of the endpoint can say so, and the row's Allow would
+ask the browser for every site. `wide` leaves `*://*/*` alone on purpose (a grant of all sites the
+user made is shown as "All sites"), so the name is refused where it comes in, not where it is
+allowed.
+
+`wanted.mjs` runs the worker's `background.js` and `act.js` against fakes of `chrome.*` and checks
+each: a click whose page opens an address on the run's sites that the user didn't allow lists
+nothing, a `goto` to the same host lists it, and `https://*/` lists nothing.

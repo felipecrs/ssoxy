@@ -45,7 +45,7 @@ pub struct EntryRow {
     pub name: String,
     /// What it is for: `store`, `search engine`, `actions`, ...
     pub kind: String,
-    /// The host its pages are on, or its first action's first origin.
+    /// The host its pages are on, or its first action's first origin, or its first API tool's host.
     pub host: Option<String>,
     /// The hosts that may load with your session for it.
     pub session: Vec<String>,
@@ -55,6 +55,8 @@ pub struct EntryRow {
     pub replaces_built_in: bool,
     pub sign_in: bool,
     pub actions: Vec<ActionRow>,
+    /// It has API tools, which `ssoxy web mcp` serves once their host is allowed (ADR 0076).
+    pub tools: bool,
 }
 
 /// What the catalog holds: the part that changes only when a file does.
@@ -131,23 +133,24 @@ pub fn read(env: &Env) -> Entries {
                     lists: a.list.is_some(),
                 })
                 .collect();
-            let host = s.host().or_else(|| {
-                let first = s.actions.values().next()?.origins.first()?;
-                first.host_str().map(str::to_owned)
-            });
+            let host = s
+                .host()
+                .or_else(|| {
+                    let first = s.actions.values().next()?.origins.first()?;
+                    first.host_str().map(str::to_owned)
+                })
+                .or_else(|| s.tools.values().next()?.host());
             EntryRow {
                 id: clean(&s.id),
                 name: clean(&s.name),
-                kind: s
-                    .kind
-                    .map_or("actions", ssoxy_webtools::sites::Kind::noun)
-                    .to_owned(),
+                kind: s.what().to_owned(),
                 host: host.map(|h| clean(&h)),
                 session: s.session().iter().map(|h| clean(h)).collect(),
                 source: s.source.as_ref().map(|p| clean(&p.display().to_string())),
                 replaces_built_in: s.source.is_some() && built_in.iter().any(|b| b.id == s.id),
                 sign_in: s.sign_in,
                 actions,
+                tools: !s.tools.is_empty(),
             }
         })
         .collect();
@@ -437,6 +440,10 @@ fn detail_lines<'a>(app: &'a App, at: usize, now: Timestamp, t: &Theme) -> Vec<L
     ];
     match (&e.host, &d.allowed_by[at]) {
         (Some(h), Some(by)) => lines.push(Line::styled(format!("{h}: allowed, by `{by}`"), t.ok())),
+        (Some(h), None) if e.tools => lines.push(Line::styled(
+            format!("{h}: not in `allow`, so its API tools are not served (`a` allows it)"),
+            t.warn(),
+        )),
         (Some(h), None) => lines.push(Line::styled(
             format!("{h}: not in `allow`, so its pages load without your session (`a` allows it)"),
             t.warn(),

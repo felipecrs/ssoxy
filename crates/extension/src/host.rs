@@ -10,7 +10,7 @@
 //! `protocol_mismatch`, which says what to update. The host keeps its endpoint and answers each
 //! request of `ssoxy` the same, so `ssoxy` can name the browser whose extension to update.
 use crate::protocol::{PROTOCOL, VERSION, code, mismatch};
-use crate::{HostBrowser, encode, frame_len};
+use crate::{HostBrowser, MAX_FRAME, encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
@@ -116,15 +116,7 @@ async fn serve() -> Result<()> {
     });
     // Read on a task of its own, so waiting for the first message never cuts one in half.
     let (incoming, mut frames) = mpsc::channel(16);
-    tokio::spawn(async move {
-        let mut stdin = tokio::io::stdin();
-        while let Some(frame) = read_frame(&mut stdin).await.transpose() {
-            let failed = frame.is_err();
-            if incoming.send(frame).await.is_err() || failed {
-                break;
-            }
-        }
-    });
+    tokio::spawn(forward(tokio::io::stdin(), incoming));
     let hello = match timeout(HELLO_TIMEOUT, frames.recv()).await {
         Ok(None) => return Ok(()), // the extension is gone already
         Ok(Some(frame)) => Hello::parse(&frame?),
@@ -206,6 +198,17 @@ impl Hello {
     }
 }
 
+/// Passes the extension's messages on until its stream ends or breaks. A message over the limit is
+/// not a break: see [`read_frame`].
+async fn forward(mut stdin: impl AsyncRead + Unpin, incoming: mpsc::Sender<io::Result<Vec<u8>>>) {
+    while let Some(frame) = read_frame(&mut stdin, true).await.transpose() {
+        let failed = frame.is_err();
+        if incoming.send(frame).await.is_err() || failed {
+            break;
+        }
+    }
+}
+
 /// Hands each answer from the extension to the request waiting for it. Returns when the browser
 /// closes stdin, which it does when the extension disconnects.
 async fn read_answers(mut frames: Frames, pending: Pending) -> Result<()> {
@@ -253,7 +256,7 @@ async fn relay(
     out: mpsc::Sender<Value>,
     serving: Arc<Serving>,
 ) {
-    let answer = match timeout(Duration::from_secs(5), read_frame(&mut conn)).await {
+    let answer = match timeout(Duration::from_secs(5), read_frame(&mut conn, false)).await {
         Ok(Ok(Some(body))) => ask(&body, id, &pending, &out, &serving).await,
         _ => return,
     };
@@ -341,16 +344,50 @@ async fn ask(
     )
 }
 
-async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+/// Reads one message; `None` at the end of the stream. One over the limit is an error, unless
+/// `skip` says to read it through, which leaves the stream in step: it then comes back as the
+/// `too_large` error of the request it answered ([`too_large`]), and the host keeps serving.
+async fn read_frame(r: &mut (impl AsyncRead + Unpin), skip: bool) -> io::Result<Option<Vec<u8>>> {
     let mut prefix = [0; 4];
     match r.read_exact(&mut prefix).await {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
-    let mut body = vec![0; frame_len(prefix)?];
+    let len = match frame_len(prefix) {
+        Err(_) if skip => return too_large(r, u32::from_ne_bytes(prefix)).await.map(Some),
+        len => len?,
+    };
+    let mut body = vec![0; len];
     r.read_exact(&mut body).await?;
     Ok(Some(body))
+}
+
+/// Reads through the `len` bytes of a message over the limit and keeps none of them but the last
+/// few, for the `too_large` error of the request it answered. The extension ends an answer with
+/// its `"id":N}`, so the id is there; a message without one is no answer, and no request waits.
+async fn too_large(r: &mut (impl AsyncRead + Unpin), len: u32) -> io::Result<Vec<u8>> {
+    const TAIL: u64 = 32;
+    let len = u64::from(len);
+    let tail = len.min(TAIL);
+    let read = tokio::io::copy(&mut (&mut *r).take(len - tail), &mut tokio::io::sink()).await?;
+    if read != len - tail {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let mut end = vec![0; tail as usize];
+    r.read_exact(&mut end).await?;
+    let id = std::str::from_utf8(&end)
+        .ok()
+        .and_then(|end| end.strip_suffix('}')?.rsplit_once("\"id\":"))
+        .and_then(|(_, id)| id.parse::<u64>().ok());
+    let mut msg = error(
+        code::TOO_LARGE,
+        format!("the extension's answer is {len} bytes, over the {MAX_FRAME} that ssoxy takes"),
+    );
+    if let Some(id) = id {
+        msg["id"] = json!(id);
+    }
+    Ok(msg.to_string().into_bytes())
 }
 
 #[cfg(unix)]
@@ -712,6 +749,46 @@ mod ask_tests {
         assert!(
             pending.lock().unwrap().is_empty(),
             "nothing waits for the extension"
+        );
+    }
+
+    /// An answer over the limit (from an extension that sends one whole) is read through, so the next
+    /// message is read in step, and the request it answered gets `too_large` instead of waiting
+    /// for its timeout. The host reads on to the end of the stream and returns `Ok`, where it
+    /// used to end with an error and take every request with it.
+    #[tokio::test]
+    async fn an_answer_over_the_limit_is_an_error_for_its_request_and_the_host_goes_on() {
+        let over = MAX_FRAME as u64 + 1;
+        let whole = |tail: &'static [u8]| {
+            let prefix = std::io::Cursor::new((over as u32).to_ne_bytes());
+            let body = tokio::io::repeat(b' ').take(over - tail.len() as u64);
+            prefix.chain(body).chain(tail)
+        };
+        let ok = encode(br#"{"type":"cookies","id":8,"cookies":[]}"#);
+        let stream = whole(br#","type":"read","id":7}"#)
+            .chain(whole(b"no id here"))
+            .chain(std::io::Cursor::new(ok));
+        let pending = Pending::default();
+        let mut answers = Vec::new();
+        for id in [7, 8, 9] {
+            let (answer, waiting) = oneshot::channel();
+            pending.lock().unwrap().insert(id, answer);
+            answers.push(waiting);
+        }
+        let (incoming, frames) = mpsc::channel(16);
+        tokio::spawn(forward(stream, incoming));
+        read_answers(frames, pending.clone()).await.unwrap();
+        let too_large = answers.remove(0).await.unwrap();
+        assert_eq!(too_large["type"], "error");
+        assert_eq!(too_large["code"], code::TOO_LARGE);
+        assert_eq!(
+            answers.remove(0).await.unwrap(),
+            json!({ "type": "cookies", "cookies": [] }),
+            "the message after them is read in step"
+        );
+        assert!(
+            pending.lock().unwrap().contains_key(&9),
+            "an oversize message with no id answers nobody"
         );
     }
 }

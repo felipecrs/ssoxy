@@ -77,7 +77,10 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
   off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
   ssoxy's own browser starts, and `extension` uses, with no session, for a site you haven't allowed
-  in the extension (default `true`).
+  in the extension (default `true`). `"settings"` holds the values an
+  [API tool](/web/api-tools/) asks for, by the entry's id and the setting's name:
+  `"web": {"settings": {"google-home": {"key": "AIza…"}}}`. ssoxy reads it at each call, and the
+  dashboard never shows it.
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
 - `hook` sets what the [agent plugin's hook](/guides/agent-plugin/) stops: `"fetch": false` leaves the
   host's own page fetch alone, and `"search": true` sends its web search to ssoxy too.

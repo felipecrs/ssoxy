@@ -2136,3 +2136,12 @@ fn what_the_agent_reads_stays_small() {
         assert!(json.len() < 6000, "{id}: {}", json.len());
     }
 }
+
+#[test]
+fn a_value_that_names_another_field_is_not_filled_again() {
+    use crate::actions::recipe::fill;
+    let fields: BTreeMap<String, String> = [("a", "{b}"), ("b", "secret")]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+    assert_eq!(fill("x {a} {b} {c} {a", &fields), "x {b} secret {c} {a");
+}

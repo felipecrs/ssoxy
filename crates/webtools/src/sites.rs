@@ -64,6 +64,8 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("indiegala", include_str!("../catalog/indiegala.jsonc")),
     ("luna", include_str!("../catalog/luna.jsonc")),
     ("meliuz", include_str!("../catalog/meliuz.jsonc")),
+    // API tools (ADR 0076): served only once the user allows their hosts.
+    ("google-home", include_str!("../catalog/google-home.jsonc")),
 ];
 
 /// The largest site file `add` takes: a definition is a few kilobytes.
@@ -170,6 +172,19 @@ pub struct Site {
     /// What an agent can do on the site for the user, each confirmed by them (ADR 0019).
     #[serde(default)]
     pub actions: crate::actions::recipe::Actions,
+    /// What an agent can ask the service's own API for, as MCP tools named `<id>_<tool>`, each one
+    /// request with the user's session and a mapping of the answer to named fields (ADR 0076).
+    /// Served by `ssoxy web mcp` once the user has allowed the hosts they call.
+    #[serde(default)]
+    pub tools: crate::api::Tools,
+    /// Values the user sets once for the `tools` (`web.settings.<id>.<name>` in the config file),
+    /// such as the web app's API key, which ssoxy ships no copy of (ADR 0060).
+    #[serde(default)]
+    pub settings: BTreeMap<String, crate::api::Setting>,
+    /// The official route to the same service, when there is one: said on the catalog page and in
+    /// the description of each tool.
+    #[serde(default)]
+    pub official: Option<crate::api::Official>,
     /// The file in the user's catalog it came from; none for a built-in site.
     #[serde(skip)]
     pub source: Option<PathBuf>,
@@ -1095,13 +1110,7 @@ impl Sites {
     /// Each definition's id, name and kind, as `web catalog add` answers.
     pub fn listed(&self) -> Vec<(String, String, &'static str)> {
         (self.0.iter())
-            .map(|s| {
-                (
-                    s.id.clone(),
-                    s.name.clone(),
-                    s.kind.map_or("actions", Kind::noun),
-                )
-            })
+            .map(|s| (s.id.clone(), s.name.clone(), s.what()))
             .collect()
     }
 
@@ -1112,10 +1121,18 @@ impl Sites {
             .iter()
             .map(|s| {
                 // A site with only actions loads its first action's first origin.
-                let host = s.url("x", 1).ok().or_else(|| {
-                    let a = s.actions.values().next()?;
-                    a.origins.first().cloned()
-                });
+                let host = s
+                    .url("x", 1)
+                    .ok()
+                    .or_else(|| {
+                        let a = s.actions.values().next()?;
+                        a.origins.first().cloned()
+                    })
+                    // Or its first API tool's.
+                    .or_else(|| {
+                        let t = s.tools.values().next()?;
+                        Url::parse(&format!("https://{}/", t.host()?)).ok()
+                    });
                 let host = host.as_ref().and_then(|u| u.host_str()).unwrap_or("?");
                 let replaces = match built_in.0.iter().any(|b| b.id == s.id) {
                     true => ", in place of the built-in one",
@@ -1125,7 +1142,7 @@ impl Sites {
                     "- `{}` \"{}\" ({}), loads {host}{replaces}",
                     s.id,
                     s.name,
-                    s.kind.map_or("actions", Kind::noun)
+                    s.what()
                 )
             })
             .collect::<Vec<_>>()
@@ -1138,7 +1155,7 @@ impl Sites {
             .map(|s| crate::cli::ListedEntry {
                 id: s.id.clone(),
                 name: s.name.clone(),
-                kind: s.kind.map_or("actions", Kind::noun).to_owned(),
+                kind: s.what().to_owned(),
                 file: s.source.as_ref().map(|f| f.display().to_string()),
             })
             .collect()
@@ -1155,7 +1172,7 @@ impl Sites {
                     Some(file) => file.display().to_string(),
                     None => "built in".to_owned(),
                 };
-                let what = s.kind.map_or("actions", Kind::noun);
+                let what = s.what();
                 format!("{:width$}  {what}, {}, {from}", s.id, s.name)
             })
             .collect::<Vec<_>>()
@@ -1460,6 +1477,16 @@ impl Site {
             }
             a.validate().with_context(|| format!("action `{name}`"))?;
         }
+        for (name, s) in &self.settings {
+            s.validate(name)?;
+        }
+        if let Some(o) = &self.official {
+            o.validate()?;
+        }
+        for (name, t) in &self.tools {
+            t.validate(&self.id, name, &self.settings)
+                .with_context(|| format!("tool `{name}`"))?;
+        }
         if self.kind != Some(Kind::Stay) {
             if self.adults.is_some() && self.kind != Some(Kind::Flight) {
                 bail!("`adults` is for a `stay` or a `flight`");
@@ -1555,9 +1582,9 @@ impl Site {
                     bail!("`url` must be http or https");
                 }
             }
-            // A site with only actions: the checks below still hold for it.
-            (None, None, None) if !self.actions.is_empty() => {}
-            (None, None, None) => bail!("give `kind`, `url` and `each`, or `actions`"),
+            // A site with only actions or API tools: the checks below still hold for it.
+            (None, None, None) if !self.actions.is_empty() || !self.tools.is_empty() => {}
+            (None, None, None) => bail!("give `kind`, `url` and `each`, or `actions`, or `tools`"),
             _ => bail!("`kind`, `url` and `each` go together"),
         }
         // ZWNJ and ZWJ spell Persian and Indic names and emoji, and VS15 and VS16 pick text or
@@ -1759,6 +1786,15 @@ impl Site {
             case.check(self).context("test")?;
         }
         Ok(())
+    }
+
+    /// What the entry is for, in a listing: its kind, else what it holds besides a search.
+    pub fn what(&self) -> &'static str {
+        match (self.kind, self.actions.is_empty(), self.tools.is_empty()) {
+            (Some(kind), ..) => kind.noun(),
+            (None, true, false) => "API tools",
+            (None, ..) => "actions",
+        }
     }
 
     /// The host this site's pages are on.
@@ -3439,7 +3475,8 @@ mod tests {
                 "gog",
                 "indiegala",
                 "luna",
-                "meliuz"
+                "meliuz",
+                "google-home"
             ]
         );
     }
