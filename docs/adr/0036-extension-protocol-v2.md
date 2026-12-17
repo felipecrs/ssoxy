@@ -101,7 +101,7 @@ When they differ, the older one updates:
 | `tab_gone`, `tab_handed` | extension | An action's tab closed, or handed to the user: `ssoxy` ends the action with its own words. |
 | `endpoint_taken`, `endpoint_failed` | host | Why it can't listen, in the extension's popup. |
 | `no_answer`, `bad_request` | host | The extension didn't answer in time; the request was not one. |
-| `too_large` | extension, host | The answer is longer than the host reads (64 MiB, which Chrome documents towards a host). The extension sends this instead of an answer of over 20 million characters, and the host for the one an older extension sent whole, which it reads through so the stream stays in step: before, it ended, and every action run with it. |
+| `too_large` | extension, host | The answer is longer than the host reads (64 MiB, which Chrome documents towards a host). The extension sends this instead of an answer of over 20 million characters, and the host for the one an older extension sent whole, which it reads through (up to 256 MiB, past which the length is taken for a stream out of step) so the stream stays in step: before, it ended, and every action run with it. |
 
 The extension names others (`invalid_url`, `read_failed`, `tab_busy`, `out_of_scope`,
 `frame_missing`, `tab_unguarded`, `not_a_web_page`, `bad_request`, `failed`); `ssoxy` shows them
