@@ -25,7 +25,7 @@ bytes = "1.12.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "query", "stream", "http2"] }
 # rustls' crypto provider: aws-lc-rs, which rustls recommends since 0.23.48 deprecated ring (no
 # post-quantum key exchange; aws-lc-rs prefers X25519MLKEM768). It costs ~400 KB per binary and
-# ~30 s of C in a clean build; the glibc 2.28 builds need mise.toml's `build:linux` workaround.
+# ~30 s of C in a clean build.
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
