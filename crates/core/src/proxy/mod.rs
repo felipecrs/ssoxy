@@ -306,7 +306,11 @@ fn hold<U>(state: &State<U>) -> bool {
 /// is passed on and nothing is read again, sent again or opened, because ssoxy only suspects the
 /// session.
 fn say<U>(state: &State<U>, kind: &str, msg: String) {
-    if login::claim(&state.target, state.args.state_dir.as_deref(), kind) {
+    let dir = state.args.state_dir.as_deref();
+    // Said every time where the claim cannot be kept, rather than never.
+    if login::claim(&state.target, dir, kind)
+        || login::path(&state.target, dir, kind).is_none_or(|claim| !claim.exists())
+    {
         eprintln!("ssoxy: {msg}");
         #[cfg(test)]
         state.said.lock().unwrap().push(msg);
@@ -1032,7 +1036,9 @@ async fn handle<U: Upstream>(
             own_authorization,
             path,
             target: &state.target,
-            write: writes,
+            // A JSON-RPC call of `mcp` and `serve` is no write a site handles and sends on to pay,
+            // and their sign-in reads the `401` of every answer that looks like an expiry.
+            write: writes && !state.args.bridge && !state.serve,
             login: state.args.login_url.as_ref(),
         }) {
             Verdict::Expired | Verdict::Unsure
@@ -1842,6 +1848,24 @@ mod tests {
         upstream: impl Upstream,
         flags: &[&str],
     ) -> (Proxy, tempfile::TempDir) {
+        serve_for(Front::Run, target, upstream, flags).await
+    }
+
+    /// What fronts the proxy: `run`, the `mcp` bridge or `serve`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Front {
+        Run,
+        Bridge,
+        Serve,
+    }
+
+    /// [`serve_with`] for `front`.
+    async fn serve_for(
+        front: Front,
+        target: &str,
+        upstream: impl Upstream,
+        flags: &[&str],
+    ) -> (Proxy, tempfile::TempDir) {
         use clap::Parser;
         #[derive(Parser)]
         struct Cli {
@@ -1857,7 +1881,12 @@ mod tests {
         cli.run.state_dir = Some(state.into());
         // Not from the environment: these tests count the pages opened, and none opens for real.
         cli.run.no_open = flags.contains(&"--no-open");
-        let proxy = start(&cli.run, upstream, "s3cret".into()).await.unwrap();
+        cli.run.bridge = front == Front::Bridge;
+        let proxy = match front {
+            Front::Serve => start_for_serve(&cli.run, upstream, "s3cret".into()).await,
+            _ => start(&cli.run, upstream, "s3cret".into()).await,
+        }
+        .unwrap();
         (proxy, dir)
     }
 
@@ -2168,8 +2197,8 @@ mod tests {
         let (status, _) = call(&proxy, Method::GET, "/login?next=%2Fdocs").await;
         assert_eq!(status, 200);
         assert_eq!(proxy.said().len(), 1);
-        // The cooldown: the next one within the minute says nothing.
-        call(&proxy, Method::GET, "/users/sign_in").await;
+        // The cooldown: the same page again within the minute says nothing.
+        call(&proxy, Method::GET, "/login?next=%2Fdocs").await;
         assert_eq!(proxy.said().len(), 1, "{:?}", proxy.said());
     }
 
@@ -2324,6 +2353,27 @@ mod tests {
         assert_eq!(resp.status(), 401);
         assert!(resp.text().await.unwrap().contains("session_expired"));
         assert_eq!(seen.refreshes.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn only_run_is_unsure_of_a_write_redirected_to_an_identity_provider() {
+        // `/authorize` names no login page, so `run` cannot tell it from a payment page. `mcp` and
+        // `serve` send JSON-RPC calls, which a site does not answer so, and read the `401`.
+        for front in [Front::Run, Front::Bridge, Front::Serve] {
+            let mut site = Fake::new(302);
+            site.headers = vec![("location", "https://idp.test/authorize?client=1")];
+            let (proxy, _dir) = serve_for(front, "http://app.test", site, &["--no-open"]).await;
+            let resp = send_write(&proxy, Method::POST, MCP_ACCEPTS).await;
+            if front == Front::Run {
+                assert_eq!(resp.status(), 302);
+                assert_eq!(proxy.said().len(), 1);
+            } else {
+                assert_eq!(resp.status(), 401, "{front:?}");
+                assert!(proxy.said().is_empty(), "{front:?}: {:?}", proxy.said());
+                let body = resp.text().await.unwrap();
+                assert!(body.contains("expired"), "{front:?}: {body}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -78,12 +78,13 @@ pub fn judge(o: &Observed) -> Verdict {
         // scheme-relative one (`//sso.example.com/login`) is not. Unparsable = same host.
         300..=399 => match o.location.and_then(|l| o.target.join(l).ok()) {
             Some(to) if to.has_host() && host_of(&to) != host_of(o.target) => {
-                let login = is_login_path(to.path())
+                let to_login = !o.write
+                    || is_login_path(to.path())
                     || o.login.is_some_and(|login| host_of(login) == host_of(&to));
-                if o.write && !login {
-                    Verdict::Unsure
-                } else {
+                if to_login {
                     Verdict::Expired
+                } else {
+                    Verdict::Unsure
                 }
             }
             // The client would follow it by itself and take the login page for the answer.
@@ -95,8 +96,13 @@ pub fn judge(o: &Observed) -> Verdict {
             _ => Verdict::Fine,
         },
         403 if !json => Verdict::Suspect,
-        200..=299 if o.client_accepts_json && html && o.write => Verdict::Unsure,
-        200..=299 if o.client_accepts_json && html => Verdict::Expired,
+        200..=299 if o.client_accepts_json && html => {
+            if o.write {
+                Verdict::Unsure
+            } else {
+                Verdict::Expired
+            }
+        }
         _ => Verdict::Fine,
     }
 }
