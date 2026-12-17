@@ -253,9 +253,11 @@ pub fn redact_urls(text: &str) -> String {
             let Some(colon) = word.find("://") else {
                 return word.to_owned();
             };
+            // Past the whole character before the scheme, which may be more than one byte.
             let start = word[..colon]
-                .rfind(|c: char| !c.is_ascii_alphabetic())
-                .map_or(0, |i| i + 1);
+                .char_indices()
+                .rfind(|(_, c)| !c.is_ascii_alphabetic())
+                .map_or(0, |(i, c)| i + c.len_utf8());
             let after = &word[colon..];
             let end = (after.find(|c: char| c.is_whitespace() || "`\"'<>".contains(c)))
                 .map_or(word.len(), |n| colon + n);
@@ -815,6 +817,12 @@ mod tests {
             "mark `sign-in` on https://a.example/p?…, then <https://b.example/x>."
         );
         assert_eq!(redact_urls("no address here"), "no address here");
+        // A character of more than one byte right before the scheme.
+        assert_eq!(
+            redact_urls("see “https://a.example/x?t=1 now"),
+            "see “https://a.example/x?… now"
+        );
+        assert_eq!(redact_urls("é://"), "é…");
         assert_eq!(clip("abcdef", 3), "abc…");
         assert_eq!(clip("abc", 3), "abc");
         assert_eq!(clip("ééé", 2), "éé…");
