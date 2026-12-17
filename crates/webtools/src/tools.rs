@@ -802,11 +802,11 @@ pub struct StoreAnswer {
     /// How many of its products match the query: none when it found nothing and shows
     /// `related` products instead.
     pub products_total: usize,
-    /// The store's results page listed more than `per_store`: these are its first.
+    /// The store's results page listed more than `per_source`: these are its first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
     /// The store's results pages read: ssoxy reads only its first, so the store may list more
-    /// than `products_total` even under `per_store`.
+    /// than `products_total` even under `per_source`.
     pub pages_read: u32,
     /// Why the store gave no answer, and what to do about it; its message is "the same as"
     /// another store when that one's is the same. A store that found nothing has none: that is

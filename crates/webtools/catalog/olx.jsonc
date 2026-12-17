@@ -42,8 +42,13 @@
       "ready": "section.olx-adcard, [class*=AdNotFound]",
       "each": "section.olx-adcard",
       // "Ops! Nenhum anúncio foi encontrado." and, under it, ads picked for the visitor: not matches.
+      // The notice by its box, and, should that class change, by a span that holds nothing else:
+      // not any span that mentions it.
       "page": {
-        "related": ["[class*=AdNotFound]", { "css": "span", "matches": "Nenhum anúncio foi encontrado" }]
+        "related": [
+          "[class*=AdNotFound]",
+          { "css": "span", "matches": "^(?:Ops!\\s*)?Nenhum anúncio foi encontrado[.!]?$" }
+        ]
       },
       "fields": {
         "title": ".olx-adcard__title",
@@ -58,8 +63,9 @@
         // "em até 10x de R$ 220,00 sem juros".
         "installments": { "css": ".olx-adcard__price-info", "matches": "(\\d+x de R\\$ [\\d.,]+)" },
         // The "Destaque" the seller pays for, over the picture. Found by its accessibility label:
-        // a list's cards (phones, real estate) give its div a class of its own, a grid's (cars)
-        // don't, and the label is on both.
+        // a list's cards (phones, real estate) class it `olx-adcard__primary-badge`, a grid's
+        // (cars) `PrimaryBadge-module__…__primaryBadge`, whose hash changes with the build, and
+        // the label is on both.
         "sponsored": { "css": "[aria-label='Anúncio em destaque']", "matches": "^Destaque$" }
       }
     }

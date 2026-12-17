@@ -1027,7 +1027,8 @@ mod tests {
             (None, None)
         );
         assert!(!plain.sponsored);
-        // A car, on a vertical card, whose "Destaque" has no class of its own: found by its label.
+        // A car, on a vertical card, whose "Destaque" is not an `olx-adcard__primary-badge`: found
+        // by its label.
         // Its pill ("Aceita trocas") says nothing of shipping.
         let car = &got[4];
         assert!(car.title.starts_with("BMW X1"), "{car:#?}");
@@ -1067,6 +1068,9 @@ mod tests {
         // The notice by its words alone, if its class changes.
         let words = "<p><span>Ops! Nenhum anúncio foi encontrado.</span></p>";
         assert_eq!(related(format!("{words}{}", card("Bicicleta", 1))), [true]);
+        // But not a span that only mentions it.
+        let tip = "<span>Dica: se nenhum anúncio foi encontrado, tente outras palavras.</span>";
+        assert_eq!(related(format!("{tip}{}", card("Bicicleta", 1))), [false]);
         // Results: all matches.
         assert_eq!(
             related(format!("{}{}", card("Bicicleta", 1), card("Bike", 2))),
