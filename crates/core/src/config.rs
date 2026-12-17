@@ -11,7 +11,8 @@ pub enum BrowserKind {
     Chrome,
     Edge,
     Brave,
-    /// The standalone Brave Origin, which installs beside Brave (ADR 0083).
+    // The standalone Brave Origin, which installs beside Brave (ADR 0083). Not a doc comment: clap
+    // would turn every browser's `--browser` help into a list to show it.
     BraveOrigin,
     Chromium,
     Vivaldi,

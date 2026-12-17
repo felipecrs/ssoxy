@@ -32,7 +32,8 @@ nothing of the real profiles was read or started:
 
 - Brave Origin and Brave 159 answer the same to a page and to an extension: `brands` are Brave,
   Chromium and a random one, and `navigator.brave.isBrave()` is true. The unchanged extension
-  therefore says `brave` in Brave Origin (`browserId()`, ADR 0028).
+  therefore says `brave` in Brave Origin (`browserId()`, ADR 0028). The extension itself, loaded
+  into both by `crates/extension/tests/brands.rs`, said `brave` in both.
 - An extension of each browser asked Chromium for the host `io.github.felipecrs/ssoxy` and for one that
   is registered only under Chrome's key: both answered "forbidden" (the extension isn't in the
   host's `allowed_origins`, which means the host was found), and a host that isn't registered

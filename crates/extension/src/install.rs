@@ -247,8 +247,9 @@ pub enum HostBrowser {
     Chrome,
     Edge,
     Brave,
-    /// The standalone Brave Origin. Its extension says it is Brave, as Brave's does, so the host
-    /// tells them apart by the browser that started it (ADR 0083).
+    // The standalone Brave Origin. Its extension says it is Brave, as Brave's does, so the host
+    // tells them apart by the browser that started it (ADR 0083). Not a doc comment: clap would
+    // turn every browser's `--browser` help into a list to show it.
     BraveOrigin,
     Chromium,
 }
