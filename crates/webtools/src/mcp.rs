@@ -2,7 +2,7 @@
 //! `outputSchema`, the same JSON as text (MCP 2025-11-25). A failed call answers `isError` with
 //! `{"error": Failure}` the same way, which the output schemas also describe.
 use crate::act::Acts;
-use crate::browser::Shoot;
+use crate::browser::{Shoot, Theme};
 use crate::failure::Failure;
 use crate::items::Detail;
 use crate::markdown::Extract;
@@ -125,6 +125,10 @@ pub struct ScreenshotArgs {
     #[serde(default = "shot_height")]
     #[schemars(range(min = 200, max = 3840))]
     pub height: u32,
+    /// The colour scheme the page is asked for, which its own `prefers-color-scheme` style
+    /// answers: a page with none looks as it always does. Leave it out for the browser's own.
+    #[serde(default)]
+    pub theme: Option<Theme>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
@@ -741,6 +745,7 @@ impl<B: Acts + 'static> Server<B> {
             jpeg: matches!(a.format, ShotFormat::Jpeg),
             width: a.width,
             height: a.height,
+            theme: a.theme,
         };
         run_with(
             cx,
@@ -1465,6 +1470,12 @@ mod tests {
         // An argument that is called `format` is no annotation, and stays.
         let shot = tools.iter().find(|t| t.name == "screenshot").unwrap();
         assert!(shot.input_schema["properties"]["format"].is_object());
+        // `theme` is a choice of two words.
+        assert!(shot.input_schema["properties"]["theme"].is_object());
+        assert_eq!(
+            shot.input_schema["$defs"]["Theme"]["enum"],
+            serde_json::json!(["light", "dark"])
+        );
         assert!(tools.iter().all(|t| t.output_schema.is_some()));
     }
 

@@ -693,6 +693,11 @@ Options:
           
           [default: 800]
 
+      --theme <THEME>
+          The colour scheme the page is asked for, which its own `prefers-color-scheme` style answers: a page with none looks as it always does. Without it, the browser's own
+          
+          [possible values: light, dark]
+
       --method <METHOD>
           Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 

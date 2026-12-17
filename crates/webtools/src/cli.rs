@@ -1,7 +1,7 @@
 //! `ssoxy web`: web search, pages as Markdown, and product and cashback search for agents, all
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
-use crate::browser::{Browser, Shoot, Via};
+use crate::browser::{Browser, Shoot, Theme, Via};
 use crate::check::{Checked, Env, Results, Run};
 use crate::draft;
 use crate::failure::{Code, Failure};
@@ -100,6 +100,10 @@ pub enum Command {
         /// The window's height in pixels, 200 to 3840.
         #[arg(long, default_value_t = Shoot::default().height)]
         height: u32,
+        /// The colour scheme the page is asked for, which its own `prefers-color-scheme` style
+        /// answers: a page with none looks as it always does. Without it, the browser's own.
+        #[arg(long, value_enum)]
+        theme: Option<Theme>,
         #[command(flatten)]
         out: Out,
     },
@@ -709,6 +713,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             full_page,
             width,
             height,
+            theme,
             out,
         } => {
             Box::pin(async move {
@@ -741,6 +746,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     jpeg,
                     width,
                     height,
+                    theme,
                 };
                 let mut got = Box::pin(web.screenshot(&url, shoot)).await?;
                 std::fs::write(&output, &got.image)

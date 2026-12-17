@@ -3,7 +3,7 @@
 //! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI). `SSOXY_TEST_BROWSER` names another Chromium-based
 //! browser to run it in (`brave`).
 use ssoxy_core::config::BrowserKind;
-use ssoxy_webtools::browser::{Browse, Browser, Load, SHOT_SIDE, Shoot, Via};
+use ssoxy_webtools::browser::{Browse, Browser, Load, SHOT_SIDE, Shoot, Theme, Via};
 use ssoxy_webtools::failure::{Code, Failure};
 use ssoxy_webtools::page::{Page, Picture};
 use std::io::{BufRead, BufReader, Write};
@@ -12,7 +12,9 @@ use url::Url;
 
 /// `/page` is 1280 wide and 3000 tall: a red box at 100,50 of 600 by 300, with a blue one of 200
 /// by 100 at 0,400 that a script adds after 1.2 s. `/screen` writes what the page sees of its
-/// window and its screen. `/huge` is a box of 7000 by 7000.
+/// window and its screen. `/huge` is a box of 7000 by 7000. `/dark` has a style for each colour
+/// scheme and says what a script asked for the scheme in `<head>`, once the page was parsed and
+/// when it loaded. `/plain` has only `color-scheme: light dark`. `/hop` goes to `/dark`.
 fn lab() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -73,6 +75,26 @@ fn answer(mut conn: TcpStream) {
             "<title>huge</title>{style}<main>big</main>\
              <div id=huge style='width:7000px;height:7000px;background:#0a0'></div>"
         ),
+        // A page that has a dark style of its own: a white body that is #123456 in the dark, and a
+        // box of 600 by 300 that is red in the light and green in the dark. The scheme a script
+        // reads in `<head>` is the one the page's first paint is made with.
+        "/dark" => "<title>dark</title><meta name=color-scheme content='light dark'>\
+             <style>body{margin:0;background:#fff}div{position:absolute;left:100px;top:50px;\
+             width:600px;height:300px;background:#f00}div+div{top:2990px;left:0;width:10px;height:10px}\
+             @media (prefers-color-scheme: dark){body{background:#123456}div{background:#0f0}}</style>\
+             <script>const q = matchMedia('(prefers-color-scheme: dark)'); const seen = [q.matches]; \
+             q.onchange = () => seen.push(q.matches); \
+             addEventListener('load', () => { seen.push(q.matches); m.textContent = seen.join() })</script>\
+             <main id=m></main><div id=box></div><div></div>"
+            .to_owned(),
+        // The page's own `color-scheme` and nothing else: the canvas and a text area change.
+        "/plain" => "<title>plain</title><meta name=color-scheme content='light dark'>\
+             <main>Plain.</main>\
+             <textarea style='position:absolute;left:600px;top:100px;width:200px;height:100px'>\
+             </textarea>"
+            .to_owned(),
+        // A page that moves on to `/dark` once it has loaded.
+        "/hop" => "<title>hop</title><script>location.replace('/dark')</script>".to_owned(),
         _ => "<title>none</title>".to_owned(),
     };
     let reply = format!(
@@ -249,6 +271,78 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
         (got.width, got.height, got.cut),
         (SHOT_SIDE, SHOT_SIDE, true)
     );
+
+    // The colour scheme the page is asked for is the one its first script and its first paint
+    // see (ADR 0069). Measured in Chrome 159 on Windows 11 with its apps theme set to dark: the
+    // page's background is #123456 in the dark and white in the light, and with none asked for, the
+    // browser's own, which there is dark.
+    let themed = |theme| Shoot {
+        theme,
+        ..Shoot::default()
+    };
+    let (light, dark) = (Some(Theme::Light), Some(Theme::Dark));
+    let (white, navy, red, green) = ([255; 3], [18, 52, 86], [255, 0, 0], [0, 255, 0]);
+    // What the page's script saw, in `<head>` and once loaded: one answer, never a switch.
+    for (theme, seen, bg, box_) in [
+        (light, "false,false", white, red),
+        (dark, "true,true", navy, green),
+    ] {
+        let page = take("/dark", themed(theme)).await;
+        assert!(
+            page.html.contains(&format!("id=\"m\">{seen}<")),
+            "{}",
+            page.html
+        );
+        let px = pixels(&shot(&page).data);
+        assert_eq!(at(&px, 900, 600), bg, "{theme:?}");
+        assert_eq!(at(&px, 300, 200), box_, "{theme:?}");
+    }
+    // A page that moves on to another keeps it, and one element of it and the whole page do too.
+    let page = take("/hop", themed(dark)).await;
+    assert!(page.html.contains("id=\"m\">true,true<"), "{}", page.html);
+    let page = take(
+        "/dark",
+        Shoot {
+            selector: Some("#box".into()),
+            ..themed(dark)
+        },
+    )
+    .await;
+    let px = pixels(&shot(&page).data);
+    assert_eq!((px.0, px.1, at(&px, 300, 150)), (600, 300, green));
+    let page = take(
+        "/dark",
+        Shoot {
+            full_page: true,
+            ..themed(dark)
+        },
+    )
+    .await;
+    let px = pixels(&shot(&page).data);
+    assert_eq!((px.0, px.1), (1280, 3000));
+    assert_eq!((at(&px, 900, 2900), at(&px, 300, 200)), (navy, green));
+    // With none asked for, the browser's own: what the page's script saw is what it drew.
+    let page = take("/dark", themed(None)).await;
+    let drawn = at(&pixels(&shot(&page).data), 900, 600);
+    let asked = if page.html.contains("id=\"m\">true,true<") {
+        navy
+    } else {
+        white
+    };
+    assert_eq!(drawn, asked);
+    // A page that only says it can be drawn in either has the browser's canvas and controls.
+    for (theme, canvas, control) in [(light, white, white), (dark, [18; 3], [59; 3])] {
+        let page = take("/plain", themed(theme)).await;
+        let px = pixels(&shot(&page).data);
+        assert_eq!(
+            (at(&px, 900, 600), at(&px, 700, 150)),
+            (canvas, control),
+            "{theme:?}"
+        );
+    }
+    // One with no style for the dark stays as it is: `dark` asks the page, it doesn't darken it.
+    let page = take("/page", themed(dark)).await;
+    assert_eq!(at(&pixels(&shot(&page).data), 900, 600), white);
 
     browser.shutdown().await;
 }
