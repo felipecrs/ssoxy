@@ -765,7 +765,7 @@ async fn mcp(
     let path = req.uri().path().to_owned();
     if !matches!(
         path.as_str(),
-        "/mcp" | "/flaky/mcp" | "/no-get/mcp" | "/html-get/mcp"
+        "/mcp" | "/flaky/mcp" | "/no-get/mcp" | "/html-get/mcp" | "/retry-get/mcp"
     ) {
         return Ok(reply(404, "text/plain", "not found"));
     }
@@ -799,6 +799,12 @@ async fn mcp(
                     "/no-get/mcp" => reply(405, "text/plain", ""),
                     _ => reply(200, "text/html", "<html>log in</html>"),
                 });
+            }
+            if path == "/retry-get/mcp" {
+                // A server that says `retry: 0` and closes the stream, every time it is opened.
+                log(format!("GET {session}"));
+                tx.send("retry: 0\ndata:\n\n".to_owned()).await.ok();
+                return Ok(stream(rx, || {}));
             }
             if get("last-event-id").as_deref() == Some("cut-1") {
                 log(format!("resumed {session}"));
@@ -1005,9 +1011,14 @@ async fn mcp(
             let args = &msg["params"]["arguments"];
             let more = args["times"].as_u64().unwrap_or(1).saturating_sub(1);
             state.lock().unwrap().cut = Some((event(&tool_result(&id, "resumed")), more));
+            // The first cut says how long to wait before resuming, `retry` milliseconds.
+            let first = match args["retry"].as_u64() {
+                Some(ms) => format!("id: cut-1\nretry: {ms}\ndata:\n\n"),
+                None => CUT.to_owned(),
+            };
             match args["broken"].as_bool() {
-                Some(true) => broken(CUT.to_owned()),
-                _ => reply(200, SSE, CUT),
+                Some(true) => broken(first),
+                _ => reply(200, SSE, first),
             }
         }
         ("tools/call", "wait") => wait(&state),

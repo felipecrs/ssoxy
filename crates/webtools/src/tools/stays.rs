@@ -6,7 +6,7 @@ use super::{
 use crate::browser::{Browse, Load};
 use crate::failure::{Code, Failure};
 use crate::items::{self, OFFERS_MAX, Stay, StayOffer};
-use crate::mcp::{OFFERS_OPEN_MAX, STAYS_PER_SITE_MAX};
+use crate::mcp::{STAYS_OPENED_MAX, STAYS_PER_SITE_MAX};
 use crate::sites::{ADULTS_MAX, Item, Kind, Site, Trip};
 use anyhow::Result;
 use futures_util::future::join_all;
@@ -336,6 +336,15 @@ fn warnings(offers: &[StayOffer], currency: &str, adults: u8) -> Vec<String> {
     out
 }
 
+/// `per_site` places from each site and `offers` places opened, held to the most `search_stays`
+/// takes: each place opened is a page load in the user's browser.
+fn capped(per_site: usize, offers: usize) -> (usize, usize) {
+    (
+        per_site.min(STAYS_PER_SITE_MAX),
+        offers.min(STAYS_OPENED_MAX),
+    )
+}
+
 impl<B: Browse + 'static> Web<B> {
     /// Searches `sites` (every default lodging site when empty) side by side for places to stay
     /// at `place` on `trip`. `adults_named` says the agent asked for a number of adults, which
@@ -355,16 +364,14 @@ impl<B: Browse + 'static> Web<B> {
         self.in_call(async {
             given(place)?;
             at_least_one("per_source", per_site)?;
-            if per_site > STAYS_PER_SITE_MAX || offers > OFFERS_OPEN_MAX {
+            let kept = capped(per_site, offers);
+            if kept != (per_site, offers) {
                 note(format!(
                     "`per_source` is at most {STAYS_PER_SITE_MAX} and `offers` at most \
-                     {OFFERS_OPEN_MAX}: ssoxy used those"
+                     {STAYS_OPENED_MAX}: ssoxy used those"
                 ));
             }
-            let (per_site, offers) = (
-                per_site.min(STAYS_PER_SITE_MAX),
-                offers.min(OFFERS_OPEN_MAX),
-            );
+            let (per_site, offers) = kept;
             let (chosen, skipped) = self.chosen(Kind::Stay, Some(sites)).await?;
             if chosen.is_empty() {
                 let none = "no lodging site is defined";
@@ -552,6 +559,19 @@ mod tests {
         })
     }
 
+    /// What a page holds is too few places to show a missing clamp, so the clamp is its own check.
+    #[test]
+    fn the_places_asked_for_and_opened_are_held_to_the_most_allowed() {
+        let (per_site, opened) = (STAYS_PER_SITE_MAX, STAYS_OPENED_MAX);
+        assert_eq!(capped(1, 0), (1, 0));
+        assert_eq!(capped(per_site, opened), (per_site, opened));
+        assert_eq!(capped(per_site + 1, opened + 1), (per_site, opened));
+        assert_eq!(capped(100_000, 1 << 30), (per_site, opened));
+        // Each on its own: one within its cap stays as asked.
+        assert_eq!(capped(per_site + 1, 3), (per_site, 3));
+        assert_eq!(capped(10, opened + 1), (10, opened));
+    }
+
     #[tokio::test]
     async fn the_places_asked_for_and_opened_have_a_cap_that_the_answer_says() {
         let w = web(vec![("www.google.com", fixture("google-hotels.html"))]);
@@ -567,7 +587,7 @@ mod tests {
                 offers,
             )
         };
-        let within = ask(STAYS_PER_SITE_MAX, OFFERS_OPEN_MAX).await.unwrap();
+        let within = ask(STAYS_PER_SITE_MAX, STAYS_OPENED_MAX).await.unwrap();
         assert!(within.warnings.is_empty(), "{:?}", within.warnings);
         let over = ask(100_000, 1 << 30).await.unwrap();
         assert_eq!(over.stays.len(), within.stays.len());

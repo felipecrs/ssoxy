@@ -77,7 +77,8 @@ with no session in ssoxy's quiet fetch (`tiers` says `quiet`); no other browser 
 `render` is set (below). `started_by` says whose browser loads the pages, which `method` doesn't when
 `render` is set: `user` is your own running browser, and `ssoxy` is one ssoxy started, without a
 window, behind the quiet fetch, which then carries the session it copied in. That is `cookies` and
-`capture`, and `extension` with `render`, whose `method` stays `extension`. `browser` is the id of
+`capture`, `extension` with `render`, whose `method` stays `extension`, and `screenshot` under plain
+`extension`, which takes its picture in a browser of its own. `browser` is the id of
 the browser that loaded the pages, as `--browser` and `--render` take it (`chrome`, `edge`, `brave`),
 when ssoxy knows it: with `--render` that is the one it names, not the browser the session was read
 from.

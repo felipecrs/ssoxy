@@ -609,10 +609,7 @@ pub struct Loaded {
     /// running browser, unless `render` is set, and `cookies` and `capture` in ssoxy's own browser,
     /// started without a window on a temporary profile, as `render` does for `extension`.
     pub method: String,
-    /// Who started the browser that loads the pages, which `method` doesn't say: `user`, their
-    /// own running browser, through the extension, or `ssoxy`, one it started without a window
-    /// (`cookies`, `capture`, and `extension` with `render`). `tiers` says when a page came from
-    /// the quiet fetch instead.
+    /// Whose browser loaded the pages: the `user`'s own, or one `ssoxy` started.
     pub started_by: StartedBy,
     /// The browser that loaded them, by its id (`chrome`, `edge`, `brave`), as `--browser` takes
     /// it, when ssoxy knows it.
@@ -1568,11 +1565,10 @@ impl<B: Browse> Web<B> {
                 }
             }
             // The user hears what the answer says: `refused` knows why the session didn't come.
-            let could_not = matches!(walled, Walled::CouldNot(_));
             let error = self
                 .refused(e.clone(), host, isolated, permitted, walled, waited, acting)
                 .await;
-            self.tell_user(url, &e, &error, could_not);
+            self.tell_user(url, &e, &error);
             return Err(error);
         }
     }
@@ -2113,18 +2109,17 @@ impl<B: Browse> Web<B> {
     /// consent page (`e`) that ssoxy never answers for them. A line on stderr and a desktop
     /// notification, saying what `error`, the answer, says (`refused` knows the cause: the
     /// extension may be what keeps the session out) and has them do: not at all when there is
-    /// nothing for them to do, or when their yes already has the page load again. `could_not`:
-    /// the session could not be copied, which `error`'s `user` says whole.
-    fn tell_user(&self, url: &Url, e: &Refusal, error: &anyhow::Error, could_not: bool) {
+    /// nothing for them to do, or when their yes already has the page load again. Only the
+    /// `user` text, which names the site: the card an overlay draws cuts a long text, and what
+    /// they have to do must not be what it cuts.
+    fn tell_user(&self, url: &Url, e: &Refusal, error: &anyhow::Error) {
         if e.page().is_none() || error.is::<Granted>() {
             return;
         }
-        let f = Failure::of(error);
-        let text = match (&f.user, could_not) {
-            (None, _) => return,
-            (Some(user), true) => crate::failure::sentence(user),
-            (Some(_), false) => told(&f),
+        let Some(user) = Failure::of(error).user else {
+            return;
         };
+        let text = crate::failure::sentence(&user);
         if lock(&self.told).insert(url.host_str().unwrap_or_default().into()) {
             #[cfg(test)]
             TOLD.with(|t| t.borrow_mut().push(text.clone()));
@@ -3232,20 +3227,10 @@ fn said_once(stores: &mut [StoreAnswer]) {
     }
 }
 
-/// What the user hears of `f`, in a notification and on stderr: what happened, and what they can
-/// do, never the agent's part.
-fn told(f: &Failure) -> String {
-    match &f.user {
-        Some(ask) => format!("{} {}", f.message, crate::failure::sentence(ask)),
-        None => f.message.clone(),
-    }
-}
-
 /// What a session source said of finding no session, as an answer quotes it: its first line (the
 /// lines under it list what it looked through), with an address cut to where it points.
 fn said(e: &anyhow::Error) -> String {
-    let text = e.to_string();
-    ssoxy_core::log::redact_urls(text.lines().next().unwrap_or_default())
+    ssoxy_core::log::redact_urls(&ssoxy_core::notify::first_line(e))
 }
 
 #[cfg(test)]
@@ -4913,8 +4898,9 @@ pub(crate) mod tests {
         w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         let told = TOLD.with(|t| t.take());
         assert_eq!(told.len(), 1, "{told:?}");
+        // Only what they do, so a card that cuts a long text keeps it (not the message before it).
         assert!(
-            told[0].contains("Sign in to lista.mercadolivre.com.br"),
+            told[0].starts_with("Sign in to lista.mercadolivre.com.br"),
             "{told:?}"
         );
     }
@@ -8580,7 +8566,7 @@ pub(crate) mod tests {
             site: "shop.test".into(),
             url: "https://shop.test/login".into(),
         };
-        let text = told(&Failure::from(&e));
+        let text = crate::failure::sentence(&Failure::from(&e).user.unwrap());
         assert!(
             text.contains("Sign in to shop.test in your own browser"),
             "{text}"

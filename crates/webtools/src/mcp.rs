@@ -196,7 +196,7 @@ pub struct StayArgs {
     /// How many places, from the first, to open on their own page for their address and every
     /// provider's offer, which checks the price: one more page load each. 0 for none.
     #[serde(default = "offers")]
-    #[schemars(range(max = OFFERS_OPEN_MAX))]
+    #[schemars(range(max = STAYS_OPENED_MAX))]
     pub offers: usize,
     /// `true` to price each result after the best cashback or points program pays back at
     /// the provider of each of `offers`' offers, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
@@ -296,7 +296,7 @@ fn offers() -> usize {
 /// The most places `search_stays` takes from each site: a results page lists fewer.
 pub const STAYS_PER_SITE_MAX: usize = 50;
 /// The most places it opens for their offers, each a page load in the user's browser.
-pub const OFFERS_OPEN_MAX: usize = 20;
+pub const STAYS_OPENED_MAX: usize = 20;
 /// The adults a trip is for when the agent names none: the most common default.
 pub const ADULTS: u8 = 2;
 
@@ -1659,6 +1659,10 @@ mod tests {
         assert_eq!(shop.input_schema["properties"]["per_source"]["minimum"], 1);
         let stays = tools.iter().find(|t| t.name == "search_stays").unwrap();
         assert_eq!(stays.input_schema["properties"]["per_source"]["minimum"], 1);
+        // The most it takes, which an agent reads: the places from each site, and the ones opened.
+        let props = &stays.input_schema["properties"];
+        assert_eq!(props["per_source"]["maximum"], 50);
+        assert_eq!(props["offers"]["maximum"], 20);
         let info = server.get_info();
         assert!(info.server_info.icons.is_some());
         let said = info.instructions.unwrap();

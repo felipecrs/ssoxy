@@ -202,15 +202,17 @@ fn bridges_a_session() {
     assert_eq!(text(&big).len(), 3 << 20);
 
     // The stream ends before the answer; a GET with Last-Event-ID resumes it. Also when the
-    // connection breaks, and for as long as each GET connects (a server that polls).
+    // connection breaks, and for as long as each GET connects (a server that polls: more times
+    // than the bridge lets attempts fail in a row, 3). Each resume waits the half second the
+    // bridge keeps at least, whatever the `retry` the stream says.
     let (cut, _) = host.tool(6, "cut", json!({}));
     assert_eq!(text(&cut), "resumed");
     logged(&mcp, "resumed s1");
     let (cut, _) = host.tool(61, "cut", json!({"broken": true}));
     assert_eq!(text(&cut), "resumed", "{cut}");
-    let (cut, _) = host.tool(62, "cut", json!({"times": 5}));
+    let (cut, _) = host.tool(62, "cut", json!({"times": 4}));
     assert_eq!(text(&cut), "resumed", "{cut}");
-    assert_eq!(count(&mcp, "resumed s1"), 7);
+    assert_eq!(count(&mcp, "resumed s1"), 6);
 
     // The server forgets the session: the next request gets a 404, and the bridge starts a new
     // session and sends it again, without the host seeing any of it.
@@ -231,6 +233,34 @@ fn bridges_a_session() {
         2,
         "{log:?}"
     );
+}
+
+/// A stream that says `retry: 0` is not asked for again at once: the bridge waits at least half a
+/// second, before it resumes a response and before it opens the GET stream again.
+#[test]
+fn a_retry_of_zero_still_waits_before_a_stream_is_opened_again() {
+    let mcp = common::start_mcp();
+    let mut host = Host::start(&format!("{}/mcp", mcp.origin()), &cookie());
+    host.initialize();
+    host.next(); // the GET stream's notification
+    let started = Instant::now();
+    let (cut, _) = host.tool(2, "cut", json!({"retry": 0}));
+    assert_eq!(text(&cut), "resumed", "{cut}");
+    assert!(
+        started.elapsed() >= Duration::from_millis(500),
+        "resumed after {:?}",
+        started.elapsed()
+    );
+    drop(host);
+
+    // The GET stream of a server that closes it, saying `retry: 0`, every time it is opened.
+    let mut host = Host::start(&format!("{}/retry-get/mcp", mcp.origin()), &cookie());
+    host.initialize();
+    logged(&mcp, "GET s2");
+    std::thread::sleep(Duration::from_millis(1200));
+    // The first, and one more every half second at most, where without the wait it is a loop.
+    let gets = count(&mcp, "GET s2");
+    assert!(gets <= 3, "{gets} GETs in 1.2 seconds");
 }
 
 /// The 2026-07-28 shape: no session, the request metadata headers, an `x-mcp-header` argument,
