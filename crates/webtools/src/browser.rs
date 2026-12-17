@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
+use ssoxy_core::settings::ExtensionFolder;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -331,7 +332,7 @@ pub struct Browser {
     quiet: std::sync::OnceLock<crate::quiet::Quiet>,
     /// The unpacked extensions the user listed, for ssoxy's own browser to load at each start
     /// ([`Browser::use_extensions`]).
-    extensions: std::sync::OnceLock<Vec<PathBuf>>,
+    pub(crate) extensions: std::sync::OnceLock<Vec<ExtensionFolder>>,
 }
 
 /// What a look at the extension found.
@@ -455,7 +456,7 @@ impl Browser {
     /// Has ssoxy's own browser load these unpacked extensions whenever it starts: the config's
     /// `web.extensions` (ADR 0078). Under [`Via::User`] it does nothing, since the user's own
     /// browser keeps the extensions it has and ssoxy loads none into it.
-    pub fn use_extensions(&self, folders: Vec<PathBuf>) {
+    pub fn use_extensions(&self, folders: Vec<ExtensionFolder>) {
         if self.via == Via::Own {
             let _ = self.extensions.set(folders);
         }
@@ -2475,7 +2476,12 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_extensions_of_the_config_are_for_ssoxys_own_browser_alone() {
-        let listed = || vec![PathBuf::from("/ext")];
+        let listed = || {
+            vec![ExtensionFolder {
+                written: "/ext".into(),
+                path: Some(PathBuf::from("/ext")),
+            }]
+        };
         let own = Browser::new(BrowserKind::Chrome, None, Via::Own);
         own.use_extensions(listed());
         assert_eq!(own.extensions.get(), Some(&listed()));
@@ -2494,24 +2500,27 @@ pub(crate) mod tests {
         assert!(b.profile_dir().is_none());
     }
 
-    /// ssoxy's own browser quits when idle and starts again on the same profile (ADR 0078): the
-    /// extensions the user listed must be there after it, once each, as they were before.
+    /// ssoxy's own browser quits when idle and starts again on the same profile (ADR 0078). Each
+    /// start loads the list again, with what a start answers: the extension that loads is there
+    /// once, enabled, and the one that doesn't is a warning again, and only that one.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_listed_extension_is_there_again_when_the_browser_starts_again_on_its_profile() {
+    async fn each_start_of_the_browser_on_its_profile_loads_the_list_again_and_says_what_failed() {
         if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
             eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        let (working, missing) = (dir.path().join("working"), dir.path().join("missing"));
+        std::fs::create_dir(&working).unwrap();
         std::fs::write(
-            dir.path().join("manifest.json"),
+            working.join("manifest.json"),
             r#"{"manifest_version": 3, "name": "ssoxy test fixture", "version": "1.0",
                 "content_scripts": [{"matches": ["http://127.0.0.1/*"], "js": ["fixture.js"],
                                      "run_at": "document_start"}]}"#,
         )
         .unwrap();
         std::fs::write(
-            dir.path().join("fixture.js"),
+            working.join("fixture.js"),
             "document.documentElement.setAttribute('data-fixture', 'ran');",
         )
         .unwrap();
@@ -2521,14 +2530,25 @@ pub(crate) mod tests {
             scope: Scope::new(["127.0.0.1".to_owned()]),
             ..Load::default()
         };
+        let listed = |p: &Path| ExtensionFolder {
+            written: p.display().to_string(),
+            path: Some(p.to_owned()),
+        };
         let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
-        browser.use_extensions(vec![dir.path().to_owned()]);
+        browser.use_extensions(vec![listed(&working), listed(&missing)]);
         for start in ["first", "second"] {
-            let page = browser.open(&url, load.clone()).await.unwrap();
+            // The first page starts the browser: what the start says is what the call notes.
+            let (page, notes) = crate::tools::noted(browser.open(&url, load.clone())).await;
+            let page = page.unwrap();
             assert!(
                 page.html.contains("data-fixture=\"ran\""),
                 "{start}: {}",
                 page.html
+            );
+            assert_eq!(notes.len(), 1, "{start}: {notes:#?}");
+            assert!(
+                notes[0].contains(&missing.display().to_string()),
+                "{notes:#?}"
             );
             let (mux, _) = browser.own().await.unwrap();
             let listed = mux
@@ -2538,10 +2558,6 @@ pub(crate) mod tests {
             let found = listed["extensions"].as_array().unwrap();
             assert_eq!(found.len(), 1, "{start}: {listed}");
             assert_eq!(found[0]["enabled"], true, "{start}: {listed}");
-            // Listed again with the browser up, as a start on a profile that holds it does: the
-            // browser takes it, so a restart warns of nothing.
-            let again = crate::extensions::load(&mux, &[dir.path().to_owned()], "Chrome").await;
-            assert!(again.is_empty(), "{start}: {again:?}");
             browser.close_own(CLOSE).await;
         }
         browser.shutdown().await;

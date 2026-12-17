@@ -8,6 +8,7 @@
 //! request, so a test sees what each host was sent, not only what the page shows.
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
+use ssoxy_core::settings::ExtensionFolder;
 use ssoxy_webtools::browser::{Browse, Browser, Load, Scope, Via};
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::sites::Sites;
@@ -418,11 +419,15 @@ async fn a_listed_extension_runs_in_ssoxys_own_browser_and_a_folder_it_cant_load
     plain.shutdown().await;
 
     let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+    let listed = |p: &std::path::Path| ExtensionFolder {
+        written: p.display().to_string(),
+        path: Some(p.to_owned()),
+    };
     browser.use_extensions(vec![
-        working.clone(),
-        missing.clone(),
-        broken.clone(),
-        working,
+        listed(&working),
+        listed(&missing),
+        listed(&broken),
+        listed(&working),
     ]);
     // `fetch` loads a host outside `allow` in a private context, and says what the browser
     // started with in its answer.
@@ -448,11 +453,14 @@ async fn a_listed_extension_runs_in_ssoxys_own_browser_and_a_folder_it_cant_load
     for inside in ["manifest", "fixture.js", "not a manifest", "Manifest file"] {
         assert!(!says.contains(inside), "{inside} in {says}");
     }
-    // Said once: the next page has no warning.
+    // Said once: a second page, another address and so a load of its own, has the extension and
+    // no warning.
+    let second = lab.url("127.0.0.1", "/echo?second");
     let again = web
-        .fetch(url.as_str(), Extract::Page, 0, 1000)
+        .fetch(second.as_str(), Extract::Page, 0, 1000)
         .await
         .unwrap();
+    assert_eq!(lab.sent("127.0.0.1", "/echo?second").len(), 1);
     assert!(again.content.contains(MARK) && again.warnings.is_empty());
     // A tab in the profile's own context, which carries the session, has it too.
     let page = browser

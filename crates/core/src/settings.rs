@@ -201,8 +201,9 @@ pub struct Web {
     /// `allow`. List only extensions you trust. ssoxy loads nothing you did not list and
     /// downloads nothing. A folder that is missing or that the browser refuses is left out, and
     /// the answer says so in `warnings`. Your own browser, under `extension` with no `render`,
-    /// keeps the extensions it has and gets none from here. Only Chromium-based browsers load
-    /// them, and not extensions that still use Manifest V2.
+    /// keeps the extensions it has and gets none from here; `screenshot` starts a browser of
+    /// ssoxy's own there, which does. Only Chromium-based browsers load them, and not extensions
+    /// that still use Manifest V2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<String>,
     /// The values the API tools of a catalog entry need (ADR 0076), by the entry's id and the
@@ -211,6 +212,16 @@ pub struct Web {
     /// one works as soon as the file has it. The dashboard never shows them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// One entry of `web.extensions`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExtensionFolder {
+    /// As the file writes it, for messages: a `~/` stays.
+    pub written: String,
+    /// Where it is, a `~/` as the home directory. `None` for a `~/` on a machine with no home
+    /// directory.
+    pub path: Option<PathBuf>,
 }
 
 /// The local log's settings: `ssoxy log` shows it.
@@ -891,11 +902,16 @@ impl Config {
 
     /// The folders of `web.extensions`, a `~/` as the home directory. Not checked: a folder that
     /// isn't there is for whoever loads it to say.
-    pub fn web_extensions(&self) -> Vec<PathBuf> {
+    pub fn web_extensions(&self) -> Vec<ExtensionFolder> {
         let listed = self.web.iter().flat_map(|w| &w.extensions);
-        listed
-            .map(|p| under_home(p).unwrap_or_else(|| p.into()))
-            .collect()
+        let folder = |written: &String| ExtensionFolder {
+            written: written.clone(),
+            path: match home_relative(written) {
+                Some(_) => under_home(written),
+                None => Some(PathBuf::from(written)),
+            },
+        };
+        listed.map(folder).collect()
     }
 
     /// Whether the extension has anything to do for this config: `ssoxy web` uses it, or some site
@@ -2890,18 +2906,23 @@ mod tests {
     #[test]
     fn the_extensions_of_ssoxys_own_browser_are_folders_with_a_home_written_as_tilde() {
         assert!(Config::parse("{}").unwrap().web_extensions().is_empty());
-        let listed = r#"{"web": {"extensions": ["~/ext/a", "/opt/b", "relative/c"]}}"#;
+        let listed = r#"{"web": {"extensions": ["~/ext/a", "/opt/b", "relative/c", "C:/d"]}}"#;
         let got = Config::parse(listed).unwrap().web_extensions();
         let home = dirs::home_dir().unwrap();
         let rest = |p: &str| p.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let paths: Vec<_> = got.iter().map(|f| f.path.clone()).collect();
         assert_eq!(
-            got,
+            paths,
             [
-                home.join(rest("ext/a")),
-                PathBuf::from("/opt/b"),
-                PathBuf::from("relative/c"),
+                Some(home.join(rest("ext/a"))),
+                Some(PathBuf::from("/opt/b")),
+                Some(PathBuf::from("relative/c")),
+                Some(PathBuf::from("C:/d")),
             ]
         );
+        // As written, for the messages that name the folder.
+        let written: Vec<_> = got.iter().map(|f| f.written.as_str()).collect();
+        assert_eq!(written, ["~/ext/a", "/opt/b", "relative/c", "C:/d"]);
         assert!(Config::parse(r#"{"web": {"extensions": "a"}}"#).is_err());
         // A list that is empty is not written back.
         let written =
